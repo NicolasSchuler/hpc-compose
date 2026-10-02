@@ -1,0 +1,14 @@
+{
+  "coreVersion": 2,
+  "name": "hpc-compose",
+  "workspace": { "mode": "worktree" },
+  "toolchains": {
+    "rust": { "enabled": true },
+    "python": { "enabled": true, "version": "3.12" },
+    "node": { "enabled": true, "storeVolume": false }
+  },
+  "requirements": { "apt": ["shellcheck"] },
+  "omp": { "enabled": false },
+  "herdr": { "enabled": true },
+  "dockerfileExtra": "RUN rustup component add rustfmt clippy llvm-tools-preview\nRUN CARGO_TARGET_DIR=/tmp/just-target cargo install just --locked \\\n    && rm -rf /tmp/just-target\nRUN set -eu; \\\n    case \"$(uname -m)\" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) echo 'unsupported actionlint architecture' >&2; exit 1 ;; esac; \\\n    version=1.7.12; \\\n    archive=\"actionlint_${version}_linux_${arch}.tar.gz\"; \\\n    base=\"https://github.com/rhysd/actionlint/releases/download/v${version}\"; \\\n    tmp=\"$(mktemp -d)\"; \\\n    cd \"$tmp\"; \\\n    curl -fsSLO \"${base}/${archive}\"; \\\n    curl -fsSLO \"${base}/actionlint_${version}_checksums.txt\"; \\\n    grep \" ${archive}$\" \"actionlint_${version}_checksums.txt\" | sha256sum -c -; \\\n    mkdir -p \"$HOME/.local/bin\"; \\\n    tar -xzf \"$archive\" -C \"$HOME/.local/bin\" actionlint; \\\n    cd /; rm -rf \"$tmp\"\n"
+}
