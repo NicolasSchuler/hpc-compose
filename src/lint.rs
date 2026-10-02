@@ -151,18 +151,32 @@ fn lint_dependency_readiness(plan: &Plan, findings: &mut Vec<LintFinding>) {
             else {
                 continue;
             };
-            if upstream.readiness.is_some() {
-                continue;
-            }
+            let (message, recommendation) = if upstream.readiness.is_some() {
+                (
+                    format!(
+                        "service '{}' depends on '{}' with service_started; this waits for launch, not the upstream readiness probe",
+                        service.name, dependency.name
+                    ),
+                    "Use service_healthy to wait for the upstream readiness probe, or keep service_started if launch ordering alone is intentional. Use service_completed_successfully for one-shot dependencies.",
+                )
+            } else {
+                (
+                    format!(
+                        "service '{}' depends on '{}' with service_started; this waits for launch, and '{}' has no readiness probe",
+                        service.name, dependency.name, dependency.name
+                    ),
+                    "If the dependent needs a ready upstream, add an upstream readiness probe and use service_healthy. Keep service_started if launch ordering alone is intentional; use service_completed_successfully for one-shot dependencies.",
+                )
+            };
             findings.push(LintFinding::warning(
                 "HPC001",
-                format!(
-                    "service '{}' depends on '{}' with service_started, but '{}' has no readiness probe",
-                    service.name, dependency.name, dependency.name
-                ),
+                message,
                 Some(service.name.clone()),
-                Some(format!("services.{}.depends_on.{}", service.name, dependency.name)),
-                "Add readiness to the upstream service or use service_completed_successfully for one-shot dependencies.",
+                Some(format!(
+                    "services.{}.depends_on.{}",
+                    service.name, dependency.name
+                )),
+                recommendation,
             ));
         }
     }

@@ -8,11 +8,161 @@
 //! Only `depends_on` edges are auto-fixable today. Path-related findings are
 //! advisory (see `src/lint.rs`).
 
-use anyhow::{Context, Result, bail};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::lint::SuggestedFix;
-use crate::spec::{DependencyCondition, DependsOnSpec};
+use crate::lint::{LintFinding, SuggestedFix};
+use crate::planner::Plan;
+use crate::spec::{ComposeSpec, DependencyCondition, DependsOnSpec};
+
+enum SourceFixability {
+    Local,
+    Inherited,
+    UnsafeRewrite,
+    UnsupportedSource,
+}
+
+/// Removes fix metadata for inherited edges and rewrites that cannot preserve
+/// resolved dependencies in the compose file that `lint --fix` can edit.
+///
+/// # Errors
+///
+/// Returns an error if the leaf source cannot be parsed as YAML.
+pub(crate) fn restrict_fixes_to_leaf_source(
+    path: &Path,
+    text: &str,
+    plan: &Plan,
+    vars: &BTreeMap<String, String>,
+    findings: &mut [LintFinding],
+) -> Result<()> {
+    let source: serde_norway::Value =
+        serde_norway::from_str(text).context("failed to parse compose source for lint fixes")?;
+    for finding in findings {
+        let Some(SuggestedFix::DependsOnCondition {
+            service,
+            dependency,
+            condition,
+        }) = &finding.fix
+        else {
+            continue;
+        };
+        let mut status = source_fixability(&source, service, dependency)?;
+        if matches!(status, SourceFixability::Local) {
+            status = match rewrite_depends_on_condition(text, service, dependency, condition) {
+                Ok(Some(outcome)) => {
+                    if validate_rewrite(path, &outcome.new_text, plan, vars).is_ok() {
+                        SourceFixability::Local
+                    } else {
+                        SourceFixability::UnsafeRewrite
+                    }
+                }
+                _ => SourceFixability::UnsupportedSource,
+            };
+        }
+        let service = service.clone();
+        match status {
+            SourceFixability::Local => continue,
+            SourceFixability::Inherited => {
+                finding.fix = None;
+                finding.recommendation = Some(format!(
+                    "Declare the condition explicitly in the source depends_on block for service '{service}' (in its extends source); this inherited edge cannot be changed by lint --fix on the current file."
+                ));
+            }
+            SourceFixability::UnsafeRewrite => {
+                finding.fix = None;
+                finding.recommendation = Some(format!(
+                    "Make the condition explicit in the source depends_on declarations for service '{service}' while preserving its resolved dependencies; lint --fix cannot safely rewrite this block after resolving extends."
+                ));
+            }
+            SourceFixability::UnsupportedSource => {
+                finding.fix = None;
+                finding.recommendation = Some(format!(
+                    "Declare the condition explicitly in service '{service}'; lint --fix cannot safely rewrite this depends_on source shape."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn source_fixability(
+    source: &serde_norway::Value,
+    service: &str,
+    dependency: &str,
+) -> Result<SourceFixability> {
+    let key = |value: &str| serde_norway::Value::String(value.to_string());
+    let Some(root) = source.as_mapping() else {
+        return Ok(SourceFixability::Inherited);
+    };
+    let services = root
+        .get(key("services"))
+        .or_else(|| root.get(key("steps")))
+        .and_then(serde_norway::Value::as_mapping);
+    let declared = services
+        .and_then(|services| services.get(key(service)))
+        .and_then(serde_norway::Value::as_mapping)
+        .and_then(|service| service.get(key("depends_on")));
+    let Some(declared) = declared else {
+        return Ok(SourceFixability::Inherited);
+    };
+    let depends_on: DependsOnSpec = serde_norway::from_value(declared.clone())
+        .context("failed to inspect leaf depends_on for lint fixes")?;
+    let local_edges = depends_on.entries()?;
+    if !local_edges.iter().any(|edge| edge.name == dependency) {
+        return Ok(SourceFixability::Inherited);
+    }
+    Ok(SourceFixability::Local)
+}
+
+/// Validates a proposed rewrite before preview or publication. Making an
+/// implicit condition explicit may change how `extends` merges a list, so
+/// parse the in-memory root and compare resolved edge names and conditions.
+///
+/// # Errors
+///
+/// Returns an error if the rewrite is invalid or changes resolved services or
+/// dependency names or conditions.
+pub(crate) fn validate_rewrite(
+    path: &Path,
+    text: &str,
+    plan: &Plan,
+    vars: &BTreeMap<String, String>,
+) -> Result<()> {
+    let rewritten = ComposeSpec::load_with_interpolation_vars_from_str(path, text, vars)
+        .context("lint --fix produced an invalid spec")?;
+    ensure!(
+        rewritten.services.len() == plan.ordered_services.len(),
+        "lint --fix would change the resolved services"
+    );
+    for service in &plan.ordered_services {
+        let rewritten_service = rewritten
+            .services
+            .get(&service.name)
+            .context("lint --fix would remove a resolved service")?;
+        let mut before = service
+            .depends_on
+            .iter()
+            .map(|edge| (edge.name.clone(), edge.condition))
+            .collect::<Vec<_>>();
+        let mut after = rewritten_service
+            .depends_on
+            .entries()?
+            .into_iter()
+            .map(|edge| (edge.name, edge.condition))
+            .collect::<Vec<_>>();
+        before.sort_by(|a, b| a.0.cmp(&b.0));
+        after.sort_by(|a, b| a.0.cmp(&b.0));
+        ensure!(
+            before == after,
+            "lint --fix would change resolved dependencies for service '{}'",
+            service.name
+        );
+    }
+    Ok(())
+}
 
 /// A fix that was successfully applied to the source text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -129,9 +279,10 @@ fn locate_depends_on(lines: &[&str], service: &str) -> Result<DependsOnBlock> {
 /// For `depends_on: [a, b]` this returns `"[a, b]"`; for `depends_on:` (empty)
 /// it returns `None`.
 fn inline_value_after_key(line: &str, key: &str) -> Option<String> {
-    let trimmed = line.trim_start();
-    let prefix = format!("{key}:");
-    let after = trimmed.strip_prefix(&prefix)?;
+    let (spelling, after) = mapping_key_parts(line)?;
+    if !mapping_key_matches(spelling, key) {
+        return None;
+    }
     let rest = after.trim_start();
     // Strip a trailing comment so `depends_on: [a] # note` -> "[a]".
     let rest = strip_trailing_comment(rest);
@@ -244,6 +395,7 @@ fn rewrite_block_mapping(
     // or `redis: {condition: x}`). If so, regenerate via parse to keep things
     // valid; otherwise insert a `condition:` child line.
     let entry_line = lines[entry_idx];
+    let (entry_key, _) = mapping_key_parts(entry_line).context("missing dependency key")?;
     let inline = inline_value_after_key(entry_line, dependency);
     if let Some(value) = inline {
         let parsed = parse_depends_on_value(&format!("{{{value}}}"))
@@ -252,7 +404,7 @@ fn rewrite_block_mapping(
         if edge_already_explicit(&parsed, dependency, condition) {
             return Ok(None);
         }
-        let new_entry = render_single_entry(dependency, condition, entry_indent);
+        let new_entry = render_single_entry(entry_key, condition, entry_indent);
         let new_text = splice(lines, entry_idx, entry_idx + 1, &new_entry)?;
         return Ok(Some(RewriteOutcome { new_text }));
     }
@@ -334,7 +486,10 @@ fn rebuild_as_explicit_mapping(
         } else {
             condition_label(edge.condition).to_string()
         };
-        out.push_str(&format!("{}: {{condition: {condition}}}", edge.name));
+        out.push_str(&format!(
+            "{}: {{condition: {condition}}}",
+            render_yaml_key(&edge.name)
+        ));
     }
     out.push('}');
     out
@@ -356,16 +511,32 @@ fn render_mapping_block(
         } else {
             condition_label(edge.condition).to_string()
         };
-        out.push_str(&format!("{indent}{}:\n", edge.name));
+        out.push_str(&format!("{indent}{}:\n", render_yaml_key(&edge.name)));
         out.push_str(&format!("{inner}condition: {condition}\n"));
     }
     out
 }
 
-fn render_single_entry(dependency: &str, condition: &str, entry_indent: usize) -> String {
+fn render_single_entry(key_spelling: &str, condition: &str, entry_indent: usize) -> String {
     let indent = " ".repeat(entry_indent);
     let inner = " ".repeat(entry_indent + 2);
-    format!("{indent}{dependency}:\n{inner}condition: {condition}\n")
+    format!("{indent}{key_spelling}:\n{inner}condition: {condition}\n")
+}
+
+fn render_yaml_key(name: &str) -> String {
+    let simple = name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+        && !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "true" | "false" | "null" | "yes" | "no" | "on" | "off"
+        );
+    if simple {
+        name.to_string()
+    } else {
+        serde_json::to_string(name).expect("string key serializes as JSON")
+    }
 }
 
 fn condition_label(condition: DependencyCondition) -> &'static str {
@@ -439,12 +610,8 @@ fn find_top_key(lines: &[&str], keys: &[&str]) -> Option<usize> {
         if indent > min_indent {
             continue;
         }
-        let trimmed = line.trim_start();
-        let matches_key = keys.iter().any(|key| {
-            trimmed == *key
-                || trimmed.starts_with(&format!("{key}:"))
-                || trimmed.starts_with(&format!("{key} :"))
-        });
+        let matches_key = mapping_key_parts(line)
+            .is_some_and(|(spelling, _)| keys.iter().any(|key| mapping_key_matches(spelling, key)));
         if matches_key && indent < min_indent {
             min_indent = indent;
             found = Some(idx);
@@ -489,21 +656,68 @@ fn find_child_key_entry(
 }
 
 fn is_key_line(line: &str, key: &str) -> bool {
-    let trimmed = line.trim_start();
-    trimmed == format!("{key}:")
-        || trimmed.starts_with(&format!("{key}:"))
-        || trimmed == format!("{key} :")
-        || trimmed.starts_with(&format!("{key} :"))
+    mapping_key_parts(line).is_some_and(|(spelling, _)| mapping_key_matches(spelling, key))
 }
 
 fn is_mapping_entry(line: &str, expected_indent: usize, key: &str) -> bool {
-    if indent_of(line) != expected_indent {
-        return false;
-    }
+    indent_of(line) == expected_indent && is_key_line(line, key)
+}
+
+/// Finds a mapping key and the text after its separator, retaining the key's
+/// original spelling so quoted dependency names survive a rewrite.
+fn mapping_key_parts(line: &str) -> Option<(&str, &str)> {
     let trimmed = line.trim_start();
-    trimmed == format!("{key}:")
-        || trimmed.starts_with(&format!("{key}:"))
-        || trimmed.starts_with(&format!("{key} :"))
+    let bytes = trimmed.as_bytes();
+    let first = *bytes.first()?;
+    let key_end = if first == b'\'' {
+        let mut index = 1;
+        loop {
+            if *bytes.get(index)? == b'\'' {
+                if bytes.get(index + 1) == Some(&b'\'') {
+                    index += 2;
+                } else {
+                    break index + 1;
+                }
+            } else {
+                index += 1;
+            }
+        }
+    } else if first == b'"' {
+        let mut index = 1;
+        let mut escaped = false;
+        loop {
+            let byte = *bytes.get(index)?;
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                break index + 1;
+            }
+            index += 1;
+        }
+    } else {
+        bytes.iter().enumerate().find_map(|(index, byte)| {
+            (*byte == b':'
+                && bytes
+                    .get(index + 1)
+                    .is_none_or(|next| next.is_ascii_whitespace()))
+            .then_some(index)
+        })?
+    };
+    let rest = trimmed.get(key_end..)?;
+    let spaces = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+    let after_colon = rest.get(spaces..)?.strip_prefix(':')?;
+    let spelling = trimmed.get(..key_end)?.trim_end();
+    (!spelling.is_empty()).then_some((spelling, after_colon))
+}
+
+fn mapping_key_matches(spelling: &str, expected: &str) -> bool {
+    if spelling.starts_with(['\'', '"']) {
+        serde_norway::from_str::<String>(spelling).is_ok_and(|parsed| parsed == expected)
+    } else {
+        spelling == expected
+    }
 }
 
 fn first_child_indent(lines: &[&str], parent_idx: usize, parent_indent: usize) -> Option<usize> {

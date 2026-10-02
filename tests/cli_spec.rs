@@ -553,7 +553,8 @@ services:
     assert_failure(&validate);
     let stderr = stderr_text(&validate);
     assert!(stderr.contains("unsupported hpc-compose spec version '2'"));
-    assert!(stderr.contains("steps was renamed to services in v2"));
+    assert!(stderr.contains("supports schema version 1 only"));
+    assert!(stderr.contains("v1 accepts both `services` and `steps`"));
     // The rendered diagnostic may line-wrap the doc path, so assert on stable
     // substrings rather than the full (wrappable) path.
     assert!(stderr.contains("docker-compose"));
@@ -906,8 +907,432 @@ fn lint_fix_dry_run_preserves_exact_stdout() {
     assert_eq!(dry.status.code(), Some(4));
     assert_eq!(
         stdout_text(&dry),
-        "WARN HPC006 service=app: service 'app' depends on 'redis' without an explicit condition; it currently resolves to 'service_started'\n  field: services.app.depends_on.redis\n  recommendation: Make the condition explicit so author intent is unambiguous. `lint --fix` writes the current default for you.\n\nProposed changes (--dry-run):\n--- lint --fix (proposed)\n+++ lint --fix (proposed)\nservices:\n  app:\n    image: redis:7\n    depends_on:\n-      - redis\n+      redis:\n+        condition: service_started\n  redis:\n    image: redis:7\n    readiness:\n      type: sleep\n      seconds: 1\n"
+        "WARN HPC001 service=app: service 'app' depends on 'redis' with service_started; this waits for launch, not the upstream readiness probe\n  field: services.app.depends_on.redis\n  recommendation: Use service_healthy to wait for the upstream readiness probe, or keep service_started if launch ordering alone is intentional. Use service_completed_successfully for one-shot dependencies.\nWARN HPC006 service=app: service 'app' depends on 'redis' without an explicit condition; it currently resolves to 'service_started'\n  field: services.app.depends_on.redis\n  recommendation: Make the condition explicit so author intent is unambiguous. `lint --fix` writes the current default for you.\n\nProposed changes (--dry-run):\n--- lint --fix (proposed)\n+++ lint --fix (proposed)\nservices:\n  app:\n    image: redis:7\n    depends_on:\n-      - redis\n+      redis:\n+        condition: service_started\n  redis:\n    image: redis:7\n    readiness:\n      type: sleep\n      seconds: 1\n"
     );
+}
+
+#[test]
+fn lint_reports_inherited_dependency_as_advisory_and_dry_run_is_noop() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    write_compose(
+        tmpdir.path(),
+        "base.yaml",
+        "services:\n  app:\n    image: redis:7\n    depends_on:\n      redis: {}\n  redis:\n    image: redis:7\n",
+    );
+    let compose = write_compose(tmpdir.path(), "compose.yaml", "extends: base.yaml\n");
+    let original = fs::read_to_string(&compose).expect("leaf source");
+
+    let json = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            compose.to_str().expect("path"),
+            "--allow-warnings",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&json);
+    let payload: Value = serde_json::from_str(&stdout_text(&json)).expect("lint json");
+    assert_eq!(payload["fixable_count"], 0);
+    let inherited = payload["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .find(|finding| finding["code"] == "HPC006")
+        .expect("inherited HPC006");
+    assert!(inherited.get("fix").is_none());
+    assert!(
+        inherited["recommendation"]
+            .as_str()
+            .expect("recommendation")
+            .contains("extends source")
+    );
+
+    let dry = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            compose.to_str().expect("path"),
+            "--fix",
+            "--dry-run",
+            "--allow-warnings",
+        ],
+    );
+    assert_success(&dry);
+    let stdout = stdout_text(&dry);
+    assert!(
+        stdout.contains("lint --fix: no changes proposed"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("extends source"), "{stdout}");
+    assert_eq!(fs::read_to_string(compose).expect("leaf source"), original);
+}
+
+#[test]
+fn lint_explains_service_started_with_and_without_upstream_readiness() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    for (name, readiness, expected) in [
+        ("no-probe.yaml", "", "has no readiness probe"),
+        (
+            "with-probe.yaml",
+            "    readiness:\n      type: sleep\n      seconds: 1\n",
+            "not the upstream readiness probe",
+        ),
+    ] {
+        let compose = write_compose(
+            tmpdir.path(),
+            name,
+            &format!(
+                "services:\n  app:\n    image: redis:7\n    depends_on:\n      redis:\n        condition: service_started\n  redis:\n    image: redis:7\n{readiness}"
+            ),
+        );
+        let lint = run_cli(
+            tmpdir.path(),
+            &[
+                "lint",
+                "-f",
+                compose.to_str().expect("path"),
+                "--allow-warnings",
+                "--format",
+                "json",
+            ],
+        );
+        assert_success(&lint);
+        let payload: Value = serde_json::from_str(&stdout_text(&lint)).expect("lint json");
+        let finding = payload["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .find(|finding| finding["code"] == "HPC001")
+            .expect("HPC001 for service_started");
+        assert!(finding["message"].as_str().unwrap().contains(expected));
+        let recommendation = finding["recommendation"].as_str().unwrap();
+        assert!(recommendation.contains("service_healthy"));
+        assert!(recommendation.contains("launch ordering alone is intentional"));
+    }
+}
+
+#[test]
+fn lint_fixes_local_dependency_while_preserving_inherited_dependency() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    write_compose(
+        tmpdir.path(),
+        "base.yaml",
+        "services:\n  template:\n    image: redis:7\n    depends_on:\n      redis: {}\n",
+    );
+    let compose = write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        "services:\n  app:\n    extends:\n      file: base.yaml\n      service: template\n    depends_on:\n      cache: {}\n  redis:\n    image: redis:7\n  cache:\n    image: redis:7\n",
+    );
+
+    let before = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            compose.to_str().expect("path"),
+            "--allow-warnings",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&before);
+    let payload: Value = serde_json::from_str(&stdout_text(&before)).expect("lint json");
+    assert_eq!(payload["fixable_count"], 1);
+    let edges = payload["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .filter(|finding| finding["code"] == "HPC006")
+        .collect::<Vec<_>>();
+    assert_eq!(edges.len(), 2);
+    let redis = edges
+        .iter()
+        .find(|finding| finding["field"] == "services.app.depends_on.redis")
+        .expect("inherited edge");
+    let cache = edges
+        .iter()
+        .find(|finding| finding["field"] == "services.app.depends_on.cache")
+        .expect("local edge");
+    assert!(redis.get("fix").is_none());
+    assert!(cache.get("fix").is_some());
+
+    let fixed = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            compose.to_str().expect("path"),
+            "--fix",
+            "--allow-warnings",
+        ],
+    );
+    assert_success(&fixed);
+    let stdout = stdout_text(&fixed);
+    assert!(stdout.contains("Applied 1 fix(es)"), "{stdout}");
+    assert!(stdout.contains("extends source"), "{stdout}");
+    let source = fs::read_to_string(&compose).expect("leaf source");
+    assert!(source.contains("cache:\n        condition: service_started"));
+    assert!(!source.contains("redis:\n        condition: service_started"));
+}
+
+#[test]
+fn lint_does_not_rewrite_leaf_list_that_merges_inherited_dependencies() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    write_compose(
+        tmpdir.path(),
+        "base.yaml",
+        "services:\n  app:\n    image: redis:7\n    depends_on: [redis]\n  redis:\n    image: redis:7\n  cache:\n    image: redis:7\n",
+    );
+    let compose = write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        "extends: base.yaml\nservices:\n  app:\n    depends_on: [cache]\n",
+    );
+    let original = fs::read_to_string(&compose).expect("leaf source");
+    let lint = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            compose.to_str().expect("path"),
+            "--fix",
+            "--allow-warnings",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&lint);
+    let payload: Value = serde_json::from_str(&stdout_text(&lint)).expect("lint json");
+    assert_eq!(payload["fixable_count"], 0);
+    assert!(payload.get("applied_fixes").is_none());
+    assert_eq!(fs::read_to_string(compose).expect("leaf source"), original);
+}
+
+#[test]
+fn lint_does_not_restore_dependencies_overridden_by_a_leaf_list() {
+    for (name, source) in [
+        (
+            "root-extends.yaml",
+            "extends: base.yaml\nservices:\n  app:\n    depends_on: [cache]\n",
+        ),
+        (
+            "service-extends.yaml",
+            "services:\n  app:\n    extends: {file: base.yaml, service: app}\n    depends_on: [cache]\n  redis:\n    image: redis:7\n  cache:\n    image: redis:7\n",
+        ),
+        (
+            "same-file-extends.yaml",
+            "services:\n  template:\n    image: redis:7\n    depends_on:\n      redis:\n        condition: service_started\n  app:\n    extends: template\n    depends_on: [cache]\n  redis:\n    image: redis:7\n  cache:\n    image: redis:7\n",
+        ),
+    ] {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        write_compose(
+            tmpdir.path(),
+            "base.yaml",
+            "services:\n  app:\n    image: redis:7\n    depends_on:\n      redis:\n        condition: service_started\n  redis:\n    image: redis:7\n  cache:\n    image: redis:7\n",
+        );
+        let compose = write_compose(tmpdir.path(), name, source);
+        let before = run_cli(
+            tmpdir.path(),
+            &[
+                "config",
+                "-f",
+                compose.to_str().expect("path"),
+                "--format",
+                "json",
+            ],
+        );
+        assert_success(&before);
+        let before: Value = serde_json::from_str(&stdout_text(&before)).expect("config json");
+        assert_eq!(
+            before["services"]["app"]["depends_on"]
+                .as_object()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            before["services"]["app"]["depends_on"]
+                .get("cache")
+                .is_some()
+        );
+
+        for options in [&["--fix", "--dry-run"][..], &["--fix"][..]] {
+            let mut args = vec![
+                "lint",
+                "-f",
+                compose.to_str().expect("path"),
+                "--allow-warnings",
+                "--format",
+                "json",
+            ];
+            args.extend_from_slice(options);
+            let lint = run_cli(tmpdir.path(), &args);
+            assert_success(&lint);
+            let payload: Value = serde_json::from_str(&stdout_text(&lint)).expect("lint json");
+            assert_eq!(payload["fixable_count"], 0, "{name}: {payload}");
+            assert!(payload.get("applied_fixes").is_none(), "{name}");
+            assert_eq!(
+                fs::read_to_string(&compose).expect("leaf source"),
+                source,
+                "{name}"
+            );
+        }
+
+        let after = run_cli(
+            tmpdir.path(),
+            &[
+                "config",
+                "-f",
+                compose.to_str().expect("path"),
+                "--format",
+                "json",
+            ],
+        );
+        assert_success(&after);
+        let after: Value = serde_json::from_str(&stdout_text(&after)).expect("config json");
+        assert_eq!(after, before, "{name}");
+    }
+}
+
+#[test]
+fn lint_fixes_leaf_list_when_inheritance_preserves_resolved_dependencies() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    write_compose(
+        tmpdir.path(),
+        "base.yaml",
+        "services:\n  app:\n    image: redis:7\n    depends_on:\n      redis:\n        condition: service_healthy\n  redis:\n    image: redis:7\n    readiness:\n      type: sleep\n      seconds: 1\n",
+    );
+    let compose = write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        "extends: base.yaml\nservices:\n  app:\n    depends_on: [redis]\n",
+    );
+    let config = || {
+        let output = run_cli(
+            tmpdir.path(),
+            &[
+                "config",
+                "-f",
+                compose.to_str().expect("path"),
+                "--format",
+                "json",
+            ],
+        );
+        assert_success(&output);
+        serde_json::from_str::<Value>(&stdout_text(&output)).expect("config json")
+    };
+    let before = config();
+    assert_eq!(
+        before["services"]["app"]["depends_on"]["redis"]["condition"],
+        "service_started"
+    );
+    let fixed = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            compose.to_str().expect("path"),
+            "--fix",
+            "--allow-warnings",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&fixed);
+    let payload: Value = serde_json::from_str(&stdout_text(&fixed)).expect("lint json");
+    assert_eq!(payload["applied_fixes"].as_array().unwrap().len(), 1);
+    assert_eq!(config(), before);
+}
+
+#[test]
+fn lint_fix_handles_quoted_yaml_mapping_keys() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    for (name, source) in [
+        (
+            "quoted-service.yaml",
+            "services:\n  'app':\n    image: redis:7\n    depends_on:\n      redis: {}\n  redis:\n    image: redis:7\n",
+        ),
+        (
+            "quoted-dependency.yaml",
+            "services:\n  app:\n    image: redis:7\n    depends_on:\n      'redis': {}\n  redis:\n    image: redis:7\n",
+        ),
+        (
+            "quoted-structure.yaml",
+            "'services':\n  app:\n    image: redis:7\n    'depends_on':\n      \"redis\": {}\n  redis:\n    image: redis:7\n",
+        ),
+    ] {
+        let compose = write_compose(tmpdir.path(), name, source);
+        let before = run_cli(
+            tmpdir.path(),
+            &[
+                "lint",
+                "-f",
+                compose.to_str().expect("path"),
+                "--allow-warnings",
+                "--format",
+                "json",
+            ],
+        );
+        assert_success(&before);
+        let payload: Value = serde_json::from_str(&stdout_text(&before)).expect("lint json");
+        assert_eq!(payload["fixable_count"], 1, "{name}");
+
+        let fixed = run_cli(
+            tmpdir.path(),
+            &[
+                "lint",
+                "-f",
+                compose.to_str().expect("path"),
+                "--fix",
+                "--allow-warnings",
+            ],
+        );
+        assert_success(&fixed);
+        let rewritten = fs::read_to_string(&compose).expect("rewritten source");
+        assert!(rewritten.contains("condition: service_started"), "{name}");
+        assert!(rewritten.contains("redis:"), "{name}");
+        let validated = run_cli(
+            tmpdir.path(),
+            &["validate", "-f", compose.to_str().expect("path")],
+        );
+        assert_success(&validated);
+    }
+}
+
+#[test]
+fn lint_fix_quotes_dependency_names_when_converting_a_list() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let compose = write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        "services:\n  app:\n    image: redis:7\n    depends_on: [\"db:primary\"]\n  \"db:primary\":\n    image: redis:7\n",
+    );
+    let fixed = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            compose.to_str().expect("path"),
+            "--fix",
+            "--allow-warnings",
+        ],
+    );
+    assert_success(&fixed);
+    let rewritten = fs::read_to_string(&compose).expect("rewritten source");
+    assert!(
+        rewritten.contains("depends_on: {\"db:primary\": {condition: service_started}}"),
+        "{rewritten}"
+    );
+    let validated = run_cli(
+        tmpdir.path(),
+        &["validate", "-f", compose.to_str().expect("path")],
+    );
+    assert_success(&validated);
 }
 
 #[test]

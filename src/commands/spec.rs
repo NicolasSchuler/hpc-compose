@@ -151,7 +151,20 @@ pub(crate) fn lint(
         }
     }
     let cluster_profile = load_discovered_cluster_profile(&context)?;
-    let findings = hpc_compose::lint::lint_plan(&plan, &runtime_plan, cluster_profile.as_ref());
+    let original_text = fs::read_to_string(&context.compose_file.value).with_context(|| {
+        format!(
+            "failed to read {} for lint",
+            context.compose_file.value.display()
+        )
+    })?;
+    let mut findings = hpc_compose::lint::lint_plan(&plan, &runtime_plan, cluster_profile.as_ref());
+    lint_fix::restrict_fixes_to_leaf_source(
+        &context.compose_file.value,
+        &original_text,
+        &plan,
+        &context.interpolation_vars,
+        &mut findings,
+    )?;
     let fixable_count = findings.iter().filter(|f| f.fix.is_some()).count();
 
     let mut displayed_findings = findings;
@@ -159,18 +172,18 @@ pub(crate) fn lint(
     let mut dry_run_diff: Option<String> = None;
 
     if fix && fixable_count > 0 {
-        let original_text = fs::read_to_string(&context.compose_file.value).with_context(|| {
-            format!(
-                "failed to read {} for --fix",
-                context.compose_file.value.display()
-            )
-        })?;
         let fixable: Vec<_> = displayed_findings
             .iter()
             .filter_map(|finding| finding.fix.clone())
             .collect();
         let (new_text, applied) = lint_fix::apply_fixes(&original_text, &fixable)
             .context("lint --fix could not apply a fix safely")?;
+        lint_fix::validate_rewrite(
+            &context.compose_file.value,
+            &new_text,
+            &plan,
+            &context.interpolation_vars,
+        )?;
         applied_fixes = applied;
         if dry_run {
             dry_run_diff = Some(output_spec::unified_diff(&original_text, &new_text));
@@ -193,14 +206,24 @@ pub(crate) fn lint(
                 &context.interpolation_vars,
                 Some(&context.cache_dir.value),
                 &context.resource_profiles,
-            );
+            )
+            .and_then(|(plan2, runtime_plan2)| {
+                let mut findings_after = hpc_compose::lint::lint_plan(
+                    &plan2,
+                    &runtime_plan2,
+                    cluster_profile.as_ref(),
+                );
+                lint_fix::restrict_fixes_to_leaf_source(
+                    &context.compose_file.value,
+                    &new_text,
+                    &plan2,
+                    &context.interpolation_vars,
+                    &mut findings_after,
+                )?;
+                Ok(findings_after)
+            });
             match reload {
-                Ok((plan2, runtime_plan2)) => {
-                    let findings_after = hpc_compose::lint::lint_plan(
-                        &plan2,
-                        &runtime_plan2,
-                        cluster_profile.as_ref(),
-                    );
+                Ok(findings_after) => {
                     displayed_findings = findings_after;
                 }
                 Err(err) => {
@@ -216,7 +239,7 @@ pub(crate) fn lint(
                         )
                     })?;
                     bail!(
-                        "lint --fix produced a spec that failed to reload; restored the original file. Error: {err:#}"
+                        "lint --fix failed post-write validation; restored the original file. Error: {err:#}"
                     );
                 }
             }

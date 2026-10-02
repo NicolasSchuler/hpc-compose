@@ -612,10 +612,10 @@ fn spec_version_label(value: &Value) -> Result<String> {
 
 fn migration_hint_for_version(version: &str) -> &'static str {
     if version == "2" {
-        return "steps was renamed to services in v2 - see docs/src/docker-compose-migration.md";
+        return "hpc-compose supports schema version 1 only. If this is a v1 spec, use `version: \"1\"` or omit `version`; v1 accepts both `services` and `steps`. If this is a Docker Compose file, see docs/src/docker-compose-migration.md.";
     }
     if looks_like_docker_compose_version(version) {
-        return "Top-level `version` is the hpc-compose schema version, not a Docker Compose version. Use `version: \"1\"` or omit `version` after migrating; see docs/docker-compose-migration.md.";
+        return "Top-level `version` is the hpc-compose schema version, not a Docker Compose version. Use `version: \"1\"` or omit `version` after migrating; see docs/src/docker-compose-migration.md.";
     }
     "Use `version: \"1\"` or omit `version` for v1 specs. Upgrade hpc-compose if this file targets a newer schema."
 }

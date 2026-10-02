@@ -831,7 +831,8 @@ fn spec_version_accepts_v1_and_rejects_mismatches() {
     let err = ComposeSpec::load(&v2).expect_err("v2 should fail");
     let message = err.to_string();
     assert!(message.contains("unsupported hpc-compose spec version '2'"));
-    assert!(message.contains("steps was renamed to services in v2"));
+    assert!(message.contains("supports schema version 1 only"));
+    assert!(message.contains("v1 accepts both `services` and `steps`"));
     assert!(message.contains("docs/src/docker-compose-migration.md"));
 
     let compose_version = write_spec(
