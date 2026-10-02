@@ -95,7 +95,8 @@ Rules:
 
 - Top-level `extends` must be a file path string.
 - A service string that looks like a YAML file path, such as `base.yaml`, `../base.yml`, or a path with a separator, uses the same service name from that file. Other strings refer to a service in the same file.
-- A service mapping can select `{ file, service }`; omit `file` to select a service from the same file.
+- If a YAML-looking string also names a service in the same file, the reference is ambiguous and must use a mapping: `extends: {service: worker.yaml}` selects that service, while `extends: {file: worker.yaml, service: task}` selects `task` from the external file.
+- A service mapping can select `{ file, service }`; omit `file` to select a service from the same file. `service` is required in both cases.
 - Extends references are recursive and cycles are rejected.
 - Maps merge recursively. Sequences append base-first. Child scalars replace base scalars.
 - Service `volumes` merge by container target, so a child mount for `/data` replaces the base mount for `/data` while unrelated base mounts are kept.

@@ -270,6 +270,14 @@ fn resolve_service_value(
     let Some(raw_extends) = child_mapping.remove(string_key("extends")) else {
         return Ok(Value::Mapping(child_mapping));
     };
+    if let Some(raw) = raw_extends.as_str()
+        && looks_like_extends_file(raw)
+        && services.contains_key(string_key(raw))
+    {
+        bail!(
+            "service '{service_name}' extends '{raw}', which could name a service in this file or an external file; use `extends: {{service: {raw}}}` for the same-file service or `extends: {{file: {raw}, service: {service_name}}}` for the external file"
+        );
+    }
     let reference = parse_service_extends(service_name, &raw_extends)?;
     let base = match reference {
         ServiceExtendsRef::SameFile { service } => {
@@ -366,6 +374,80 @@ fn looks_like_extends_file(value: &str) -> bool {
         || value.ends_with(".yml")
         || value.contains('/')
         || value.contains('\\')
+}
+
+#[cfg(test)]
+mod extends_tests {
+    use super::*;
+
+    fn resolved_image(path: &Path, service_name: &str) -> String {
+        let value = load_resolved_authoring_value(path).expect("resolve spec");
+        value["services"][service_name]["image"]
+            .as_str()
+            .expect("resolved image")
+            .to_string()
+    }
+
+    #[test]
+    fn yaml_looking_service_name_requires_explicit_extends_mapping() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let compose = directory.path().join("compose.yaml");
+        fs::write(
+            &compose,
+            "services:\n  worker.yaml:\n    image: same-file:1\n  task:\n    extends: worker.yaml\n",
+        )
+        .expect("write spec");
+
+        let error = load_resolved_authoring_value(&compose).expect_err("ambiguous reference");
+        let diagnostic = format!("{error:#}");
+        assert!(diagnostic.contains("could name a service in this file or an external file"));
+        assert!(diagnostic.contains("extends: {service: worker.yaml}"));
+        assert!(diagnostic.contains("extends: {file: worker.yaml, service: task}"));
+    }
+
+    #[test]
+    fn explicit_mapping_resolves_yaml_looking_service_or_external_file() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let compose = directory.path().join("compose.yaml");
+        fs::write(
+            directory.path().join("worker.yaml"),
+            "services:\n  task:\n    image: external:1\n",
+        )
+        .expect("write external spec");
+        fs::write(
+            &compose,
+            "services:\n  worker.yaml:\n    image: same-file:1\n  task:\n    extends: {service: worker.yaml}\n",
+        )
+        .expect("write spec");
+        assert_eq!(resolved_image(&compose, "task"), "same-file:1");
+
+        fs::write(
+            &compose,
+            "services:\n  worker.yaml:\n    image: same-file:1\n  task:\n    extends: {file: worker.yaml, service: task}\n",
+        )
+        .expect("write spec");
+        assert_eq!(resolved_image(&compose, "task"), "external:1");
+    }
+
+    #[test]
+    fn unambiguous_string_extends_keeps_existing_meaning() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let compose = directory.path().join("compose.yaml");
+        fs::write(
+            directory.path().join("worker.yaml"),
+            "services:\n  task:\n    image: external:1\n",
+        )
+        .expect("write external spec");
+        fs::write(&compose, "services:\n  task:\n    extends: worker.yaml\n").expect("write spec");
+        assert_eq!(resolved_image(&compose, "task"), "external:1");
+
+        fs::write(
+            &compose,
+            "services:\n  template:\n    image: same-file:1\n  task:\n    extends: template\n",
+        )
+        .expect("write spec");
+        assert_eq!(resolved_image(&compose, "task"), "same-file:1");
+    }
 }
 
 fn resolve_extends_path(current_path: &Path, raw: &str) -> PathBuf {
