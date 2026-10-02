@@ -467,6 +467,63 @@ fn normal(key: WatchKey) -> WatchInput {
     WatchInput::Normal(key)
 }
 
+struct WatchTestDisplay {
+    size: (usize, usize),
+    frames: Vec<String>,
+}
+
+thread_local! {
+    static WATCH_TEST_DISPLAY: std::cell::RefCell<Option<WatchTestDisplay>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+pub(super) fn watch_test_terminal_size() -> Option<(usize, usize)> {
+    WATCH_TEST_DISPLAY.with(|display| display.borrow().as_ref().map(|display| display.size))
+}
+
+pub(super) fn capture_watch_test_frame(frame: &str) -> bool {
+    WATCH_TEST_DISPLAY.with(|display| {
+        let mut display = display.borrow_mut();
+        let Some(display) = display.as_mut() else {
+            return false;
+        };
+        display.frames.push(frame.to_string());
+        true
+    })
+}
+
+fn with_watch_test_display<T>(
+    size: (usize, usize),
+    action: impl FnOnce() -> T,
+) -> (T, Vec<String>) {
+    struct ResetDisplay;
+    impl Drop for ResetDisplay {
+        fn drop(&mut self) {
+            WATCH_TEST_DISPLAY.with(|display| *display.borrow_mut() = None);
+        }
+    }
+
+    WATCH_TEST_DISPLAY.with(|display| {
+        let mut display = display.borrow_mut();
+        assert!(display.is_none(), "watch test displays cannot be nested");
+        *display = Some(WatchTestDisplay {
+            size,
+            frames: Vec::new(),
+        });
+    });
+    let _reset = ResetDisplay;
+    let result = action();
+    let frames = WATCH_TEST_DISPLAY.with(|display| {
+        display
+            .borrow_mut()
+            .take()
+            .expect("watch test display")
+            .frames
+    });
+    (result, frames)
+}
+
 #[test]
 fn frame_renderer_tracks_rows_and_handles_resize() {
     let mut renderer = FrameRenderer::new();
@@ -766,6 +823,7 @@ fn terminal_cell_helpers_preserve_graphemes_and_ansi_styles() {
     let padded_wide = pad_line("漢字", 6);
     assert_eq!(visible_width(&padded_wide), 6);
     assert_eq!(padded_wide, "漢字  ");
+    assert_eq!(pad_line("漢字", 3), "漢 ");
 }
 
 #[test]
@@ -849,6 +907,25 @@ fn replay_loop_escape_closes_detail_panel() {
 }
 
 #[test]
+fn compact_replay_help_enter_reveals_detail_panel() {
+    let report = sample_replay_report();
+    let mut events = ScriptedEvents::new([
+        normal(WatchKey::Help),
+        normal(WatchKey::ShowDetail),
+        normal(WatchKey::Quit),
+    ]);
+    let (result, frames) = with_watch_test_display((80, 24), || {
+        run_replay_ui_loop(&report, None, 5, 1.0, &mut events, WatchPrefs::default())
+            .expect("replay loop runs")
+    });
+    assert!(result.show_detail);
+    assert!(frames.iter().any(|frame| frame.contains("? close help")));
+    let detail = frames.last().expect("detail frame");
+    assert!(detail.contains("nodelist    node001"), "{detail}");
+    assert!(!detail.contains("? close help"), "{detail}");
+}
+
+#[test]
 fn render_watch_frame_detail_panel_replaces_body() {
     let model = WatchModel {
         show_detail: true,
@@ -858,7 +935,7 @@ fn render_watch_frame_detail_panel_replaces_body() {
     let visible = strip_ansi_for_snapshot(&frame);
     // The detail panel is shown instead of the two-pane table/log body.
     assert!(visible.contains("nodelist    node001"));
-    assert!(!visible.contains("svc              step"));
+    assert!(!visible.contains("restarts exit"));
 }
 
 #[test]
@@ -1127,6 +1204,110 @@ fn watch_loop_navigates_services_via_injected_events() {
     );
 }
 
+fn compact_watch_snapshot(root: &Path) -> PsSnapshot {
+    let mut snapshot = sample_snapshot();
+    snapshot.record.backend = SubmissionBackend::Local;
+    snapshot.record.submit_dir = root.to_path_buf();
+    snapshot.record.compose_file = root.join("compose.yaml");
+    snapshot.log_dir = runtime_job_root_for_record(&snapshot.record).join("logs");
+    for service in &mut snapshot.services {
+        service.path = snapshot
+            .log_dir
+            .join(format!("{}.log", service.service_name));
+        service.log_path = Some(service.path.clone());
+    }
+    snapshot.scheduler.state = "COMPLETED".into();
+    snapshot.scheduler.terminal = true;
+    snapshot
+}
+
+fn run_compact_watch_keys(
+    snapshot: PsSnapshot,
+    keys: impl IntoIterator<Item = WatchInput>,
+) -> Vec<String> {
+    let record = snapshot.record.clone();
+    let options = SchedulerOptions {
+        squeue_bin: "/definitely/missing-squeue".into(),
+        sacct_bin: "/definitely/missing-sacct".into(),
+    };
+    let mut events = ScriptedEvents::new(keys);
+    let (_, frames) = with_watch_test_display((80, 24), || {
+        run_watch_ui_loop(
+            &record,
+            &options,
+            WatchLoopConfig {
+                initial_snapshot: snapshot,
+                initial_service: None,
+                lines: 5,
+                hold_on_exit: HoldOnExit::Always,
+                prefs: WatchPrefs {
+                    data_refresh: Duration::from_secs(60),
+                    ..WatchPrefs::default()
+                },
+            },
+            &mut events,
+        )
+        .expect("watch loop runs")
+    });
+    assert!(frames.iter().any(|frame| frame.contains("? close help")));
+    frames
+}
+
+#[test]
+fn compact_watch_help_enter_reveals_detail_panel() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let frames = run_compact_watch_keys(
+        compact_watch_snapshot(tmpdir.path()),
+        [
+            normal(WatchKey::Help),
+            normal(WatchKey::ShowDetail),
+            normal(WatchKey::Quit),
+        ],
+    );
+    let detail = frames.last().expect("detail frame");
+    assert!(detail.contains("nodelist    node001"), "{detail}");
+    assert!(!detail.contains("? close help"), "{detail}");
+}
+
+#[test]
+fn compact_watch_help_restart_reveals_failure_notice() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = compact_watch_snapshot(tmpdir.path());
+    let runtime_root = runtime_job_root_for_record(&snapshot.record);
+    fs::create_dir_all(&runtime_root).expect("runtime dir");
+    fs::write(runtime_root.join("dev-control"), "not a directory").expect("block restart writes");
+    let frames = run_compact_watch_keys(
+        snapshot,
+        [
+            normal(WatchKey::Help),
+            normal(WatchKey::Restart),
+            normal(WatchKey::Quit),
+        ],
+    );
+    let feedback = frames.last().expect("restart feedback frame");
+    assert!(feedback.contains("restart failed:"), "{feedback}");
+    assert!(!feedback.contains("? close help"), "{feedback}");
+}
+
+#[test]
+fn compact_watch_help_yank_reveals_no_selection_notice() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let frames = run_compact_watch_keys(
+        compact_watch_snapshot(tmpdir.path()),
+        [
+            normal(WatchKey::Search),
+            search(SearchKey::Char('z')),
+            search(SearchKey::Submit),
+            normal(WatchKey::Help),
+            normal(WatchKey::Yank),
+            normal(WatchKey::Quit),
+        ],
+    );
+    let feedback = frames.last().expect("yank feedback frame");
+    assert!(feedback.contains("yank: no service selected"), "{feedback}");
+    assert!(!feedback.contains("? close help"), "{feedback}");
+}
+
 #[test]
 fn watch_key_navigation_clamps_to_bounds() {
     assert_eq!(apply_watch_key(0, 2, WatchKey::Up), 0);
@@ -1203,6 +1384,8 @@ fn render_watch_frame_includes_table_and_log_pane() {
 fn split_layout_requires_a_forty_cell_log_pane() {
     assert_eq!(split_layout_widths(106), None);
     assert_eq!(split_layout_widths(107), Some((64, 40)));
+    assert_eq!(split_layout_widths(120), Some((72, 45)));
+    assert_eq!(split_layout_widths(160), Some((85, 72)));
 }
 
 #[test]
@@ -1219,7 +1402,7 @@ fn sub_minimum_height_keeps_resize_and_quit_recovery_visible() {
 }
 
 #[test]
-fn full_table_uses_terminal_cell_width_and_preserves_exit_column() {
+fn full_table_prioritizes_service_names_and_preserves_exit_column() {
     let mut model = sample_watch_model();
     model.snapshot.services[0].service_name = "漢字".into();
     model.snapshot.services[0].step_name = Some("e\u{301}-step".into());
@@ -1229,26 +1412,74 @@ fn full_table_uses_terminal_cell_width_and_preserves_exit_column() {
         strip_ansi_for_snapshot(&render_watch_frame(&model, 107, 18)).replace('\u{2502}', "|");
     let header = frame
         .lines()
-        .find(|line| line.contains("svc              step"))
+        .find(|line| line.starts_with("svc "))
         .expect("table header");
     assert!(header.contains("restarts exit"));
+    assert!(!header.contains("step"));
 
     let row = frame
         .lines()
         .find(|line| line.starts_with("> "))
         .expect("wide service row");
     let (table, _) = row.split_once(" | ").expect("split table and log panes");
-    let expected_prefix = format!(
-        "> {} {}",
-        pad_line("漢字", 16),
-        pad_line("e\u{301}-step", 12)
-    );
+    let expected_prefix = format!("> {}", pad_line("漢字", 29));
     assert!(
         table.starts_with(&expected_prefix),
         "table row {table:?} did not start with {expected_prefix:?}"
     );
     assert_eq!(visible_width(table), MIN_TABLE_WIDTH);
     assert!(table.ends_with("42  "));
+    let detail = strip_ansi_for_snapshot(&render_watch_frame(
+        &WatchModel {
+            show_detail: true,
+            ..model
+        },
+        107,
+        18,
+    ));
+    assert!(detail.contains("step        e\u{301}-step"));
+}
+
+#[test]
+fn wide_table_keeps_long_service_names_visible() {
+    let mut model = sample_watch_model();
+    model.snapshot.services[0].service_name = "research-training-stage-alpha".into();
+    model.snapshot.services[1].service_name = "research-training-stage-beta".into();
+    let frame = render_watch_frame(&model, 120, 24);
+    let lines = canonical_frame_lines(&frame);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("> research-training-stage-alpha"))
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("  research-training-stage-beta"))
+    );
+    assert!(frame.lines().all(|line| visible_width(line) <= 120));
+}
+
+#[test]
+fn overlong_service_name_keeps_status_columns_visible() {
+    for name in [
+        "research-training-stage-with-a-very-long-name".to_string(),
+        "漢字".repeat(20),
+    ] {
+        let mut model = sample_watch_model();
+        model.snapshot.services[0].service_name = name;
+        model.snapshot.services[0].last_exit_code = Some(42);
+        let frame = strip_ansi_for_snapshot(&render_watch_frame(&model, 107, 18)).replace('│', "|");
+        let row = frame
+            .lines()
+            .find(|line| line.starts_with("> "))
+            .expect("selected service row");
+        let table = row.split_once(" | ").expect("split panes").0;
+        assert!(table.contains("4242"), "{table}");
+        assert!(table.contains("FAIL"), "{table}");
+        assert!(table.ends_with("42  "), "{table}");
+        assert_eq!(visible_width(table), MIN_TABLE_WIDTH);
+    }
 }
 
 #[test]
@@ -1408,7 +1639,7 @@ fn render_watch_frame_normal_snapshot_stays_stable() {
     );
     // Body rows are addressed relative to the table header so an inserted
     // status/notice line above it cannot silently shift these assertions.
-    let table_header = anchor_line(&lines, "svc              step");
+    let table_header = anchor_line(&lines, "restarts exit");
     assert!(lines[table_header + 1].contains("api")); // first service row
     assert!(lines[table_header + 2].contains("booting")); // first streamed log line
     assert!(lines.last().unwrap_or(&String::new()).contains("q quit"));
@@ -2187,6 +2418,76 @@ fn render_watch_frame_compact_snapshot_stays_stable() {
     // At this height optional help yields to the selected service, log content,
     // and search controls. Previously the help line displaced the footer.
     assert_eq!(lines.len(), 9);
+}
+
+#[test]
+fn compact_help_is_visible_at_minimum_height() {
+    let mut model = sample_watch_model();
+    model.show_help = true;
+    for (width, height) in [(20, 7), (40, 7), (80, 8)] {
+        let frame = render_watch_frame(&model, width, height);
+        let lines = canonical_frame_lines(&frame);
+        assert!(
+            lines.iter().any(|line| line.contains("j/k service")),
+            "{frame}"
+        );
+        assert!(lines.iter().any(|line| line.contains("Help | RUNNING")));
+        assert!(
+            lines
+                .last()
+                .is_some_and(|line| line.contains("? close help"))
+        );
+        assert!(lines.len() <= height);
+        assert!(frame.lines().all(|line| visible_width(line) <= width));
+    }
+
+    model.input_mode = InputMode::Search;
+    model.search_buffer = "api".into();
+    let searching = render_watch_frame(&model, 40, 7);
+    assert!(searching.contains("filter input: api"));
+    assert!(searching.contains("Enter apply"));
+}
+
+#[test]
+fn compact_help_keeps_held_job_actions_visible() {
+    let mut model = sample_watch_model();
+    model.show_help = true;
+    model.hold_state = Some(WatchHoldState { failed: true });
+    for height in [7, 12] {
+        let frame = render_watch_frame(&model, 40, height);
+        let lines = canonical_frame_lines(&frame);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("d debug | l logs | s stats"))
+        );
+        assert!(
+            lines
+                .last()
+                .is_some_and(|line| line.contains("? close help"))
+        );
+        assert!(lines.len() <= height);
+    }
+}
+
+#[test]
+fn compact_replay_help_shows_playback_controls() {
+    let mut model = sample_watch_model();
+    model.show_help = true;
+    model.replay = Some(ReplayWatchStatus {
+        cursor_unix: 100,
+        speed: 1.0,
+        paused: false,
+        fidelity: "best-effort".into(),
+        start_unix: 100,
+        end_unix: 110,
+        event_unix: vec![100, 110],
+    });
+    let frame = render_watch_frame(&model, 40, 7);
+    assert!(frame.contains("Space play"));
+    assert!(frame.contains("Left/Right seek"));
+    assert!(frame.contains("? close help"));
+    assert!(!frame.contains("d debug"));
 }
 
 #[test]

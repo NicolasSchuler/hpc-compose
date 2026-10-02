@@ -39,6 +39,7 @@ const INPUT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const DEFAULT_WIDTH: usize = 120;
 const DEFAULT_HEIGHT: usize = 30;
 const MIN_TABLE_WIDTH: usize = 64;
+const MAX_TABLE_WIDTH: usize = 85;
 const MIN_LOG_PANE_WIDTH: usize = 40;
 const MIN_FULL_LAYOUT_HEIGHT: usize = 12;
 const MIN_USABLE_WIDTH: usize = 20;
@@ -850,7 +851,10 @@ fn run_replay_ui_loop(
                 match key {
                     WatchKey::Quit => break,
                     WatchKey::Help => show_help = !show_help,
-                    WatchKey::ShowDetail => show_detail = !show_detail,
+                    WatchKey::ShowDetail => {
+                        show_help = false;
+                        show_detail = !show_detail;
+                    }
                     WatchKey::Search => {
                         input_mode = InputMode::Search;
                         search_buffer = filter.clone().unwrap_or_default();
@@ -1395,6 +1399,7 @@ fn run_watch_ui_loop(
                         show_help = !show_help;
                     }
                     WatchKey::ShowDetail => {
+                        show_help = false;
                         show_detail = !show_detail;
                     }
                     WatchKey::Search => {
@@ -1433,6 +1438,7 @@ fn run_watch_ui_loop(
                         }
                     }
                     WatchKey::Restart => {
+                        show_help = false;
                         let target =
                             effective_services(&snapshot.services, filter.as_deref(), sort_mode)
                                 .get(selected_index)
@@ -1450,6 +1456,7 @@ fn run_watch_ui_loop(
                         notice_until = Some(Instant::now() + NOTICE_DURATION);
                     }
                     WatchKey::Yank => {
+                        show_help = false;
                         let target =
                             effective_services(&snapshot.services, filter.as_deref(), sort_mode)
                                 .get(selected_index)
@@ -1992,9 +1999,21 @@ fn render_watch_frame_model(model: &WatchFrameModel<'_>, width: usize, height: u
 
     let body_height = height
         .saturating_sub(lines.len() + search_lines.len() + help_lines.len() + footer_lines.len());
+    // The remaining columns contain the selection marker, separators, and the
+    // pid/ready/state/restarts/exit fields. Keep the step name in the detail
+    // view so service names can remain legible in the navigation table.
+    let service_name_width = table_width - 35;
     let mut table_lines = Vec::with_capacity(body_height);
     table_lines.push(fit_line(
-        "svc              step         pid    ready state restarts exit",
+        &format!(
+            "{} {} {} {} {} {}",
+            pad_line("svc", service_name_width + 2),
+            pad_line("pid", 6),
+            pad_line("ready", 5),
+            pad_line("state", 5),
+            pad_line("restarts", 8),
+            pad_line("exit", 4),
+        ),
         table_width,
     ));
     if effective.is_empty() {
@@ -2008,7 +2027,6 @@ fn render_watch_frame_model(model: &WatchFrameModel<'_>, width: usize, height: u
             } else {
                 " ".to_string()
             };
-            let step = service.step_name.as_deref().unwrap_or("-");
             let pid = service
                 .launcher_pid
                 .map(|value| value.to_string())
@@ -2022,9 +2040,8 @@ fn render_watch_frame_model(model: &WatchFrameModel<'_>, width: usize, height: u
                 .unwrap_or_else(|| "-".to_string());
             table_lines.push(fit_line(
                 &format!(
-                    "{marker} {} {} {} {} {} {} {}",
-                    pad_line(&service.service_name, 16),
-                    pad_line(step, 12),
+                    "{marker} {} {} {} {} {} {}",
+                    pad_line(&service.service_name, service_name_width),
                     pad_line(&pid, 6),
                     pad_line(ready, 5),
                     state_col,
@@ -2119,9 +2136,14 @@ fn render_watch_frame_model(model: &WatchFrameModel<'_>, width: usize, height: u
 }
 
 fn split_layout_widths(width: usize) -> Option<(usize, usize)> {
-    let table_width = MIN_TABLE_WIDTH.min(width.saturating_sub(24));
+    if width < MIN_TABLE_WIDTH + MIN_LOG_PANE_WIDTH + 3 {
+        return None;
+    }
+    let table_width = (width.saturating_mul(3) / 5)
+        .clamp(MIN_TABLE_WIDTH, MAX_TABLE_WIDTH)
+        .min(width - MIN_LOG_PANE_WIDTH - 3);
     let log_width = width.saturating_sub(table_width + 3);
-    (log_width >= MIN_LOG_PANE_WIDTH).then_some((table_width, log_width))
+    Some((table_width, log_width))
 }
 
 fn truncate_full_help(mut help_lines: Vec<String>, budget: usize, width: usize) -> Vec<String> {
@@ -2284,13 +2306,23 @@ fn render_compact_watch_frame(
             *last = prompt;
         }
     }
-    if model.show_help {
-        // Preserve room for the service/log context and footer in constrained
-        // terminals. Taller compact views progressively disclose all controls.
-        let help_budget = height.saturating_sub(lines.len() + 5);
+    if model.show_help && model.input_mode == InputMode::Normal {
+        // In a short terminal the regular body leaves no room for help. Show
+        // bindings as a separate view instead of accepting `?` with no visible
+        // response. Keep the title and current state as context.
+        lines.truncate(2);
+        if let Some(status_line) = lines.get_mut(1) {
+            *status_line = fit_line(
+                &format!("Help | {scheduler} | {} services", effective.len()),
+                width,
+            );
+        }
+        let help_budget = height.saturating_sub(lines.len() + 1);
         for help in compact_help_lines(model).into_iter().take(help_budget) {
             push_fit_line(&mut lines, width, height, help);
         }
+        push_fit_line(&mut lines, width, height, "? close help  q quit");
+        return lines.join("\n");
     }
 
     if let Some(detail_service) = selected.filter(|_| model.show_detail) {
@@ -2423,10 +2455,11 @@ fn restart_action_available(model: &WatchFrameModel<'_>) -> bool {
 }
 
 fn compact_help_lines(model: &WatchFrameModel<'_>) -> Vec<&'static str> {
-    let mut lines = vec![
-        "j/k service | Enter detail | q quit",
-        "/ filter | f find | a logs | w wrap",
-    ];
+    let mut lines = vec!["j/k service | Enter detail | q quit"];
+    if model.hold_state.is_some() && model.replay.is_none() {
+        lines.push("d debug | l logs | s stats");
+    }
+    lines.push("/ filter | f find | a logs | w wrap");
     if model.replay.is_some() {
         lines.push("o sort | Space play | +/- speed");
         lines.push("Left/Right seek | [/] event");
@@ -3046,6 +3079,14 @@ impl FrameRenderer {
     }
 
     fn render(&mut self, frame: &str, size: (usize, usize)) -> Result<()> {
+        #[cfg(test)]
+        if tests::capture_watch_test_frame(frame) {
+            self.previous_lines = frame.split('\n').map(str::to_string).collect();
+            self.last_size = Some(size);
+            self.needs_full_redraw = false;
+            return Ok(());
+        }
+
         // A resize invalidates every cached row (and the terminal may reflow),
         // so fall back to a full repaint for that frame.
         if self.last_size != Some(size) {
@@ -3355,6 +3396,10 @@ fn render_service_detail(service: &PsServiceRow, width: usize, height: usize) ->
 }
 
 fn terminal_size() -> (usize, usize) {
+    #[cfg(test)]
+    if let Some(size) = tests::watch_test_terminal_size() {
+        return size;
+    }
     if let Ok((cols, rows)) = terminal::size() {
         return (usize::from(cols), usize::from(rows));
     }
@@ -3661,12 +3706,9 @@ fn fit_line(value: &str, width: usize) -> String {
 }
 
 fn pad_line(value: &str, width: usize) -> String {
-    let len = visible_width(value);
-    if len >= width {
-        truncate_cell(value, width)
-    } else {
-        format!("{value}{}", " ".repeat(width - len))
-    }
+    let fitted = truncate_cell(value, width);
+    let padding = width.saturating_sub(visible_width(&fitted));
+    format!("{fitted}{}", " ".repeat(padding))
 }
 
 #[cfg(test)]
