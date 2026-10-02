@@ -4,6 +4,13 @@
 .DS_Store
 /*.sbatch
 
+# Pi sandbox outputs regenerated from .devcontainer/sandbox.json
+/.devcontainer/Dockerfile
+/.devcontainer/devcontainer.json
+
+# Local Pi task metadata and logs
+/.pi/tasks/
+
 # Rendered scripts from `devcluster run` when dogfooding the repo at /workspace
 dev-cluster/specs/**/*.sbatch
 
