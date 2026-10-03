@@ -1160,7 +1160,7 @@ fn probe_squeue_batch(
         return (BTreeMap::new(), None);
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut map = BTreeMap::new();
+    let mut probes_by_job_id = BTreeMap::new();
     for line in stdout
         .lines()
         .map(str::trim)
@@ -1173,7 +1173,8 @@ fn probe_squeue_batch(
         let state = fields.next().and_then(normalize_scheduler_state_field);
         let pending_reason = fields.next().and_then(normalize_scheduler_metadata);
         let start_time = fields.next().and_then(normalize_scheduler_metadata);
-        map.entry(job_id.to_string())
+        probes_by_job_id
+            .entry(job_id.to_string())
             .or_insert(QueueDiagnosticsProbe {
                 state,
                 pending_reason,
@@ -1181,7 +1182,7 @@ fn probe_squeue_batch(
                 ..QueueDiagnosticsProbe::default()
             });
     }
-    (map, None)
+    (probes_by_job_id, None)
 }
 
 fn probe_sacct_batch(
@@ -1209,7 +1210,7 @@ fn probe_sacct_batch(
         return (BTreeMap::new(), None);
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut map = BTreeMap::new();
+    let mut probes_by_job_id = BTreeMap::new();
     for line in stdout
         .lines()
         .map(str::trim)
@@ -1223,7 +1224,8 @@ fn probe_sacct_batch(
         let eligible_time = fields.next().and_then(normalize_scheduler_metadata);
         let start_time = fields.next().and_then(normalize_scheduler_metadata);
         let pending_reason = fields.next().and_then(normalize_scheduler_metadata);
-        map.entry(job_id.to_string())
+        probes_by_job_id
+            .entry(job_id.to_string())
             .or_insert(QueueDiagnosticsProbe {
                 state,
                 pending_reason,
@@ -1231,7 +1233,7 @@ fn probe_sacct_batch(
                 start_time,
             });
     }
-    (map, None)
+    (probes_by_job_id, None)
 }
 
 fn build_status_queue_diagnostics(

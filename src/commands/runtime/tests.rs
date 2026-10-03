@@ -1641,14 +1641,18 @@ fn metrics_overrides_validate_and_apply() {
         ),
     )
     .expect("with metrics compose");
-    let mut plan = load::load_runtime_plan(&with).expect("plan with metrics");
+    let mut plan_with_metrics = load::load_runtime_plan(&with).expect("plan with metrics");
     MetricsOverrides {
         disable: true,
         interval_seconds: None,
     }
-    .apply(&mut plan);
+    .apply(&mut plan_with_metrics);
     assert_eq!(
-        plan.slurm.metrics.as_ref().and_then(|m| m.enabled),
+        plan_with_metrics
+            .slurm
+            .metrics
+            .as_ref()
+            .and_then(|m| m.enabled),
         Some(false)
     );
 
@@ -1663,14 +1667,18 @@ fn metrics_overrides_validate_and_apply() {
         ),
     )
     .expect("no metrics compose");
-    let mut plan2 = load::load_runtime_plan(&without).expect("plan without metrics");
-    assert!(plan2.slurm.metrics.is_none());
+    let mut plan_without_metrics = load::load_runtime_plan(&without).expect("plan without metrics");
+    assert!(plan_without_metrics.slurm.metrics.is_none());
     MetricsOverrides {
         disable: false,
         interval_seconds: Some(10),
     }
-    .apply(&mut plan2);
-    let metrics = plan2.slurm.metrics.as_ref().expect("metrics created");
+    .apply(&mut plan_without_metrics);
+    let metrics = plan_without_metrics
+        .slurm
+        .metrics
+        .as_ref()
+        .expect("metrics created");
     assert_eq!(metrics.enabled, Some(true));
     assert_eq!(metrics.interval_seconds, Some(10));
     assert!(!metrics.collectors.is_empty());

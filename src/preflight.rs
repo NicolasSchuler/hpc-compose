@@ -2208,12 +2208,12 @@ mod tests {
         assert!(text.contains("resolves under HOME"));
         assert!(text.contains("compute nodes must reuse the same cache"));
 
-        let tmp_issue = RuntimePlan {
+        let tmp_cache = RuntimePlan {
             cache_dir: PathBuf::from("/tmp/hpc-compose"),
             ..plan
         };
         let mut report = Report { items: Vec::new() };
-        check_cache_path_policy(&mut report, &tmp_issue);
+        check_cache_path_policy(&mut report, &tmp_cache);
         assert!(report.render().contains("not shared"));
     }
 

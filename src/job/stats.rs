@@ -542,7 +542,7 @@ fn load_step_map(path: &Path) -> BTreeMap<String, String> {
     let Ok(content) = fs::read_to_string(path) else {
         return BTreeMap::new();
     };
-    let mut map = BTreeMap::new();
+    let mut step_name_by_id = BTreeMap::new();
     for line in content.lines() {
         let line = line.trim();
         if line.is_empty() {
@@ -551,10 +551,10 @@ fn load_step_map(path: &Path) -> BTreeMap<String, String> {
         if let Ok(row) = serde_json::from_str::<StepMapRow>(line)
             && let (Some(step_id), Some(step_name)) = (row.step_id, row.step_name)
         {
-            map.insert(step_id, step_name);
+            step_name_by_id.insert(step_id, step_name);
         }
     }
-    map
+    step_name_by_id
 }
 
 #[derive(Debug, Default)]
@@ -1731,21 +1731,27 @@ mod tests {
         step_names.insert("123.2".to_string(), "bash".to_string());
         step_names.insert("123.batch".to_string(), "hpc-job".to_string());
 
-        let v2 = |step: &str| {
+        let cgroup_for_step = |step: &str| {
             format!("0::/system.slice/slurmstepd.scope/job_123/step_{step}/user/task_0")
         };
         assert_eq!(
-            context.resolve_service(&step_names, Some(&v2("0"))),
+            context.resolve_service(&step_names, Some(&cgroup_for_step("0"))),
             Some(("trainer".to_string(), true))
         );
         assert_eq!(
-            context.resolve_service(&step_names, Some(&v2("1"))),
+            context.resolve_service(&step_names, Some(&cgroup_for_step("1"))),
             Some(("sidecar".to_string(), false))
         );
         // Sampler fanout / non-hpc-compose step -> null (intended).
-        assert_eq!(context.resolve_service(&step_names, Some(&v2("2"))), None);
+        assert_eq!(
+            context.resolve_service(&step_names, Some(&cgroup_for_step("2"))),
+            None
+        );
         // Step missing from the captured map -> null.
-        assert_eq!(context.resolve_service(&step_names, Some(&v2("9"))), None);
+        assert_eq!(
+            context.resolve_service(&step_names, Some(&cgroup_for_step("9"))),
+            None
+        );
         // Foreign job's process visible on a shared node -> null.
         assert_eq!(
             context.resolve_service(

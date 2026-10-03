@@ -89,7 +89,7 @@ finish() {
   inctr otp-sim disable >/dev/null 2>&1 || true
   inctr rm -rf /root/.hpc-compose-remote >/dev/null 2>&1 || true
   inctr rm -f /root/.ssh/authorized_keys >/dev/null 2>&1 || true
-  rm -f "${out:-}" "${out2:-}" 2>/dev/null || true
+  rm -f "${up_output:-}" "${status_output:-}" 2>/dev/null || true
   rm -rf "$work_dir" 2>/dev/null || true
   if [[ "${DEVCLUSTER_E2E_DOWN:-0}" == "1" ]]; then
     note "Tearing the cluster down"
@@ -168,21 +168,21 @@ pass "using host binary: $bin"
 # Command 1: a real `up --remote` submit (internally: mkdir + rsync + delegate =
 # three SSH connections, which must share ONE authentication).
 note "Command 1: up --remote (real submit; 3 internal SSH connections)"
-out="$(mktemp)"
+up_output="$(mktemp)"
 status=0
-"$bin" up --remote=root@localhost -f "$spec" --watch-mode line >"$out" 2>&1 || status=$?
-sed 's/^/    | /' "$out"
+"$bin" up --remote=root@localhost -f "$spec" --watch-mode line >"$up_output" 2>&1 || status=$?
+sed 's/^/    | /' "$up_output"
 [[ "$status" == 0 ]] || fail "up --remote exited $status"
-grep -q 'Submitted batch job' "$out" || fail "no remote sbatch submission found"
-remote_jobid="$(grep -oE 'Submitted batch job [0-9]+' "$out" | head -n1 | grep -oE '[0-9]+')"
+grep -q 'Submitted batch job' "$up_output" || fail "no remote sbatch submission found"
+remote_jobid="$(grep -oE 'Submitted batch job [0-9]+' "$up_output" | head -n1 | grep -oE '[0-9]+')"
 [[ -n "$remote_jobid" ]] || fail "could not parse the remote job id"
-grep -q 'final state: COMPLETED' "$out" || fail "remote job did not reach COMPLETED"
-grep -q 'only prompts on the first connection' "$out" \
+grep -q 'final state: COMPLETED' "$up_output" || fail "remote job did not reach COMPLETED"
+grep -q 'only prompts on the first connection' "$up_output" \
   || fail "up --remote did not print the OTP/ControlMaster multiplexing note"
 pass "up --remote submitted, tracked to COMPLETED, and printed the OTP note"
 
-c1="$(otp_count)"
-[[ "$c1" == 1 ]] || fail "expected exactly 1 OTP authentication after command 1, got $c1"
+otp_auths_after_up="$(otp_count)"
+[[ "$otp_auths_after_up" == 1 ]] || fail "expected exactly 1 OTP authentication after command 1, got $otp_auths_after_up"
 pass "exactly 1 OTP authentication after command 1 (3 connections, 1 auth)"
 [[ -S "$control_socket" ]] || fail "ControlMaster socket was not created at $control_socket"
 ssh "${conn_opts[@]}" -o ControlPath="$control_socket" -O check root@localhost >/dev/null 2>&1 \
@@ -191,13 +191,13 @@ pass "ControlMaster socket is live ($control_socket)"
 
 # Command 2: a second, distinct remote hpc-compose command in the same session.
 note "Command 2: status --remote (second laptop command)"
-out2="$(mktemp)"
+status_output="$(mktemp)"
 status=0
-"$bin" status --remote=root@localhost --format json -f "$spec" >"$out2" 2>&1 || status=$?
-[[ "$status" == 0 ]] || { sed 's/^/    | /' "$out2" >&2; fail "remote status exited $status"; }
-grep -q "$remote_jobid" "$out2" || fail "remote status did not report job $remote_jobid"
-c2="$(otp_count)"
-[[ "$c2" == 1 ]] || fail "command 2 re-authenticated (count now $c2); ControlMaster not reused"
+"$bin" status --remote=root@localhost --format json -f "$spec" >"$status_output" 2>&1 || status=$?
+[[ "$status" == 0 ]] || { sed 's/^/    | /' "$status_output" >&2; fail "remote status exited $status"; }
+grep -q "$remote_jobid" "$status_output" || fail "remote status did not report job $remote_jobid"
+otp_auths_after_status="$(otp_count)"
+[[ "$otp_auths_after_status" == 1 ]] || fail "command 2 re-authenticated (count now $otp_auths_after_status); ControlMaster not reused"
 pass "command 2 reused the master — still exactly 1 OTP authentication"
 
 # Command 3: a pull/reach-style transfer over SSH (rsync -e 'ssh <mux opts>'),
@@ -208,8 +208,8 @@ mkdir -p "$work_dir/pulled"
 rsync -az -e "$ssh_e" root@localhost:/etc/hostname "$work_dir/pulled/" \
   || fail "pull-style rsync over the shared master failed"
 [[ -f "$work_dir/pulled/hostname" ]] || fail "pull-style rsync produced no file"
-c3="$(otp_count)"
-[[ "$c3" == 1 ]] || fail "command 3 re-authenticated (count now $c3); ControlMaster not reused"
+otp_auths_after_rsync="$(otp_count)"
+[[ "$otp_auths_after_rsync" == 1 ]] || fail "command 3 re-authenticated (count now $otp_auths_after_rsync); ControlMaster not reused"
 pass "command 3 (rsync) reused the master — still exactly 1 OTP authentication"
 
 # --- 4. final assertion ----------------------------------------------------
@@ -219,5 +219,5 @@ final="$(otp_count)"
 note "One-OTP-per-session PROVEN: 3 laptop commands, $final authentication"
 pass "the laptop session authenticated exactly once"
 
-rm -f "$out" "$out2"
+rm -f "$up_output" "$status_output"
 # Socket teardown, sshd restore, and any requested down run in the EXIT trap.

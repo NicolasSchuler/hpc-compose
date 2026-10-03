@@ -242,7 +242,7 @@ fn build_plan_with_options_inner(
         options.cache_dir_default.as_deref(),
     )?;
 
-    let mut temp = BTreeMap::new();
+    let mut planned_services = BTreeMap::new();
     for (name, service) in &spec.services {
         let depends_on = service.depends_on.entries()?;
         let environment = service.environment.to_pairs()?;
@@ -330,7 +330,7 @@ fn build_plan_with_options_inner(
         )?;
         let failure_policy = service.slurm.normalized_failure_policy(name)?;
 
-        temp.insert(
+        planned_services.insert(
             name.clone(),
             PlannedService {
                 name: name.clone(),
@@ -359,13 +359,18 @@ fn build_plan_with_options_inner(
         );
     }
 
-    assign_service_placements(&spec.slurm, &mut temp)?;
+    assign_service_placements(&spec.slurm, &mut planned_services)?;
 
-    validate_dependency_conditions(&temp)?;
-    let ordered_names = topo_sort(&temp)?;
+    validate_dependency_conditions(&planned_services)?;
+    let ordered_names = topo_sort(&planned_services)?;
     let mut ordered_services = Vec::with_capacity(ordered_names.len());
     for name in ordered_names {
-        ordered_services.push(temp.get(&name).cloned().expect("service exists"));
+        ordered_services.push(
+            planned_services
+                .get(&name)
+                .cloned()
+                .expect("service exists"),
+        );
     }
 
     Ok(Plan {

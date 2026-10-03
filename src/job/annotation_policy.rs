@@ -34,20 +34,20 @@ pub(super) fn apply_tag_changes(
     for tag in add.iter().chain(remove.iter()) {
         validate_tag(tag)?;
     }
-    let mut set: BTreeSet<String> = existing.iter().cloned().collect();
+    let mut updated_tags: BTreeSet<String> = existing.iter().cloned().collect();
     for tag in add {
-        set.insert(tag.clone());
+        updated_tags.insert(tag.clone());
     }
     for tag in remove {
-        set.remove(tag.as_str());
+        updated_tags.remove(tag.as_str());
     }
-    if set.len() > MAX_TAGS_PER_RECORD {
+    if updated_tags.len() > MAX_TAGS_PER_RECORD {
         bail!(
             "a tracked record can carry at most {MAX_TAGS_PER_RECORD} tags ({} after this change); remove tags with 'experiment tag --remove <TAG>' first",
-            set.len()
+            updated_tags.len()
         );
     }
-    *existing = set.into_iter().collect();
+    *existing = updated_tags.into_iter().collect();
     Ok(())
 }
 

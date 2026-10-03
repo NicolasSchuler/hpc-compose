@@ -488,7 +488,7 @@ mod tests {
         let spec = dataset_spec();
 
         let mut calls = 0;
-        let (dir, action) = ensure_staged_input(cache, &spec, |dest| {
+        let (dir, build_action) = ensure_staged_input(cache, &spec, |dest| {
             calls += 1;
             fs::write(dest.join("data.bin"), b"payload").expect("write payload");
             Ok(StagedInputProof {
@@ -496,7 +496,7 @@ mod tests {
             })
         })
         .expect("first ensure");
-        assert_eq!(action, StagedInputAction::Built);
+        assert_eq!(build_action, StagedInputAction::Built);
         assert_eq!(calls, 1, "first call materializes");
         assert!(dir.join("data.bin").exists());
         assert!(
@@ -516,15 +516,15 @@ mod tests {
 
         // Second call with the same spec reuses without invoking the closure.
         std::thread::sleep(std::time::Duration::from_millis(5));
-        let (dir2, action2) = ensure_staged_input(cache, &spec, |_dest| {
+        let (reused_dir, reuse_action) = ensure_staged_input(cache, &spec, |_dest| {
             panic!("must not materialize on reuse");
         })
         .expect("second ensure");
-        assert_eq!(action2, StagedInputAction::Reused);
-        assert_eq!(dir2, dir);
-        let manifest2 = crate::cache::read_staged_manifest_for_test(&sidecar);
+        assert_eq!(reuse_action, StagedInputAction::Reused);
+        assert_eq!(reused_dir, dir);
+        let manifest_after_reuse = crate::cache::read_staged_manifest_for_test(&sidecar);
         assert!(
-            manifest2.last_used_at >= first_used,
+            manifest_after_reuse.last_used_at >= first_used,
             "reuse bumps last_used_at"
         );
     }
