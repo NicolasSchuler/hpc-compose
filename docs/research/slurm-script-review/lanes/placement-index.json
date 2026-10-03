@@ -1,0 +1,887 @@
+[
+  {
+    "id": "placement-cp2k-affinity",
+    "title": "Performance Analysis of CP2K Code for Ab Initio Molecular Dynamics",
+    "authors": [
+      "Dewi Yokelson",
+      "Nikolay V. Tkachenko",
+      "Robert Robey",
+      "Ying Wai Li",
+      "Pavel A. Dub"
+    ],
+    "year": 2021,
+    "doi_or_arxiv": "arXiv:2109.04536v1",
+    "url": "https://arxiv.org/abs/2109.04536v1",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Measured rank/thread/socket-binding/distribution choices for CP2K; concrete link to launch configuration.",
+    "record_path": "docs/research/slurm-script-review/papers/placement-cp2k-affinity.md",
+    "page_count": 9,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "Rank/thread/socket-binding choices affect CP2K performance; reported statistical and GPU configuration inconsistencies limit effect interpretation.",
+    "limitation": "Single application workload; within-run timestep dependence unassessed; no reproduced experiment. Human validation pending.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/2109.04536v1.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-caraml",
+    "title": "Performance and Power: Systematic Evaluation of AI Workloads on Accelerators with CARAML",
+    "authors": [
+      "Chelsea Maria John",
+      "Stepan Nassyr",
+      "Carolin Penke",
+      "Andreas Herten"
+    ],
+    "year": 2024,
+    "doi_or_arxiv": "10.1109/SCW63240.2024.00158; arXiv:2409.12994v2",
+    "url": "https://arxiv.org/abs/2409.12994v2",
+    "status": "full_read",
+    "relevance_class": "Direct",
+    "relevance_reason": "Explicit Slurm task/GPU/CPU and binding settings, helper-thread masks, rank conflicts and container PMIx experience in generated benchmark jobs.",
+    "record_path": "docs/research/slurm-script-review/papers/placement-caraml.md",
+    "page_count": 13,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "One-task-per-GPU placement needs topology-local CPU masks broad enough for NCCL helpers; Slurm/framework rank and PMIx/container setup require coordinated configuration.",
+    "limitation": "Implementation experience without isolated affinity ablation; heterogeneous training models and budgets, no independent-run uncertainty reported.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/2409.12994v2.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-likwid",
+    "title": "LIKWID: Lightweight Performance Tools",
+    "authors": [
+      "Jan Treibig",
+      "Georg Hager",
+      "Gerhard Wellein"
+    ],
+    "year": 2011,
+    "doi_or_arxiv": "10.1109/ICPPW.2010.38; arXiv:1104.4874v2",
+    "url": "https://arxiv.org/abs/1104.4874v2",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Portable affinity wrapper and measured influence of thread placement; topology and measurement methods.",
+    "record_path": "docs/research/slurm-script-review/papers/placement-likwid.md",
+    "page_count": 12,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "Topology-aware pinning stabilizes STREAM; NUMA interleaving improves a poor page-placement baseline but is slower than correct first touch in the demonstrated memory copy.",
+    "limitation": "Selected historical microbenchmarks; repetitions and distribution definitions unreported; exact 12-page arXiv v2 differs from related 2010 publication.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/1104.4874v2.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-mpibind",
+    "title": "mpibind: A Memory-Centric Affinity Algorithm for Hybrid Applications",
+    "authors": [
+      "Edgar A. León"
+    ],
+    "year": 2017,
+    "doi_or_arxiv": "10.1145/3132402.3132415",
+    "url": "https://www.osti.gov/servlets/purl/1404834",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Mapping policy coordinates MPI processes, threads, memory, and devices; proposed launch tool directly bears on configuration.",
+    "record_path": "docs/research/slurm-script-review/papers/placement-mpibind.md",
+    "page_count": 5,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "Memory-first method coordinates process/thread/device mapping; empirical evaluation is future work, not a demonstrated result.",
+    "limitation": "Design paper without workloads, timing evaluation or detector validation; human validation pending.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/mpibind-2017.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-memory-hierarchy-mapping",
+    "title": "Achieving Transparency Mapping Parallel Applications: A Memory Hierarchy Affair",
+    "authors": [
+      "Edgar A. León",
+      "Matthieu Hautreux"
+    ],
+    "year": 2018,
+    "doi_or_arxiv": "10.1145/3240302.3240316",
+    "url": "https://doi.org/10.1145/3240302.3240316",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Empirical comparison of launch mapping and memory allocation across KNL modes; informs placement and effective site-policy interpretation.",
+    "record_path": "papers/placement-memory-hierarchy-mapping.md",
+    "page_count": 5,
+    "reader": "/root/zotero_placement",
+    "key_finding": "On one KNL node, a combined mpibind affinity/HBM-first policy greatly increases STREAM COPY bandwidth in flat modes; effects diminish beyond HBM capacity and cache-mode gains can be small.",
+    "limitation": "One kernel/platform; memory-allocation policy changes with affinity; no repetitions or uncertainty estimates reported; plot values approximate; same mpibind research family as 2017; human validation pending.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/placement-memory-hierarchy-mapping.pdf",
+    "human_validation": "pending",
+    "access_history": [
+      {
+        "date": "2026-10-03",
+        "event": "Before user-supplied Zotero recovery",
+        "status": "unavailable",
+        "relevance_class": "Supporting HPC evidence",
+        "exclusion_or_access_reason": "2026-10-03 DOI resolver failed. Exact-title and LLNL-CONF-751113 searches found LLNL project bibliography and author-uploaded ResearchGate excerpts, but no complete verified PDF from the institutional sources inspected. Missing main text, not counted as read. Publisher URL https://doi.org/10.1145/3240302.3240316; LLNL bibliography https://computing.llnl.gov/projects/mpibind. Author-uploaded copy remains a possible access follow-up.",
+        "url": "https://doi.org/10.1145/3240302.3240316",
+        "doi_or_arxiv": "10.1145/3240302.3240316",
+        "title": "Achieving Transparency Mapping Parallel Applications: A Memory Hierarchy Affair",
+        "authors": [
+          "Edgar A. León",
+          "Matthieu Hautreux"
+        ]
+      }
+    ],
+    "source_lane": "placement",
+    "text_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/placement-memory-hierarchy-mapping.txt",
+    "zotero_item_key": "RKKDUULJ",
+    "zotero_attachment_key": "Q6WNSNP4",
+    "zotero_path": "/Users/nicolas/Zotero/storage/Q6WNSNP4/León und Hautreux - 2018 - Achieving transparency mapping parallel applications a memory hierarchy affair.pdf",
+    "retrieval_date": "2026-10-03",
+    "exact_edition": "Complete five-page ACM-formatted MEMSYS 2018 article; DOI and year printed on p.1; LLNL-CONF-751113 on p.5.",
+    "reading_coverage": {
+      "pdf_pages": "1–5",
+      "text_chunks": [
+        "1–2",
+        "3–5"
+      ],
+      "visually_inspected_pdf_pages": [
+        1,
+        2,
+        4
+      ],
+      "figures": "1–4",
+      "tables": [
+        1
+      ],
+      "references": 10,
+      "appendices": "none present",
+      "supplements": "none supplied; cited repositories/reports not read"
+    },
+    "catalog_mappings": [
+      {
+        "family": "Placement or visibility conflicts with the workload's locality and communication",
+        "relation": "primary measured evidence",
+        "locator": "sections 4–5; Figures 2–4, PDF pp.3–5"
+      },
+      {
+        "family": "Literal script options differ from the effective request and enforcement",
+        "relation": "secondary information-requirement inference; not ignored-directive evidence",
+        "locator": "section 4, PDF p.3: unchanged launch inputs, distinct allocation policies"
+      }
+    ],
+    "observed_costs": [
+      {
+        "metric": "STREAM COPY bandwidth",
+        "unit": "GB/s",
+        "default_approx_range": [
+          70,
+          80
+        ],
+        "mpibind_quad_flat_approx": 340,
+        "mpibind_snc4_flat_approx": 390,
+        "locator": "Figure 2, PDF p.4",
+        "conditions": "64 MPI ranks, data fits 16 GB HBM, KNL Xeon Phi 7250; approximate plot readings",
+        "confounds": "Combined affinity and HBM-first memory policy; single bandwidth kernel; no repetition/error data"
+      },
+      {
+        "metric": "STREAM COPY bandwidth",
+        "unit": "GB/s",
+        "qualifying_value": "Quadrant/cache approximately 230–240 for either mapper; mpibind flat-mode bandwidth falls towards approximately 100 after data spills far beyond HBM.",
+        "locator": "Figures 2–3, PDF p.4",
+        "confounds": "Hardware mode and working-set size condition result; not job-runtime or financial cost"
+      }
+    ],
+    "safe_cases": [
+      "Quadrant/cache shows little mapper benefit in the plotted experiment.",
+      "Benefits depend on working-set fit in HBM and bandwidth sensitivity.",
+      "System-managed cache or absence of explicit affinity is not by itself evidence of harmful configuration."
+    ],
+    "study_family": {
+      "name": "mpibind memory-centric mapping",
+      "related_records": [
+        "placement-mpibind"
+      ],
+      "relationship": "2018 empirical extension of 2017 algorithm/design article, with shared author; not independent replication",
+      "shared_data_note": "2017 record reports no empirical workload dataset; the STREAM evidence is supplied by the 2018 study."
+    },
+    "identity_notes": [
+      "PDF p.1 confirms both authors, full title, 2018 MEMSYS edition and DOI.",
+      "Zotero metadata not edited."
+    ]
+  },
+  {
+    "id": "placement-system-noise-smt",
+    "title": "System Noise Revisited: Enabling Application Scalability and Reproducibility with SMT",
+    "authors": [
+      "Edgar A. León",
+      "Ian Karlin",
+      "Adam T. Moody"
+    ],
+    "year": 2016,
+    "doi_or_arxiv": "10.1109/IPDPS.2016.48",
+    "url": "https://www.osti.gov/servlets/purl/1259769",
+    "status": "full_read",
+    "relevance_class": "Direct",
+    "relevance_reason": "User-requested Slurm SMT modes, process/thread masks and worker counts evaluated under site defaults.",
+    "record_path": "docs/research/slurm-script-review/papers/placement-system-noise-smt.md",
+    "page_count": 14,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "Leaving sibling SMT contexts for system work helps several workloads at scale, while filling both contexts wins for others; defaults and application communication determine the choice.",
+    "limitation": "One historical cluster; selected configurations; at least five application runs but no inferential intervals; pF3D HT-versus-ST wording inconsistent.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/system-noise-2016.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-thread-heterogeneity",
+    "title": "Accommodating Thread-Level Heterogeneity in Coupled Parallel Applications",
+    "authors": [
+      "Samuel K. Gutiérrez",
+      "Kei Davis",
+      "Dorian C. Arnold",
+      "Randal S. Baker",
+      "Robert W. Robey",
+      "Patrick McCormick",
+      "Daniel Holladay",
+      "Jon A. Dahl",
+      "R. Joe Zerr",
+      "Florian Weik",
+      "Christoph Junghans"
+    ],
+    "year": 2017,
+    "doi_or_arxiv": "10.1109/IPDPS.2017.13",
+    "url": "https://www.compphys.de/publications/2017b.pdf",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Static launcher binding with differing library thread counts causes underuse; QUO dynamically changes affinity.",
+    "record_path": "docs/research/slurm-script-review/papers/placement-thread-heterogeneity.md",
+    "page_count": 10,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "QUO coordinates phase-specific binding and quiescence; 26 of 30 selected workload-scale cases improve, but remapping and poor phase scaling produce four slowdowns.",
+    "limitation": "Three coupled codes; requires source integration; full-run replication unreported and exact overhead decomposition deferred.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/thread-heterogeneity-2017.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-collective-io-placement",
+    "title": "Optimized Process Placement for Collective I/O Operations",
+    "authors": [
+      "Vishwanath Venkatesan",
+      "Rakhi Anand",
+      "Edgar Gabriel",
+      "Jaspal Subhlok"
+    ],
+    "year": 2013,
+    "doi_or_arxiv": null,
+    "url": "https://www.open-mpi.org/papers/euro-mpi-2013-iopp/euro-mpi-2013-iopp.pdf",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Maps MPI processes using I/O access pattern; tests rank-placement performance consequences.",
+    "record_path": "docs/research/slurm-script-review/papers/placement-collective-io-placement.md",
+    "page_count": 6,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "Rank placement affects communication and total time; capping per-node processes can outperform filling every core, while storage bottlenecks can hide communication savings.",
+    "limitation": "One cluster and PVFS2 system; benchmark patterns; limited dispersion reporting; human validation pending.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/collective-io-2013.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-thread-pinning",
+    "title": "Performance Evaluation and Analysis of Thread Pinning Strategies on Multi-Core Platforms: Case Study of SPEC OMP Applications on Intel Architectures",
+    "authors": [
+      "Abdelhafid Mazouz",
+      "Sid-Ahmed-Ali Touati",
+      "Denis Barthou"
+    ],
+    "year": 2011,
+    "doi_or_arxiv": "10.1109/HPCSim.2011.5999834",
+    "url": "https://www.labri.fr/perso/barthou/ps/inria-00636845.pdf",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Compares explicit pinning strategies and OS placement on SPEC OMP; tests machine-dependent benefits.",
+    "record_path": "docs/research/slurm-script-review/papers/placement-thread-pinning.md",
+    "page_count": 8,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "Pinning effects and compact/scatter ordering depend on machine and thread count; stability can improve without faster mean time.",
+    "limitation": "Old Intel systems, aggregate tables, incomplete uncertainty/aggregation reporting; human validation pending.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/thread-pinning-2011.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-hwloc",
+    "title": "hwloc: A Generic Framework for Managing Hardware Affinities in HPC Applications",
+    "authors": [
+      "François Broquedis",
+      "Jérôme Clet-Ortega",
+      "Stéphanie Moreaud",
+      "Nathalie Furmento",
+      "Brice Goglin",
+      "Guillaume Mercier",
+      "Samuel Thibault",
+      "Raymond Namyst"
+    ],
+    "year": 2010,
+    "doi_or_arxiv": null,
+    "url": "https://www.open-mpi.org/papers/pdp-2010/hwloc-pdp-2010.pdf",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Topology discovery and affinity mechanisms used in MPI/OpenMP; supports requirements for configuration interpretation.",
+    "record_path": "docs/research/slurm-script-review/papers/placement-hwloc.md",
+    "page_count": 7,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "Hardware topology plus workload affinity, rather than CPU numbering or counts alone, informs effective binding; demonstrations qualify locality trade-offs.",
+    "limitation": "Historical selected demonstrations and reused component results; repetitions largely unreported; human validation pending.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/hwloc-2010.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-cp2k-cray",
+    "title": "CP2K Performance from Cray XT3 to XC30",
+    "authors": [
+      "Iain Bethune",
+      "Fiona Reid",
+      "Alfio Lazzaro"
+    ],
+    "year": 2014,
+    "doi_or_arxiv": null,
+    "url": "https://cug.org/proceedings/cug2014_proceedings/includes/files/pap127.pdf",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Pilot reference [19]; mixed MPI/OpenMP configuration benchmarking across architectures, subject to full-text eligibility check.",
+    "record_path": "docs/research/slurm-script-review/papers/placement-cp2k-cray.md",
+    "page_count": 11,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "CP2K rank/thread optima change with scale and workload; fewer ranks can improve memory feasibility, while pure MPI remains best for some small runs and GPU gains shrink at scale.",
+    "limitation": "Best-configuration plots without repetitions; code/hardware snapshots confounded; NUMA-spanning choices excluded rather than measured; CPU/GPU comparison uses different node counts.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/cp2k-cray-2014.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-progress-threads",
+    "title": "Study on progress threads placement and dedicated cores for overlapping MPI nonblocking collectives on manycore processor",
+    "authors": [
+      "Alexandre Denis",
+      "Julien Jaeger",
+      "Emmanuel Jeannot",
+      "Marc Pérache",
+      "Hugo Taboada"
+    ],
+    "year": 2019,
+    "doi_or_arxiv": "10.1177/1094342019860184",
+    "url": "https://hal.science/hal-02400422/document",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Dedicated communication cores and progress-thread placement inform when reserving cores is useful; verify user-controllable settings.",
+    "record_path": "papers/placement-progress-threads.md",
+    "page_count": 15,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "Dedicated progress cores can enable overlap while slowing the collective; Intel asynchronous-progress controls regress in the tested configuration; best reserved-core counts depend on workload.",
+    "limitation": "Synthetic intra-node benchmark on two systems; repetitions unspecified; printed computation scaling ratio contradicts prose and plots; no whole-application optimum established.",
+    "exclusion_or_access_reason": "Publisher page timeout and HAL web interface failure; full 15-page author manuscript successfully obtained with curl from https://hal.science/hal-02400422/document on 2026-10-03. Not yet read.",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/progress-threads-2019.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-petsc-mixed-mode",
+    "title": "Mixed-mode implementation of PETSc for scalable linear algebra on multi-core processors",
+    "authors": [
+      "Michele Weiland",
+      "Lawrence Mitchell",
+      "Gerard Gorman",
+      "Stephan Kramer",
+      "Mark Parsons",
+      "James Southern"
+    ],
+    "year": 2012,
+    "doi_or_arxiv": "arXiv:1205.2005v2",
+    "url": "https://arxiv.org/abs/1205.2005v2",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Candidate evidence on explicit aprun process/thread pinning and hybrid resource configurations in linear algebra.",
+    "record_path": "papers/placement-petsc-mixed-mode.md",
+    "page_count": 19,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "Explicit aprun placement improves bandwidth/scaling for sparse active workers; hybrid rank/thread benefits change with scale and remote vector access, with measured regressions.",
+    "limitation": "Selected solver matrices, best placement per count, absent repetitions/uncertainty; library modifications and launch tuning both contribute; title-page versus arXiv author discrepancy retained.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/1205.2005v2.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-md-rank-thread-mix",
+    "title": "Performance metrics in a hybrid MPI-OpenMP based molecular dynamics simulation with short-range interactions",
+    "authors": [
+      "Anirban Pal",
+      "Abhishek Agarwala",
+      "Soumyendu Raha",
+      "Baidurya Bhattacharya"
+    ],
+    "year": 2014,
+    "doi_or_arxiv": "10.1016/j.jpdc.2013.12.008; arXiv:1507.07068v1 (2015 deposit)",
+    "url": "https://arxiv.org/abs/1507.07068v1",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Abstract explicitly compares MPI/thread combinations on fixed processors; retain only configuration comparisons, not algorithm novelty alone.",
+    "record_path": "papers/placement-md-rank-thread-mix.md",
+    "page_count": 27,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "At fixed48 cores, preferred6x8 versus12x4 MPI/thread mix changes with problem size; better custom-code scaling coexists with faster absolute LAMMPS runtime.",
+    "limitation": "One legacy cluster/code family; automatic placement and no exact binding; repetition counts absent; figure/text normalization and runtime-identity inconsistencies.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/1507.07068.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-bml-affinity",
+    "title": "Performance Optimizations of Recursive Electronic Structure Solvers targeting Multi-Core Architectures (LA-UR-20-26665)",
+    "authors": [
+      "Adetokunbo A. Adedoyin",
+      "Christian F. A. Negre",
+      "Jamaludin Mohd-Yusof",
+      "Nicolas Bock",
+      "Daniel Osei-Kuffuor",
+      "Jean-Luc Fattebert",
+      "Michael E. Wall",
+      "Anders M. N. Niklasson",
+      "Susan M. Mniszewski"
+    ],
+    "year": 2021,
+    "doi_or_arxiv": "arXiv:2102.08505",
+    "url": "https://arxiv.org/abs/2102.08505",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Explicit KMP/OpenMP affinity and hardware-thread subset prescriptions coordinated with first-touch, §4.6/Table2; no isolated affinity ablation.",
+    "record_path": "papers/placement-bml-affinity.md",
+    "page_count": 21,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "Specific environment controls coordinate binding with first-touch; combined optimizations vary strongly by matrix structure and do not isolate affinity effects.",
+    "limitation": "No isolated affinity experiment, repetition counts or exact settings; whole-application greater-than-fourfold claim not consistently supported by plots; unspecified supplement wording.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/2102.08505v1.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-bfs-affinity",
+    "title": "Breadth First Search Vectorization on the Intel Xeon Phi",
+    "authors": [
+      "Mireya Paredes",
+      "Graham Riley",
+      "Mikel Lujan"
+    ],
+    "year": 2016,
+    "doi_or_arxiv": "arXiv:1604.02844v1",
+    "url": "https://arxiv.org/abs/1604.02844v1",
+    "status": "candidate",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Explicit experiments on hyperthreading and thread affinity; extract only launch-configuration evidence if full text supports it.",
+    "record_path": null,
+    "page_count": null,
+    "reader": "/root/review_placement_threading",
+    "key_finding": null,
+    "limitation": "Screening only; no complete-paper evidence extracted. Eligibility and human validation pending.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": null,
+    "human_validation": "pending",
+    "screening_only": true
+  },
+  {
+    "id": "placement-openmp-affinity-design",
+    "title": "The Design of OpenMP Thread Affinity",
+    "authors": [
+      "Alexandre E. Eichenberger",
+      "Christian Terboven",
+      "Michael Wong",
+      "Dieter an Mey"
+    ],
+    "year": 2012,
+    "doi_or_arxiv": null,
+    "url": "https://link.springer.com/book/10.1007/978-3-642-30961-8",
+    "status": "candidate",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Publisher contents and author explanation identify standardized affinity controls and limitations of vendor-specific/static binding; chapter full text needed.",
+    "record_path": null,
+    "page_count": null,
+    "reader": "/root/review_placement_threading",
+    "key_finding": null,
+    "limitation": "Screening only; no complete-paper evidence extracted. Eligibility and human validation pending.",
+    "exclusion_or_access_reason": "Publisher proceedings contents accessible; individual chapter full text not yet attempted.",
+    "local_source_path": null,
+    "human_validation": "pending",
+    "screening_only": true
+  },
+  {
+    "id": "placement-cp2k-xeon-phi",
+    "title": "Optimising CP2K for the Intel Xeon Phi",
+    "authors": [
+      "Fiona Reid",
+      "Iain Bethune"
+    ],
+    "year": 2013,
+    "doi_or_arxiv": null,
+    "url": "https://www.cp2k.org/docs",
+    "status": "candidate",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Pilot reference [18], PRACE technical report; assess thread/rank and affinity prescriptions separately from code changes.",
+    "record_path": null,
+    "page_count": null,
+    "reader": "/root/review_placement_threading",
+    "key_finding": null,
+    "limitation": "Screening only; no complete-paper evidence extracted. Eligibility and human validation pending.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": null,
+    "human_validation": "pending",
+    "screening_only": true
+  },
+  {
+    "id": "placement-efficient-mpi-placement",
+    "title": "Towards an Efficient Process Placement Policy for MPI Applications in Multicore Environments",
+    "authors": [
+      "Guillaume Mercier",
+      "Jérôme Clet-Ortega"
+    ],
+    "year": 2009,
+    "doi_or_arxiv": "10.1007/978-3-642-03770-2_17; HAL inria-00392581v2",
+    "url": "https://inria.hal.science/inria-00392581",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "NAS experiments and generation of numactl launch commands from communication/topology mapping. Primary HAL access still to verify.",
+    "record_path": "papers/placement-efficient-mpi-placement.md",
+    "page_count": 13,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "Generated numactl mapping improves selected NAS timings; controls show that regrouping traffic without pinning is insufficient and sophisticated NUMA placement only modestly exceeds simpler binding.",
+    "limitation": "64 ranks on one legacy dedicated topology, favorable workload selection, no reported repetition/overhead and overlap with hwloc study family.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/efficient-mpi-2009.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-near-optimal-numa",
+    "title": "Near-Optimal Placement of MPI Processes on Hierarchical NUMA Architectures",
+    "authors": [
+      "Emmanuel Jeannot",
+      "Guillaume Mercier"
+    ],
+    "year": 2010,
+    "doi_or_arxiv": "10.1007/978-3-642-15291-7_20",
+    "url": "https://www.labri.fr/perso/ejeannot/publications/europar10.pdf",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "TreeMatch vs packed/round-robin placement; exact mapping choices relevant to launch topology. Shared TreeMatch study family must be tracked.",
+    "record_path": "papers/placement-near-optimal-numa.md",
+    "page_count": 12,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "TreeMatch uses topology and prior traffic profiles; whole-NAS effects often approach unity and small cases can favor round-robin despite stronger simulation/replay gains.",
+    "limitation": "One NUMA machine; hierarchical synthetic selection, absent uncertainty/raw artifacts, worked-example/pseudocode errors and related-study dependence.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/near-optimal-2010.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-multicore-placement",
+    "title": "Process Placement in Multicore Clusters: Algorithmic Issues and Practical Techniques",
+    "authors": [
+      "Emmanuel Jeannot",
+      "Guillaume Mercier",
+      "François Tessier"
+    ],
+    "year": 2014,
+    "doi_or_arxiv": "10.1109/TPDS.2013.104; HAL:hal-00803548",
+    "url": "https://www.francoistessier.info/documents/RR-8269.pdf",
+    "status": "candidate",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Rank reordering and enforcement of topology-aware placement; 2013 report vs 2014 article is one paper family, not two counts. Compare overlap with 2010 TreeMatch work.",
+    "record_path": null,
+    "page_count": null,
+    "reader": "/root/review_placement_threading",
+    "key_finding": null,
+    "limitation": "Screening only; no complete-paper evidence extracted. Eligibility and human validation pending.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": null,
+    "human_validation": "pending",
+    "screening_only": true
+  },
+  {
+    "id": "placement-mpipp",
+    "title": "MPIPP: An Automatic Profile-guided Parallel Process Placement Toolset for SMP Clusters and Multiclusters",
+    "authors": [
+      "Hu Chen",
+      "Wenguang Chen",
+      "Jian Huang",
+      "Bob Robert H. Kuhn"
+    ],
+    "year": 2006,
+    "doi_or_arxiv": "10.1145/1183401.1183451",
+    "url": "https://pacman.cs.tsinghua.edu.cn/~cwg/papers_cwg/mpipp.pdf",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Profile-guided process placement tool with NPB and other application evaluations; user launch mapping rather than scheduler queue policy.",
+    "record_path": "papers/placement-mpipp.md",
+    "page_count": 8,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "Profile-guided mapping can greatly reduce communication cost but WRF gains can vanish, CHARMM can regress and METIS beats the proposed mapper in some cases.",
+    "limitation": "Eight-node legacy systems; point-to-point model ignores load imbalance/collectives; repetitions and profiling costs absent; one speedup-table arithmetic inconsistency.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/mpipp-2006.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-fault-aware-placement",
+    "title": "Improving the Performance and Resilience of MPI Parallel Jobs with Topology and Fault-Aware Process Placement",
+    "authors": [
+      "Ioannis Vardas",
+      "Manolis Ploumidis",
+      "Manolis Marazakis"
+    ],
+    "year": 2020,
+    "doi_or_arxiv": "arXiv:2012.14757",
+    "url": "https://arxiv.org/abs/2012.14757",
+    "status": "excluded",
+    "relevance_class": null,
+    "relevance_reason": "Abstract centers scheduler placement policy and node-failure-aware batch completion; no concrete user-controlled configuration connection verified.",
+    "record_path": null,
+    "page_count": null,
+    "reader": "/root/review_placement_threading",
+    "key_finding": null,
+    "limitation": "Screening only; no complete-paper evidence extracted. Eligibility and human validation pending.",
+    "exclusion_or_access_reason": "Excluded at abstract screen as scheduler policy optimization without verified user-configuration link. Reopen only if specific evidence emerges.",
+    "local_source_path": null,
+    "human_validation": "pending",
+    "screening_only": true
+  },
+  {
+    "id": "placement-cori-users",
+    "title": "Preparing NERSC users for Cori, a Cray XC40 system with Intel Many Integrated Cores",
+    "authors": [
+      "Yun (Helen) He",
+      "Brandon Cook",
+      "Jack Deslippe",
+      "Brian Friesen",
+      "Richard Gerber",
+      "Rebecca Hartman-Baker",
+      "Alice Koniges",
+      "Thorsten Kurth",
+      "Stephen Leak",
+      "Woo-Sun Yang",
+      "Zhengji Zhao",
+      "Eddie Baron",
+      "Peter Hauschildt"
+    ],
+    "year": 2017,
+    "doi_or_arxiv": "10.1002/cpe.4291 (2018 journal edition; 2017 CUG preprint read)",
+    "url": "https://cug.org/proceedings/cug2017_proceedings/includes/files/pap161s2-file1.pdf",
+    "status": "full_read",
+    "relevance_class": "Direct",
+    "relevance_reason": "Parent handoff; abstract explicitly covers batch configuration, job scripts and process/thread/memory affinity. CUG preprint of a CCPE special-issue article; count editions once.",
+    "record_path": "papers/placement-cori-users.md",
+    "page_count": 15,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "Cori Slurm generator checks rank/thread settings and selects bindings; preferred memory fallback, intentional timeout and unused cores require context.",
+    "limitation": "Selected early-access center experience; no generator outcome evaluation, full rule corpus or uncertainty; hardware and code confounding.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/cori-users-2017.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-hemelb-variability",
+    "title": "Exascale potholes for HPC: Execution performance and variability analysis of the flagship application code HemeLB",
+    "authors": [
+      "Brian J. N. Wylie"
+    ],
+    "year": 2020,
+    "doi_or_arxiv": "10.1109/HUSTProtools51951.2020.00014",
+    "url": "https://apps.fz-juelich.de/jsc-pubsystem/zotero-lists/attachments/2020-Exascale_potholes_for_HPC__Execution_performance_and_variability_analysis_of_the_flagship_application_code_HemeLB-PYUF4KXY.pdf",
+    "status": "full_read",
+    "relevance_class": "Direct",
+    "relevance_reason": "Parent handoff; reported Slurm energy/profile settings and rank layouts require body eligibility confirmation. Hardware-fault diagnosis alone does not establish a bad script.",
+    "record_path": "papers/placement-hemelb-variability.md",
+    "page_count": 12,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "Explicit core/local-memory binding still permits severe hardware-driven slowdowns; diagnosed faulty-node exclusions help, run-dependent core variability cannot be statically excluded.",
+    "limitation": "Mostly one run per scale; hardware/partition changes and inconsistent prose versus Table I/Figure 3; external artifacts not reanalysed.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/hemelb-2020.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-hybrid-cug",
+    "title": "Communication Characteristics and Hybrid MPI/OpenMP Parallel Programming on Clusters of Multi-core SMP Nodes",
+    "authors": [
+      "Georg Hager",
+      "Gabriele Jost",
+      "Rolf Rabenseifner"
+    ],
+    "year": 2009,
+    "doi_or_arxiv": null,
+    "url": "https://blogs.fau.de/hager/files/2010/07/cug09_hager_jost_rabenseifner.pdf",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Author-hosted CUG paper found by following hwloc/QUO hybrid-programming references. Related PDP2009 paper DOI10.1109/PDP.2009.43; shared-family evidence not independent.",
+    "record_path": "papers/placement-hybrid-cug.md",
+    "page_count": 13,
+    "reader": "/root/review_placement_threading",
+    "key_finding": "Explicit aprun rank/thread/socket choices reveal workload-dependent hybrid benefits; communication locality, cache state, synchronization and zone limits qualify simple utilization rules.",
+    "limitation": "Legacy small application set; absent uncertainty; NAS class label inconsistency and substantial overlap with related PDP2009/tutorial family.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/hybrid-cug-2009.pdf",
+    "human_validation": "pending",
+    "screening_only": false
+  },
+  {
+    "id": "placement-oversubscription-wende",
+    "title": "The Impact of Process Placement and Oversubscription on Application Performance: A Case Study for Exascale Computing",
+    "authors": [
+      "Florian Wende",
+      "Thomas Steinke",
+      "Alexander Reinefeld"
+    ],
+    "year": 2015,
+    "doi_or_arxiv": null,
+    "url": "https://www.easc2015.ed.ac.uk/sites/default/files/attachments/EASC15Proceedings.pdf",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Empirical rank-placement, hardware-thread-sharing and software-oversubscription comparisons link user-controlled execution configuration to elapsed time and efficiency.",
+    "record_path": "papers/placement-oversubscription-wende.md",
+    "page_count": 6,
+    "reader": "/root/zotero_placement",
+    "key_finding": "512-rank XC40 placement penalties are 8.4%/3.5% for CP2K and 3.6% for MOM5; hardware-thread sharing can improve node-time or concurrent-pair completion while software sharing of one hardware thread generally loses those benefits.",
+    "limitation": "Three selected MPI-only application/input families on two legacy systems; comparisons use different node-count and completion-time denominators; six repetitions explicit only for placement; DOI unknown and proceedings year line absent from excerpt; human validation pending.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/placement-oversubscription-wende.pdf",
+    "human_validation": "pending",
+    "access_history": [
+      {
+        "date": "2026-10-03",
+        "event": "Before user-supplied Zotero recovery",
+        "status": "unavailable",
+        "relevance_class": "Supporting HPC evidence",
+        "exclusion_or_access_reason": "2026-10-03 EASC proceedings curl connection failure and web timeout. Author/institution alternative https://opus4.kobv.de/opus4-zib/files/5356/xc30_techreport.pdf returned an Anubis anti-bot page; no circumvention attempted. Missing complete main text. Institutional metadata at https://www.zib.de/index.php/members/steinke?page=2 confirms report and proceedings identity.",
+        "url": "https://www.easc2015.ed.ac.uk/sites/default/files/attachments/EASC15Proceedings.pdf",
+        "doi_or_arxiv": null,
+        "title": "The Impact of Process Placement and Oversubscription on Application Performance: A Case Study for Exascale Computing",
+        "authors": [
+          "Florian Wende",
+          "Thomas Steinke",
+          "Alexander Reinefeld"
+        ]
+      }
+    ],
+    "source_lane": "placement",
+    "text_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/placement-oversubscription-wende.txt",
+    "zotero_item_key": "9FF2D5QQ",
+    "zotero_attachment_key": "A4EVSQQD",
+    "zotero_path": "/Users/nicolas/Zotero/storage/A4EVSQQD/Wende und Reinefeld - The Impact of Process Placement and Oversubscription on Application Performance.pdf",
+    "retrieval_date": "2026-10-03",
+    "exact_edition": "Complete six-page EASC proceedings excerpt, printed pp.13–18; not the related ZIB report edition.",
+    "reading_coverage": {
+      "pdf_pages": "1–6",
+      "text_chunks": [
+        "1–2",
+        "3–4",
+        "5–6"
+      ],
+      "visually_inspected_pdf_pages": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "figures": "1–11",
+      "tables": [
+        1
+      ],
+      "references": 9,
+      "appendices": "none present",
+      "supplements": "none supplied; cited repositories/reports not read"
+    },
+    "catalog_mappings": [
+      {
+        "family": "Placement or visibility conflicts with the workload's locality and communication",
+        "relation": "primary measured evidence",
+        "locator": "section 4.2/Figure 6, printed pp.15–16"
+      },
+      {
+        "family": "Effective concurrency exceeds, or cannot use, the assigned CPU capacity",
+        "relation": "primary measured evidence and safe-case qualifications",
+        "locator": "sections 5.1–5.2/Figures 8–11, printed pp.16–18"
+      },
+      {
+        "family": "Resource requests are unsupported by workload scaling or legitimate capacity needs",
+        "relation": "secondary scaling/node-time inference; no request audit",
+        "locator": "sections 5.1–5.2, printed pp.16–18"
+      }
+    ],
+    "observed_costs": [
+      {
+        "metric": "elapsed-time increase",
+        "unit": "percent relative to all 512 ranks in one cabinet",
+        "CP2K_distinguished_ranks_separated": 8.4,
+        "CP2K_balanced_four_cabinets": 3.5,
+        "MOM5_separated": 3.6,
+        "locator": "section 4.2/Figure 6, printed pp.15–16",
+        "conditions": "512 MPI ranks, XC40, at most 16 ranks/node, six temporally separated runs per point, almost no other users",
+        "confounds": "Exact per-node occupancy and allocated-node counts for irregular placements not tabulated; author reports about 10% contextual busy-system runtime variation without matched distribution"
+      },
+      {
+        "metric": "elapsed-time ratio under doubled ranks per node",
+        "unit": "ratio versus one-rank-per-core baseline at the same total rank count",
+        "qualifying_value": "Hardware-thread sharing often below 2 for CP2K/MOM5; BQCD on XC40 about 2; software sharing of one hardware thread is ineffective or worse, often over 2.",
+        "locator": "section 5.1/Figure 9, printed pp.16–17",
+        "conditions": "Half as many nodes, 48/80 rather than 24/40 ranks per node on XC40/InfiniBand",
+        "confounds": "Not a single-job speedup; half-node comparison changes resource total. Node-time ratio would be 0.5 times elapsed-time ratio under the stated node counts, not measured billing."
+      },
+      {
+        "metric": "paired-workload completion speedup",
+        "unit": "T_sequential / max(T1,T2)",
+        "CP2K_or_MOM5_self_pair_approx_max": 1.2,
+        "ordinary_BQCD_self_pair_approx_max": 1.1,
+        "locator": "section 5.2/Figure 11, printed pp.17–18",
+        "conditions": "Two applications occupy separate hardware siblings of same node allocation; some workload durations adjusted for near-complete overlap; sequential baselines recomputed for those inputs",
+        "confounds": "Cache-sensitive BQCD on XC40 can be slower; ratio is not per-job runtime reduction; repetition details not reported for this plot"
+      }
+    ],
+    "safe_cases": [
+      "Deliberate SMT sibling sharing can save node-time or improve paired-workload completion; physical-core counts alone do not establish harmful oversubscription.",
+      "Cache-sensitive BQCD on XC40 is an exception to beneficial co-execution.",
+      "Using fewer ranks than physical cores can intentionally reduce shared-resource contention.",
+      "Modest placement overhead can be acceptable after fault recovery."
+    ],
+    "study_family": {
+      "name": "Wende/Steinke/Reinefeld placement and oversubscription (EASC 2015; ZIB report 15-05)",
+      "related_report": "Reference [8], same authors/title, ZIB 15-05 (2015), not read in this recovery; exact dataset overlap not verified",
+      "relationship_to_mpibind": "Cited by placement-mpibind (2017), but not a shared mpibind dataset or replication",
+      "related_records": [
+        "placement-mpibind"
+      ]
+    },
+    "identity_notes": [
+      "PDF p.1 confirms subtitle and three authors, including Thomas Steinke omitted by the supplied filename. Actual Zotero creator fields were not re-queried.",
+      "Proceedings footers confirm venue and pp.13–18. Retained year 2015 follows existing EASC2015 source identity, consistent with PDF creation metadata and the same-title 2015 ZIB report citation. The excerpt itself lacks a separate proceedings-year line.",
+      "DOI unknown: none printed; no new external metadata search undertaken.",
+      "Zotero metadata not edited."
+    ]
+  }
+]

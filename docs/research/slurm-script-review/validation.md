@@ -1,0 +1,45 @@
+# Validation and remaining boundaries
+
+Reading and lane reconciliation now include the user-supplied Zotero recovery: **122 eligible papers, 1,496 supplied PDF pages**, plus 17 center documents from 14 producers. The [corpus inventory](corpus.md) excludes five ownership aliases and separates completed readings from partial, candidate and excluded records. All 16 previously unavailable main texts have complete readings; none remains an unresolved main-text request. Initial and recovery checks are distinguished below. Human validation remains pending.
+
+## Initial review checks
+
+- The parent checked all five pilot extraction records and selected original figures/tables before releasing the main lanes; [pilot-checks.md](pilot-checks.md) names the exact coverage.
+- Each specialist reader reports sequential full-main-paper coverage, necessary visual inspection, template completion, source identity and pending human validation. Lane closeouts check their record paths, PDF page counts and machine-readable registers.
+- The parent read the seven walltime papers and 17 center documents completely, repaired truncated extraction/hydration gaps, and inspected consequential tables and figures. Main synthesis was checked against the linked extraction records rather than silently treating a worker's short status message as evidence.
+- The aggregate generator removes five transferred ownership aliases and normalizes record paths to the review directory. Checks find unique full-read identifiers, normalized titles and extraction paths; this is a straightforward duplicate check, not proof of disjoint underlying datasets.
+- All JSON and JSONL files parse. Search logs retain actual queries, interfaces, citation actions and access attempts, but some lanes use different event field names for retrievals and screenings. They are intelligible event logs, **not a claim of strict conformance to one uniform schema** or a complete search-engine hit export.
+- The initial parent integrity check passed for its snapshot: **146 canonical records**, including 106 full reads, 16 unavailable main texts, one partial reading, 17 candidates and six exclusions. All relative Markdown filesystem targets resolved, every unavailable title appeared in the access list, and full-read identifiers, normalized titles and extraction paths were unique. Those logs contained 433 events across searches, retrievals and other actions, not 433 independent searches. Current access states and counts are given in the recovery checks below.
+- An independent AI auditor checked the synthesis and selected original sources. All 105 records in its initial snapshot resolved to distinct local main PDFs and their page counts matched the declared 1,340 pages. It separately checked the final 19-page NERSC user-study addition, yielding **106 full records and 1,359 pages** without repeating the previous checks.
+
+## Corrections from the independent audit
+
+| Finding | Correction | Verification boundary |
+| --- | --- | --- |
+| Anvil's historical oracle fault sounded like an unresolved current defect | Report and catalog now state that the paper reports correcting it; no persistence is asserted | The author paper supports the correction history; implementation not independently executed |
+| TACC capacity matrix cell counted benign context as a warning | Changed to N, retaining its useful idle-node/phase context and separate lifecycle warning | Consistent with the matrix's warning/prescription rule |
+| Some aggregate extraction links inherited repository-root prefixes | Normalized all aggregate record paths to the review directory | Final parent check passed for all relative Markdown filesystem targets; external URLs were not all re-requested at closeout |
+| Ownership-alias text repeated obsolete access failure after recovery | Alias list now links the canonical destination and its current status | Historic lane notes remain intact rather than being mistaken for current access status |
+
+The independent audit and its final coverage are recorded in [audit.md](audit.md). It is an AI quality check, not independent human validation.
+
+## Zotero recovery and integration checks
+
+The [recovery summary](recovery/zotero-recovery.md) lists all 16 additions and their classifications: **7 Direct, 4 Supporting HPC evidence, 5 Transferable analysis method**. They add **137 PDF pages**. The user supplied existing candidates, so the canonical candidate total remains 146 rather than increasing by 16.
+
+- Five fresh readers and the parent read every supplied main-paper page, references, included appendices and substantive visual material. Each completed template records actual consecutive reading ranges, exact edition, original Zotero attachment, evidence locators, limitations and pending human validation. The parent read all 16 extraction records before integrating their conclusions.
+- The parent verified 16 distinct attachment identities, 16 distinct working PDF paths, existing original attachment paths and `pdfinfo` page counts. Their 137 pages extend the earlier audited 1,359-page scope; the original 106 PDFs were not all reread or re-audited. Poppler's optional-content warning for a supplied PDF did not prevent full rendering; the affected reader checked the visible pages and recorded the outcome.
+- A separate reader checked selected original-source passages in five other new records. [The delta audit](recovery/audit.md) gives the exact pages and confirms the shared Blue Horizon runtime survey, shared temporary-file corpus/test, NERSC future-deployment boundary and Jobstats attribution/alert scope. One ambiguity in the dialogue's turnaround formula was corrected and rechecked. This was not an independent second reading of all 16 additions.
+- Canonical lane indexes preserve the prior access reasons as history and now link completed records. Recovery events are appended to the existing lane logs; detailed reader events remain in `recovery/`. The access list, report, catalog, study families, source register and aggregate corpus use the updated dispositions. Zotero metadata was not changed.
+- Parent integration checks cover JSON/JSONL parsing, required extraction headings and pending-human statements, unique canonical IDs/normalized completed titles/record paths, local Markdown targets, source editions and matching source/record page counts. The first check exposed five `edition` versus `exact_edition` field-name differences in the recovery handoffs; the canonical records and source register now normalize them without changing the readings. The final check **passed**: all 15 JSON files and 14 JSONL logs parse, all 497 local Markdown targets resolve, all 122 completed templates have the required sections and pending-human statements, and all 16 recovered source/index/record entries agree. The 501 log events include searches, access attempts, readings and checks; they are not 501 independent searches.
+- The reconciled inventory is **146 canonical records: 122 full reads, one partial, 17 candidates and six exclusions**; zero unavailable main texts. Completed categories are **44 Direct, 52 Supporting HPC evidence and 26 Transferable analysis method**. Five transferred ownership aliases remain excluded. These are retained-candidate dispositions, not an exhaustive PRISMA search flow.
+
+The recovered reports do not imply 16 independent studies. Repeated data and tool lineages are recorded in [study-families.md](study-families.md); no pooled prevalence, effect or count of independent experiments is inferred. External artifacts and quantitative reporting inconsistencies remain scoped in the individual records.
+
+## What was not verified
+
+Human screening, duplicate human extraction, claim adjudication, a deliberately omitted-warning challenge and a complete human source-omission check were not performed. No sensitivity/specificity, extraction recall, agreement rate or AI time-saving estimate follows from the checks above. A completed record and matching page count establish the recorded reading scope, not that every interpretation is correct.
+
+The main text of each counted paper was read in the exact supplied edition. External source code, raw data, supplementary repositories, separately hosted proof appendices and uninspected publisher revisions are disclosed per record. No linked artifact was presumed validated merely because the paper references it. Temporary source PDFs/HTML are working files under /private/tmp and are not an archival research deposit; the durable package preserves URLs, editions, receipts, extractions and access/search logs. Recovered originals remain in the user's Zotero library, with their attachment identities recorded; no third-party paper PDF was added to the repository.
+
+No Rust tests were run because this task changes research documents only. No tool implementations, HPC center examples, benchmark results or experiments were reproduced. No production system was accessed, public script corpus mined, third party contacted, Git commit created, push made or publication submitted.

@@ -1,0 +1,257 @@
+[
+  {
+    "id": "methods-docker-smell-occurrence",
+    "title": "Characterizing the Occurrence of Dockerfile Smells in Open-Source Software: An Empirical Study",
+    "authors": [
+      "Yiwen Wu",
+      "Yang Zhang",
+      "Tao Wang",
+      "Huaimin Wang"
+    ],
+    "year": 2020,
+    "doi_or_arxiv": "10.1109/ACCESS.2020.2973750",
+    "url": "https://doi.org/10.1109/ACCESS.2020.2973750",
+    "status": "full_read",
+    "relevance_class": "Transferable analysis method",
+    "relevance_reason": "Transfer project and warning denominators, stratified analysis, effect-size interpretation and class-specific qualifications to script studies; no Slurm prevalence or performance evidence.",
+    "record_path": "papers/methods-docker-smell-occurrence.md",
+    "page_count": 13,
+    "reader": "/root/zotero_methods_empirical (AI)",
+    "key_finding": "Hadolint/ShellCheck report at least one warning in 5,309/6,334 selected April-2018 GitHub projects (83.8%); 29,843 warning instances. Reported DL/SC count correlation rho=0.14 is small by the paper's thresholds. Warning density is not a unique affected-instruction fraction.",
+    "limitation": "Cross-sectional public GitHub/top-ten-language cohort; detector version/accuracy unverified; density and correlation-strength wording overstate their defined metrics; no build, failure, runtime-cost or intervention measurement; exact dataset overlap and external DataPort artifact unverified; human validation pending.",
+    "exclusion_or_access_reason": null,
+    "study_family": "Wu/Zhang/Wang Dockerfile empirical work: related evolution and temporary-file studies share authors/citations, but common data are not established. Cito-derived collection approach; exact overlap with Cito, Binnacle, DRIVE, Shipwright and World-of-Code Docker corpora unknown.",
+    "edition": "IEEE Access 8 (2020), 34127-34139; 13-page publisher-formatted article; current version 27 February 2020",
+    "alternate_source_url": null,
+    "human_validation": "pending",
+    "search_cutoff": "2026-10-03",
+    "previous_status": "unavailable",
+    "previous_access_reason": "Main paper not acquired from a primary source. Publisher DOI web open on 2026-10-03 returned inaccessible via this tool; search surfaced a ResearchGate preview, not a verified primary PDF. Preserve for user-supplied copy.",
+    "retrieval_date": "2026-10-03",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/methods-docker-smell-occurrence.pdf",
+    "text_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/methods-docker-smell-occurrence.txt",
+    "zotero_item_key": "T7IXXHJ3",
+    "zotero_attachment_key": "KCDBCFLE",
+    "zotero_path": "/Users/nicolas/Zotero/storage/KCDBCFLE/Wu et al. - 2020 - Characterizing the Occurrence of Dockerfile Smells in Open-Source Software An Empirical Study.pdf",
+    "source_status": "User-supplied Zotero PDF verified against title, byline, pagination and DOI imprints; complete main paper read",
+    "access_recovery": "User-supplied Zotero attachment resolves the main-text access gap. External artifacts remain uninspected.",
+    "dataset_overlap_status": "Unknown exact repository/file/commit overlap with existing Docker papers; no pooled prevalence or independence claim.",
+    "new_direct_slurm_evidence": false,
+    "slurm_prevalence_or_cost_claim": false,
+    "contribution_direction": "A scoped Slurm empirical study, replication, or evaluated improvement may be useful; no radically new mechanism is required.",
+    "identity_verification": "Title/authors/DOI on PDF p. 1 agree with requested title/DOI and PDF metadata.",
+    "category": "Cross-cutting empirical design for configuration warnings",
+    "category_findings": [
+      {
+        "catalog_family": "Cross-cutting measurement design; no direct Slurm practice family",
+        "finding": "Keep project coverage, warning instances, class-conditioned cohorts and warning-per-instruction density separate.",
+        "locator": "Sections III-A and IV-A; PDF pp. 5 and 7; Figures 3-4; Tables 2-3",
+        "evidence_kind": "Detector-output measurement",
+        "transfer_limit": "Warnings do not establish faulty scripts, runtime harm or executed-job prevalence."
+      },
+      {
+        "catalog_family": "Cross-cutting comparison and uncertainty",
+        "finding": "Report effect size, absent associations and per-class direction changes rather than only statistical significance.",
+        "locator": "Sections IV-B/C; PDF pp. 8-10; Figures 5-9; Tables 4-8",
+        "evidence_kind": "Association and comparison",
+        "transfer_limit": "Observational project associations are not causal factors or Slurm effects."
+      }
+    ],
+    "reported_discrepancies": [
+      "PDF p. 7 defines density as warning instances/instructions, then describes mean 0.62 as 62% of instructions affected; Figure 1 shows multiple reports on one instruction.",
+      "PDF p. 9 calls rho=0.14 moderate, although Section III-B p. 6 defines 0.10-0.29 as small.",
+      "Introductory summary generalizes team-size benefit, while Tables 6-8 find it significant only for DL counts, not overall or SC counts."
+    ],
+    "full_read_receipt": {
+      "main_paper_status": "full_read",
+      "pdf_pages": 13,
+      "printed_pages": "34127-34139",
+      "untruncated_text_ranges": [
+        "1-3",
+        "4-6",
+        "7-9",
+        "10-11",
+        "12-13"
+      ],
+      "sections": "I-VI; abstract; all 40 references; author biographies; no embedded appendix",
+      "tables": "1-8",
+      "figures": "1-9",
+      "other_visuals": "Four qualitative edit examples on p. 11",
+      "visually_inspected_pdf_pages": [
+        1,
+        2,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "all_tables_figures_inspected": true,
+      "unread_external_material": [
+        {
+          "url": "https://doi.org/10.21227/r9v8-4f07",
+          "description": "IEEE DataPort dataset; no row-level or tool audit"
+        }
+      ]
+    },
+    "sampling_and_units": {
+      "candidate_projects": 16959,
+      "retained_projects": 6334,
+      "snapshot": "April 2018",
+      "selection": "Nonfork, nondeleted GitHub projects in top ten dominant-language categories; latest Dockerfile version per project",
+      "units": [
+        "Project/latest-file snapshot",
+        "Instruction",
+        "Warning instance"
+      ],
+      "warning_positive_projects": 5309,
+      "total_warning_instances": 29843,
+      "dl_warning_instances": 26545,
+      "sc_warning_instances": 3298,
+      "manual_followup_projects": 60,
+      "performance_experiment": false
+    }
+  },
+  {
+    "id": "methods-docker-refactoring",
+    "title": "Refactorings and Technical Debt in Docker Projects: An Empirical Study",
+    "authors": [
+      "Emna Ksontini",
+      "Marouane Kessentini",
+      "Thiago do N. Ferreira",
+      "Foyzul Hassan"
+    ],
+    "year": 2021,
+    "doi_or_arxiv": "10.1109/ASE51524.2021.9678585",
+    "url": "https://doi.org/10.1109/ASE51524.2021.9678585",
+    "status": "full_read",
+    "relevance_class": "Transferable analysis method",
+    "relevance_reason": "Transfer manually adjudicated change mining, multi-artifact taxonomy, conditional refactoring rationales and co-change analysis; performance rationales remain unmeasured.",
+    "record_path": "papers/methods-docker-refactoring.md",
+    "page_count": 11,
+    "reader": "/root/zotero_methods_empirical (AI)",
+    "key_finding": "Four authors classify 193 keyword-selected commits from 68 Docker projects (611 Docker-specific file changes); 43/193 keyword matches are rejected. The body reports 24 unique refactoring types and seven debt categories. Context can favor larger prebuilt or smaller base images and more or fewer stages.",
+    "limitation": "Purposive mostly Java/C++ and refactor+docker keyword sample; no missed-keyword recall or executable equivalence/performance experiment; taxonomy counts conflict between Figure 1 and prose; DOI imprints differ; external appendix and exact cross-study overlap unverified; human validation pending.",
+    "exclusion_or_access_reason": null,
+    "study_family": "Ksontini/Kessentini/Ferreira/Hassan Docker refactoring study. Author/citation link to RUDSEA and citations to Cito, Wu occurrence, Binnacle and TF detection; own described 68-project keyword-selected cohort, exact data reuse/overlap unknown.",
+    "edition": "2021 36th IEEE/ACM International Conference on Automated Software Engineering (ASE), 781-791; 11-page IEEE Xplore publisher-formatted proceedings copy",
+    "alternate_source_url": null,
+    "human_validation": "pending",
+    "search_cutoff": "2026-10-03",
+    "previous_status": "unavailable",
+    "previous_access_reason": "Main paper not acquired. Publisher DOI web open returned inaccessible via this tool on 2026-10-03. Author publications page still labels preprint coming soon; targeted PDF search did not locate an accessible primary copy. Preserve for user-supplied copy.",
+    "retrieval_date": "2026-10-03",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/methods-docker-refactoring.pdf",
+    "text_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/methods-docker-refactoring.txt",
+    "zotero_item_key": "IL5ZPTT8",
+    "zotero_attachment_key": "UF84B2P2",
+    "zotero_path": "/Users/nicolas/Zotero/storage/UF84B2P2/Ksontini et al. - 2021 - Refactorings and Technical Debt in Docker Projects An Empirical Study.pdf",
+    "source_status": "User-supplied Zotero PDF verified against title, byline, pagination and DOI imprints; complete main paper read",
+    "access_recovery": "User-supplied Zotero attachment resolves the main-text access gap. External artifacts remain uninspected.",
+    "dataset_overlap_status": "Unknown exact repository/file/commit overlap with existing Docker papers; no pooled prevalence or independence claim.",
+    "new_direct_slurm_evidence": false,
+    "slurm_prevalence_or_cost_claim": false,
+    "contribution_direction": "A scoped Slurm empirical study, replication, or evaluated improvement may be useful; no radically new mechanism is required.",
+    "identity_verification": "Title/byline/venue/pagination verified on PDF. Requested DOI 10.1109/ASE51524.2021.9678585 appears in publisher marginal stamp and metadata; footer prints 10.1109/ASE51524.2021.00074. Alias equivalence unresolved.",
+    "alternate_doi_in_pdf": "10.1109/ASE51524.2021.00074",
+    "category": "Empirical change taxonomy and conditional improvement rationales",
+    "category_findings": [
+      {
+        "catalog_family": "Cross-cutting empirical taxonomy and warning validation",
+        "finding": "Adjudicate keyword matches and separate refactoring occurrence, stated rationale, semantic preservation and measured benefit.",
+        "locator": "Sections III-IV; PDF pp. 3-7; Tables III-V; Figures 1-2",
+        "evidence_kind": "Manual change classification",
+        "transfer_limit": "Selected commits do not estimate population prevalence or validate an automatic Slurm repair."
+      },
+      {
+        "catalog_family": "Preparation and runtime dependencies are inappropriate for the execution environment",
+        "finding": "Larger prebuilt versus smaller minimal base images and stage extraction versus collapse have distinct context-dependent rationales.",
+        "locator": "Table IV and Section IV-A2; PDF pp. 5-6",
+        "evidence_kind": "Historical change taxonomy / author explanation",
+        "transfer_limit": "Analogy for preparation choices only; no Slurm execution or performance measurement."
+      },
+      {
+        "catalog_family": "Storage and staging conflict with access pattern, scale or data lifetime",
+        "finding": "Image-size and caching examples motivate separating initial preparation, reused artifacts and changed inputs in a future measurement design.",
+        "locator": "Section IV-B1; PDF pp. 7-8; Listings 5-6",
+        "evidence_kind": "Patch example and stated rationale",
+        "transfer_limit": "No measured image-size, build-time or resource saving; Docker layers are not Slurm filesystem semantics."
+      },
+      {
+        "catalog_family": "Literal script options differ from the effective request and enforcement; lifecycle analysis",
+        "finding": "Service extraction and inheritance examples require cross-file resolved configuration and intended environment.",
+        "locator": "Section IV-B2; PDF pp. 8-9; Listings 7-8",
+        "evidence_kind": "Historical patch examples",
+        "transfer_limit": "Only a methodological analogy; the study does not test Slurm submission or lifecycle behavior."
+      }
+    ],
+    "reported_discrepancies": [
+      "Requested DOI in publisher stamp/metadata differs from first-page footer DOI; both retained.",
+      "Abstract wording about 24 refactorings and debt categories is ambiguous; explicit body/taxonomy gives 24 unique types and seven debt categories.",
+      "Prose p. 6 gives Inline Stage=4 and Move Stage=3 while Figure 1 p. 7 shows 1 each; Replace ADD with COPY=4 and Remove RUN including MV=3 in prose versus 1 each in Figure 1.",
+      "Build-time debt is printed as 0.14% on p. 5 without a reconcilable denominator; Figure 1 contains ten build-time occurrences. No correction or prevalence use is made.",
+      "Figure 1 repeats types across rationales; its leaves must not be naively summed as independent occurrences. Table V Duplication artifact label differs from its broader goal text/prose."
+    ],
+    "full_read_receipt": {
+      "main_paper_status": "full_read",
+      "pdf_pages": 11,
+      "printed_pages": "781-791",
+      "untruncated_text_ranges": [
+        "1-3",
+        "4-6",
+        "7-9",
+        "10-11"
+      ],
+      "sections": "I-VIII; abstract; all 37 references; no embedded appendix",
+      "tables": "I-V",
+      "figures": "1-2, including both co-change heatmaps",
+      "other_visuals": "Listings 1-8",
+      "visually_inspected_pdf_pages": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "higher_resolution_check": "PDF p. 7 at 190 dpi for Figure 1 taxonomy counts and Figure 2 axes/scales",
+      "all_tables_figures_inspected": true,
+      "unread_external_material": [
+        {
+          "url": "https://sites.google.com/view/ase21-docker-refactorings",
+          "description": "External study appendix/replication package; no data/commit audit or execution"
+        }
+      ]
+    },
+    "sampling_and_units": {
+      "candidate_projects": 2342,
+      "initial_keyword_commits": 4469,
+      "retained_projects": 68,
+      "selected_commits": 193,
+      "docker_specific_file_changes": 611,
+      "kloc": 19560.4,
+      "selection": "Mostly Java/C++ Docker projects, nondeleted/nonfork, refactor and docker commit-message substrings, significant evolution; exact final thresholds not fully specified",
+      "units": [
+        "Project",
+        "Commit",
+        "File change",
+        "Refactoring type/occurrence",
+        "Technical-debt rationale",
+        "Co-change pair"
+      ],
+      "rejected_keyword_commits": 43,
+      "reported_dockerfile_refactoring_commits": 44,
+      "reported_compose_refactoring_commits": 51,
+      "reported_regular_code_refactoring_commits": 55,
+      "reported_docker_specific_refactorings": 146,
+      "unique_refactoring_types": 24,
+      "technical_debt_categories": 7,
+      "performance_experiment": false
+    }
+  }
+]

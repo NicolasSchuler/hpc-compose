@@ -9,6 +9,12 @@
   ([important dates](https://icpe2027.spec.org/important-dates/),
   [research track](https://icpe2027.spec.org/tracks-and-submissions/research-paper-track/))
 
+**Follow-up evidence (2026-10-03):** the [SLR report](../research/slurm-script-review/report.md)
+qualifies the initial novelty, prevalence and cost hypotheses below. The
+[automatic analyzability assessment](../research/slurm-script-review/analyzability.md)
+supersedes the draft catalog's detectability and precision assumptions with a scoped pilot,
+current implementation boundaries and requirements for validation.
+
 ## 1. Thesis in one paragraph
 
 Hundreds of thousands of Slurm job scripts are public, and every HPC center warns its users about

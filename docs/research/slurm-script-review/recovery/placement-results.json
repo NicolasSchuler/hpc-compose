@@ -1,0 +1,222 @@
+[
+  {
+    "id": "placement-memory-hierarchy-mapping",
+    "title": "Achieving Transparency Mapping Parallel Applications: A Memory Hierarchy Affair",
+    "authors": [
+      "Edgar A. León",
+      "Matthieu Hautreux"
+    ],
+    "year": 2018,
+    "doi_or_arxiv": "10.1145/3240302.3240316",
+    "url": "https://doi.org/10.1145/3240302.3240316",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Empirical comparison of launch mapping and memory allocation across KNL modes; informs placement and effective site-policy interpretation.",
+    "record_path": "papers/placement-memory-hierarchy-mapping.md",
+    "page_count": 5,
+    "reader": "/root/zotero_placement",
+    "source_lane": "placement",
+    "key_finding": "On one KNL node, a combined mpibind affinity/HBM-first policy greatly increases STREAM COPY bandwidth in flat modes; effects diminish beyond HBM capacity and cache-mode gains can be small.",
+    "limitation": "One kernel/platform; memory-allocation policy changes with affinity; no repetitions or uncertainty estimates reported; plot values approximate; same mpibind research family as 2017; human validation pending.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/placement-memory-hierarchy-mapping.pdf",
+    "text_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/placement-memory-hierarchy-mapping.txt",
+    "human_validation": "pending",
+    "screening_only": false,
+    "zotero_item_key": "RKKDUULJ",
+    "zotero_attachment_key": "Q6WNSNP4",
+    "zotero_path": "/Users/nicolas/Zotero/storage/Q6WNSNP4/León und Hautreux - 2018 - Achieving transparency mapping parallel applications a memory hierarchy affair.pdf",
+    "retrieval_date": "2026-10-03",
+    "exact_edition": "Complete five-page ACM-formatted MEMSYS 2018 article; DOI and year printed on p.1; LLNL-CONF-751113 on p.5.",
+    "reading_coverage": {
+      "pdf_pages": "1–5",
+      "text_chunks": [
+        "1–2",
+        "3–5"
+      ],
+      "visually_inspected_pdf_pages": [
+        1,
+        2,
+        4
+      ],
+      "figures": "1–4",
+      "tables": [
+        1
+      ],
+      "references": 10,
+      "appendices": "none present",
+      "supplements": "none supplied; cited repositories/reports not read"
+    },
+    "catalog_mappings": [
+      {
+        "family": "Placement or visibility conflicts with the workload's locality and communication",
+        "relation": "primary measured evidence",
+        "locator": "sections 4–5; Figures 2–4, PDF pp.3–5"
+      },
+      {
+        "family": "Literal script options differ from the effective request and enforcement",
+        "relation": "secondary information-requirement inference; not ignored-directive evidence",
+        "locator": "section 4, PDF p.3: unchanged launch inputs, distinct allocation policies"
+      }
+    ],
+    "observed_costs": [
+      {
+        "metric": "STREAM COPY bandwidth",
+        "unit": "GB/s",
+        "default_approx_range": [
+          70,
+          80
+        ],
+        "mpibind_quad_flat_approx": 340,
+        "mpibind_snc4_flat_approx": 390,
+        "locator": "Figure 2, PDF p.4",
+        "conditions": "64 MPI ranks, data fits 16 GB HBM, KNL Xeon Phi 7250; approximate plot readings",
+        "confounds": "Combined affinity and HBM-first memory policy; single bandwidth kernel; no repetition/error data"
+      },
+      {
+        "metric": "STREAM COPY bandwidth",
+        "unit": "GB/s",
+        "qualifying_value": "Quadrant/cache approximately 230–240 for either mapper; mpibind flat-mode bandwidth falls towards approximately 100 after data spills far beyond HBM.",
+        "locator": "Figures 2–3, PDF p.4",
+        "confounds": "Hardware mode and working-set size condition result; not job-runtime or financial cost"
+      }
+    ],
+    "safe_cases": [
+      "Quadrant/cache shows little mapper benefit in the plotted experiment.",
+      "Benefits depend on working-set fit in HBM and bandwidth sensitivity.",
+      "System-managed cache or absence of explicit affinity is not by itself evidence of harmful configuration."
+    ],
+    "study_family": {
+      "name": "mpibind memory-centric mapping",
+      "related_records": [
+        "placement-mpibind"
+      ],
+      "relationship": "2018 empirical extension of 2017 algorithm/design article, with shared author; not independent replication",
+      "shared_data_note": "2017 record reports no empirical workload dataset; the STREAM evidence is supplied by the 2018 study."
+    },
+    "identity_notes": [
+      "PDF p.1 confirms both authors, full title, 2018 MEMSYS edition and DOI.",
+      "Zotero metadata not edited."
+    ]
+  },
+  {
+    "id": "placement-oversubscription-wende",
+    "title": "The Impact of Process Placement and Oversubscription on Application Performance: A Case Study for Exascale Computing",
+    "authors": [
+      "Florian Wende",
+      "Thomas Steinke",
+      "Alexander Reinefeld"
+    ],
+    "year": 2015,
+    "doi_or_arxiv": null,
+    "url": "https://www.easc2015.ed.ac.uk/sites/default/files/attachments/EASC15Proceedings.pdf",
+    "status": "full_read",
+    "relevance_class": "Supporting HPC evidence",
+    "relevance_reason": "Empirical rank-placement, hardware-thread-sharing and software-oversubscription comparisons link user-controlled execution configuration to elapsed time and efficiency.",
+    "record_path": "papers/placement-oversubscription-wende.md",
+    "page_count": 6,
+    "reader": "/root/zotero_placement",
+    "source_lane": "placement",
+    "key_finding": "512-rank XC40 placement penalties are 8.4%/3.5% for CP2K and 3.6% for MOM5; hardware-thread sharing can improve node-time or concurrent-pair completion while software sharing of one hardware thread generally loses those benefits.",
+    "limitation": "Three selected MPI-only application/input families on two legacy systems; comparisons use different node-count and completion-time denominators; six repetitions explicit only for placement; DOI unknown and proceedings year line absent from excerpt; human validation pending.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/placement-oversubscription-wende.pdf",
+    "text_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/placement-oversubscription-wende.txt",
+    "human_validation": "pending",
+    "screening_only": false,
+    "zotero_item_key": "9FF2D5QQ",
+    "zotero_attachment_key": "A4EVSQQD",
+    "zotero_path": "/Users/nicolas/Zotero/storage/A4EVSQQD/Wende und Reinefeld - The Impact of Process Placement and Oversubscription on Application Performance.pdf",
+    "retrieval_date": "2026-10-03",
+    "exact_edition": "Complete six-page EASC proceedings excerpt, printed pp.13–18; not the related ZIB report edition.",
+    "reading_coverage": {
+      "pdf_pages": "1–6",
+      "text_chunks": [
+        "1–2",
+        "3–4",
+        "5–6"
+      ],
+      "visually_inspected_pdf_pages": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "figures": "1–11",
+      "tables": [
+        1
+      ],
+      "references": 9,
+      "appendices": "none present",
+      "supplements": "none supplied; cited repositories/reports not read"
+    },
+    "catalog_mappings": [
+      {
+        "family": "Placement or visibility conflicts with the workload's locality and communication",
+        "relation": "primary measured evidence",
+        "locator": "section 4.2/Figure 6, printed pp.15–16"
+      },
+      {
+        "family": "Effective concurrency exceeds, or cannot use, the assigned CPU capacity",
+        "relation": "primary measured evidence and safe-case qualifications",
+        "locator": "sections 5.1–5.2/Figures 8–11, printed pp.16–18"
+      },
+      {
+        "family": "Resource requests are unsupported by workload scaling or legitimate capacity needs",
+        "relation": "secondary scaling/node-time inference; no request audit",
+        "locator": "sections 5.1–5.2, printed pp.16–18"
+      }
+    ],
+    "observed_costs": [
+      {
+        "metric": "elapsed-time increase",
+        "unit": "percent relative to all 512 ranks in one cabinet",
+        "CP2K_distinguished_ranks_separated": 8.4,
+        "CP2K_balanced_four_cabinets": 3.5,
+        "MOM5_separated": 3.6,
+        "locator": "section 4.2/Figure 6, printed pp.15–16",
+        "conditions": "512 MPI ranks, XC40, at most 16 ranks/node, six temporally separated runs per point, almost no other users",
+        "confounds": "Exact per-node occupancy and allocated-node counts for irregular placements not tabulated; author reports about 10% contextual busy-system runtime variation without matched distribution"
+      },
+      {
+        "metric": "elapsed-time ratio under doubled ranks per node",
+        "unit": "ratio versus one-rank-per-core baseline at the same total rank count",
+        "qualifying_value": "Hardware-thread sharing often below 2 for CP2K/MOM5; BQCD on XC40 about 2; software sharing of one hardware thread is ineffective or worse, often over 2.",
+        "locator": "section 5.1/Figure 9, printed pp.16–17",
+        "conditions": "Half as many nodes, 48/80 rather than 24/40 ranks per node on XC40/InfiniBand",
+        "confounds": "Not a single-job speedup; half-node comparison changes resource total. Node-time ratio would be 0.5 times elapsed-time ratio under the stated node counts, not measured billing."
+      },
+      {
+        "metric": "paired-workload completion speedup",
+        "unit": "T_sequential / max(T1,T2)",
+        "CP2K_or_MOM5_self_pair_approx_max": 1.2,
+        "ordinary_BQCD_self_pair_approx_max": 1.1,
+        "locator": "section 5.2/Figure 11, printed pp.17–18",
+        "conditions": "Two applications occupy separate hardware siblings of same node allocation; some workload durations adjusted for near-complete overlap; sequential baselines recomputed for those inputs",
+        "confounds": "Cache-sensitive BQCD on XC40 can be slower; ratio is not per-job runtime reduction; repetition details not reported for this plot"
+      }
+    ],
+    "safe_cases": [
+      "Deliberate SMT sibling sharing can save node-time or improve paired-workload completion; physical-core counts alone do not establish harmful oversubscription.",
+      "Cache-sensitive BQCD on XC40 is an exception to beneficial co-execution.",
+      "Using fewer ranks than physical cores can intentionally reduce shared-resource contention.",
+      "Modest placement overhead can be acceptable after fault recovery."
+    ],
+    "study_family": {
+      "name": "Wende/Steinke/Reinefeld placement and oversubscription (EASC 2015; ZIB report 15-05)",
+      "related_report": "Reference [8], same authors/title, ZIB 15-05 (2015), not read in this recovery; exact dataset overlap not verified",
+      "relationship_to_mpibind": "Cited by placement-mpibind (2017), but not a shared mpibind dataset or replication",
+      "related_records": [
+        "placement-mpibind"
+      ]
+    },
+    "identity_notes": [
+      "PDF p.1 confirms subtitle and three authors, including Thomas Steinke omitted by the supplied filename. Actual Zotero creator fields were not re-queried.",
+      "Proceedings footers confirm venue and pp.13–18. Retained year 2015 follows existing EASC2015 source identity, consistent with PDF creation metadata and the same-title 2015 ZIB report citation. The excerpt itself lacks a separate proceedings-year line.",
+      "DOI unknown: none printed; no new external metadata search undertaken.",
+      "Zotero metadata not edited."
+    ]
+  }
+]

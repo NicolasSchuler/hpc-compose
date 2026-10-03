@@ -1,0 +1,359 @@
+[
+  {
+    "id": "batch-shao-2022-job-script-generator",
+    "title": "NERSC Job Script Generator",
+    "authors": [
+      "Robin Shao",
+      "Thorsten Kurth",
+      "Zhengji Zhao"
+    ],
+    "year": 2022,
+    "doi_or_arxiv": "10.1109/HUST56722.2022.00010",
+    "url": "https://sc22.supercomputing.org/session/index-34.htm?p=3480&post_type=page&sess=sess464",
+    "exact_edition": "IEEE HUST 2022 proceedings PDF, 3 pages, printed 41-43; second author printed Thorsten Kruth, prior bibliographic record Thorsten Kurth.",
+    "publication_status": "2022 IEEE/ACM International Workshop on HPC User Support Tools (HUST), pp. 41-43",
+    "relevance_reason": "Direct site-aware Slurm script generation and input checking for rank/thread affinity, QOS constraints and concurrent/sequential/MPMD execution.",
+    "key_finding": "The generator adapts QOS choices and limits to machine/job type and extends hybrid MPI+OpenMP generation to multi-job/MPMD workflows; extension testing/deployment and application-scaling-based smart scripts remain future work (§§III-IV, pp. 41-42).",
+    "limitation": "Three-page tool description without evaluated scripts/users, comparison, error rates or performance benefits; same generator family as Cori 2017; artifacts unread and human validation pending.",
+    "reading_ranges": [
+      [
+        1,
+        3
+      ]
+    ],
+    "visual_pages": [
+      1,
+      2
+    ],
+    "reference_count": 7,
+    "figure_count": 1,
+    "table_count": 0,
+    "catalog_families": [
+      "Effective concurrency exceeds, or cannot use, the assigned CPU capacity",
+      "Placement or visibility conflicts with the workload's locality and communication",
+      "Concurrent steps, readiness and termination do not implement the intended workflow",
+      "Literal script options differ from the effective request and enforcement"
+    ],
+    "study_family": "NERSC Job Script Generator (2016 onward); Cori 2017 user-preparation report describes earlier generator.",
+    "contribution_relative_to_prior_records": "Extends the existing placement-cori-users record with Perlmutter, sequential/concurrent jobs and MPMD support; no independent efficacy evaluation.",
+    "metadata_corrections": [
+      "No title/DOI/year mismatch. Source prints second author Thorsten Kruth; retain existing canonical bibliographic Thorsten Kurth with a visible source variant and unresolved spelling check."
+    ],
+    "printed_authors": [
+      "Robin Shao",
+      "Thorsten Kruth",
+      "Zhengji Zhao"
+    ],
+    "status": "full_read",
+    "relevance_class": "Direct",
+    "record_path": "docs/research/slurm-script-review/papers/batch-shao-2022-job-script-generator.md",
+    "page_count": 3,
+    "reader": "/root/zotero_tools (AI; human validation pending)",
+    "human_validation": "pending",
+    "exclusion_or_access_reason": null,
+    "main_text_state": "full_read",
+    "retrieval_date": "2026-10-03",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/batch-shao-2022-job-script-generator.pdf",
+    "original_zotero_source_path": "/Users/nicolas/Zotero/storage/WYHL6MGJ/Shao et al. - 2022 - NERSC Job Script Generator.pdf",
+    "zotero_item_key": "E5R5VETZ",
+    "zotero_attachment_key": "WYHL6MGJ",
+    "reading_order_text_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/batch-shao-2022-job-script-generator.reading.txt",
+    "reading_coverage": "All 3 pages; abstract, Sections I-IV, acknowledgment, references 1-7 and Figure 1. No appendix.",
+    "identity_verification": "Supplied first page/DOI, full pagination and bibliographic content checked against requested recovery inventory; see metadata_corrections.",
+    "supplementary_material": "No separate supplementary attachment supplied. Linked code, live tools, benchmark inputs or raw data were not audited or executed.",
+    "missing_material": "No missing pages in supplied main paper. Linked artifacts remain unread; human validation pending.",
+    "previous_access_attempts": [
+      {
+        "date": "2026-10-03",
+        "url": "https://www.proceedings.com/content/067/067569webtoc.pdf",
+        "result": "Table of contents confirms title and start p.41; not the paper."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://sc22.supercomputing.org/session/index-34.htm?p=3480&post_type=page&sess=sess464",
+        "result": "Author/presentation metadata only."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://dblp.org/rec/conf/hust-ws/ShaoKZ22.html",
+        "result": "Web retrieval failed; bibliographic search shows pp.41-43."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://doi.org/10.1109/HUST56722.2022.00010",
+        "result": "web.run DOI open returned inaccessible; complete main text remains missing."
+      }
+    ],
+    "scope_notes": "Local Zotero recovery and paper reading only; no new web discovery, Zotero write, external message, commit or push."
+  },
+  {
+    "id": "batch-stephey-2022-podman",
+    "title": "Scaling Podman on Perlmutter: Embracing a community-supported container ecosystem",
+    "authors": [
+      "Laurie Stephey",
+      "Shane Canon",
+      "Aditi Gaur",
+      "Daniel Fulton",
+      "Andrew J. Younge"
+    ],
+    "year": 2022,
+    "doi_or_arxiv": "10.1109/CANOPIE-HPC56864.2022.00008",
+    "url": "https://doi.org/10.1109/CANOPIE-HPC56864.2022.00008",
+    "exact_edition": "IEEE CANOPIE-HPC 2022 proceedings PDF, 11 pages, printed 25-35.",
+    "publication_status": "2022 IEEE/ACM 4th International Workshop on Containers and New Orchestration Paradigms for Isolated Environments in HPC, pp. 25-35",
+    "relevance_reason": "Direct Slurm-launched container configuration and staging evidence, including measured runtime-mode choices and observed cgroup/metadata failure modes.",
+    "key_finding": "Container execution mode and shared-filesystem behavior produce workload/scale-dependent outcomes: Podman exec-mode helps several benchmarks but AstroPy at 256 nodes/128 ranks per node is over ten times slower than bare metal; DeepCAM comparison fixes 4000 images and 150 epochs (§V, Figs. 2-6).",
+    "limitation": "Single developmental Perlmutter setup; small or unreported repetitions, cache/background-load dependence, combined configuration changes, missing 128-node AstroPy scan, no DeepCAM convergence/quality comparison; artifacts unread and human validation pending.",
+    "reading_ranges": [
+      [
+        1,
+        3
+      ],
+      [
+        4,
+        6
+      ],
+      [
+        7,
+        9
+      ],
+      [
+        10,
+        11
+      ]
+    ],
+    "visual_pages": [
+      4,
+      6,
+      7,
+      8
+    ],
+    "reference_count": 38,
+    "figure_count": 6,
+    "table_count": 0,
+    "catalog_families": [
+      "Storage and staging conflict with access pattern, scale or data lifetime",
+      "Preparation and runtime dependencies are inappropriate for the execution environment",
+      "Concurrent steps, readiness and termination do not implement the intended workflow",
+      "Task granularity and scheduler traffic overwhelm useful task execution"
+    ],
+    "study_family": "NERSC Podman-HPC/Shifter lineage; selected Perlmutter benchmarks, not a production defect corpus or independent replication of prior container reports.",
+    "contribution_relative_to_prior_records": "Adds evaluated Podman launch modes, explicit cgroup/shared-configuration failures, negative container results and cache/fixed-training-budget boundaries to existing container evidence.",
+    "metadata_corrections": [
+      "Title, authors, year, DOI and pagination match requested identity."
+    ],
+    "status": "full_read",
+    "relevance_class": "Direct",
+    "record_path": "docs/research/slurm-script-review/papers/batch-stephey-2022-podman.md",
+    "page_count": 11,
+    "reader": "/root/zotero_tools (AI; human validation pending)",
+    "human_validation": "pending",
+    "exclusion_or_access_reason": null,
+    "main_text_state": "full_read",
+    "retrieval_date": "2026-10-03",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/batch-stephey-2022-podman.pdf",
+    "original_zotero_source_path": "/Users/nicolas/Zotero/storage/MSA54TD9/Stephey et al. - 2022 - Scaling Podman on Perlmutter Embracing a community-supported container ecosystem.pdf",
+    "zotero_item_key": "6PNPZY5Z",
+    "zotero_attachment_key": "MSA54TD9",
+    "reading_order_text_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/batch-stephey-2022-podman.reading.txt",
+    "reading_coverage": "All 11 pages; Sections I-VIII, acknowledgments, references 1-38 and Figures 1-6. No appendix.",
+    "identity_verification": "Supplied first page/DOI, full pagination and bibliographic content checked against requested recovery inventory; see metadata_corrections.",
+    "supplementary_material": "No separate supplementary attachment supplied. Linked code, live tools, benchmark inputs or raw data were not audited or executed.",
+    "missing_material": "No missing pages in supplied main paper. Linked artifacts remain unread; human validation pending.",
+    "previous_access_attempts": [
+      {
+        "date": "2026-10-03",
+        "url": "https://ieeexplore.ieee.org/document/10030014/",
+        "result": "Web tool returned effectively empty page."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://ieeexplore.ieee.org/stamp/stamp.jsp?tp=&arnumber=10030014",
+        "result": "Web tool inaccessible."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://ieeexplore.ieee.org/stampPDF/getPDF.jsp?tp=&arnumber=10030014",
+        "result": "Web tool inaccessible; curl returned 15410-byte HTML titled IEEE Xplore - Unable to Load Page, not a PDF."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://doi.org/10.1109/CANOPIE-HPC56864.2022.00008",
+        "result": "Web tool inaccessible."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://ajyounge.com/publications/",
+        "result": "Author publication listing supplies metadata without full-paper link for this entry."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://canopie-hpc.org/prev/2022/program/",
+        "result": "Workshop program supplies metadata and IEEE proceedings link, not main text."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://www.sc22.supercomputing.org/proceedings/workshops/workshop_pages/ws_canopie108.html",
+        "result": "SC22 archive page contains abstract/identity only, no paper link."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "web search: exact title with OSTI, eScholarship, arXiv, LBNL and PDF terms",
+        "result": "No primary full manuscript located; queries preserved in batch-search.jsonl."
+      }
+    ],
+    "scope_notes": "Local Zotero recovery and paper reading only; no new web discovery, Zotero write, external message, commit or push."
+  },
+  {
+    "id": "resources-jobstats",
+    "title": "Jobstats: A Slurm-Compatible Job Monitoring Platform for CPU and GPU Clusters",
+    "authors": [
+      "Josko Plazonic",
+      "Jonathan D. Halverson",
+      "Troy J. Comi"
+    ],
+    "year": 2023,
+    "doi_or_arxiv": "10.1145/3569951.3604396",
+    "url": "https://doi.org/10.1145/3569951.3604396",
+    "exact_edition": "Seven-page ACM PEARC 2023 proceedings-formatted PDF, printed 102-108, CC BY 4.0, includes Appendix A; final page retains revised/accepted date placeholders.",
+    "publication_status": "Practice and Experience in Advanced Research Computing (PEARC '23), July 23-27, 2023, pp. 102-108",
+    "relevance_reason": "Direct Slurm monitoring and allocation feedback: serial execution with excess CPUs, idle devices, excess memory/time, node fragmentation and runtime-informed alerts.",
+    "key_finding": "Jobstats combines Slurm/cgroup and Prometheus telemetry with more than 20 advice notes; it explicitly uses seff below 60 seconds, cannot attribute shared GPUs, and labels 11 of 17 displayed metric categories as node-level (§§2.3,2.6,3.1-3.2).",
+    "limitation": "Implementation/deployment report without labeled anomalies, accuracy, controlled overhead, user-response study or measured intervention savings; 2026 cancellation findings must not be backdated. Linked artifacts unread and human validation pending.",
+    "reading_ranges": [
+      [
+        1,
+        3
+      ],
+      [
+        4,
+        5
+      ],
+      [
+        6,
+        7
+      ]
+    ],
+    "visual_pages": [
+      1,
+      2,
+      3,
+      4,
+      7
+    ],
+    "reference_count": 24,
+    "figure_count": 1,
+    "table_count": 2,
+    "catalog_families": [
+      "Resource requests are unsupported by workload scaling or legitimate capacity needs",
+      "Effective concurrency exceeds, or cannot use, the assigned CPU capacity",
+      "A time request is inconsistent with its role as limit, prediction or scheduling input",
+      "Literal script options differ from the effective request and enforcement"
+    ],
+    "study_family": "Princeton Jobstats/Job Defense Shield, shared lineage with resources-jobstats-gpu-interventions (2026); no 2023 intervention cohort supplied.",
+    "contribution_relative_to_prior_records": "Supplies original architecture/alert provenance for the already-read 2026 report, including attribution/sampling limits; no independent efficacy replication.",
+    "metadata_corrections": [
+      "Expanded author names to Jonathan D. Halverson and Troy J. Comi from the supplied first page. Recorded final-page publication-date placeholders without guessing a different edition."
+    ],
+    "status": "full_read",
+    "relevance_class": "Direct",
+    "record_path": "docs/research/slurm-script-review/papers/resources-jobstats.md",
+    "page_count": 7,
+    "reader": "/root/zotero_tools (AI; human validation pending)",
+    "human_validation": "pending",
+    "exclusion_or_access_reason": null,
+    "main_text_state": "full_read",
+    "retrieval_date": "2026-10-03",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/resources-jobstats.pdf",
+    "original_zotero_source_path": "/Users/nicolas/Zotero/storage/78C8W8H7/Plazonic et al. - 2023 - Jobstats A Slurm-Compatible Job Monitoring Platform for CPU and GPU Clusters.pdf",
+    "zotero_item_key": "Z2IPBWD4",
+    "zotero_attachment_key": "78C8W8H7",
+    "reading_order_text_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/resources-jobstats.reading.txt",
+    "reading_coverage": "All 7 pages; Sections 1-4, acknowledgments, references 1-24, Appendix A.1-A.2, Figure 1 and Tables 1-2.",
+    "identity_verification": "Supplied first page/DOI, full pagination and bibliographic content checked against requested recovery inventory; see metadata_corrections.",
+    "supplementary_material": "No separate supplementary attachment supplied. Linked code, live tools, benchmark inputs or raw data were not audited or executed.",
+    "missing_material": "No missing pages in supplied main paper. Linked artifacts remain unread; human validation pending.",
+    "previous_access_attempts": [
+      "https://princetonuniversity.github.io/jobstats/publications/",
+      "https://dl.acm.org/doi/pdf/10.1145/3569951.3604396",
+      "https://dl.acm.org/doi/10.1145/3569951.3604396"
+    ],
+    "scope_notes": "Local Zotero recovery and paper reading only; no new web discovery, Zotero write, external message, commit or push."
+  },
+  {
+    "id": "resources-tacc-system-monitoring",
+    "title": "Understanding Application and System Performance Through System-wide Monitoring",
+    "authors": [
+      "R. Todd Evans",
+      "James C. Browne",
+      "William L. Barth"
+    ],
+    "year": 2016,
+    "doi_or_arxiv": "10.1109/IPDPSW.2016.145",
+    "url": "https://doi.org/10.1109/IPDPSW.2016.145",
+    "exact_edition": "IEEE IPDPSW 2016 proceedings PDF, 9 pages, printed 1702-1710.",
+    "publication_status": "2016 IEEE International Parallel and Distributed Processing Symposium Workshops, pp. 1702-1710",
+    "relevance_reason": "Direct runtime detection of allocation/parallel-execution mistakes, idle reserved nodes and high-memory-queue misuse; the detailed WRF I/O case is supporting mechanism evidence rather than a script repair.",
+    "key_finding": "Reports idle nodes in over 2% of Q4 2015 Stampede jobs and inspects a WRF per-iteration file-open loop: one user's 105 jobs show lower CPU user time than the 16741-job WRF population; repair was ongoing (§V, pp. 1707-1708).",
+    "limitation": "Observational queries with different denominators and repeated users; no validated anomaly rate or completed WRF speedup. Table/prose ratio directions conflict and WRF open/close means are inconsistent under common weighting. Scheduler unspecified, artifacts unread, human validation pending.",
+    "reading_ranges": [
+      [
+        1,
+        3
+      ],
+      [
+        4,
+        6
+      ],
+      [
+        7,
+        9
+      ]
+    ],
+    "visual_pages": [
+      1,
+      3,
+      5,
+      6,
+      7
+    ],
+    "reference_count": 34,
+    "figure_count": 5,
+    "table_count": 1,
+    "catalog_families": [
+      "Resource requests are unsupported by workload scaling or legitimate capacity needs",
+      "Storage and staging conflict with access pattern, scale or data lifetime",
+      "Preparation and runtime dependencies are inappropriate for the execution environment",
+      "Effective concurrency exceeds, or cannot use, the assigned CPU capacity"
+    ],
+    "study_family": "TACC Stats/Lariat/SUPReMM/XDMoD; extends TACC Stats 2014. Q4 2015 Stampede WRF case is distinct from described 2014 cases/CCR Rush example, not an independent monitoring-family replication.",
+    "contribution_relative_to_prior_records": "Adds real-time collection/attribution limits, explicit production query denominators, idle-node observation and inspected WRF I/O mechanism; retains overlap with TACC Stats/Open XDMoD and disputed aggregates.",
+    "metadata_corrections": [
+      "Verified three authors, DOI, year and pagination; normalized title capitalization to supplied first page. Changed provisional Supporting HPC evidence to Direct based on §V-A allocation/submission observations."
+    ],
+    "status": "full_read",
+    "relevance_class": "Direct",
+    "record_path": "docs/research/slurm-script-review/papers/resources-tacc-system-monitoring.md",
+    "page_count": 9,
+    "reader": "/root/zotero_tools (AI; human validation pending)",
+    "human_validation": "pending",
+    "exclusion_or_access_reason": null,
+    "main_text_state": "full_read",
+    "retrieval_date": "2026-10-03",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/resources-tacc-system-monitoring.pdf",
+    "original_zotero_source_path": "/Users/nicolas/Zotero/storage/FS4VLWVU/Evans et al. - 2016 - Understanding Application and System Performance Through System-Wide Monitoring.pdf",
+    "zotero_item_key": "5TA5FW9D",
+    "zotero_attachment_key": "FS4VLWVU",
+    "reading_order_text_path": "/private/tmp/icpe-slr-corpus/zotero-recovery/resources-tacc-system-monitoring.reading.txt",
+    "reading_coverage": "All 9 pages; Sections I-VIII, acknowledgments, references 1-34, Table I and Figures 1-5. No appendix.",
+    "identity_verification": "Supplied first page/DOI, full pagination and bibliographic content checked against requested recovery inventory; see metadata_corrections.",
+    "supplementary_material": "No separate supplementary attachment supplied. Linked code, live tools, benchmark inputs or raw data were not audited or executed.",
+    "missing_material": "No missing pages in supplied main paper. Linked artifacts remain unread; human validation pending.",
+    "previous_access_attempts": [
+      "https://doi.org/10.1109/IPDPSW.2016.145",
+      "https://ieeexplore.ieee.org/document/7530071/",
+      "https://ieeexplore.ieee.org/stamp/stamp.jsp?tp=&arnumber=7530071"
+    ],
+    "scope_notes": "Local Zotero recovery and paper reading only; no new web discovery, Zotero write, external message, commit or push."
+  }
+]
