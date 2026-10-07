@@ -1,0 +1,151 @@
+{
+  "source_id": "W2126503937",
+  "title": "Policy Based Job Analysis",
+  "year": 2007,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W2126503937.md",
+  "lines_read": 165,
+  "total_lines": 165,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Describes job-analysis services that flag over-requested walltime and memory against the scheduler's job categories and recommend submission-parameter changes, with examples from WestGrid production data on a Moab system."
+  },
+  "tier": "A",
+  "summary": "HPCS 2007 paper from the University of Calgary describing a job analysis suite (System Usage Analysis service and Job Centric Monitoring service) that combines job accounting data with the Moab scheduler policy, which maps requested walltime and processor count into job categories with different numbers of eligible nodes. Examples from a 36-node WestGrid AlphaServer SC45 (2005-2006) show per-category usage, waiting time and expansion factor for one group, and a single-job view with a walltime accuracy ratio (run time / requested walltime of 0.31) and a recommendation to lower the walltime limit so that more nodes become eligible. It is a tool and example paper without a prevalence study or controlled evaluation; waiting-time effects are not isolated from other factors.",
+  "instances": [
+    {
+      "instance_id": "W2126503937-i01",
+      "practice": "Requesting a walltime far above the job's run time, which lands the job in a policy category with fewer eligible nodes",
+      "quote": "Users can learn if they are grossly overestimating walltime required for a job and can reduce this value appropriately. Depend- ing on scheduler policy this could increase the number of el- igible resources and increase the chance of having an earlier start time for the job.",
+      "locator": "4.2 Job Centric Monitoring Example",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "Depends on scheduler policy: on the WestGrid Moab system eligible nodes depend on the requested walltime and processor count (Table 1: for 1-2 CPUs, 16 nodes for 0-3 h, 14 for 3-24 h, 8 for 24-168 h). Stated for the example job as a chance of reduced waiting time, not a measured effect. The introduction also says an unnecessarily large walltime can make a job difficult to schedule and lengthen queuing delay.",
+      "benign_cases": "The reduced limit must stay above the real run time; users with flexibility in job length can choose a walltime that fits a category with more eligible nodes.",
+      "remedy": "Reduce the walltime limit to the next policy category that still exceeds the run time (the tool recommended 129600 s to 86400 s).",
+      "magnitude": "Example job: walltime accuracy 0.31 (about three times the required walltime requested); lowering the limit from 129600 s to 86400 s raises eligible nodes from 24 to 34 of 36."
+    },
+    {
+      "instance_id": "W2126503937-i02",
+      "practice": "A walltime accuracy (run time divided by requested walltime) far below one",
+      "quote": "Accuracy of the walltime limit is calculated by dividing the run time by the requested walltime limit. A value close to one indicates a very accurate estimation of the walltime required by the job whereas a small value indi- cates that much more walltime was requested than needed.",
+      "locator": "4.2 Job Centric Monitoring Example",
+      "element": "C",
+      "consequences": ["F5", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "A job-level detection rule computed from the job information service (run time, requested walltime limit). No threshold is given; the example job scores 0.31. Reported alongside the expansion factor (time from submission to completion divided by the actual run time).",
+      "benign_cases": "not stated",
+      "remedy": "Lower the walltime limit towards the observed run time, subject to policy categories.",
+      "magnitude": "Walltime accuracy 0.31 for the example job; no prevalence across jobs is given."
+    },
+    {
+      "instance_id": "W2126503937-i03",
+      "practice": "Requesting more memory than the job uses, which can shrink the set of eligible nodes",
+      "quote": "By examining information provided in other views, such as memory usage information, a user could learn if they are requesting an appropriate amount of memory. Reducing the amount of memory requested could also result in a greater number of eligible resources.",
+      "locator": "4.2 Job Centric Monitoring Example",
+      "element": "B",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Scheduler policy can reserve nodes for jobs requesting more than a given memory per node. Only stated as a possibility; no example job or measurement.",
+      "benign_cases": "not stated",
+      "remedy": "Check per-process and node memory usage in the monitoring view and lower the memory request accordingly.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2126503937-i04",
+      "practice": "Submitting multi-day jobs instead of splitting them with checkpoint and restart into runs shorter than 24 hours",
+      "quote": "If the user could split the jobs in the second job category into run times less than 24 hours then it may be possible for waiting time to be reduced.",
+      "locator": "4.1 System Usage Analysis Example",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "recommends",
+      "conditions": "One accounting group in September 2005 on the SC45 system. Table 2 shows the (1-7 days / 5-128 CPUs) category with 24 eligible nodes and average expansion factor 4.48 against 1.88 for (3-24 hours / 5-128 CPUs) with 34 eligible nodes (21 jobs against 174). The authors stress that many other factors affect waiting time, including whether the user submitted many jobs together or one after another. Scheduler policy limits walltime so long GROMACS simulations must be split via its checkpointing.",
+      "benign_cases": "not stated",
+      "remedy": "Split long runs into jobs under 24 hours using application checkpointing (GROMACS example).",
+      "magnitude": "Expansion factor 4.48 for the 1-7 day category against 1.88 for the 3-24 hour category, uncontrolled (21 vs 174 jobs; average wait 125.56 h vs 14.76 h for jobs that waited)."
+    },
+    {
+      "instance_id": "W2126503937-i05",
+      "practice": "Submitting a large number of jobs of one category together, so the user's own jobs wait for resources",
+      "quote": "a user could have submitted a large number of jobs together or they could have waited for the previous job to finish before submitting the next one.",
+      "locator": "4.1 System Usage Analysis Example",
+      "element": "G",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Presented as a confounding factor for waiting time, not as a recommendation. When many jobs are submitted together there may not be enough resources to run all at once, so many wait; when the next job is submitted only after the previous finishes, earlier jobs do not block later ones, 'likely resulting in lower waiting times'. Applies to the waiting of an individual job, not necessarily completion time of the whole set.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2126503937-i06",
+      "practice": "Requesting multiple processors for a sequential job to run on nodes reserved for parallel jobs",
+      "quote": "a sequen- tial job could be run on a node reserved for parallel jobs just by requesting multiple processors at submission time.",
+      "locator": "2.3 End User",
+      "element": "B",
+      "consequences": ["F8", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Described as a possible exploitation of the system by choosing submission parameters that do not reflect real requirements; no occurrence is measured.",
+      "benign_cases": "The fact that the user's resource allocation is exhausted more quickly helps deter this behaviour; some systems may monitor and prevent it.",
+      "remedy": "System-level monitoring and allocation accounting (site measures).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2126503937-i07",
+      "practice": "Choosing job submission parameters without knowing the scheduler's policies and job categories",
+      "quote": "Users are rarely aware of all of the different policies and constraints that affect the ability of a job to run and thus may be limiting their system usage by poor selection of job submission parameters.",
+      "locator": "1. Introduction",
+      "element": "A",
+      "consequences": ["F5", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Policies can restrict maximum walltime, memory and processors and define node subsets (for example multi-processor-only nodes or nodes for short jobs), plus fairshare and reservations. The paper says walltime is 'often chosen based on past experience'.",
+      "benign_cases": "not stated",
+      "remedy": "Use policy-aware analysis tools that show job categories, eligible nodes and recommended parameter changes.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2126503937-i08",
+      "practice": "Reusing job submission parameters tuned for one site on another site",
+      "quote": "What might be a good set of job submission parameters for one site might not be good for another site.",
+      "locator": "1. Introduction",
+      "element": "A",
+      "consequences": ["F6"],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Stated for grid environments with different processing capabilities, schedulers and scheduler policies. No data.",
+      "benign_cases": "not stated",
+      "remedy": "Automatic negotiation of job parameters based on common models of jobs, applications, systems and scheduler policy (future work).",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "System Usage Analysis service: usage by user, group, requested walltime, processors, memory, actual walltime and scheduler-policy job category, with eligible-node counts.",
+    "Job Centric Monitoring (JCM) service: per-job process and node monitoring joined with scheduler policy to give submission-parameter recommendations.",
+    "Walltime accuracy = run time / requested walltime; expansion factor = (submission-to-completion time) / actual run time."
+  ],
+  "figure_dependent_claims": [
+    "Fig. 2: system usage by one group over September 2005 per policy job category (the shift from 3-24 h to 1-7 day jobs late in the month).",
+    "Fig. 3: job information view with walltime accuracy and the recommendation, values are repeated in the text."
+  ],
+  "snowball_leads": [
+    "Curry and Simmonds 2006, Job centric cluster monitoring"
+  ],
+  "notes": "2007 Moab/Tru64 system with walltime/processor categories; the node-eligibility mechanism transfers to Slurm only where partitions or QOS limits are keyed on walltime. All claims about reduced waiting time are hypotheses ('may', 'could'); Table 2 expansion factors are uncontrolled and based on small job counts (for example 1 to 26 jobs in several categories), and the expansion factor divides by actual run time, so short jobs in the 0-3 h categories show high values (3.74 and 4.14) without a policy explanation in the text. The paper does not report how many jobs overestimate walltime."
+}

@@ -1,0 +1,152 @@
+{
+  "source_id": "W4417028392",
+  "title": "Evaluating the impact of task aggregation in workflows with shared resource environments: use case for the MONARCH application",
+  "year": 2025,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W4417028392.md",
+  "lines_read": 294,
+  "total_lines": 294,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Measures, with a Slurm simulator, the queue-time cost of submitting each task of a sequential workflow as a separate job versus one aggregated job, and relates queue time to fair share and to requested CPUs and runtime."
+  },
+  "tier": "B",
+  "summary": "Slurm-simulator study (BSC simulator, MareNostrum 4 scheduler configuration) of Autosubmit wrappers that aggregate consecutive workflow tasks (MONARCH NMMB: 96 CPUs, 1800 s, seven chunks) into one batch job. Static synthetic LUMI-shaped workloads show fair share, not requested CPUs or runtime, dominates queue time (correlation -0.87). A dynamic CEA-Curie 2012 trace shows wrapping cut queue time by at most 7 % of workflow runtime (average 1 %), with negative outliers explained by backfill and smaller gains at high fair share. Relevant as evidence that chains of separate dependent jobs pay repeated queue penalties, and that one longer job is better only conditionally.",
+  "instances": [
+    {
+      "instance_id": "W4417028392-i01",
+      "practice": "Submitting each task of a sequential multi-chunk workflow as its own dependent job instead of aggregating the chain into one longer job (vertical wrapper)",
+      "quote": "We observed a maximum difference in queue time between unwrapped and wrapped of 7 % of the total runtime of the workflow.",
+      "locator": "6 Conclusions; 5 Discussion; Fig. 6",
+      "element": "G",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Slurm simulator with MareNostrum 4 scheduling configuration; dynamic CEA-Curie trace, week of 9-15 June 2012, six submission instants; MONARCH tasks of 96 CPUs and 1800 s, seven chunks, wrapped into one 12 600 s, 96-CPU job; benefit attributed to avoiding repeated queuing under a low fair share; chained tasks were pre-submitted at the best-case predecessor-finish time (simulator has no dynamic submission); results are simulation, not production.",
+      "benign_cases": "With a higher fair share the impact of wrapping decreases; in three simulated cases the unwrapped workflow waited less (see separate instances).",
+      "remedy": "Aggregate subsequent tasks into a single submission (Autosubmit vertical wrapper); tasks are not altered, so checkpointing and dependencies are preserved and a failed task is relaunched inside the job without a new submission.",
+      "magnitude": "Maximum 7 % of total workflow runtime less queue time; average 1 % across dynamic runs. Authors extrapolate at least eight fewer days of queue time for half of the IS-ENES3 CMIP6 simulations and 35 % to 70 % of the 10 %-20 % queue overhead reported by Acosta et al. 2024."
+    },
+    {
+      "instance_id": "W4417028392-i02",
+      "practice": "Aggregating sequential workflow tasks into one longer job request that backfill cannot fit, so it waits longer than the separate small tasks",
+      "quote": "We observed three negative outliers, that is, the instances where the unwrapped workflow stood less in queue than the wrapped.",
+      "locator": "5 Discussion; 4.2 Dynamic Workload",
+      "element": "G",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Authors attribute the outliers to the combination of running and queued jobs letting backfill start the smaller separate tasks earlier; a longer job has fewer free spots to run in and must wait for its priority. Outliers occurred at the worst fair share, 0.4 and 0.6 in the dynamic simulation.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "Three negative outliers among the simulated cases; size of the penalty not stated in text (box plot, Fig. 6). Authors judge the scenario unlikely given how few instances occurred."
+    },
+    {
+      "instance_id": "W4417028392-i03",
+      "practice": "Aggregating sequential tasks into one longer job when the user's or group's fair share is already high",
+      "quote": "This is not as clear in the dynamic results, but we observe that with a higher fair share, the impact of using wrappers decreases.",
+      "locator": "6 Conclusions",
+      "element": "G",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Static synthetic LUMI-shaped workload (1000 jobs, 100 users): a fair share of just 0.5 was enough for the single tracked job to run immediately; this exponential relation arises from how the authors set synthetic prior usage. In the dynamic CEA-Curie runs the trend is weaker. Fair share is shared with the user's group.",
+      "benign_cases": "At high fair share, separate submission costs little queue time.",
+      "remedy": "not stated",
+      "magnitude": "Average-wait versus fair-share correlation of -0.87 in static runs; no figure for the shrinking benefit in dynamic runs."
+    },
+    {
+      "instance_id": "W4417028392-i04",
+      "practice": "Requesting larger CPU counts and runtimes for a job (here 96 to 1152 CPUs and 1800 to 12 600 s on a 360 448-core machine)",
+      "quote": "Moreover, we observe the independence of the allocated CPUs and runtime with respect to the queue time.",
+      "locator": "4.1 Static Workloads",
+      "element": "B",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Static simulations only: 1000-job synthetic workloads submitted at once, requests tiny relative to the machine; authors explain the null result by the simulations being short, so the age factor cannot build up and backfill is not noticeable. Correlation of queue time with runtime 0.0048 and with CPUs 0.0007.",
+      "benign_cases": "Within the tested range and conditions a larger CPU or runtime request did not raise queue time; authors do not claim this holds for long-running queue dynamics.",
+      "remedy": "not stated",
+      "magnitude": "Correlation of average queue time with runtime 0.0048 and with CPUs 0.0007, versus -0.8720 with fair share (Table 4)."
+    },
+    {
+      "instance_id": "W4417028392-i05",
+      "practice": "Requesting more wallclock time and CPUs than needed, which makes the job less likely to be backfilled",
+      "quote": "Therefore, the smaller the job is in terms of wallclock and/or CPUs requested, the more likely it is to be backfilled.",
+      "locator": "2.1 Scheduling algorithms of Slurm",
+      "element": "B",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Describes Slurm backfill: lower-priority jobs may start before higher-priority ones if they do not delay them. The paper states the mechanism but does not frame over-requesting as a script defect or measure it directly.",
+      "benign_cases": "not stated",
+      "remedy": "Request smaller wallclock and/or CPU counts (implied by the mechanism).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4417028392-i06",
+      "practice": "Submitting to the default QoS when a higher-priority QoS (for example debug) fits the job",
+      "quote": "From the user side, this means higher priority upon submission, hence less waiting time, at the cost of a more constrained job submission.",
+      "locator": "1 Introduction (priority factors, QoS)",
+      "element": "A",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "recommends",
+      "conditions": "Administrators typically create QoSs by job length and size (for example standard, debug, xlarge, xlong) and normally use QoS to favour smaller jobs such as debugging jobs; the trade-off is a more constrained submission. The paper does not measure the QoS effect.",
+      "benign_cases": "not stated",
+      "remedy": "Choose a QoS with higher priority when the job fits its constraints.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4417028392-i07",
+      "practice": "Chaining workflow tasks with job dependencies so each task queues separately after its predecessor finishes",
+      "quote": "Thus, the age factor increases while the job waits in the queue for its dependency to finish, resulting in a higher priority than they would have in reality.",
+      "locator": "5.1 Limitations",
+      "element": "G",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "The paper's Slurm age-factor definition discounts time waiting for dependencies and time held by the user, so a dependent job does not accumulate age priority while its predecessor runs; the simulator pre-submitted tasks and so overstated their priority. Authors found the added age priority marginal in their configuration (about 293 versus 1000 from a fair share of 0.01).",
+      "benign_cases": "not stated",
+      "remedy": "Aggregate the chain into one submission (see i01).",
+      "magnitude": "Age contribution of at most about 293 priority points (stated as 1176 s in one sentence and 1776 s as the maximum queue time elsewhere in the same passage) versus 1000 points from a fair share of 0.01."
+    },
+    {
+      "instance_id": "W4417028392-i08",
+      "practice": "Submitting each concurrent workflow task as its own job on platforms that cap the number of jobs queued per user",
+      "quote": "Additionally, wrapping is also employed for concurrent tasks in order to comply with the maximum number of jobs in the queue.",
+      "locator": "1 Introduction (wrappers)",
+      "element": "G",
+      "consequences": ["F8"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "Horizontal wrappers in Autosubmit; also reported for the Destination Earth digital twin to comply with platform policy on maximum jobs queuing per user. The failure mode when the cap is exceeded is not described.",
+      "benign_cases": "not stated",
+      "remedy": "Wrap concurrent tasks into a single horizontal job.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "Autosubmit wrappers: vertical, horizontal, vertical-horizontal and horizontal-vertical aggregation of workflow tasks into one Slurm job, retaining task-level dependencies and checkpoints.",
+    "BSC Slurm simulator: used for the evaluation, built from Slurm executables with controlled time; not a script checker."
+  ],
+  "figure_dependent_claims": [
+    "Difference in time-to-solution between unwrapped and wrapped runs across fair-share values and six submission instants (Fig. 6), including which cases are negative.",
+    "Exponential decay of queue time with fair share (Fig. 4) and linear growth of priority with fair share (Fig. 5).",
+    "Full result tables are only in the Zenodo archive, not in the paper."
+  ],
+  "snowball_leads": [
+    "Acosta 2024, The computational and energy cost of simulation and storage for climate science: lessons from CMIP6",
+    "Patel 2020, Job characteristics on large-scale systems: long-term analysis, quantification, and implications"
+  ],
+  "notes": "Final GMD version of the EGUsphere preprint W4410541633 (the preprint is excluded as E5). The final version reports an average 1 % queue-time reduction and a maximum of 7 %; the preprint's introduction says an average of 7 %, and its discussion explicitly recommends aggregating at fair share below 0.4, a threshold absent from the final text. Evidence is simulation only (no production measurements); the simulator cannot model dynamic dependency submission or node sharing, and the paper says it is not deterministic. Internal inconsistencies: PriorityMaxAge is 10 d in Table 1 but 7 d is used in the age-factor arithmetic; 1176 s versus 1776 s for the maximum observed queue time. The queue-time overhead of 10 %-20 % is quoted from Acosta et al. 2024, not measured here. Two-column PDF extraction garbles the abstract and equations."
+}

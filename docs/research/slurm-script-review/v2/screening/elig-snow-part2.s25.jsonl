@@ -1,0 +1,30 @@
+{"rid": "W2931816634", "decision": "unsure", "criterion": "I1", "predicted_tier": "B", "reason": "MPI task mapping across nodes saves up to 61 percent; unclear whether tied to Slurm launch options."}
+{"rid": "W2991897961", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Workflow-engine porting to Summit; no job-script practice-level finding."}
+{"rid": "W4250424857", "decision": "exclude", "criterion": "E1", "predicted_tier": "X", "reason": "Runtime-prediction ML framework for backfilling; user estimates only as background input."}
+{"rid": "W2533586278", "decision": "exclude", "criterion": "E2", "predicted_tier": "X", "reason": "OpenMP variability on workstation multicores; thread-affinity effects without batch job configuration link."}
+{"rid": "W4308404500", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Container workflow for distributed DL with SBATCH template; no anti-pattern or consequence evidence."}
+{"rid": "W4402673868", "decision": "exclude", "criterion": "E1", "predicted_tier": "X", "reason": "New online memory-prediction method for Nextflow workflows; conservative user sizing is only motivation."}
+{"rid": "W3179396563", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Administrator-side detection of similar jobs and software packages; no user script practice."}
+{"rid": "W2744121667", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Short JOSS description of the Launcher HTC tool; no practice-level finding."}
+{"rid": "W3134136452", "decision": "unsure", "criterion": "I1", "predicted_tier": "B", "reason": "Admin workload-report system; closing cites incorrect launch configuration, too many processes per node, crash-submitting scripts."}
+{"rid": "W1973696811", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "NERSC workload trend characterization; no user practice finding."}
+{"rid": "W2763745965", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Three-page memory-centric affinity algorithm (mpibind); no measured user practice or consequence evidence."}
+{"rid": "W2807768278", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Tianhe-1A workload characterization and quota-constrained waiting time; no script practice."}
+{"rid": "W3032953626", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Container image configuration workflow for MEGADOCK; no job-script practice evidence."}
+{"rid": "W3208791428", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "QuantEx container deployment case study and bare-metal comparison; no script practice evidence."}
+{"rid": "W1581344573", "decision": "exclude", "criterion": "E1", "predicted_tier": "X", "reason": "1998 run-time prediction technique from historical jobs; scheduler input, not user practice."}
+{"rid": "W2555221126", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Monitoring-based user analysis tool; only passing mention of user mistakes in start configuration."}
+{"rid": "W3094168241", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "User efficiency survey and MSU tool description; no job-script practice-level finding."}
+{"rid": "W3148364639", "decision": "exclude", "criterion": "E1", "predicted_tier": "X", "reason": "Preprint version of runtime-prediction scheduler input paper; user estimates only background."}
+{"rid": "W4318147671", "decision": "exclude", "criterion": "E1", "predicted_tier": "X", "reason": "RL task-sizing method for Nextflow; user over-estimation cited only as motivation."}
+{"rid": "W7172452946", "decision": "unsure", "criterion": "I1", "predicted_tier": "B", "reason": "Measures ranks per GPU tile and binding configurations on Aurora; unclear whether job-configuration oriented or app tuning."}
+{"rid": "W1983430314", "decision": "eligible", "criterion": "I1", "predicted_tier": "B", "reason": "Redundant batch requests: simulation and production-scheduler measurements of load, fairness, predictability from user submission practice."}
+{"rid": "W4226366561", "decision": "unsure", "criterion": "I1", "predicted_tier": "B", "reason": "Titan scheduler-log study of how users request resources and usage; request-sizing findings unclear."}
+{"rid": "W4407506366", "decision": "eligible", "criterion": "I1", "predicted_tier": "B", "reason": "Analyzes shift in expected versus actual wall-clock requests of users after scheduling policy change."}
+{"rid": "W1970212427", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Grid job arrival and delay modeling on EGEE; overestimated runtimes mentioned only in passing."}
+{"rid": "W2895413049", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "HTCondor introductory tutorial for biologists; no anti-pattern or consequence evidence."}
+{"rid": "W4285744212", "decision": "eligible", "criterion": "I1", "predicted_tier": "A", "reason": "Monitoring tool with rules flagging over/under-sized allocations, serial tasks on many cores, idle salloc."}
+{"rid": "W1544142263", "decision": "eligible", "criterion": "I1", "predicted_tier": "B", "reason": "Real user runtime estimates cluster on few values, max runtime popular, hindering backfilling."}
+{"rid": "W2912160038", "decision": "unsure", "criterion": "I1", "predicted_tier": "B", "reason": "Tool paper noting bundled mpirun launches can over-tax service nodes and crash scheduler; evidence unclear."}
+{"rid": "W3210207378", "decision": "eligible", "criterion": "I1", "predicted_tier": "B", "reason": "Benchmarks nodes, processes per node, threads, placement and exclusive-mode launch parameters, with large execution-time effects."}
+{"rid": "W4413727014", "decision": "unsure", "criterion": "I1", "predicted_tier": "B", "reason": "Time-limit versus checkpoint misalignment causes tail waste measured on trace; mostly daemon design."}

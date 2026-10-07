@@ -1,0 +1,25 @@
+{
+  "source_id": "W4362505433",
+  "title": "How Do ML Jobs Fail in Datacenters? Analysis of a Long-Term Dataset from an HPC Cluster",
+  "year": 2023,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W4362505433.md",
+  "lines_read": 261,
+  "total_lines": 261,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "exclude",
+    "criterion": "E4",
+    "reason": "Characterizes failure states, timing and autocorrelation of 2.3 million Slurm jobs but attributes none of them to a user-controlled script practice or submission setting."
+  },
+  "tier": "X",
+  "summary": "ICPE 2023 companion paper analysing Slurm scheduler logs of 2,301,128 jobs from the SURF Lisa cluster in 2022, comparing jobs on GPU nodes (treated as ML) with generic jobs. Reports a higher non-completion rate for ML jobs (23.06% FAILED versus 14.72%), CANCELLED and TIMEOUT shares about twice the generic ones, most failures in the first six minutes, failed ML jobs consuming 10.6% of the CPU time of completed ML jobs (7.6% generic), and week- and day-level autocorrelation of failures. No analysis of requested resources, walltime or script content.",
+  "instances": [],
+  "tools_or_rules": [
+    "Toolbox for collecting, cleaning and characterizing Slurm job-trace failures (data collection, clean-up, failure characterization, autocorrelation); not a script checker"
+  ],
+  "figure_dependent_claims": [
+    "Figures 5-8: job-duration ECDFs, per-day and per-hour failure counts, CPU-count ECDFs and autocorrelation functions"
+  ],
+  "snowball_leads": [],
+  "notes": "Context only. If a deep reviewer wants prevalence context: TIMEOUT 4.38% of ML jobs versus 2.12% of generic jobs, OUT_OF_MEMORY under 1% for both, CANCELLED 10.15% versus 5.47%; the paper does not link TIMEOUT or OOM to requested walltime or memory. The authors say they cannot yet use the findings to tune any component and offer only conjectures (exploratory single-CPU failed jobs, unexplained 3x CPU demand of ML development jobs). ML jobs are identified only by running on GPU nodes, a limitation the paper acknowledges. Single cluster, single year."
+}

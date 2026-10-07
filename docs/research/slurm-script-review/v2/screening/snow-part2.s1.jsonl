@@ -1,0 +1,302 @@
+{"rid": "W103398361", "decision": "exclude", "criterion": "E4", "reason": "Virtualized shared-infrastructure resource management; no job-script practice."}
+{"rid": "W129555778", "decision": "exclude", "criterion": "E4", "reason": "Workflow systems on clusters/grids; no script-level practice finding."}
+{"rid": "W1479930331", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W1490601531", "decision": "exclude", "criterion": "E4", "reason": "NERSC procurement workload analysis; no job-script practice finding."}
+{"rid": "W1500581971", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W1509413870", "decision": "uncertain", "criterion": "I1", "reason": "Partition size selection for requests; abstract missing; may concern request sizing."}
+{"rid": "W1524088989", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W1531218787", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W1540239946", "decision": "exclude", "criterion": "E4", "reason": "Workload logs/model comparison; no user-practice finding."}
+{"rid": "W1546243928", "decision": "exclude", "criterion": "E4", "reason": "DevOps/CI/CD overview; outside HPC job scripts."}
+{"rid": "W1556749726", "decision": "exclude", "criterion": "E4", "reason": "Cloud/grid workflow or data system; no job-script practice."}
+{"rid": "W1565072834", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W1571646234", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W1578105119", "decision": "exclude", "criterion": "E4", "reason": "Hardware or system failure study; not user job scripts."}
+{"rid": "W1587926618", "decision": "exclude", "criterion": "E4", "reason": "MapReduce/cloud resource prediction; outside HPC job scripts."}
+{"rid": "W1599668757", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W1605496038", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W163279008", "decision": "exclude", "criterion": "E4", "reason": "Grid overlay failure design; no job-script practice."}
+{"rid": "W1686810756", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W1734652923", "decision": "exclude", "criterion": "E4", "reason": "Distributed application execution abstractions; no script-practice evidence."}
+{"rid": "W1770572709", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W1808218908", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W1842268893", "decision": "exclude", "criterion": "E4", "reason": "MapReduce/cloud resource prediction; outside HPC job scripts."}
+{"rid": "W1884004174", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W1922488145", "decision": "exclude", "criterion": "E4", "reason": "Workflow/cloud scheduling; no job-script practice finding."}
+{"rid": "W1944213197", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W195666183", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W1965236795", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W1967359646", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W1969255289", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W1971981178", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W1973500892", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W1974752004", "decision": "exclude", "criterion": "E4", "reason": "Cloud/grid workflow or data system; no job-script practice."}
+{"rid": "W1978252943", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W1980701564", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W1982952953", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W1984689820", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W1987281948", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W1988888548", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W1992930088", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W1995978685", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W1999944117", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2001674899", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2003949305", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2006020505", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W200984936", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2013157388", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2015613609", "decision": "exclude", "criterion": "E4", "reason": "Cloud/grid workflow or data system; no job-script practice."}
+{"rid": "W2017008479", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2019609318", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2023214828", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2025283258", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2027860831", "decision": "exclude", "criterion": "E4", "reason": "Software tool description; no practice-level finding."}
+{"rid": "W2029528428", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W203188290", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2034609836", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2036685513", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2039631162", "decision": "exclude", "criterion": "E4", "reason": "Hardware or system failure study; not user job scripts."}
+{"rid": "W2042396109", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2045204781", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2046565719", "decision": "exclude", "criterion": "E4", "reason": "Energy measurement library; not job scripts."}
+{"rid": "W2048407427", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2050243183", "decision": "exclude", "criterion": "E4", "reason": "Cloud HPC comparison; no job-script practice finding."}
+{"rid": "W2052739421", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2055964748", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2058791854", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2061739327", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2065325623", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2068238590", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2070414229", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2072970694", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2075243474", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2077393361", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2078794610", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2080064769", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2082080969", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2084563005", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2086957099", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2090215046", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2092157292", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2094587335", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2097016368", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2099170436", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2100493249", "decision": "exclude", "criterion": "E4", "reason": "Workload logs/model comparison; no user-practice finding."}
+{"rid": "W2102182691", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2103211173", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2104774006", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2107959373", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2109515201", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2112107333", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2114334194", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2115711419", "decision": "uncertain", "criterion": "I1", "reason": "Job-log/RAS co-analysis of job failures; abstract unclear on user-script causes."}
+{"rid": "W2119565742", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2120638704", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2122962988", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2124183210", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2125584498", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2127538310", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2130612989", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2131975293", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2135079642", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2136434791", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2139156547", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2140895681", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2142262986", "decision": "uncertain", "criterion": "I1", "reason": "Job failure prediction from workload features; grid setting, unclear user-script link."}
+{"rid": "W2143640150", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2146006411", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2148193576", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2149498546", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2150981663", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2153228154", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2154010459", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2155613343", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2157203791", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2159159598", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2160838922", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2162653998", "decision": "exclude", "criterion": "E4", "reason": "Infrastructure/benchmark/data-center study; no job-script practice."}
+{"rid": "W2164473022", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2166581231", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2168102371", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2170305808", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2173213060", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2181023274", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2186260065", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2194775991", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2212856205", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2241865137", "decision": "uncertain", "criterion": "I1", "reason": "XALT job-level software data mining; may report user software practice."}
+{"rid": "W2250360216", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2259543040", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2275970516", "decision": "exclude", "criterion": "E4", "reason": "Data service at HPC center; site-side, no script practice."}
+{"rid": "W2281378546", "decision": "exclude", "criterion": "E4", "reason": "Cloud/grid workflow or data system; no job-script practice."}
+{"rid": "W2291650579", "decision": "exclude", "criterion": "E4", "reason": "Infrastructure/benchmark/data-center study; no job-script practice."}
+{"rid": "W2296795594", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2325972454", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2334411327", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2343748426", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2402091333", "decision": "exclude", "criterion": "E4", "reason": "Cloud/grid workflow or data system; no job-script practice."}
+{"rid": "W2412443786", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W246063980", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2469312771", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W248108529", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2496669261", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2505984551", "decision": "exclude", "criterion": "E4", "reason": "Cloud/grid workflow or data system; no job-script practice."}
+{"rid": "W2513383847", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2522491248", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2528110265", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2533862735", "decision": "exclude", "criterion": "E4", "reason": "Cloud/grid workflow or data system; no job-script practice."}
+{"rid": "W2539963821", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2549557454", "decision": "exclude", "criterion": "E4", "reason": "Software environment deployment at site; admin-focused, not user scripts."}
+{"rid": "W2560636457", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2569524922", "decision": "exclude", "criterion": "E4", "reason": "Cloud/grid workflow or data system; no job-script practice."}
+{"rid": "W2578034899", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2588641594", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2597640947", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2606788893", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2613345295", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2619217202", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W26744808", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2726470267", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2735218636", "decision": "exclude", "criterion": "E4", "reason": "Software tool description; no practice-level finding."}
+{"rid": "W2743531752", "decision": "exclude", "criterion": "E4", "reason": "Hardware or system failure study; not user job scripts."}
+{"rid": "W2751612312", "decision": "exclude", "criterion": "E4", "reason": "Application characterization on cluster; no job-script practice."}
+{"rid": "W2757372899", "decision": "exclude", "criterion": "E4", "reason": "Science gateway/framework; no job-script practice finding."}
+{"rid": "W2763493608", "decision": "include", "criterion": "I1", "reason": "Job sizing: users' resource requests cause failure or waste; sizing strategy."}
+{"rid": "W2765264790", "decision": "exclude", "criterion": "E4", "reason": "Software tool/pipeline; no practice-level finding."}
+{"rid": "W2767184745", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2768789737", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2772304564", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2777443976", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2782944865", "decision": "exclude", "criterion": "E4", "reason": "Hardware or system failure study; not user job scripts."}
+{"rid": "W2789867400", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2795173460", "decision": "exclude", "criterion": "E4", "reason": "Cloud/grid workflow or data system; no job-script practice."}
+{"rid": "W2798515322", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2803865863", "decision": "exclude", "criterion": "E4", "reason": "Reproducible benchmarks tool; no job-script practice."}
+{"rid": "W2807223607", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2822933631", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2885089471", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2887690473", "decision": "exclude", "criterion": "E2", "reason": "Network/benchmark performance study; no job-configuration link."}
+{"rid": "W2892375914", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2896439732", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2899041175", "decision": "exclude", "criterion": "E4", "reason": "Cloud/grid workflow or data system; no job-script practice."}
+{"rid": "W2901713178", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2903241786", "decision": "exclude", "criterion": "E4", "reason": "Hardware or system failure study; not user job scripts."}
+{"rid": "W2906926620", "decision": "exclude", "criterion": "E4", "reason": "Software tool description; no practice-level finding."}
+{"rid": "W2909002869", "decision": "uncertain", "criterion": "I1", "reason": "Reservation request strategies for stochastic jobs; relates to walltime requests, no user data."}
+{"rid": "W2912801454", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2917925259", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2940242941", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2943625487", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2945918945", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2949298371", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2950280682", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2952046647", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2954371540", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2959428074", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2965123277", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2967439604", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2971602575", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2973749750", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2978732147", "decision": "uncertain", "criterion": "I1", "reason": "Many-task scaling on clusters; abstract truncated; submission approach unclear."}
+{"rid": "W2985201073", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W2990512606", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2993612696", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W2996959725", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W2999289852", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W3002752453", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W3007106534", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W3012224080", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W3015498000", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W3021628775", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W3028201040", "decision": "uncertain", "criterion": "I1", "reason": "Container deployment issues for ML on HPC; possible practice-level findings."}
+{"rid": "W3035985197", "decision": "exclude", "criterion": "E4", "reason": "Cloud/grid workflow or data system; no job-script practice."}
+{"rid": "W3040269689", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W3043571714", "decision": "exclude", "criterion": "E2", "reason": "Network/benchmark performance study; no job-configuration link."}
+{"rid": "W307497740", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W3084361938", "decision": "exclude", "criterion": "E4", "reason": "Software tool/pipeline."}
+{"rid": "W3092027564", "decision": "exclude", "criterion": "E4", "reason": "DevOps/CI/CD overview; outside HPC job scripts."}
+{"rid": "W3095900626", "decision": "exclude", "criterion": "E4", "reason": "Infrastructure/benchmark/data-center study; no job-script practice."}
+{"rid": "W3099878876", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W3106780065", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W3115213498", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W3122698723", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W3128513378", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W3131538137", "decision": "exclude", "criterion": "E3", "reason": "Allocation banking and IAM system at center; administration only."}
+{"rid": "W3134081433", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W3138815606", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W3144545015", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W3153328549", "decision": "exclude", "criterion": "E4", "reason": "Container build privilege; admin/tooling, no job-script practice."}
+{"rid": "W3162160000", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W3166123076", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W3174872509", "decision": "exclude", "criterion": "E4", "reason": "Cloud/grid workflow or data system; no job-script practice."}
+{"rid": "W3179396563", "decision": "uncertain", "criterion": "I1", "reason": "Methods to detect similar jobs; abstract missing; may relate to job practice."}
+{"rid": "W3190774216", "decision": "exclude", "criterion": "E4", "reason": "Hardware or system failure study; not user job scripts."}
+{"rid": "W3197816522", "decision": "uncertain", "criterion": "I1", "reason": "DL workload characterization with user behavior and job features in GPU clusters."}
+{"rid": "W3201073812", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W3202681458", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W3205357354", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W3207576688", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W3211185367", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W3217045543", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4200040640", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4200453578", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4205854416", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4206799142", "decision": "exclude", "criterion": "E4", "reason": "Software tool description; no practice-level finding."}
+{"rid": "W4214483413", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4224299142", "decision": "uncertain", "criterion": "I1", "reason": "User behavior on Summit login nodes; abstract missing; may concern submission practice."}
+{"rid": "W4231258538", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4234321313", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W4239415968", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W4243538339", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W4246963365", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W4251596815", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4255730472", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W4281491000", "decision": "exclude", "criterion": "E4", "reason": "Container recipe generation tool."}
+{"rid": "W4283785917", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4289544909", "decision": "exclude", "criterion": "E4", "reason": "Infrastructure/benchmark/data-center study; no job-script practice."}
+{"rid": "W4292718909", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W4299301060", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4308558131", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4312454513", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4315647324", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W4320005504", "decision": "exclude", "criterion": "E4", "reason": "Container software environment management; no job-script practice."}
+{"rid": "W4327753805", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4378071175", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4382630497", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W4385202016", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W4386695737", "decision": "exclude", "criterion": "E4", "reason": "Teaching reflection; no job-script practice finding."}
+{"rid": "W4387129847", "decision": "exclude", "criterion": "E4", "reason": "Workflow best-practice tips; not job scripts."}
+{"rid": "W4388316717", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4389777466", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4391141607", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4392656495", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4393407189", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W4396699934", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4399359086", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4400672593", "decision": "exclude", "criterion": "E3", "reason": "Cluster monitoring/benchmarking system; site administration."}
+{"rid": "W4401453588", "decision": "exclude", "criterion": "E4", "reason": "Cloud/grid workflow or data system; no job-script practice."}
+{"rid": "W4403153187", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4404133421", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W4405617010", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W4406157800", "decision": "exclude", "criterion": "E3", "reason": "Cluster monitoring/benchmarking system; site administration."}
+{"rid": "W4407120792", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W4408886079", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W4410517024", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W4411800176", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W4412818357", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W4413059445", "decision": "exclude", "criterion": "E4", "reason": "Procurement/CI design with XDMoD workload data; no script practice."}
+{"rid": "W4414048675", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4415324457", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W4416146705", "decision": "exclude", "criterion": "E4", "reason": "Container image tooling for HPC; no job-script practice."}
+{"rid": "W4416557580", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W590667860", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W65551563", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W7113904804", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W7124910931", "decision": "uncertain", "criterion": "I1", "reason": "Enroot vs Apptainer measured for multi-node DL; launch/container choice effects."}
+{"rid": "W7133714623", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W7147458411", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W7154096477", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W7162809201", "decision": "exclude", "criterion": "E4", "reason": "Unrelated to HPC job submission."}
+{"rid": "W7168234777", "decision": "exclude", "criterion": "E1", "reason": "Scheduler design; no evidence about user practice."}
+{"rid": "W7203780500", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}
+{"rid": "W795794625", "decision": "exclude", "criterion": "E2", "reason": "Application or algorithm performance; no job-configuration link."}

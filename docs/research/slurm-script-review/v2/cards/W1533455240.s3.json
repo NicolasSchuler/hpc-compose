@@ -1,0 +1,23 @@
+{
+  "source_id": "W1533455240",
+  "title": "Workload Characteristics of a Multi-cluster Supercomputer",
+  "year": 2005,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W1533455240.md",
+  "lines_read": 470,
+  "total_lines": 470,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "exclude",
+    "criterion": "E4",
+    "reason": "Statistical workload characterization of 2003 openPBS accounting traces from the DAS-2 clusters (arrival, size, runtime, memory distributions) with no practice-level finding about job scripts."
+  },
+  "tier": "C",
+  "summary": "JSSPP 2004 paper characterizing twelve months of PBS accounting traces (2003) from five DAS-2 clusters (Maui scheduler). It reports utilization (7.3% to 22%), job arrival and cancellation rates (3.3% to 10.6%), job size (power-of-two sizes, 78.8% on average; size two in 60.1% of jobs), runtime, memory usage and Spearman correlations, and fits statistical distributions for synthetic workload generation. It also notes that single users submitted tens of thousands of identical two-processor jobs. There is no analysis of misconfigured or wasteful job requests, so it provides only workload context.",
+  "instances": [],
+  "tools_or_rules": [],
+  "figure_dependent_claims": [
+    "Daily arrival cycles, utilization by time of day, and the interarrival, runtime and memory CDFs (Figures 1-10) are figure-based."
+  ],
+  "snowball_leads": [],
+  "notes": "Deliberately no instances. The nearest candidates are descriptive: (1) Table 8 reports Spearman correlation between actual and requested runtime of 0.44, 0.61, 0.45, 0.02, 0.62 for fs0-fs4, and Table 9 gives mean actual runtimes by requested-runtime range (for example fs0: 34 s for requested runtime up to 10 minutes, 1624 s above 16 minutes); the paper does not say whether requested runtimes are over-estimated and does not state a cost. (2) One fs0 user submitted more than 40,000 jobs with the same name and two processors in seven consecutive weeks (18% of all fs0 jobs); the text does not say whether arrays were used or name a consequence. (3) Most jobs use under 10 MB of memory per processor (2% of available), but this is measured usage, not a request-versus-use comparison. A deep reviewer could use Table 9 and Table 8 only as a possible old data point on requested-versus-actual walltime in PBS."
+}

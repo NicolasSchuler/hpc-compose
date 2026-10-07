@@ -28,13 +28,15 @@ The algorithm takes process count and whether the application is threaded, optio
 
 ## Extracted evidence
 
-| Claim/practice | Exact section/page/table | Source-supported finding | Conditions, exceptions, uncertainty | Evidence kind |
-| --- | --- | --- | --- | --- |
-| Independent affinity controls can conflict | 2.1, PDF p. 4 | MPI process placement and OpenMP thread policies lack shared awareness, leaving congruent configuration to users. | A diagnosed design limitation, without observed failure prevalence or measured penalty in this paper. | Author explanation |
-| CPU-only affinity omits relevant device locality | 2.3 and 3, p. 4 | The design includes GPU/NIC assignments coordinated with memory and CPU placement. | Device-specific enforcement is still required; no GPU benchmark evaluates the proposed policy here. | Method/design |
-| Count defaults need application and topology context | 3.1, pp. 4-5 | The method accepts explicit threads or derives them from cores and process count before assigning workers. | The text does not fully specify irregular divisibility, every hierarchy shape, or changing thread counts; avoid treating it as a complete executable specification. | Method/design; review qualification |
-| Memory-first mapping is a heuristic, not a universal optimum | 4 and 4.2, p. 5 | The author explicitly allows suboptimal application performance despite the aim of transparent, portable mapping. | Application behavior may favor different sharing/locality trade-offs. | Author-stated limitation |
-| Whole-program binding has a scope limitation | 2, p. 3; 4.1, p. 5 | Environment/launcher mechanisms operate coarsely, while APIs allow finer control; proposed integration needs no application changes. | Dynamic phases and thread heterogeneity require separate consideration. | Classification and proposed capability |
+**Synthesis use.** This design paper contributes a method for coordinating process, thread, memory and device placement and identifying the context needed to resolve defaults. Its mechanism discussion and explicit optimality/scope limits provide no empirical performance effect, deployed Slurm default, or observed script-defect rate.
+
+| Claim/practice | Exact section/page/table | Source-supported finding | Conditions, exceptions, uncertainty | Evidence kind | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| Independent affinity controls can conflict | 2.1, PDF p. 4 | MPI process placement and OpenMP thread policies lack shared awareness, leaving congruent configuration to users. | A diagnosed design limitation, without observed failure prevalence or measured penalty in this paper. | Author explanation | Placement and visibility | Support; Background: design-level coordination limitation without measured incidents |
+| CPU-only affinity omits relevant device locality | 2.3 and 3, p. 4 | The design includes GPU/NIC assignments coordinated with memory and CPU placement. | Device-specific enforcement is still required; no GPU benchmark evaluates the proposed policy here. | Method/design | Placement and visibility | Method: proposed coordination of CPU, memory and device placement |
+| Count defaults need application and topology context | 3.1, pp. 4-5 | The method accepts explicit threads or derives them from cores and process count before assigning workers. | The text does not fully specify irregular divisibility, every hierarchy shape, or changing thread counts; avoid treating it as a complete executable specification. | Method/design; review qualification | Effective concurrency; Effective submission semantics (valid resolution context) | Method; Qualification: contextual thread-count derivation is incompletely specified |
+| Memory-first mapping is a heuristic, not a universal optimum | 4 and 4.2, p. 5 | The author explicitly allows suboptimal application performance despite the aim of transparent, portable mapping. | Application behavior may favor different sharing/locality trade-offs. | Author-stated limitation | Placement and visibility | Qualification: proposed heuristic need not be optimal |
+| Whole-program binding has a scope limitation | 2, p. 3; 4.1, p. 5 | Environment/launcher mechanisms operate coarsely, while APIs allow finer control; proposed integration needs no application changes. | Dynamic phases and thread heterogeneity require separate consideration. | Classification and proposed capability | Placement and visibility | Background; Qualification: whole-program controls have limited phase granularity |
 
 ## Appraisal
 

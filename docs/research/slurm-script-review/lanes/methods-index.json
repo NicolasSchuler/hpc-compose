@@ -124,21 +124,23 @@
     "year": 2026,
     "doi_or_arxiv": "arXiv:2507.18062v2",
     "url": "https://arxiv.org/abs/2507.18062v2",
-    "status": "candidate",
+    "status": "full_read",
     "relevance_class": "Transferable analysis method",
     "relevance_reason": "Workflow structure, timeout configuration, and context-sensitive best-practice compliance offer a script-corpus analysis design.",
-    "record_path": null,
+    "record_path": "papers/methods-gha-compliance.md",
     "page_count": 41,
-    "reader": "/root/review_configuration_methods (AI)",
-    "key_finding": null,
-    "limitation": "Only abstract/edition metadata screened. Workflow settings and platform defaults differ from Slurm; no prevalence transfer.",
-    "exclusion_or_access_reason": "Full author text retrieved but not yet fully read; candidate only, not a missing-main-text access gap.",
-    "study_family": null,
-    "edition": "Preprint v2, 3 August 2026; originally submitted 24 July 2025",
+    "reader": "/root/remaining_methods (AI)",
+    "key_finding": "Static workflow analysis benefits from semantic intent, effective defaults and applicable-rule denominators; a 382-workflow compliance sample does not measure runtime waste or Slurm rates.",
+    "limitation": "Selected popular public repositories; dependent workflows and multiple testing; unresolved rule/table arithmetic and held-out classifier accuracy. Runtime effects and effective token policy unmeasured; artifacts unexamined. Human validation pending.",
+    "exclusion_or_access_reason": null,
+    "study_family": "arXiv v1/v2 are one report; RQ1-RQ3 share the 7,668-repository frame, and RQ2-RQ3 share 382 workflows. Exact overlap with other GitHub Actions studies unverified.",
+    "edition": "arXiv:2507.18062v2, 3 August 2026, 41 pages; primary arXiv metadata verified; v1 submitted 24 July 2025",
     "alternate_source_url": "https://arxiv.org/pdf/2507.18062v2",
     "human_validation": "pending",
     "search_cutoff": "2026-10-03",
-    "local_source_path": "/private/tmp/icpe-slr-corpus/methods/gha-compliance.pdf"
+    "local_source_path": "/private/tmp/icpe-slr-corpus/methods/gha-compliance.pdf",
+    "source_lane": "methods",
+    "coverage": "All 41 PDF pages sequentially 1-9,10-18,19-26,27-34,35-41; all sections, 52 references, Tables 1-16 and Figures 1-7; no appendix. Per-page extraction corrected false form feeds; pp.10,11,12,14 visually inspected. Linked replication package not audited."
   },
   {
     "id": "methods-configv",
@@ -995,21 +997,23 @@
     "year": 2024,
     "doi_or_arxiv": "10.1007/s10664-024-10471-7",
     "url": "https://link.springer.com/article/10.1007/s10664-024-10471-7",
-    "status": "candidate",
+    "status": "full_read",
     "relevance_class": "Transferable analysis method",
     "relevance_reason": "Distinguishes disappearing warnings from intentional fixes and developer acceptance, important for validating a configuration-smell catalog.",
-    "record_path": null,
+    "record_path": "papers/methods-fixing-docker-smells.md",
     "page_count": 29,
-    "reader": "/root/review_configuration_methods (AI)",
-    "key_finding": null,
-    "limitation": "Discovery/screening only; full paper not read. Does not establish Slurm prevalence or effects.",
-    "exclusion_or_access_reason": "Full author-hosted text retrieved but not read; candidate only, not a missing-main-text access gap.",
-    "study_family": "Uses subset of Eng/Hindle World of Code Dockerfiles; 2022 arXiv proposal is same study family and not separate results",
-    "edition": "Empirical Software Engineering 29, article 108, 2024; prefer completed study over 2022 proposal",
+    "reader": "/root/remaining_methods (AI)",
+    "key_finding": "Only 336/1,000 warning-removing commits were judged functionality-preserving repairs; 83/143 proposed PRs were accepted or merged, with intent- and repair-specific exceptions including later package unavailability.",
+    "limitation": "Overlapping selected Docker history frame and hand-screened interventions; acceptance is not detector precision or operational benefit. Introduction says 157 PRs versus 143 in results; accepted-but-unmerged included in 83; further timing/table inconsistencies. Artifacts unexamined; human validation pending.",
+    "exclusion_or_access_reason": null,
+    "study_family": "Overlaps Eng/Hindle World of Code Dockerfile frame in methods-docker-over-time, refreshed March 2023; new analysis/intervention, not independent prevalence replication. 2022 proposal and 2024 completed report are one study family; exact overlap with other Docker corpora unverified.",
+    "edition": "29-page complete author manuscript, PDF created 27 June 2024, placeholder journal/acceptance fields; publisher identity and selected result passages verified as Empirical Software Engineering 29, article 108, published 6 July 2024; full publisher edition not read",
     "alternate_source_url": "https://sscalabrino.github.io/files/2024/EMSE2024FixingDockerfileSmells.pdf",
     "human_validation": "pending",
     "search_cutoff": "2026-10-03",
-    "local_source_path": "/private/tmp/icpe-slr-corpus/methods/fixing-docker-smells.pdf"
+    "local_source_path": "/private/tmp/icpe-slr-corpus/methods/fixing-docker-smells.pdf",
+    "source_lane": "methods",
+    "coverage": "All 29 PDF pages sequentially 1-7,8-14,15-21,22-29; pp.27-29 references/biographies reread after combined output obscured some entries. All 23 references, Tables 1-4 and Figures 1-12; no appendix. pp.8,11,12,16,18,19,20,23 visually inspected. Replication package and external PR discussions not independently audited."
   },
   {
     "id": "methods-gha-failures",
@@ -1026,21 +1030,23 @@
     "year": 2026,
     "doi_or_arxiv": "10.1145/3749371",
     "url": "https://doi.org/10.1145/3749371",
-    "status": "candidate",
+    "status": "full_read",
     "relevance_class": "Transferable analysis method",
     "relevance_reason": "Taxonomy based on failed workflow executions/logs plus developer validation offers an execution-backed counterpart to static configuration warnings.",
-    "record_path": null,
+    "record_path": "papers/methods-gha-failures.md",
     "page_count": 29,
-    "reader": "/root/review_configuration_methods (AI)",
-    "key_finding": null,
-    "limitation": "Screening only. Workflow failures include application/test failures; full reading must isolate configuration-linked causes and transferable validation methods.",
-    "exclusion_or_access_reason": "Full author text retrieved but not yet fully read; candidate only, not a missing-main-text access gap.",
-    "study_family": null,
-    "edition": "TOSEM 35(5), article 139, 2026; publisher lists 24 April 2026 publication",
+    "reader": "/root/remaining_methods (AI)",
+    "key_finding": "Execution-log annotation separates 315 project-related and 60 workflow-related cases among 375 sampled failures; log/survey triangulation supports taxonomy design without estimating overall failure incidence or avoidable resource waste.",
+    "limitation": "Popular active Java repositories, no-log failures excluded, run/job/rerun units and shared history unresolved; 151/7,657 survey responses and perceived frequencies use different denominators. Causes not systematically replayed; artifacts unexamined. ACM 403 prevents fresh final-issue verification; full accepted text read. Human validation pending.",
+    "exclusion_or_access_reason": null,
+    "study_family": "375-log taxonomy and 151-response survey are components of one report. Exact overlap with other GitHub Actions corpora and unread On the Reruns of GitHub Actions Workflows (2026) is unverified; shared authors/platform do not establish independence or duplication.",
+    "edition": "29-page author-hosted ACM accepted manuscript: cover plus 28 numbered article pages, accepted 6 July 2025, ACM download cover dated 23 December 2025, 2025 copyright and placeholder issue. DOI/title/authors verified in PDF and author list; canonical 2026 TOSEM 35(5), article 139 metadata retained but not freshly verified because publisher returned 403",
     "alternate_source_url": "https://jiangnanpro.github.io/assets/pdf/3749371.pdf",
     "human_validation": "pending",
     "search_cutoff": "2026-10-03",
-    "local_source_path": "/private/tmp/icpe-slr-corpus/methods/gha-failures.pdf"
+    "local_source_path": "/private/tmp/icpe-slr-corpus/methods/gha-failures.pdf",
+    "source_lane": "methods",
+    "coverage": "All 29 PDF pages sequentially 1-6,7-12,13-18,19-24,25-29; cover, all sections, 69 references, Tables 1-4 and Figures 1-6; no appendix. pp.9,12,15,18,19,20 visually inspected; Table 4/prose supply exact values for small Figure 6 labels. Replication package and individual run links not independently audited."
   },
   {
     "id": "methods-glitch-demo-companion",
@@ -1053,22 +1059,69 @@
       "Alexandra Mendes"
     ],
     "year": 2023,
-    "doi_or_arxiv": "10.1109/ASE56229.2023.00162; arXiv:2308.09458",
-    "url": "https://arxiv.org/abs/2308.09458",
-    "status": "excluded",
-    "relevance_class": null,
-    "relevance_reason": "Companion tool demonstration to the queued GLITCH empirical study.",
-    "record_path": null,
-    "page_count": null,
-    "reader": "/root/review_configuration_methods (AI)",
-    "key_finding": null,
-    "limitation": "Discovery/screening only; full paper not read. Does not establish Slurm prevalence or effects.",
-    "exclusion_or_access_reason": "Do not count separately in this bounded queue: abstract and author tool page identify companion demonstration; no distinct independent empirical study established. Can revisit if full paper adds a substantive new study.",
-    "study_family": "GLITCH",
-    "edition": null,
-    "alternate_source_url": null,
+    "doi_or_arxiv": "10.1109/ASE56229.2023.00162; arXiv:2308.09458v1",
+    "url": "https://arxiv.org/abs/2308.09458v1",
+    "status": "full_read",
+    "relevance_class": "Transferable analysis method",
+    "relevance_reason": "Substantive extension of the GLITCH adapter/visitor method plus a new design-smell warning-overlap experiment; qualifies as method transfer without requiring an independent underlying study.",
+    "record_path": "papers/methods-glitch-demo-companion.md",
+    "page_count": 4,
+    "reader": "/root/reassess_eligibility (AI)",
+    "key_finding": "Shared representation and configurable technology-specific visitors support expanded IaC analysis; warning overlap and boundary disagreements are useful evaluation lessons but do not constitute design-smell precision or recall.",
+    "limitation": "Reuses GLITCH 2022 corpora; detector-positive 80-Puppet/160-Chef subset; design-smell oracle and control/data-flow extensions remain future work. No Slurm occurrence or operational benefit measured.",
+    "exclusion_or_access_reason": "Initial abstract-screening exclusion superseded after complete primary-text reassessment. No main-text access gap; artifacts and publisher-edition equivalence remain unaudited.",
+    "study_family": "GLITCH: 2023 method extension and design-smell comparison reuse the 2022 corpus; repeated security-study results are not independent evidence.",
+    "edition": "arXiv:2308.09458v1, submitted 18 August 2023, 4 pages; author edition of ASE 2023 pp. 2042-2045.",
+    "alternate_source_url": "https://researchportal.ulisboa.pt/en/publications/polyglot-code-smell-detection-for-infrastructure-as-code-with-gli/",
     "human_validation": "pending",
-    "search_cutoff": "2026-10-03"
+    "search_cutoff": "2026-10-03",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/methods/glitch-demo-companion.pdf",
+    "coverage": {
+      "status": "complete_supplied_edition",
+      "sequential_page_ranges": [
+        "1-4"
+      ],
+      "text_truncation": false,
+      "references": "All 10 entries",
+      "appendices": "None present",
+      "tables": "Table I",
+      "figures": "Figures 1-4",
+      "visual_pages": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "unread_supplements": [
+        "Figshare 10.6084/m9.figshare.21407058.v1 replication package",
+        "implementation/wiki",
+        "demonstration video"
+      ],
+      "observations": [
+        "pp. 1-2: nested constructs, new Docker/Terraform adapters and technology-specific visitors",
+        "pp. 3-4: warning matching and enriched design-smell comparison",
+        "p. 4: design-smell oracle and control/data-flow support remain future work"
+      ]
+    },
+    "reassessment_rationale": "The original exclusion required a distinct independent empirical study, whereas the protocol admits substantive transferable analysis methods. Full text contains a new rule/adapter extension and incremental comparison. Retain one distinct report, preserve GLITCH dependence, and do not double-count repeated security results.",
+    "eligibility_decision": "include",
+    "screening_history": [
+      {
+        "date": "2026-10-03",
+        "stage": "initial_abstract_screening",
+        "status": "excluded",
+        "relevance_reason": "Companion tool demonstration to the queued GLITCH empirical study.",
+        "exclusion_or_access_reason": "Do not count separately in this bounded queue: abstract and author tool page identify companion demonstration; no distinct independent empirical study established. Can revisit if full paper adds a substantive new study.",
+        "limitation": "Discovery/screening only; full paper not read. Does not establish Slurm prevalence or effects."
+      },
+      {
+        "date": "2026-10-03",
+        "stage": "complete_primary_text_reassessment",
+        "status": "full_read",
+        "decision": "include",
+        "reason": "The original exclusion required a distinct independent empirical study, whereas the protocol admits substantive transferable analysis methods. Full text contains a new rule/adapter extension and incremental comparison. Retain one distinct report, preserve GLITCH dependence, and do not double-count repeated security results."
+      }
+    ]
   },
   {
     "id": "methods-security-taxonomy-only",
@@ -1081,22 +1134,74 @@
       "Tegawende F. Bissyande"
     ],
     "year": 2025,
-    "doi_or_arxiv": "arXiv:2509.18761",
-    "url": "https://arxiv.org/abs/2509.18761",
-    "status": "excluded",
-    "relevance_class": null,
-    "relevance_reason": "Security taxonomy and LLM-assisted discovery surfaced in search.",
-    "record_path": null,
-    "page_count": null,
-    "reader": "/root/review_configuration_methods (AI)",
-    "key_finding": null,
-    "limitation": "Discovery/screening only; full paper not read. Does not establish Slurm prevalence or effects.",
-    "exclusion_or_access_reason": "Initial abstract screening: no performance/job-configuration connection or additional necessary analysis-method transfer established beyond already queued IaC methods. Excluded from bounded methods queue; not fully read.",
-    "study_family": null,
-    "edition": null,
+    "doi_or_arxiv": "arXiv:2509.18761v1; 10.48550/arXiv.2509.18761",
+    "url": "https://arxiv.org/abs/2509.18761v1",
+    "status": "full_read",
+    "relevance_class": "Transferable analysis method",
+    "relevance_reason": "Concrete commit-pair-to-taxonomy-to-checker method transfers to script-catalog construction and evaluation design. Eligibility does not require novelty relative to queued IaC methods; security prevalence remains outside Slurm evidence.",
+    "record_path": "papers/methods-security-taxonomy.md",
+    "page_count": 20,
+    "reader": "/root/reassess_eligibility (AI)",
+    "key_finding": "Presents paired-change sampling, dual category derivation, human reconciliation and rule generation; interpretation requires preserving positive-case selection, inconsistent sample totals, tool/treatment confounding and non-executable rule failures.",
+    "limitation": "1,050 versus 1,094 snippets unresolved; 212 positive oracle cases; no naming-convention example; validation treatment changes with tool/language; precision includes compilation-failure cases; full artifacts/category catalog unaudited. No Slurm evidence.",
+    "exclusion_or_access_reason": "Initial abstract-screening exclusion superseded by full-text method-transfer assessment. Complete preprint read; no main-text access gap. Artifact and human claim validation remain pending.",
+    "study_family": "War et al. IaC taxonomy/linter study: common mined-change frame across taxonomy, history and rule questions; exact overlap with prior IaC project/blob datasets unverified.",
+    "edition": "arXiv:2509.18761v1, submitted 23 September 2025, 20 pages; preprint. PDF title adds scripts after code.",
     "alternate_source_url": null,
     "human_validation": "pending",
-    "search_cutoff": "2026-10-03"
+    "search_cutoff": "2026-10-03",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/methods/security-taxonomy.pdf",
+    "coverage": {
+      "status": "complete_supplied_edition",
+      "sequential_page_ranges": [
+        "1-4",
+        "5-8",
+        "9-12",
+        "13-15",
+        "16-20"
+      ],
+      "text_truncation": false,
+      "references": "All 43 entries",
+      "appendices": "None present",
+      "tables": "Tables 1-2",
+      "figures": "Figures 1-8",
+      "visual_pages": [
+        5,
+        9,
+        13,
+        14,
+        15
+      ],
+      "unread_supplements": [
+        "anonymous replication repository https://anonymous.4open.science/r/Taxonomy-of-smells-6E6F",
+        "complete 62-category list and intermediate decision logs outside the paper"
+      ],
+      "observations": [
+        "pp. 6-10: positive selection, paired-change category routes, validation groups and model setup",
+        "pp. 13-16: composition/count plots, 212-case precision table and Terrascan compilation explanation",
+        "pp. 17-18: nondeterminism, limited category validation, untested practitioner usefulness and external artifact boundary",
+        "pp. 19-20: all references read"
+      ]
+    },
+    "reassessment_rationale": "The earlier reason mixed an unestablished transfer connection with novelty relative to queued methods. Full text supplies a concrete transferable construction/evaluation procedure. Include for Method/Qualification only; substantial measurement concerns limit synthesis but are not an unstated exclusion rule.",
+    "eligibility_decision": "include",
+    "screening_history": [
+      {
+        "date": "2026-10-03",
+        "stage": "initial_abstract_screening",
+        "status": "excluded",
+        "relevance_reason": "Security taxonomy and LLM-assisted discovery surfaced in search.",
+        "exclusion_or_access_reason": "Initial abstract screening: no performance/job-configuration connection or additional necessary analysis-method transfer established beyond already queued IaC methods. Excluded from bounded methods queue; not fully read.",
+        "limitation": "Discovery/screening only; full paper not read. Does not establish Slurm prevalence or effects."
+      },
+      {
+        "date": "2026-10-03",
+        "stage": "complete_primary_text_reassessment",
+        "status": "full_read",
+        "decision": "include",
+        "reason": "The earlier reason mixed an unestablished transfer connection with novelty relative to queued methods. Full text supplies a concrete transferable construction/evaluation procedure. Include for Method/Qualification only; substantial measurement concerns limit synthesis but are not an unstated exclusion rule."
+      }
+    ]
   },
   {
     "id": "methods-hpc-performance-bugs-boundary",
@@ -1252,16 +1357,16 @@
     "local_source_path": "/private/tmp/icpe-slr-corpus/methods/incorrect-build-rules.pdf"
   },
   {
-    "status": "candidate",
+    "status": "full_read",
     "relevance_class": "Transferable analysis method",
-    "record_path": null,
+    "record_path": "papers/methods-convergence.md",
     "page_count": 16,
-    "reader": "/root/review_configuration_methods (AI)",
-    "key_finding": null,
+    "reader": "/root/remaining_methods (AI)",
+    "key_finding": "Resource idempotence plus pairwise preservation suffices for convergence in a deterministic atomic-action model; partial-state testing finds restart/cleanup interactions that a successful whole rerun can miss.",
     "human_validation": "pending",
     "search_cutoff": "2026-10-03",
-    "study_family": null,
-    "edition": "OOPSLA 2016 proceedings pp. 328–343; author-hosted copy",
+    "study_family": "citac/Puppet convergence-testing family builds on Hummer et al. Testing Idempotence for Infrastructure as Code (2013); one prior Chef timezone example translated to Puppet. Exact corpus overlap with related Puppet analyses unverified; known example is not independent new evidence.",
+    "edition": "16-page institutional author-hosted OOPSLA 2016 proceedings copy, printed pp.328-343; title/authors/DOI/venue verified in PDF; DOI resolver browsing failed",
     "id": "methods-convergence",
     "title": "Asserting Reliable Convergence for Configuration Management Scripts",
     "authors": [
@@ -1273,10 +1378,12 @@
     "doi_or_arxiv": "10.1145/2983990.2984000",
     "url": "https://www.infosys.tuwien.ac.at/team/sd/papers/OOPSLA_2016_O_Hanappi.pdf",
     "relevance_reason": "Configuration convergence testing could inform preparation and restart behavior.",
-    "limitation": "Discovery only; exact report/version and applicability require full reading.",
-    "exclusion_or_access_reason": "Complete 16-page author-hosted PDF retrieved on 2026-10-03; only first page screened to verify identity. Candidate, not fully read, and not a missing-main-text access gap.",
+    "limitation": "101 manually selected Docker-compatible Puppet modules and 11 enriched known-bug configurations; finite state/observation coverage and no representative recall or prevalence oracle. Preservation is sufficient, not necessary; no measured Slurm savings. Artifacts unexamined; human validation pending.",
+    "exclusion_or_access_reason": null,
     "alternate_source_url": "https://doi.org/10.1145/2983990.2984000",
-    "local_source_path": "/private/tmp/icpe-slr-corpus/methods/convergence.pdf"
+    "local_source_path": "/private/tmp/icpe-slr-corpus/methods/convergence.pdf",
+    "source_lane": "methods",
+    "coverage": "All 16 PDF pages sequentially 1-4,5-8,9-12,13-16; main sections, 34 references, Appendix A.1-A.3, Tables 1-5, Figures 1-6 and Listings 1-3. p.12 visually inspected for Table 5 and Figures 5-6. Source/evaluation artifacts not audited."
   },
   {
     "status": "full_read",

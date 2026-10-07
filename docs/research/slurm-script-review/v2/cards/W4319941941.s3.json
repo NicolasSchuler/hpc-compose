@@ -1,0 +1,66 @@
+{
+  "source_id": "W4319941941",
+  "title": "Memory Usage Prediction of HPC Workloads Using Feature Engineering and Machine Learning",
+  "year": 2023,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W4319941941.md",
+  "lines_read": 222,
+  "total_lines": 222,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "exclude",
+    "criterion": "E1",
+    "reason": "A random-forest/XGBoost predictor of per-job max resident memory on Titan (aprun/ALPS); it offers no measurement of how users size memory requests or what over- or under-sizing costs, and over-allocation appears only as unquantified motivation."
+  },
+  "tier": "X",
+  "summary": "Trains random forest and XGBoost models on the 5-year Titan Resource Utilization Report dataset (12.9 million job records, 2,372 users, April 2015 to July 2019) to predict each job's maximum resident memory class from user id, command/application name, node count, processes per node and a rolling average of previous similar submissions. Reports about 89-90% exact class accuracy for the two models and over 98% of users with at least 95% accuracy within one class. The dataset holds measured usage only, with no requested-memory field, so the paper cannot show how users over- or under-request. Over-provisioning and under-provisioning are stated as motivation without data.",
+  "instances": [
+    {
+      "instance_id": "W4319941941-i01",
+      "practice": "Allocating far more memory than a job needs when its run-time memory use is not known in advance",
+      "quote": "Applications whose run-time memory usage are not known a priori, are commonly allocated with significantly higher amounts of memory than actually needed, which leads to poor resource utilization and performance degradation of the overall system.",
+      "locator": "Abstract",
+      "element": "B",
+      "consequences": [
+        "F3",
+        "F2"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "Applies when run-time memory usage is not known a priori; asserted without data in this paper (the introduction cites Peng et al. [26] for memory over-provisioning on spatially imbalanced workloads).",
+      "benign_cases": "not stated",
+      "remedy": "Predict memory usage from job history (the paper's ML models) to tightly estimate requirements.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4319941941-i02",
+      "practice": "Under-provisioning job memory so the job runs out of memory and fails",
+      "quote": "under- provisioning memory for a job would result in job failure and thus, waste CPU time and energy.",
+      "locator": "1 Introduction",
+      "element": "B",
+      "consequences": [
+        "F1",
+        "F3"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Stated as the counterpart of over-provisioning; later the authors deliberately bias the predictor towards the higher memory class because they prefer to overestimate rather than underestimate the maximum resident memory.",
+      "benign_cases": "not stated",
+      "remedy": "Predict memory from history and round predictions up to the higher class.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "Random forest and XGBoost memory-class predictors on the Titan RUR dataset (features: user, application name from the command string, node_count, alps_width, pre_avg of the last 3 similar submissions); research models, not a job-script checker."
+  ],
+  "figure_dependent_claims": [
+    "Per-user accuracy distributions (Figs 5-7) and the pie-chart breakdown of prediction accuracy over test jobs"
+  ],
+  "snowball_leads": [
+    "Rodrigues 2016, Helping HPC users specify job memory requirements via machine learning",
+    "Peng 2021, A Holistic View of Memory Utilization on HPC Systems: Current and Future Trends",
+    "Tanash 2021, AMPRO-HPCC: A Machine-Learning Tool for Predicting Resources on Slurm HPC Clusters"
+  ],
+  "notes": "Titan is a Cray XK7 with ALPS/aprun launching, not Slurm. The RUR dataset contains measured usage (max_rss, node_count, alps_nppn) but no requested resources, so no over-allocation prevalence is measured. Jobs with alps_exit > 0 were removed, which excludes OOM and other failed jobs. Descriptive dataset statistics (median max_rss about 114,536 KiB against 32 GB nodes) are not a measure of an anti-pattern. The abstract gives 89% for random forest and 90% for XGBoost, while Section 5 gives 90.6% (random forest) and 89.6% (XGBoost), so the model order is inconsistent."
+}

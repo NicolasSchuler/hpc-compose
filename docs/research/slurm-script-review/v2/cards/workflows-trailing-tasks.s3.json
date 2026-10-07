@@ -1,0 +1,136 @@
+{
+  "source_id": "workflows-trailing-tasks",
+  "title": "Scheduling Many-Task Workloads on Supercomputers: Dealing with Trailing Tasks",
+  "year": 2010,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/workflows-trailing-tasks.md",
+  "lines_read": 326,
+  "total_lines": 326,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Measures, by trace-driven simulation and one experiment on Blue Gene/P, how a user-chosen block allocation size, task order and downsizing policy for many-task jobs trade idle allocated workers against time to solution; borderline because the remedy is implemented in the Falkon middleware."
+  },
+  "tier": "B",
+  "summary": "Studies the trailing-task problem of many-task applications that must hold large fixed-size block allocations on Blue Gene/P Intrepid: as tasks finish, workers go idle but cannot be released. Using runtimes from real DOCK5/DOCK6 runs (935k and 15k tasks) in a simulation, plus one 15,000-task experiment with the Falkon dispatcher, it compares task:worker ratio (allocation size), random versus longest-first task order, and tail-chopping (releasing the large allocation and requesting a smaller one). Findings: few workers per task keeps utilization high but lengthens time to solution; longest-first sorting helps when runtimes are predictable; tail-chopping raises utilization (83.7% to 89.0% in the experiment) but roughly doubles time to solution through queue delay.",
+  "instances": [
+    {
+      "instance_id": "workflows-trailing-tasks-i01",
+      "practice": "Holding a large fixed-size block allocation sized close to the task count for a many-task job with skewed task runtimes, so workers sit idle while a tail of long tasks finishes",
+      "quote": "When a large block of worker nodes or cores is allocated for a many-task application, and subsequently the number of runnable or running tasks dips to a much lower level, there may be many idle workers allocated for the application that cannot be released.",
+      "locator": "I. Introduction; IV. Algorithms for fixed worker counts; Figure 1 caption",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Block allocations that cannot be released individually (Blue Gene/P psets, schedulers that assume all resources are held for the same duration); left-skewed task runtime distributions with a long right tail; a task count not divisible by the worker count also causes idle workers. Results come from simulation driven by measured DOCK5 task runtimes.",
+      "benign_cases": "If worker nodes are individually allocated and tasks are compute bound, an idle worker can simply be released, so utilization is easy to keep high; normally distributed runtimes are not too problematic.",
+      "remedy": "Allocate far fewer workers than tasks, order tasks longest first, or downsize the allocation when utilization drops (see other instances).",
+      "magnitude": "Figure 1 caption: simulated 934,710 DOCK5 tasks on 160,000 cores with arbitrary task assignment; the longest task is 5,030 s but the last task completes after 7,828 s. The utilization curve itself is only in the figure."
+    },
+    {
+      "instance_id": "workflows-trailing-tasks-i02",
+      "practice": "Requesting an allocation with roughly as many workers as tasks instead of far fewer workers than tasks",
+      "quote": "utilization can generally be improved by allocating far fewer workers than tasks",
+      "locator": "VI. Trade-offs in making static and dynamic allocation decisions",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "recommends",
+      "conditions": "Simulation of 935k DOCK5 tasks with either random or sorted task order: over 90% utilization needs a low worker count relative to task count (16K workers for 935K tasks); time to solution is then about 12 hours. The required ratio is sensitive to the runtime distribution, so a longer or wider tailed distribution would need an even smaller number of workers.",
+      "benign_cases": "not stated",
+      "remedy": "Choose a high task:worker ratio when picking the allocation size.",
+      "magnitude": "16K workers for 935K tasks achieves over 90% utilization with time to solution of about 12 hours (stated in text); full utilization versus worker-count curves only in Figure 2."
+    },
+    {
+      "instance_id": "workflows-trailing-tasks-i03",
+      "practice": "Minimizing allocation size to raise utilization when tasks are long",
+      "quote": "Allocating far fewer workers than tasks is effective in applications ... massive numbers of short tasks, but it is problematic otherwise.",
+      "locator": "VI. Trade-offs in making static and dynamic allocation decisions",
+      "element": "B",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Reducing workers naturally increases time to solution; with longer tasks the time to solution stretches in proportion; utilization is sensitive to changes in the runtime distribution and there is no guarantee of acceptable utilization on other workloads.",
+      "benign_cases": "Massive numbers of short tasks, where the tight allocation is effective and tasks are minutes long with a time to solution of about 12 hours.",
+      "remedy": "Use tail-chopping or longest-first ordering instead of relying only on a very small allocation.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "workflows-trailing-tasks-i04",
+      "practice": "Feeding tasks to the workers in arbitrary order instead of longest to shortest",
+      "quote": "Sorting the task queue so that the longest tasks are assigned first gives a significant improvement",
+      "locator": "IV. Algorithms for fixed worker counts",
+      "element": "G",
+      "consequences": ["F2", "F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "recommends",
+      "conditions": "Only applicable if task runtimes are predictable; the paper notes that for many or most applications it is not practical to estimate task runtimes accurately and that sorting is often not possible. The effect is shown in simulation (random versus sorted order) and by a worst-case bound from the scheduling literature.",
+      "benign_cases": "When task runtimes cannot be estimated, ordering gives no benefit; with sorting, tail-chopping adds nothing.",
+      "remedy": "Order the task list longest to shortest before dispatching to the allocated workers.",
+      "magnitude": "not stated; the improvement curves are in Figures 2, 4 and 7."
+    },
+    {
+      "instance_id": "workflows-trailing-tasks-i05",
+      "practice": "Keeping a large allocation until the last task completes instead of releasing it and continuing the tail on a smaller allocation (no tail-chopping)",
+      "quote": "with tail-chopping enabled we use 1,179 CPU-hours at 89.0% utilization, compared to 1,251 CPU-hours at 83.7% utilization without tail-chopping for the same workload.",
+      "locator": "X. Experiment, B. Results",
+      "element": "G",
+      "consequences": ["F3", "F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Real Intrepid run with 15,000 DOCK6 tasks via Falkon, task:worker ratio 5.0, tail-chopping triggered when 50% of workers were idle. In simulation, tail-chopping significantly improved the utilization versus time-to-solution trade-off for the two workloads with elongated right tails (synth15k, real935k), not for real15k. The second allocation had to wait in the Cobalt queue, which the authors expect to be long and variable.",
+      "benign_cases": "If time to solution is paramount, tail-chopping is a poor choice because it invariably increased time to solution.",
+      "remedy": "Chop off the tail: end the large block once most workers are idle and run the remaining tasks on a smaller block or other resource; proposed further: proactive provisioning of smaller allocations, partial downsizing of an allocation (needs scheduler support).",
+      "magnitude": "Experiment: 1,179 versus 1,251 CPU-hours and 89.0% versus 83.7% utilization, but time to solution rose from 39.6 minutes to 87.7 minutes. Simulation: 95% utilization with a solution within 13 to 14 hours, impossible without tail-chopping on that workload."
+    },
+    {
+      "instance_id": "workflows-trailing-tasks-i06",
+      "practice": "Combining tail-chopping with longest-first task ordering",
+      "quote": "Tail chopping provided no further benefit when applied in addition to sorting.",
+      "locator": "IX. Simulation, B. Results",
+      "element": "G",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "All three simulated workloads showed comparable or worse utilization for a given time to solution when tail-chopping was enabled with sorted tasks; by the time utilization dips below 100% with sorting, few long-running tasks remain. Also unlikely to help if max task length divided by mean length exceeds the task:worker ratio (Figure 4 caption).",
+      "benign_cases": "not stated",
+      "remedy": "Use sorting alone when task runtimes are predictable.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "workflows-trailing-tasks-i07",
+      "practice": "Requesting many separate small allocations to run a many-task workload",
+      "quote": "in practice one often does not want to request too many separate allocations, as some schedulers impose a cap on the number of active allocations per user, and requesting many small allocations can add overhead and delays for many-task applications",
+      "locator": "V. Constraints on worker provisioning",
+      "element": "G",
+      "consequences": ["F5", "F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Schedulers that cap active allocations per user; delays are cited from a PhD thesis (Raicu 2009), not measured here. The cap implies failure or rejection only by inference.",
+      "benign_cases": "not stated",
+      "remedy": "Use a task-dispatch layer inside a few larger allocations (the paper's multi-level approach).",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "Falkon: many-task dispatcher that acquires and releases worker partitions through the Cobalt scheduler; extended by the authors to implement tail-chopping (single parameter: maximum fraction of idle workers; second parameter: minimum task:worker ratio)."
+  ],
+  "figure_dependent_claims": [
+    "Utilization and time-to-solution curves versus number of workers for random versus sorted order (Figures 2, 4, 5, 6, 7)",
+    "Which max-fraction-idle value is best (0.8 for low time to solution is stated in text, but the curves are only in figures)",
+    "Worker utilization over time for the DOCK6 experiment (Figure 8)"
+  ],
+  "snowball_leads": [
+    "Raicu 2009, Many-task computing: Bridging the gap between high throughput computing and high performance computing (PhD thesis)",
+    "Raicu et al. 2008, Toward loosely coupled programming on petascale systems"
+  ],
+  "notes": "Middleware and block-allocation (Blue Gene/P Cobalt) study; direct transfer to Slurm is by analogy (allocation sizing for a fixed-size sbatch job that runs many tasks, task ordering in the task list). No scripts are shown. Results are simulation based on measured task runtimes plus one real run; the simulation assumes zero scheduling delay and unlimited allocation duration. The text of the figure axes is garbled in extraction. Possible E1 classification by a stricter reader, because the contribution is a scheduling strategy in the dispatcher."
+}

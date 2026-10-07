@@ -1,0 +1,164 @@
+{
+  "source_id": "resources-zerosum",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 243,
+  "total_lines": 243,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Measures the effect of user-controlled srun launch options (no -c versus -c7, OMP_PROC_BIND/OMP_PLACES) on thread placement, contention and runtime on a Slurm system, and discusses under/over-subscription, SMT use and GPU/NUMA mapping as job-launch configuration problems.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "tool-paper",
+    "credibility_concerns": [
+      "Headline launch comparison (63.67 s default srun, 27.33 s with -c7, 27.40 s with -c7 plus binding) comes from single reported values on one proxy app (miniQMC, problem size [2,2,2]) on one system (Frontier); the number of repetitions is not stated. Only the overhead experiment uses ten runs with a t-test.",
+      "Tables 1-3 are garbled in the extraction (Table 3 merges the nvctx and ctx columns, e.g. '||2 386|'); the column semantics in Tables 1-2 are consistent with the prose (nvctx large in the default case, low after -c7), so the S3 note that nvctx/ctx look swapped relative to Listing 2 is not supported: Listing 2 is a different (GPU-offload, bound) run.",
+      "Text is inconsistent on whether the reserved system core is the first core per NUMA domain (Section 4, Listing 2 caption) or per L3 region (table footnotes, Section 4.1); table footnotes cite 'LWP 51274 in Listing 2' while Listing 2 shows LWP 51374.",
+      "The measuring tool's own thread shares a core with the last OpenMP thread, so per-thread contention numbers include tool perturbation (300 non-voluntary context switches in Table 2).",
+      "Misconfiguration detection is explicitly not implemented (Section 3.2); the paper offers no validated detection rules, only proposed signals.",
+      "The Listing 2 GPU-offload example and its idle cores/GPU utilisation are presented as sample output and are not analysed as a misconfiguration by the authors.",
+      "Fig. 8 baselines at one versus two threads per core (about 27.3 s versus 57.1 s) use different thread counts (7 versus 14) and are not compared by the authors; they must not be read as an SMT penalty."
+    ],
+    "applicability_to_current_slurm": "high: the experiments use current srun options (-n, -c/--cpus-per-task, --gpus-per-task, --gpu-bind=closest, #SBATCH --threads-per-core) and standard OpenMP binding variables on a production Slurm system (Frontier, 2023); the core-reservation details are Frontier-specific."
+  },
+  "instance_review": [
+    {
+      "instance_id": "resources-zerosum-i01",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F2"],
+        "consequence_basis": "stated",
+        "magnitude": "Application-reported time 63.67 s with srun -n8 (default, no -c) versus 27.33 s with srun -n8 -c7 (about 2.3x, reviewer computation). Non-voluntary context switches per OpenMP thread in Table 1 in the tens to hundreds of thousands (e.g. 332,905 for the main thread) versus single or low double digits in Table 2, except the OpenMP thread that shares a core with the ZeroSum thread (300). Single reported values; repetitions not stated."
+      },
+      "reason": "Quote is verbatim and supports the practice; element D, measured and measures-effect are right. The source states longer runtime and heavy time-slicing contention (F2), but never states idle cores or wasted allocation for this case, so F3 is dropped rather than left unmarked. 'Single reported runs' rephrased because the source simply does not state repetitions. consequence_basis was missing."
+    },
+    {
+      "instance_id": "resources-zerosum-i02",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "stated",
+        "magnitude": "Runtime described as similar: 27.33 s unbound versus 27.40 s bound (bound marginally slower; single reported values). The last OpenMP thread, which shares a core with the ZeroSum thread, showed 300 (unbound, Table 2) and 208 (bound, Table 3) non-voluntary context switches; the source states voluntary context switches were also reduced and threads were never migrated with binding (Table 3 columns are garbled in the extraction)."
+      },
+      "reason": "Quote verbatim; counterexample stance is right because the measured runtimes do not differ and the authors only expect a gain for larger, longer runs. 'No runtime difference' overstated equality: the bound run was marginally slower and the source says 'similar'. Conditions and benign case (OS typically need not migrate threads in the short run) are faithful. consequence_basis was missing (F2 is named as an expected 'measurable performance difference')."
+    },
+    {
+      "instance_id": "resources-zerosum-i03",
+      "verdict": "accept",
+      "corrections": {"consequence_basis": "stated"},
+      "reason": "Verbatim mechanism statement; F2 ('increased contention', 'longer execution times') is stated. The launcher list in the source is Slurm, PBS, Alps, Torque and Flux; the minor omission of Alps does not change meaning. Only the missing consequence_basis is added."
+    },
+    {
+      "instance_id": "resources-zerosum-i04",
+      "verdict": "accept",
+      "corrections": {"consequence_basis": "stated"},
+      "reason": "Verbatim; 'wasted hardware, energy and allocation time' states F3. The fixed-CPU-hours condition comes from the adjacent 'Check for utilization' paragraph but is faithful. Only consequence_basis added."
+    },
+    {
+      "instance_id": "resources-zerosum-i05",
+      "verdict": "accept",
+      "corrections": {"consequence_basis": "stated"},
+      "reason": "Verbatim; 'delays in execution and longer run times' states F2 and the memory-bound condition is the source's. Only consequence_basis added."
+    },
+    {
+      "instance_id": "resources-zerosum-i06",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Scheduling only one thread per core for a CPU-bound application on SMT hardware (e.g. via #SBATCH --threads-per-core=1; the option mapping is the reviewer's, the source names no option here)",
+        "consequences": ["F3"],
+        "consequence_basis": "stated",
+        "remedy": "Depending on whether the application is CPU- or memory-bound, assign more than one OS thread per core by pinning threads to hardware threads (source does not specify a number)."
+      },
+      "reason": "Quote verbatim and hedged ('may be missing an opportunity'). The stated consequence is under-utilisation of hardware threads (F3); a runtime penalty (F2) is not stated. The S3 practice cited --threads-per-core=1 as if from this passage and the remedy said 'two per core', which the source does not say ('more than one')."
+    },
+    {
+      "instance_id": "resources-zerosum-i07",
+      "verdict": "accept",
+      "corrections": {"consequence_basis": "inferred"},
+      "reason": "Verbatim and the Frontier condition (GCD 0 on NUMA domain 3, cores from 48 or 49) is accurate; Listing 1 caption and Section 3.4 (visible HIP index 0 versus true index 4) corroborate the non-intuitive indexing. The source names only the difficulty of getting 'an efficient configuration', so F2 is inferred."
+    },
+    {
+      "instance_id": "resources-zerosum-i08",
+      "verdict": "accept",
+      "corrections": {"consequence_basis": "inferred"},
+      "reason": "Verbatim advice; the sentence names no consequence beyond the general concern of 'optimizing for data locality', so F2 is inferred."
+    },
+    {
+      "instance_id": "resources-zerosum-i09",
+      "verdict": "accept",
+      "corrections": {"consequence_basis": "stated"},
+      "reason": "Verbatim; 'communication latency imbalances' is a stated performance consequence. Remedy is faithful to Section 3.1.3 ('could also be used to guide the logical MPI process ordering')."
+    },
+    {
+      "instance_id": "resources-zerosum-i10",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "Applications with individual or unconventional needs on complex heterogeneous systems. The paper's default-srun experiment (i01) is a related example, but the authors do not explicitly tie it to this statement."
+      },
+      "reason": "Quote verbatim and benign case faithful. S3 conditions presented the i01 result as source-provided support for this claim; that link is the reviewer's, not the authors'."
+    },
+    {
+      "instance_id": "resources-zerosum-i11",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Running fewer OpenMP threads per rank (OMP_NUM_THREADS=4, spread binding) than --cpus-per-task cores (7), leaving cores idle (reviewer interpretation of sample output; the authors do not call it a misconfiguration)",
+        "element": "D",
+        "consequence_basis": "inferred",
+        "conditions": "miniQMC OpenMP target offload on Frontier, 8 MPI processes, 4 OpenMP threads per process, srun -n8 --gpus-per-task=1 --cpus-per-task=7 --gpu-bind=closest, OMP_PROC_BIND=spread, OMP_PLACES=cores, #SBATCH --threads-per-core=1. The authors attribute the idle time to GPU synchronisation ('The idle time is likely due to synchronization waiting on the GPU to complete the requests'), not to the thread/core ratio; in Listing 2 the four threads ran on CPUs 1, 3, 5, 7 and CPUs 2, 4, 6 were about 99.8% idle."
+      },
+      "reason": "Quote verbatim and the Listing 2 data are reported correctly, but the S3 card omitted the source's own explanation of the idle time (GPU synchronisation) and presented the thread/core mismatch as the cause. The resource-waste reading is the reviewer's, so consequence_basis is inferred. Element changed from B to D because the issue is the ranks-by-threads versus cores-per-task match, coded D elsewhere."
+    },
+    {
+      "instance_id": "resources-zerosum-i12",
+      "verdict": "modify",
+      "corrections": {
+        "evidence_type": "mechanism",
+        "stance": "warns-against",
+        "consequence_basis": "stated",
+        "conditions": "Hedged general statement ('may not be fully utilizing') in the 'Check for utilization' motivation, next to 'poorly utilized hardware will lead to wasted allocation time'. The Listing 2 GPU summary shows low busy fractions, but the authors present it as sample output without comment."
+      },
+      "reason": "The quote is a hedged possibility, not a field observation, so 'observational/reports-occurrence' overstated it. The Listing 2 numbers in magnitude are accurate but uninterpreted by the source; kept with that caveat."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "resources-zerosum-o01",
+      "practice": "Threads of a process assigned overlapping hardware-thread affinity sets (oversubscribed cores), detectable from affinity lists plus non-voluntary context switches",
+      "quote": "Comparing the affinity list for a given LWP with the other LWPs in the process can indicate whether there was any overlap in resource assignments – which will usually introduce non-voluntary context switches to the LWP report due to the over-subscription of the HWT/core.",
+      "locator": "3.5 Contention Report; 3.2 Configuration Evaluation",
+      "element": "E",
+      "consequences": ["F2"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Proposed detection signal, not an implemented rule: Section 3.2 says automatically detecting when one or more LWPs are assigned to the same set of HWTs with detectable contention is an easy benefit but 'this capability has not yet been added'.",
+      "benign_cases": "not stated",
+      "remedy": "Inspect per-thread affinity lists and non-voluntary context switches in the ZeroSum LWP report; in future, hwloc could be used to automatically reassign threads to HWTs on detection of bad configurations.",
+      "magnitude": "not stated (the default-srun case in i01 is the measured example)"
+    },
+    {
+      "instance_id": "resources-zerosum-o02",
+      "practice": "Adding a monitoring/helper thread (LD_PRELOAD tool in the srun line) on cores already fully occupied by application threads (two OpenMP threads per core)",
+      "quote": "We suspect the difference between these two cases suggests that when a core is already fully occupied with two busy OpenMP threads, the introduction of the ZeroSum thread activity even at 1 second intervals was enough to slightly perturb the overall runtime.",
+      "locator": "4.1 ZeroSum Overhead, Fig. 8",
+      "element": "D",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Frontier, MPI+OpenMP miniQMC with the best srun configuration, ten runs with and without ZeroSum in the same allocation, sampling once per second; two threads per core (14 OpenMP threads per rank) with the first core of each L3 region reserved. Relatedly, in Table 2 the OpenMP thread sharing a core with the ZeroSum thread had 300 non-voluntary context switches versus single digits for the others.",
+      "benign_cases": "With one OpenMP thread per core (7 threads) there was no statistically significant difference: 27.3396 +/- 0.0358 s baseline versus 27.3395 +/- 0.1043 s with ZeroSum (t-test score 0.998).",
+      "remedy": "not stated for this case (the source notes elsewhere that the core used by the ZeroSum thread is runtime-configurable via the zerosum-mpi wrapper)",
+      "magnitude": "57.0657 +/- 0.0486 s baseline versus 57.3409 +/- 0.1823 s with ZeroSum (t-test score 0.0006); mean overhead 0.2752 +/- 0.1891 s, under 0.5%."
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 2,
+    "rejected_instances": 0,
+    "modified_instances": 6,
+    "comment": "Good recall and accurate quotes, but every instance lacked consequence_basis, two instances overstated unbound-thread and GPU evidence, and i11 omitted the authors' own GPU-synchronisation explanation for the idle cores."
+  }
+}

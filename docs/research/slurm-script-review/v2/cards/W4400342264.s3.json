@@ -1,0 +1,118 @@
+{
+  "source_id": "W4400342264",
+  "title": "LLload: Simplifying Real-Time Job Monitoring for HPC Users",
+  "year": 2024,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W4400342264.md",
+  "lines_read": 130,
+  "total_lines": 130,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: describes the MIT LLSC LLload monitor and the training guidance built on it about resource-request sizing (over-requesting, under-requesting memory, CPU load targets), which is a submission-configuration practice that transfers to Slurm; it reports no measurements."
+  },
+  "tier": "B",
+  "summary": "PEARC 2024 short paper from MIT Lincoln Laboratory Supercomputing Center describing LLload, a command that combines sinfo, squeue, scontrol and nvidia-smi (over ssh) to show a user's CPU, memory and GPU load on the nodes of their active Slurm jobs. The paper explains the design, the output-parsing challenges and how the research-facilitation team uses LLload in documentation and consultations to teach users to size requests. Stated problems: over-requesting ('more is better') wastes resources, too few resources lengthen run-times, insufficient memory causes out-of-memory errors and node instability affecting other users. Guidance: target a CPU load of 50-150 % of the node's CPUs. No data, no evaluation of the tool's effect.",
+  "instances": [
+    {
+      "instance_id": "W4400342264-i01",
+      "practice": "Requesting resources that far exceed what the application needs (the 'more is better' request)",
+      "quote": "At the other end of the spectrum are users whose resource requests overwhelm their actual need, resulting in wasted resources.",
+      "locator": "1 Introduction",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "The authors name a 'more is better' user perspective and the bespoke nature of user jobs (no 'one size fits most' method) as two key challenges for trainers. They state there are no easy-to-use community-wide tools to address under-utilisation. No prevalence figures are given.",
+      "benign_cases": "not stated",
+      "remedy": "Monitor active jobs (LLload, htop, top, nvidia-smi) and use sacct after the job to adjust later resource requests.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4400342264-i02",
+      "practice": "Requesting too little memory for the job",
+      "quote": "insufficient memory resources can lead to out-of-memory errors and node instabilities that directly impact other user applications running on the node.",
+      "locator": "1 Introduction",
+      "element": "B",
+      "consequences": ["F1", "F4"],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "warns-against",
+      "conditions": "The effect on other users applies to applications running on the same node; the authors add that many HPC centres have established guardrails so that a single user application cannot negatively impact other users. The LLSC itself configured per-node single-user scheduling for LLload.",
+      "benign_cases": "not stated",
+      "remedy": "Size memory from observed peak use (htop on the node, or sacct after completion).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4400342264-i03",
+      "practice": "Requesting too few compute resources for the job",
+      "quote": "requesting too few compute resources can lead to excessive run-times, which could impact queue lengths and times",
+      "locator": "1 Introduction",
+      "element": "B",
+      "consequences": ["F2", "F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Stated as the first end of a spectrum of mis-sized requests; the queue effect is hedged ('could impact').",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4400342264-i04",
+      "practice": "Running a job whose CPU load stays well below the number of CPUs allocated on the node",
+      "quote": "if this number is lower, it's likely they can take advantage of more resources on the node.",
+      "locator": "2.2 Implementation (resource guidance for users)",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Documentation and consultations recommend a target 5-minute average CPU load of 50-150 % of the number of CPUs on the node; 'this number' refers to the load percentage reported by LLload.",
+      "benign_cases": "not stated",
+      "remedy": "Change the number of threads used by the application, or run more jobs or processes per node.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4400342264-i05",
+      "practice": "Running more threads or processes than the node's CPUs so the CPU load is very high",
+      "quote": "if they find the load numbers are very high, they are warned that they risk speed-down or even overwhelming the node.",
+      "locator": "2.2 Implementation (resource guidance for users)",
+      "element": "D",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Load above the recommended target of 50-150 % of the number of CPUs on the node; the warning also mentions 'overwhelming the node'.",
+      "benign_cases": "Load up to 150 % of the node's CPUs is inside the recommended target range.",
+      "remedy": "Reduce the number of threads used by the application.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4400342264-i06",
+      "practice": "Sizing the memory request from a composite memory reading that includes page cache instead of peak memory use",
+      "quote": "the returned value is a composite, so the researcher is advised to ssh to the node and run htop to see the true memory utilization, or use the sacct command after the job has completed to get the peak memory utilization.",
+      "locator": "2.2 Implementation (resource guidance for users)",
+      "element": "B",
+      "consequences": ["F3", "F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "LLload reports memory utilisation plus the memory used for caching; the source states the composite nature of the value but not the consequences of using it for sizing.",
+      "benign_cases": "not stated",
+      "remedy": "Check htop on the node while running, or sacct for peak memory after completion.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "LLload (MIT LLSC): per-user command combining sinfo, squeue, scontrol and ssh nvidia-smi to show CPU load, memory (including cache) and GPU load on the nodes of a user's running jobs; target CPU load 50-150 % of the node's CPUs.",
+    "htop, top, nvidia-smi, rocm-smi, nvtop, sacct: standard tools named for checking utilisation and peak memory.",
+    "XDMoD and TACC Stats: post-job usage data named as existing tools."
+  ],
+  "figure_dependent_claims": [
+    "Figures 1 and 2 show LLload output; the text gives no further numeric content."
+  ],
+  "snowball_leads": [],
+  "notes": "W4400798882 has the same text (the arXiv version 2407.01481); treat the two OpenAlex records as one work. The extracted text has Section 2.2 split around Section 3 text, but all sentences were read in sequence. No effect or prevalence data. GPU readings are instantaneous snapshots, which the authors say may be misleading; this is a tool limitation, not a script practice."
+}

@@ -1,0 +1,121 @@
+{
+  "source_id": "W4407506861",
+  "title": "Parallel Computing Strategies in WRF: The Role of MPI, OpenMP, & NUMA Affinity",
+  "year": 2025,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W4407506861.md",
+  "lines_read": 216,
+  "total_lines": 216,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Measures how the MPI-rank by OpenMP-thread split, node count and NUMA-aware rank and thread placement, all set in PBS Pro job and MPI launch options, change WRF runtime on a 128-core-per-node cluster; the practices transfer to Slurm."
+  },
+  "tier": "B",
+  "summary": "CARLA 2024 study of WRF on the Improv cluster at Argonne (PBS Pro; 128 cores and 8 NUMA domains per node). It sweeps MPI ranks per node (1 to 32) times OpenMP threads so that ranks times threads equals cores per node, over 1 to 16 nodes, with mpiP profiling. More ranks per node was faster (best: 16 ranks of 8 threads, 13.8x over 1 rank on 1 node), and 10 nodes beat 8 while 12 degraded. An extreme random rank and thread placement without NUMA affinity was extrapolated to be about 804 times slower than NUMA-aware placement. It recommends verifying rank and thread placement with a test program before large runs. Single application and cluster.",
+  "instances": [
+    {
+      "instance_id": "W4407506861-i01",
+      "practice": "Launching ranks and threads with no NUMA-aware placement (random placement across NUMA domains)",
+      "quote": "Improper task placement can increase execution time by 2–3 orders of magnitude when compared to a NUMA aware placement.",
+      "locator": "5 Conclusions; 4.3 NUMA Tests",
+      "element": "E",
+      "consequences": ["F2", "F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Extreme case defined by the authors: ranks and threads placed randomly, one thread per core, MPI process on the same core as its OpenMP main thread. Baseline is 8 nodes with 16 ranks per node and 8 OpenMP threads per rank. The random run took 2.5 h to simulate 3.5 min of activity, so a full 3 h simulation was extrapolated to about 92 h (over 736 node-hours). The source suggests costly data movement across memory regions, false sharing and cache misses as possible causes but did not measure counters.",
+      "benign_cases": "not stated",
+      "remedy": "Assign MPI ranks to each NUMA domain and put the OpenMP threads of each rank on the cores of that domain.",
+      "magnitude": "about 804 times slower than the baseline (extrapolated from 3.5 min of simulated time); two to three orders of magnitude longer step durations"
+    },
+    {
+      "instance_id": "W4407506861-i02",
+      "practice": "Running one MPI rank per node with all cores as OpenMP threads (R1 T128) instead of several ranks per node",
+      "quote": "the execution time is almost 4 ... better when 16 ranks per node are used",
+      "locator": "4.1 Initial Tests",
+      "element": "D",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "WRF with three nested domains (9, 3, 1 km), 3 h simulated time, 4 nodes of 128 cores; ranks per node times threads per rank equals the cores per node. Total MPI time was roughly comparable between R1 T128 and R16 T8, so the best case is the one where communication and execution time are balanced. The total rank count is limited to 256 by the grid points of the innermost domain, so 16 nodes cannot be used with 16 ranks per node.",
+      "benign_cases": "The source states there is no one-size-fits-all rank and thread split; the ideal depends on core count, processor architecture and interconnect.",
+      "remedy": "Use more ranks per node, for example 16 ranks of 8 threads each, found by testing configurations.",
+      "magnitude": "R16 T8 almost 4x faster than R1 T128 on 4 nodes; best configuration 13.75x speedup over 1 rank on 1 node (about 6.8 min for the 3 h case)"
+    },
+    {
+      "instance_id": "W4407506861-i03",
+      "practice": "Requesting more nodes than the problem size can use (performance degrades past the sweet spot)",
+      "quote": "10 nodes provide a lower execution time than 8, but there is a performance degradation with 12",
+      "locator": "4.2 Fine-Tuning Tests",
+      "element": "B",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "WRF at 16 ranks per node for the 3 h Colombia test with the 1 km innermost domain. The difference between 8 and 10 nodes is negligible (a 72 h run takes about 22 node-hours at the best configuration). Larger domains were not tested.",
+      "benign_cases": "not stated",
+      "remedy": "Pick the node count by testing; the best case here was 10 nodes at 16 ranks per node (about 6.8 min).",
+      "magnitude": "not stated in text (execution-time table is in Figure 10)"
+    },
+    {
+      "instance_id": "W4407506861-i04",
+      "practice": "Launch options that assign multiple threads or ranks to the same core (mismatch between PBS options, MPI flags and environment variables)",
+      "quote": "like assigning multiple threads or ranks to a core ... unnecessary CPU context switching, all of which degrade performance",
+      "locator": "3.3 Test MPICH, OpenMP, Workload Manager; Abstract",
+      "element": "E",
+      "consequences": ["F2", "F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "The source says a combination of environment variables, PBS job scheduling options and MPI flags ensures the workload is mapped to the hardware correctly. Context switching and suboptimal memory access patterns are named in the abstract as consequences of incorrect placement. No separate measurement of this case.",
+      "benign_cases": "not stated",
+      "remedy": "Verify placement with a small test program and with HYDRA_TOPO_DEBUG=1 before launching.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4407506861-i05",
+      "practice": "Launching a large run without first checking the actual rank and thread to core binding",
+      "quote": "it is essential to test the correct workload distribution of MPI/OpenMP ranks and threads before deploying large-scale applications",
+      "locator": "3.3 Test MPICH, OpenMP, Workload Manager",
+      "element": "E",
+      "consequences": ["F1", "F2"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "The check is a simple program printing identifiers and core placement of all OpenMP threads and MPI ranks, plus runtime flags such as HYDRA_TOPO_DEBUG=1 that report how processes are bound to hardware. The source says the approach minimizes the risk of partial or erroneous hardware allocations.",
+      "benign_cases": "not stated",
+      "remedy": "Run a placement-reporting test program and enable the MPI topology debug output before production runs.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4407506861-i06",
+      "practice": "Using many OpenMP threads per rank without matching the workload",
+      "quote": "increasing the number of OpenMP threads might reduce the need for inter-node communication but could lead to inefficiencies in CPU utilization if not matched with the workload characteristics",
+      "locator": "5 Conclusions",
+      "element": "D",
+      "consequences": ["F2", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Stated as a trade-off, not measured separately: more MPI ranks might speed up computation at the cost of higher network traffic and potential bottlenecks, while more OpenMP threads reduce inter-node communication but can leave CPUs inefficiently used if the workload does not match.",
+      "benign_cases": "Fewer threads and more ranks also have costs (higher network traffic); the source states there is no one-size-fits-all split.",
+      "remedy": "Experiment with different rank and thread combinations guided by initial tests and profiling (mpiP).",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "mpiP (lightweight MPI profiling library) used to measure MPI call counts, volumes and time per configuration.",
+    "Placement test program plus HYDRA_TOPO_DEBUG=1 to inspect process-to-hardware binding (procedure, not a published checker)."
+  ],
+  "figure_dependent_claims": [
+    "Execution-time and MPI-percentage heatmaps for rank-thread configurations over 1 to 16 nodes (Figures 4, 5, 6, 9, 10, 11)",
+    "MPI call distribution per configuration and R16 T8 using Gatherv and Scatterv (Figures 7, 8)",
+    "Per-step durations with and without NUMA awareness for the three domains (Figure 12)"
+  ],
+  "snowball_leads": [
+    "Moreno 2020, Analysis of a new MPI process distribution for the weather research and forecasting (WRF) model"
+  ],
+  "notes": "Single application (WRF), single cluster (Improv, PBS Pro, AMD EPYC 7713, 8 NUMA domains per node), single case study region. The 804x figure is an extrapolation from a run covering only 3.5 min of simulated time and the random placement is an artificial extreme, so it bounds rather than estimates what a typical user mistake costs. The text writes '16 ranks per thread' for the baseline where '16 ranks per node and 8 threads per rank' is meant. Specific PBS and MPI option names are not listed except HYDRA_TOPO_DEBUG. The text says rank times thread product 'must equal' cores per node as a design constraint of the experiment, not as a general rule. The cited prior WRF placement work (Moreno et al.) was not read."
+}

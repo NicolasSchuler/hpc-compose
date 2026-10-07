@@ -1,0 +1,199 @@
+{
+  "source_id": "workflows-uq-task-scheduling",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 420,
+  "total_lines": 420,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Names user-controlled submission practices (spamming the queue with one sbatch job per task, setting the Slurm time limit to the maximum expected runtime, manual aggregation) and measures per-task Slurm submission against a single bulk allocation filled by HyperQueue on a production cluster.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "tool-paper",
+    "credibility_concerns": [
+      "One cluster (Hamilton8) and one main application (GS2) plus toy benchmarks; 100 evaluations per benchmark; the number of repeated benchmark runs is not stated.",
+      "The baseline is Python scripts that keep only 2 or 10 single-task Slurm jobs queued, not job arrays and not the 1000-job batches the source says GS2 users submit, so the result is a tool comparison (HyperQueue versus naive per-task sbatch) rather than an isolation of one script practice.",
+      "Scheduling overhead deliberately includes queue waiting time, which depends on cluster load at the time of the run; the experiments were spread over several days because the site deprioritises users after a number of submissions.",
+      "Slurm timestamps have one-second granularity; makespans of zero were replaced by CPU time with zero overhead assumed.",
+      "Headline numbers are figure-dependent; the abstract reports a 38% reduction in CPU time whereas Section V reports a 38% reduction in mean makespan for GS2.",
+      "The arms use different time settings (Slurm time limit = expected maximum per job; HQ allocation time = total expected runtime for all 100 runs, 36000 min for GS2, plus separate job time requests), so time-request effects are confounded with task packing.",
+      "The stated time-limit mechanism (the scheduler allocates resources for the full time limit even for jobs that complete early) does not match Slurm semantics, where resources are released at job end; the plausible current effect is on backfill and reservation planning. The claim is argued, not tested.",
+      "Explanations of the CPU-time differences (per-job environment re-initialisation, co-location of several jobs on one node) are post hoc and hedged ('potentially').",
+      "The filesystem-visibility problem is reported as likely specific to the testbed."
+    ],
+    "applicability_to_current_slurm": "high: recent (2025) Slurm study of per-task sbatch submission loops, a common user practice; the remedy (HyperQueue) runs on top of Slurm without administrative changes. The time-limit mechanism should be read as a backfill/planning effect in current Slurm."
+  },
+  "instance_review": [
+    {
+      "instance_id": "workflows-uq-task-scheduling-i01",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; F4 is stated (reduces scheduling efficiency, bloats the queue); conditions and remedy match II.C and IV.B."
+    },
+    {
+      "instance_id": "workflows-uq-task-scheduling-i02",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "stated",
+        "magnitude": "Scheduling overhead (makespan minus CPU time, including queue wait) reduced by up to three orders of magnitude (figure-dependent); mean makespan for GS2 reduced by around 38% for both the 2-job and 10-job settings; HQ roughly three times quicker for eigen-100 with 2 jobs. Qualifiers: most HQ experiments finished first 'only by a relatively small margin'; for very fast jobs runtime increased slightly; the SLR metric 'only considers overhead from the scheduler which is not indicative of the overall performance'. The abstract states the 38% as a CPU-time reduction, Section V as makespan."
+      },
+      "reason": "Quote verbatim and the measured comparison is described faithfully, but the source itself names the consequence (scheduling overhead including queue time, makespan), so the basis is stated; the magnitude dropped the source's own qualifiers about small margins and the limited meaning of SLR."
+    },
+    {
+      "instance_id": "workflows-uq-task-scheduling-i03",
+      "verdict": "modify",
+      "corrections": {
+        "remedy": "HyperQueue job time request in addition to the job time limit (the request guides the scheduler; the limit only stops jobs running indefinitely). In the benchmark the HQ time request is the minimum expected runtime per iteration and the HQ job time limit the maximum expected runtime, with a buffer of additional time added to these time settings for runtime variation (Table III: GS2 Slurm time limit 240 min versus HQ job time request 15 min and HQ job time limit 240 min). Slurm itself had the limit set to the expected maximum runtime."
+      },
+      "reason": "Quote verbatim, F3 stated ('underutilised resources'), conditions faithful. The remedy attached the buffer only to the limit, whereas the source adds it to 'these time requests' generally. Reviewer note (appraisal): the source's mechanism that resources stay allocated for the full time limit does not hold in Slurm, which releases resources at job end; no experiment isolates the effect."
+    },
+    {
+      "instance_id": "workflows-uq-task-scheduling-i04",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim from the abstract; 'suboptimal scheduling' is vague, so inferred F3/F5 is appropriate. Element B is defensible (a fixed request for heterogeneous tasks); C would also apply."
+    },
+    {
+      "instance_id": "workflows-uq-task-scheduling-i05",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; F3 stated ('suboptimal resource utilisation'); advice without data."
+    },
+    {
+      "instance_id": "workflows-uq-task-scheduling-i06",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; correctly flagged as a second-hand LLNL figure with no consequence attached, so F4 is inferred."
+    },
+    {
+      "instance_id": "workflows-uq-task-scheduling-i07",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the stated benefit of grouping (fewer jobs, less scheduler overhead) is preserved as a benign case; argued, not measured."
+    },
+    {
+      "instance_id": "workflows-uq-task-scheduling-i08",
+      "verdict": "modify",
+      "corrections": {
+        "remedy": "not stated as a user remedy. The authors spread their experiments over several days so that subsequent submissions had the same priority (an experimental control). The source notes that the HQ approach relies on the native Slurm installation, so the deprioritisation applies there as well."
+      },
+      "reason": "Quote matches (apostrophe normalised); F5 stated. The remedy 'a single bulk allocation reduces the number of submissions' is not in the source, which says the deprioritisation also applies to HQ; spreading submissions was an experimental-fairness measure, not offered as advice."
+    },
+    {
+      "instance_id": "workflows-uq-task-scheduling-i09",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the testbed-specific hedge, the Helix counter-observation, the sync workaround and the planned network-based relay are all faithful; F1 correctly inferred."
+    },
+    {
+      "instance_id": "workflows-uq-task-scheduling-i10",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim (table-interleaved but contiguous after normalisation); the hedge 'potentially' and its post hoc nature are recorded in the conditions."
+    },
+    {
+      "instance_id": "workflows-uq-task-scheduling-i11",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; a single-citation claim, correctly coded as advice with stated F8."
+    },
+    {
+      "instance_id": "workflows-uq-task-scheduling-i12",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; second-hand measured evidence correctly flagged as cited and not measured in this paper."
+    },
+    {
+      "instance_id": "workflows-uq-task-scheduling-i13",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the containers-for-portability rationale supports F6 as stated."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "workflows-uq-task-scheduling-o01",
+      "practice": "Running every task as a separate Slurm job, so that the software environment is re-initialised for each task instead of persisting across tasks in one allocation",
+      "quote": "Consequently, SLURM must reinitialise the ... environment for each job, leading to additional overhead that ... is reflected in the CPU time.",
+      "locator": "V Scheduler Comparison (text interleaved with a table in the extraction)",
+      "element": "G",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Offered as an explanation of the 'somewhat unexpected' result that HQ runs had lower CPU time than Slurm in longer-running applications such as GS2, even though HQ pays about one second of server launch per submission. In native Slurm submission each job makes its own allocation request with no guarantee how jobs are distributed across nodes, whereas HQ workers persist throughout the experiment. Post hoc and confounded with node co-location (see i10).",
+      "benign_cases": "not stated",
+      "remedy": "One allocation request with persistent workers that run many tasks (HyperQueue), avoiding repetitive setup costs.",
+      "magnitude": "not stated (difference shown only in Figure 3; the abstract cites a maximum 38% CPU-time reduction for long-running simulations)"
+    },
+    {
+      "instance_id": "workflows-uq-task-scheduling-o02",
+      "practice": "Starting a fresh server or process for every task inside a packed allocation instead of a persistent server reused across tasks",
+      "quote": "Recall, the cost of initialising model servers per job is a bottleneck to achieve higher performance, this is avoidable by implementing a persistent server that can be reused repeatedly over the duration of the allocation.",
+      "locator": "VI Conclusion; V Scheduler Comparison",
+      "element": "G",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "warns-against",
+      "conditions": "HQ backend of the UM-Bridge load balancer, where each task starts a model server that takes about one second to start regardless of the application. The cost is most visible for very short tasks (eigen-100, time to solution under one second), where Slurm had lower CPU time than HQ; in longer jobs it is masked by computation. This qualifies the bulk-allocation remedy of i02.",
+      "benign_cases": "Longer-running tasks, where the start-up delay is masked by the actual computation.",
+      "remedy": "A persistent server reused over the duration of the allocation (proposed, not implemented).",
+      "magnitude": "About 1 s of server start-up per task; at least five additional preliminary jobs per benchmark, each with about one second of initialisation overhead; slight runtime increase for very fast jobs."
+    },
+    {
+      "instance_id": "workflows-uq-task-scheduling-o03",
+      "practice": "Running a meta-scheduler (Dask, Ray) inside one job and scaling it by manually creating additional Slurm/PBS jobs",
+      "quote": "This allows for fine-grained scheduling of tasks but requires the user to manually handle resource allocation by manually creating new SLURM/PBS jobs in order to utilise more resources. This manual handling may lead to a worse user experience and resource underutilisation.",
+      "locator": "I Introduction",
+      "element": "G",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Monolithic implementations that embed the UQ algorithm and the forward model in a Python meta-scheduler running within a larger job managed by Slurm or PBS. Hedged ('may lead'); no data.",
+      "benign_cases": "Fine-grained task scheduling inside the job is stated as a benefit.",
+      "remedy": "A scheduler layer that requests and fills allocations dynamically on top of the native scheduler (HyperQueue with the UM-Bridge load balancer).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "workflows-uq-task-scheduling-o04",
+      "practice": "Submitting every task as its own scheduler job instead of grouping tasks into fewer jobs",
+      "quote": "This helps reduce the number of jobs submitted and thereby decreases the overhead introduced by HPC schedulers such as SLURM/PBS.",
+      "locator": "I Introduction",
+      "element": "G",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "Refers to task grouping in workflow managers such as Snakemake. The same paragraph warns that eager (pre-execution) grouping prevents dynamic balancing and leads to sub-optimal node and core utilisation (see i07).",
+      "benign_cases": "not stated",
+      "remedy": "Aggregate tasks into groups; preferably balance them dynamically inside the allocation rather than grouping eagerly.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "workflows-uq-task-scheduling-o05",
+      "practice": "Sending work to a server started inside a job without first verifying that it is ready and expects the right inputs and outputs",
+      "quote": "By verifying the readiness of the model server and ensuring both client and server expect the correct input and output dimensions, these preliminary jobs help mitigate potential runtime issues that could otherwise disrupt the execution.",
+      "locator": "V Scheduler Comparison; II.D Configuration example",
+      "element": "F",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "recommends",
+      "conditions": "UM-Bridge load balancer with the HQ backend: before the first evaluation request it queries the model for information, and after registration it performs periodic health checks. The readiness check is described as a design rationale; no failure without it is reported.",
+      "benign_cases": "not stated",
+      "remedy": "Query the model server for readiness and input/output dimensions before dispatching work, and health-check it periodically.",
+      "magnitude": "Cost: at least five additional jobs per benchmark, each incurring about one second of server initialisation overhead."
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 5,
+    "rejected_instances": 0,
+    "modified_instances": 3,
+    "comment": "Accurate and well-hedged card; it lost the source's small-margin and SLR qualifiers, invented one remedy, mis-scoped a buffer detail, and missed the per-job environment re-initialisation, per-task server start-up cost, Dask/Ray manual-scaling, grouping benefit and readiness-check claims."
+  }
+}

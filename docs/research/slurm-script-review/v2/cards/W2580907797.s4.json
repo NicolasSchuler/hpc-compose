@@ -1,0 +1,187 @@
+{
+  "source_id": "W2580907797",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 120,
+  "total_lines": 120,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "CHEP 2017 report on how memory requests are expressed and passed by the ATLAS pilot submission chain to batch systems, SLURM among them. It covers uniform per-pilot requests, virtual memory treated as RAM+swap, and RSS versus PSS measurement. It gives mechanism and production evidence of kills and wasted wall time. The requests are set by a workflow system, not by hand-written scripts, but they are submission configuration, and the practices transfer to --mem.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "experience-report",
+    "credibility_concerns": [
+      "The wasted wall time comparison (2015 versus 2016) is a before/after comparison with no control. Lost Heartbeat is a catch-all error whose memory-kill share is not quantified, and the authors attribute the reduction partly to better error reporting rather than to fewer kills.",
+      "The sentence 'in 2016 this was reduced to 24% out of 12.5%' is ambiguous as written. Only the Fig. 3 caption clarifies that the Lost Heartbeat portion of wasted wall time was about 24% in 2016.",
+      "The 95% statistic ('jobs 95% of the time don't exceed the RSS requirements') does not say whether it counts jobs or time, and it rests on Fig. 2.",
+      "The claim that 80% of sites still use old batch systems is given without a source or date.",
+      "The batch-system enforcement findings (ulimit versus cgroups) describe 2017 site configuration, not user choices, and Table 1 (the parameter mapping per computing element and batch system, including SLURM) is garbled in the extracted text."
+    ],
+    "applicability_to_current_slurm": "medium: the request-semantics lessons transfer to --mem and --mem-per-cpu on current Slurm, which typically enforces memory with cgroups. These lessons are: request resident memory rather than virtual memory, differentiate requests per task, measure PSS-like values for multi-process jobs, and do not rely on ulimit RSS limits or summed RSS. The pilot, computing-element and PandaQueue mechanics, and the ulimit-based batch systems, are specific to 2017 WLCG sites."
+  },
+  "instance_review": [
+    {
+      "instance_id": "W2580907797-i01",
+      "verdict": "accept",
+      "corrections": {
+        "conditions": "In a pilot system with late binding, the pilot does not know the payload at submission and always presents the same requirements, even though payloads vary (single core, multicore, low memory, high memory, short, long). Transferability to Slurm (reviewer note, not stated by the source): the counterpart is a workflow or pilot system, or a single job array, that submits heterogeneous tasks with the same --mem. The practice transfers directly."
+      },
+      "reason": "The quote is verbatim, F1 and F3 are stated, and the benign case (uniform single-core payloads under 2 GB) is faithful. Only a transferability note was added."
+    },
+    {
+      "instance_id": "W2580907797-i02",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F1", "F6"],
+        "conditions": "The same value was used internally for brokering with the meaning of RAM, 'creating a lot of confusion'. It was also translated differently depending on the computing element and batch-system combination: at some sites it was effectively mapped to RAM, at others to virtual memory. With 64-bit, 'the address space has just become much bigger' and the old mapping is 'no longer adequate'. Transferability to Slurm (reviewer note, not stated by the source): Slurm's --mem and --mem-per-cpu denote real (resident) memory, and cgroup enforcement constrains RAM rather than address space; a site can add a virtual-memory limit through VSizeFactor. A request derived from virtual memory therefore overstates the need. The cross-site inconsistency arose in the computing-element translation layer, which has no counterpart in a directly submitted Slurm script.",
+        "benign_cases": "On older systems with smaller memory, virtual memory used to map to RAM+swap, and single-core jobs with smaller memory on a 32-bit system could ignore the problem."
+      },
+      "reason": "The quote is verbatim. The card lost the source's benign case (older 32-bit systems, where vmem roughly equalled RAM+swap). The site-dependent meaning of the same request is a portability loss (F6, inferred) alongside the inferred F1. A transferability note was added."
+    },
+    {
+      "instance_id": "W2580907797-i03",
+      "verdict": "modify",
+      "corrections": {
+        "stance": "measures-effect",
+        "conditions": "This is an aggregate over six months of ATLAS multicore jobs from the smaps-based memory monitor. The caption of Fig. 2 states that virtual memory is several times larger than RAM+swap on all jobs, not only on single-profile ones, and that the same holds for single-core jobs. Whether the 95% counts jobs or time is ambiguous, and the data are figure-dependent. Transferability to Slurm (reviewer note, not stated by the source): this applies directly, since sizing --mem from virtual memory would grossly over-request.",
+        "magnitude": "Jobs '95% of the time' do not exceed the RSS requirement. Virtual memory is several times larger than RAM+swap (Fig. 2 caption)."
+      },
+      "reason": "The quote is verbatim. This is observational data showing the gap between virtual memory and actual use, so the stance is measures-effect rather than warns-against. The ambiguity of the 95% figure is noted, and a transferability note was added."
+    },
+    {
+      "instance_id": "W2580907797-i04",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Accounting for or enforcing a multi-process job's memory with classic RSS, which counts shared pages multiple times",
+        "conditions": "This concerns multicore jobs that share memory (copy-on-write), whose shared pages classic OS tools and older batch systems count multiple times in RSS; ulimit can no longer kill on RSS. The quoted behaviour (killing the job, or not scheduling other jobs on the node) is batch-system or site behaviour, not a user choice. Its user-side relevance is that the multi-process memory gain is 'only nominal' under such accounting. Transferability to Slurm (reviewer note, not stated by the source): cgroup-based accounting and enforcement do not multiple-count shared pages, which the source states for cgroups in general. Slurm's process-tree accounting (jobacct_gather/linux) sums per-process RSS unless the site enables PSS gathering, so reported MaxRSS can overstate multi-process jobs.",
+        "benign_cases": "This does not arise where the batch system uses cgroups, whose RSS 'doesn't contain multiple counting of the shared memory'."
+      },
+      "reason": "The quote is verbatim, and F1 and F3 are stated. The quote, however, describes the batch system mis-measuring memory, not a user sizing requests from ps/top. That user-side point is now covered in o03 with its own quote. The benign case was misplaced: the swap caveat concerns smaps swap measurement, not RSS double counting."
+    },
+    {
+      "instance_id": "W2580907797-i05",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Expressing or enforcing the job memory limit as an address-space (virtual memory) limit via ulimit rather than as resident memory",
+        "conditions": "This applies to batch systems that still use ulimit instead of cgroups; the paper says 80% of ATLAS sites still use old batch systems. Even if they could limit on RSS, they would see a value with shared memory counted multiple times, and 'If ulimit is used to kill a job there is no flexibility'. This is site configuration in the source. The user-side counterpart is a request whose limit is enforced on address space. Transferability to Slurm (reviewer note, not stated by the source): Slurm memory requests apply to real memory and are typically enforced by cgroups. Address space is limited only if the site sets VSizeFactor or the script itself calls ulimit -v."
+      },
+      "reason": "The quote is verbatim and the inferred F1 is reasonable. As framed by S3, however, the practice was a batch-system design choice (close to E3). It is reframed around the request semantics that users meet, and its site-level origin is made explicit. A transferability note was added."
+    },
+    {
+      "instance_id": "W2580907797-i06",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "This applies to cgroup-based batch systems where site administrators also set a hard limit to contain 'run away jobs', meaning jobs that use excessive memory for a long period. The source describes such jobs as typically using 2 or 3 times the requested memory; it does not say the hard limit is set at 2-3 times the request. Transferability to Slurm (reviewer note, not stated by the source): under Slurm's cgroup enforcement the hard limit is, by default, the requested --mem (AllowedRAMSpace defaults to 100%). A sustained overshoot is therefore typically OOM-killed at the request, not tolerated up to 2-3 times.",
+        "magnitude": "Runaway jobs typically use 2 or 3 times the requested memory; no hard-limit value is stated."
+      },
+      "reason": "The quote is verbatim and F1 is stated. S3 misread 'usually 2 or 3 times the one requested' as the hard-limit setting, when it describes the memory use of runaway jobs. The conditions and magnitude were corrected, and a transferability note was added."
+    },
+    {
+      "instance_id": "W2580907797-i07",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Requesting memory below a job's short-lived peak usage",
+        "conditions": "This applies to batch systems using cgroups with a soft memory limit, which lets the kernel decide whether a job may keep using extra RAM. The source states that cgroups 'will try to allocate more resources than requested if possible'. It covers jobs that exceed the request only briefly; ATLAS jobs 'often exceed the memory requirements but only for few minutes'. Transferability to Slurm (reviewer note, not stated by the source): with default Slurm cgroup settings the hard limit equals the requested memory, so the grace for brief overshoot is bounded unless the site raises AllowedRAMSpace or permits swap. Transferability is low by default."
+      },
+      "reason": "The quote is verbatim. The S3 practice, 'treating any excursion as fatal', described a site enforcement policy and made the counterexample stance incoherent. It is reframed as the user-side request practice to which the counterexample applies. A transferability note was added."
+    },
+    {
+      "instance_id": "W2580907797-i08",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Memory requests left below the payloads' grown memory needs, so that the batch system kills jobs (surfacing as Lost Heartbeat)",
+        "conditions": "The Lost Heartbeat error is a catch-all for any cause that silences the pilot for 6 hours. Memory kills are named as one major cause, not the only one. The error 'became the overwhelming cause of wall time loss since the memory requirements increased'. The reduction after introducing memory handling is attributed partly to fewer kills and partly to better error reporting, and it is a before/after comparison without a control. Transferability to Slurm (reviewer note, not stated by the source): in Slurm, a memory kill is recorded as OUT_OF_MEMORY on the job rather than as a lost pilot heartbeat. The wasted wall time mechanism transfers.",
+        "magnitude": "In 2015, wasted wall time was 15% of all wall time, of which 32% was Lost Heartbeat. In 2016 the Lost Heartbeat share was about 24% of a 12.5% wasted share (Fig. 3 caption). Reviewer arithmetic gives about 4.8% and 3.0% of all wall time."
+      },
+      "reason": "The quote is verbatim, and F1 and F3 are stated. The S3 practice described a consequence rather than a practice, and the confounding of the before/after comparison was not explicit. A transferability note was added."
+    },
+    {
+      "instance_id": "W2580907797-i09",
+      "verdict": "modify",
+      "corrections": {
+        "evidence_type": "tool-rule",
+        "conditions": "Scout jobs are sent to the larger computing sites, and the memory monitor output of the first 5 jobs sets the task requirement. Some later jobs can still exceed the scout value. Killed production jobs are re-brokered to queues with a higher maxrss, while analysis jobs must be resubmitted by the user. The source notes that memory requirements are usually approximations, and that in particle physics the events per job vary and need different amounts of memory. Transferability to Slurm (reviewer note, not stated by the source): the counterpart is running a few tasks of an array first, reading their peak memory from accounting, and sizing --mem for the rest from the maximum. Where accounting sums per-process RSS, the over-count noted in i04 applies."
+      },
+      "reason": "The quote is verbatim. The scout rule is implemented in the ATLAS brokering system, so it is a tool-rule rather than advice. The 'events vary' qualifier was added, along with a transferability note."
+    },
+    {
+      "instance_id": "W2580907797-i10",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "This applies to sites without cgroups, which 'can't effectively protect the WNs'. The memory monitor sums smaps for each job subprocess every few minutes, and the pilot kills the job when it exceeds twice the requested memory. Both analysis and production jobs are killed. Production jobs are then automatically rescheduled to higher-memory queues and analysis jobs are not, and 'in practice though only analysis jobs behave abnormally in this way'. The source also says the logs make it easy to compare what the job used with what the batch system saw. Transferability to Slurm (reviewer note, not stated by the source): Slurm records cgroup memory kills as OUT_OF_MEMORY, which narrows the diagnosability gap. An in-script memory watchdog remains an option at sites without cgroup enforcement."
+      },
+      "reason": "The quote is verbatim and the inferred F7 is reasonable. The card lost the qualifier that only analysis jobs exceed the threshold in practice, as well as the production/analysis rescheduling difference. A transferability note was added."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "W2580907797-o01",
+      "practice": "Using ulimit to cap a job's resident memory (an RSS limit), which the kernel ignores",
+      "quote": "ulimit is another tool that doesn’t work anymore, it used to be able to kill a process on a RSS limit and on a virtual memory limit, but now it can only use the latter while the former is ignored.",
+      "locator": "3.2 Operating System tools",
+      "element": "B",
+      "consequences": ["F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "This is stated for the Linux kernels of the time (2017) and for older batch systems that still rely on ulimit: 'If ulimit is used to kill a job there is no flexibility.' The source discusses ulimit as a batch-system mechanism, not as a command in user scripts. The consequence (an RSS limit silently not enforced, or a kill on address space) is inferred. Transferability to Slurm (reviewer note, not stated by the source): a ulimit -m line in a Slurm script likewise does not cap resident memory, and ulimit -v caps address space. On Slurm, memory containment comes from cgroup enforcement of --mem.",
+      "benign_cases": "not stated",
+      "remedy": "Use cgroup-based limits, and measure with cgroups RSS or smaps PSS",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2580907797-o02",
+      "practice": "Requesting or using more memory per job slot than the site provisions per slot",
+      "quote": "Sites tend to buy a certain amount of memory per job slot and using more than that means giving up other resources such as the number of usable processors.",
+      "locator": "1. Introduction",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "This is given as the reason memory is 'a precious resource' for sites, and it is not measured. Transferability to Slurm (reviewer note, not stated by the source): on nodes provisioned with a fixed memory per core, a --mem above the per-core share times the requested CPUs leaves the remaining cores unallocatable. The practice transfers directly.",
+      "benign_cases": "not stated",
+      "remedy": "No remedy is stated for this point specifically. The paper's general remedy is per-task requests based on measured memory (scout jobs, maxrss).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2580907797-o03",
+      "practice": "Measuring a job's memory use with classic RSS (ps, top) or with virtual memory in order to size or check its memory request",
+      "quote": "The RSS and virtual memory reported by classic tools and smaps are respectively wrong and meaningless.",
+      "locator": "3.2 Operating System tools",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Classic RSS is wrong for multicore jobs because 'the shared memory of a multicore job is counted multiple times', and virtual memory is address space, not RAM. The source states that 'the correct values to use when one talks about RAM used by a process or a job are either cgroups RSS or, if the site doesn't use cgroups, smaps PSS'. The source does not say that users size requests this way; the over-request consequence is inferred. Transferability to Slurm (reviewer note, not stated by the source): sizing --mem from ps, top or summed per-process RSS overstates the need of multi-process jobs. Slurm accounting (sacct or sstat MaxRSS) can show the same over-count when it sums per-process RSS, unless the site gathers PSS or uses cgroup accounting.",
+      "benign_cases": "not stated",
+      "remedy": "Use cgroups RSS, or smaps PSS without cgroups; for example, the CERN-IT memory monitor sums smaps for each job subprocess.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2580907797-o04",
+      "practice": "Not passing a memory requirement with the job, so the batch queue's default governs scheduling and limits",
+      "quote": "pass memory parameters to the batch systems, which in the past wasn’t a necessity.",
+      "locator": "Abstract; 1. Introduction",
+      "element": "B",
+      "consequences": ["F1", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "problem-report",
+      "stance": "recommends",
+      "conditions": "Larger LHC events, kernel changes and the move to 64-bit made passing memory parameters necessary. The introduction states the mechanism: requirements serve both scheduling and limiting excessive usage, and 'If the job doesn't have any requirement the default of the batch system queue where the job lands will be used'. No consequence is stated separately from the uniform-request problem (i01), from which the kill and waste codes are inferred. Transferability to Slurm (reviewer note, not stated by the source): when --mem is omitted, Slurm applies the partition's DefMemPerCPU or DefMemPerNode. If no default is configured, a job may be allotted the whole node's memory, which blocks sharing. The practice transfers directly.",
+      "benign_cases": "Uniform single-core payloads under 2 GB, for which the old fixed requirement was 'good enough' (Introduction).",
+      "remedy": "Pass explicit, per-task memory parameters (maxrss) from the workload system to the batch system",
+      "magnitude": "not stated"
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 4,
+    "rejected_instances": 0,
+    "modified_instances": 9,
+    "comment": "S3's quotes were verbatim and the main request-semantics points were captured. However, it misread the 2-3x figure as the hard-limit setting, and framed several instances around site enforcement or consequences instead of the request practice. It attached an unrelated swap caveat as a benign case, lost the 32-bit benign case and the analysis-only qualifier, and missed the ulimit-RSS, memory-per-slot, classic-RSS measurement and omitted-memory-parameter claims."
+  }
+}

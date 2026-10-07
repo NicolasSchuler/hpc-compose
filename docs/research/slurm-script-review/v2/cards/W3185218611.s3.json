@@ -1,0 +1,374 @@
+{
+  "source_id": "W3185218611",
+  "title": "Practice Guideline for Heavy I/O Workloads with Lustre File Systems on TACC Supercomputers",
+  "year": 2021,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W3185218611.md",
+  "lines_read": 256,
+  "total_lines": 256,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Operator guideline that names concrete job-level I/O practices (file system choice, file counts, striping, Python on $HOME, open/stat storms, /tmp and FLASH usage) that harm shared Lustre, with a Top-10 do-not-do table and remedies tied to job scripts."
+  },
+  "tier": "A",
+  "summary": "PEARC 2021 practice paper from TACC user support on heavy I/O on the Lustre file systems of Stampede2 and Frontera. It describes the file systems ($HOME, $WORK, $SCRATCH, node-local /tmp, IME FLASH), common I/O issues (too many files, repeated reads, inadequate striping), and tools (CDTools, Python_Cacher, OOOPS, stripe_scratch). Table 2 lists ten should-not-do practices with recommended alternatives. Evidence is operator experience from years of monitoring: I/O issues caused almost 70% of suspensions on Stampede2 and over 75% on Frontera in 2020. The few experiments mentioned are non-exclusive and unquantified.",
+  "instances": [
+    {
+      "instance_id": "W3185218611-i01",
+      "practice": "Running production I/O jobs against $HOME or $WORK",
+      "quote": "Use $HOME or $WORK for production jobs",
+      "locator": "Table 2 row 1; 2.2 File systems; 3.1 Use the SCRATCH space",
+      "element": "I",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Production and large-scale I/O workloads. $HOME is quota-limited and backed up; $WORK (Stockyard) is a global Lustre system shared by Stampede2, Frontera and other TACC resources, so an overwhelmed Stockyard would impact performance of all those resources. The text says production I/O jobs should never access $HOME and compute nodes should not reference $HOME or $WORK files while executing.",
+      "benign_cases": "Minor accesses at the beginning and end of the job runtime.",
+      "remedy": "Stage executable and inputs to $SCRATCH, redirect job outputs to $SCRATCH and copy them back to $HOME or $WORK after completion; use node-local /tmp or the FLASH drive where appropriate.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3185218611-i02",
+      "practice": "Checkpointing frequently or writing out every step to its own file instead of a single final file",
+      "quote": "Jobs that checkpoint frequently or write out individual steps in the code instead of a single final file produce a heavy write pattern that impacts both the MDS and the OSSs",
+      "locator": "2.3 Common I/O issues",
+      "element": "I",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Production jobs that generate an excessive number of files; the file system must generate and catalog every file output over the job duration.",
+      "benign_cases": "not stated; the source separately recommends checkpointing on the FLASH drive for long-running jobs (see i15).",
+      "remedy": "Work with large files; fewer, larger outputs; keep intermediate data in memory or on node-local /tmp (Table 2).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3185218611-i03",
+      "practice": "Reading one file repeatedly or many files in rapid succession from Lustre",
+      "quote": "that read one file repeatedly or multiple files in rapid succession can profoundly strain the MDS.",
+      "locator": "2.3 Common I/O issues",
+      "element": "I",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "The MDS is activated for every file access, so the file system spends an outsize amount of time obtaining the file's metadata.",
+      "benign_cases": "not stated",
+      "remedy": "Open and close each file only once where possible and reduce stat-call frequency (Table 2 row 6); copy frequently read files to node-local /tmp.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3185218611-i04",
+      "practice": "Using a single stripe (stripe count 1) for large files read by large-scale parallel runs",
+      "quote": "Use a single stripe for large files",
+      "locator": "Table 2 row 5; 4.4 Auto Striping with stripe_scratch",
+      "element": "I",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Large files read or loaded by large-scale runs; a single OST gets hammered by frequent requests and OSS workload rises. Rule of thumb: at least one stripe per 100 GB of file size until the file system's stripe-count limit is reached. lfs setstripe cannot change the stripe count of an existing file, so the file has to be copied into a directory with a higher stripe count.",
+      "benign_cases": "Small files: single stripe is the recommended setting (Table 2 row 5, right column).",
+      "remedy": "Set a higher stripe count on a new directory and copy the file into it, or run the stripe_scratch tool; tune stripe count and size to file size, job size and I/O pattern.",
+      "magnitude": "At least one stripe per 100 GB (rule of thumb); example: a 400 GB file with stripe count 1 is re-striped to 4."
+    },
+    {
+      "instance_id": "W3185218611-i05",
+      "practice": "Striping a file across very many OSTs",
+      "quote": "many OSTs also generates a heavy I/O load as the MDS is accessed repeatedly to collect all the necessary parts of the file.",
+      "locator": "2.3 Common I/O issues",
+      "element": "I",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "counterexample",
+      "conditions": "Counter-case to the advice to stripe large files: the benefit of striping has a limit set by the stripe count limit and by the extra MDS accesses. The source later says users may tune stripe count and size to data size, job size and I/O pattern.",
+      "benign_cases": "not stated",
+      "remedy": "Stripe moderately (one stripe per 100 GB up to the limit) and tune.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3185218611-i06",
+      "practice": "Keeping thousands of files in a single directory",
+      "quote": "Keep thousands of files in on a single directory",
+      "locator": "Table 2 row 2",
+      "element": "I",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Source gives no explicit mechanism for this row; the general MDS-load explanation in 2.3 applies.",
+      "benign_cases": "not stated",
+      "remedy": "Create subdirectories and keep files in separate subdirectories.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3185218611-i07",
+      "practice": "Working with many tiny files on the shared file system",
+      "quote": "Work with many tiny files",
+      "locator": "Table 2 row 3",
+      "element": "I",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Source gives no explicit mechanism for this row; MDS is activated for every file access (2.3).",
+      "benign_cases": "not stated",
+      "remedy": "Work with large files if possible; use the local /tmp space if possible.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3185218611-i08",
+      "practice": "Creating files on disk for data or commands that need no backup (for example intermediate script files)",
+      "quote": "Create files on disk for unnecessary data or commands",
+      "locator": "Table 2 row 4",
+      "element": "I",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Source gives no explicit mechanism for this row.",
+      "benign_cases": "not stated",
+      "remedy": "Process data that do not require a backup directly in memory; process intermediate commands in memory instead of creating additional script files.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3185218611-i09",
+      "practice": "Repeating open, close and stat operations on the same files",
+      "quote": "Conduct open/close/state operations repetitively",
+      "locator": "Table 2 row 6; Section 5",
+      "element": "I",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Section 5 repeats the advice as avoiding unnecessary and repetitive file system requests (open/close/stats); the MDS mechanism from 2.3 applies.",
+      "benign_cases": "not stated",
+      "remedy": "Open and close only once for each file if possible; reduce the stat-call frequency if possible.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3185218611-i10",
+      "practice": "Letting many processes work simultaneously on the same file",
+      "quote": "Use many processes to work simultaneously on the same file",
+      "locator": "Table 2 row 7",
+      "element": "D",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Source gives no explicit mechanism for this row.",
+      "benign_cases": "not stated",
+      "remedy": "Use scalable parallel I/O libraries (phdf5, pnetcdf, PIO); limit the number of processes doing I/O (one process per node is a good start); make copies of required files in advance when necessary.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3185218611-i11",
+      "practice": "Performing high-frequency I/O and running many I/O-heavy jobs concurrently on a shared file system",
+      "quote": "Perform high frequency I/O work",
+      "locator": "Table 2 row 8; Abstract",
+      "element": "I",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Abstract: hundreds of GB of data or tens of thousands of I/O operations in a very short period of time significantly slow down file systems and in some cases may crash them.",
+      "benign_cases": "not stated",
+      "remedy": "Keep data in memory if possible; reduce I/O frequency; limit the number of concurrent jobs; use OOOPS, which pauses I/O when MDS load is high (loaded as a module or via LD_PRELOAD).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3185218611-i12",
+      "practice": "Running large-scale Python or R jobs with modules installed under $HOME or $WORK",
+      "quote": "However, each Python instance can generate thousands to tens of thousands of open() and stat() requests.",
+      "locator": "4.2 Python_Cacher; Table 2 row 9",
+      "element": "H",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "User-installed modules (pip, Anaconda, Miniconda) are built under $HOME or $WORK by default; for large-scale jobs the concurrently running Python instances quickly cause severe MDS and OSS contention, and if users continuously run many short Python jobs the high load persists and the servers become less responsive.",
+      "benign_cases": "not stated",
+      "remedy": "Install Python/R modules under $SCRATCH; copy them to /tmp for large-scale runs; use Python_Cacher, which intercepts open() and stat() and caches files in /dev/shm or /tmp on first access.",
+      "magnitude": "Thousands to tens of thousands of open() and stat() requests per Python instance."
+    },
+    {
+      "instance_id": "W3185218611-i13",
+      "practice": "Running I/O-heavy jobs without profiling or monitoring their I/O pattern and workload",
+      "quote": "Overlook I/O pattern and I/O workload",
+      "locator": "Table 2 row 10",
+      "element": "J",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Source states that users should pay attention to and monitor the amount and frequency of I/O work; no mechanism or data for this row.",
+      "benign_cases": "not stated",
+      "remedy": "Use profilers or I/O monitoring tools when necessary.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3185218611-i14",
+      "practice": "Leaving results in node-local /tmp without collecting them before the job ends",
+      "quote": "any datafiles available in /tmp must be collected or archived before termination of jobs.",
+      "locator": "3.2 Use the local /tmp space; 4.1 Collect Distribute /tmp (CDTools)",
+      "element": "I",
+      "consequences": [
+        "F1"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "/tmp is local to each compute node (92-192 GB depending on system), not visible from other nodes, and cleaned automatically at the end of each job; files must also be pre-distributed to the /tmp of every node.",
+      "benign_cases": "not stated",
+      "remedy": "collect.bash copies output files from /tmp on each node to an output path on job completion; distribute.bash copies binaries and inputs to every node's /tmp at job start.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3185218611-i15",
+      "practice": "Reading binaries and frequently accessed small input files from Lustre on every core instead of staging one copy per node in local /tmp",
+      "quote": "of $HOME, $WORK, and $SCRATCH alleviates the significant load on MDS and OSS servers during the job execution.",
+      "locator": "3.2 Use the local /tmp space; 4.1 CDTools",
+      "element": "I",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "/tmp space is limited in size and local; it suits executables, frequently used object files and small common or pre-processed files, plus output and log files that fit. One copy per node is enough for all cores on that node. Using /tmp requires additional user effort.",
+      "benign_cases": "If the file size is a concern, use $SCRATCH or FLASH instead (3.4).",
+      "remedy": "Copy binaries and frequently accessed input files to /tmp on each node when the job starts and collect outputs before it ends (CDTools).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3185218611-i16",
+      "practice": "Requesting the IME FLASH burst buffer (sbatch --flash) for short-running or low-I/O jobs",
+      "quote": "Based on our non-exclusive experiments, not all jobs achieve performance improvement from the IME FLASH system.",
+      "locator": "3.3 IME FLASH drive",
+      "element": "I",
+      "consequences": [
+        "F2"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "counterexample",
+      "conditions": "Short-running jobs and less-intensive I/O jobs should refrain from using FLASH because of the extra file copy and synchronization operations. FLASH use requires pre-approval from administrators and is limited to 1 TB per user on Frontera; data are not migrated automatically.",
+      "benign_cases": "Long-running jobs are more likely to benefit, for example by checkpointing in FLASH and restarting from there without stressing the scratch servers.",
+      "remedy": "Use FLASH only for I/O-intensive long-running jobs; copy results to $SCRATCH after the job.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3185218611-i17",
+      "practice": "Storing application binaries on the FLASH drive",
+      "quote": "Instead, application binaries must be kept on the $SCRATCH, $WORK, or $HOME partition.",
+      "locator": "3.3 IME FLASH drive",
+      "element": "H",
+      "consequences": [
+        "F1"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "The source says no mmap() support exists on the FLASH file system, which is necessary for binary execution; the failure is not spelled out.",
+      "benign_cases": "not stated",
+      "remedy": "Keep binaries on $SCRATCH, $WORK or $HOME and place only data on FLASH.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3185218611-i18",
+      "practice": "Accessing or changing the /scratch2/flash backing partition while the FLASH drive is in use",
+      "quote": "while the FLASH drive is running could lead to unpredictable data loss corruption.",
+      "locator": "3.3 IME FLASH drive",
+      "element": "I",
+      "consequences": [
+        "F1"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Refers to changes on the /scratch2/flash partition while the FLASH drive is running; IME synchronizes files and drops them from the burst buffer into /scratch2/flash/<allocation>/<user>.",
+      "benign_cases": "not stated",
+      "remedy": "Manage input and output files directly on the FLASH drive, not through /scratch2/flash.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3185218611-i19",
+      "practice": "Running jobs that generate hundreds of GB of data or tens of thousands of I/O operations in a very short period on shared Lustre",
+      "quote": "Generating hundreds of GB of data or tens of thousands of I/O operations in a very short period of time significantly slows down file systems and in some cases may result in a crash incurring the loss of users’ compute time",
+      "locator": "Abstract; 2.3 Common I/O issues",
+      "element": "I",
+      "consequences": [
+        "F4",
+        "F3"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "warns-against",
+      "conditions": "Shared global Lustre with many users; the text adds that file system sluggishness causes slow data access and lost Service Units, administrators close job queues while I/O issues are ongoing, and offending jobs are terminated and users suspended until they fix the aggressive I/O.",
+      "benign_cases": "not stated",
+      "remedy": "The guidelines and tools in the paper (file system choice, striping, /tmp, FLASH, OOOPS, Python_Cacher).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3185218611-i20",
+      "practice": "Submitting jobs with aggressive I/O activity that leads to user suspensions",
+      "quote": "In 2020 alone, I/O issues accounted for almost 70% of suspensions on Stampede2 and more than 75% of suspensions on Frontera.",
+      "locator": "2.3 Common I/O issues",
+      "element": "I",
+      "consequences": [
+        "F8"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "TACC operator data for 2020; the source reports an increase in jobs with aggressive I/O activities and a corresponding increase in suspensions. Suspension reasons other than I/O are not detailed.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "I/O issues accounted for almost 70% of suspensions on Stampede2 and more than 75% on Frontera in 2020."
+    }
+  ],
+  "tools_or_rules": [
+    "CDTools (distribute.bash, collect.bash): copy binaries and inputs to every node's /tmp at job start and collect outputs at job end",
+    "Python_Cacher: intercepts open() and stat() for Python and R and caches files on /dev/shm or /tmp on first access",
+    "OOOPS (Optimal Overloaded I/O Protection System): module or LD_PRELOAD library that monitors MDS load and pauses I/O; set_io_param_batch <jobid> <fs_id> <level> restricts a job",
+    "stripe_scratch: creates a striped copy of large files (one stripe per 100 GB rule)",
+    "TACC Table 2: Top 10 best-practice tips for I/O management (should-not-do versus recommended way)"
+  ],
+  "figure_dependent_claims": [],
+  "snowball_leads": [
+    "McLay 2014, A User-Friendly Approach for Tuning Parallel File Operations",
+    "Huang and Liu 2020, OOOPS: An Innovative Tool for IO Workload Management on Supercomputers",
+    "NASA 2021, Lustre Best Practices (HECC knowledge base)",
+    "NCI Australia 2021, Lustre Best Practices"
+  ],
+  "notes": "The PDF text extraction duplicates or triplicates most sentences in Sections 3 and 4; quotes were taken from contiguous copies. All advice is TACC operator experience (about a decade of observation, hundreds of use cases) with no controlled measurement; the only prevalence number is the 2020 suspension share. Several instances (i06 to i10, i13) rest on Table 2 rows with no stated mechanism, so their consequence codes are inferred from the MDS/OSS explanation in Section 2.3. TACC-specific details: ibrun launcher, sbatch --flash=1TB, $SCRATCH1-3 on Frontera, login7 for FLASH. Table 1 contents are garbled in the extraction."
+}

@@ -1,0 +1,95 @@
+{"id": "I2427", "element": "J", "consequences": ["F1"], "antipattern": "AP-J01", "role": "member"}
+{"id": "I1751", "element": "A", "consequences": ["F4"], "antipattern": "AP-A42", "role": "member"}
+{"id": "I1811", "element": "I", "consequences": ["F1"], "antipattern": "AP-I05", "role": "member"}
+{"id": "I1946", "element": "D", "consequences": ["F1"], "antipattern": "AP-D11", "role": "member"}
+{"id": "I0094", "element": "C", "consequences": ["F5"], "antipattern": "AP-C01", "role": "member"}
+{"id": "I2931", "element": "J", "consequences": ["F7"], "antipattern": "AP-J23", "role": "member"}
+{"id": "I0477", "element": "I", "consequences": ["F2", "F3"], "antipattern": "AP-I35", "role": "member"}
+{"id": "I0182", "element": "B", "consequences": ["F1"], "antipattern": "AP-B01", "role": "member"}
+{"id": "I2459", "element": "A", "consequences": ["F1"], "antipattern": "AP-A05", "role": "member"}
+{"id": "I0266", "element": "C", "consequences": ["F1"], "antipattern": null, "role": "member"}
+{"id": "I2640", "element": "J", "consequences": ["F1"], "antipattern": "AP-J16", "role": "member"}
+{"id": "I3168", "element": "J", "consequences": ["F1"], "antipattern": "AP-J01", "role": "member"}
+{"id": "I0135", "element": "B", "consequences": ["F3"], "antipattern": "AP-B11", "role": "member"}
+{"id": "I2127", "element": "D", "consequences": ["F1"], "antipattern": "AP-D11", "role": "member"}
+{"id": "I1103", "element": "A", "consequences": ["F1", "F4"], "antipattern": "AP-A42", "role": "member"}
+{"id": "I0524", "element": "I", "consequences": ["F2"], "antipattern": null, "role": "counterexample"}
+{"id": "I1765", "element": "B", "consequences": ["F3"], "antipattern": "AP-B26", "role": "counterexample"}
+{"id": "I1681", "element": "I", "consequences": ["F2", "F4"], "antipattern": "AP-I01", "role": "member"}
+{"id": "I1335", "element": "D", "consequences": ["F7"], "antipattern": "AP-D02", "role": "member"}
+{"id": "I0023", "element": "D", "consequences": ["F3"], "antipattern": "AP-D37", "role": "counterexample"}
+{"id": "I1791", "element": "C", "consequences": ["F5"], "antipattern": "AP-C01", "role": "member"}
+{"id": "I2098", "element": "B", "consequences": ["F1"], "antipattern": "AP-B14", "role": "member"}
+{"id": "I1380", "element": "H", "consequences": ["F2"], "antipattern": "AP-H55", "role": "member"}
+{"id": "I2428", "element": "A", "consequences": ["F5"], "antipattern": "AP-A23", "role": "member"}
+{"id": "I2779", "element": "J", "consequences": ["F7"], "antipattern": "AP-J23", "role": "member"}
+{"id": "I0113", "element": "D", "consequences": ["F1"], "antipattern": "AP-D03", "role": "member"}
+{"id": "I1145", "element": "D", "consequences": ["F3"], "antipattern": "AP-D27", "role": "member"}
+{"id": "I1464", "element": "A", "consequences": ["F1"], "antipattern": "AP-A17", "role": "member"}
+{"id": "I2271", "element": "A", "consequences": ["F1"], "antipattern": "AP-A15", "role": "member"}
+{"id": "I2801", "element": "A", "consequences": ["F1"], "antipattern": "AP-A04", "role": "member"}
+{"id": "I1080", "element": "G", "consequences": ["F4"], "antipattern": "AP-G43", "role": "member"}
+{"id": "I1390", "element": "C", "consequences": ["F5"], "antipattern": "AP-C01", "role": "member"}
+{"id": "I0436", "element": "F", "consequences": ["F1"], "antipattern": null, "role": "counterexample"}
+{"id": "I0434", "element": "A", "consequences": ["F5"], "antipattern": null, "role": "member"}
+{"id": "I0355", "element": "I", "consequences": ["F2"], "antipattern": "AP-I03", "role": "member"}
+{"id": "I1474", "element": "H", "consequences": ["F1", "F6"], "antipattern": "AP-H02", "role": "member"}
+{"id": "I1915", "element": "A", "consequences": ["F4", "F8"], "antipattern": "AP-A42", "role": "member"}
+{"id": "I0473", "element": "H", "consequences": ["F2", "F4"], "antipattern": "AP-H33", "role": "member"}
+{"id": "I1994", "element": "D", "consequences": ["F2"], "antipattern": "AP-D37", "role": "member"}
+{"id": "I1167", "element": "H", "consequences": ["F2"], "antipattern": "AP-H49", "role": "counterexample"}
+{"id": "I2528", "element": "I", "consequences": ["F1"], "antipattern": "AP-I33", "role": "member"}
+{"id": "I0478", "element": "H", "consequences": ["F1"], "antipattern": "AP-H36", "role": "member"}
+{"id": "I1553", "element": "E", "consequences": ["F2"], "antipattern": "AP-E09", "role": "member"}
+{"id": "I3210", "element": "G", "consequences": ["F4"], "antipattern": "AP-G40", "role": "member"}
+{"id": "I2667", "element": "B", "consequences": ["F3"], "antipattern": "AP-B27", "role": "member"}
+{"id": "I1185", "element": "H", "consequences": ["F2"], "antipattern": "AP-H57", "role": "counterexample"}
+{"id": "I1776", "element": "G", "consequences": ["F4"], "antipattern": "AP-G31", "role": "counterexample"}
+{"id": "I1277", "element": "E", "consequences": ["F5"], "antipattern": "AP-E29", "role": "member"}
+{"id": "I2761", "element": "A", "consequences": ["F1"], "antipattern": "AP-A04", "role": "member"}
+{"id": "I2522", "element": "E", "consequences": ["F2"], "antipattern": "AP-E02", "role": "member"}
+{"id": "I1068", "element": "A", "consequences": ["F8"], "antipattern": "AP-A24", "role": "member"}
+{"id": "I0891", "element": "B", "consequences": ["F3"], "antipattern": "AP-B23", "role": "member"}
+{"id": "I1710", "element": "C", "consequences": ["F1"], "antipattern": "AP-C03", "role": "member"}
+{"id": "I1684", "element": "C", "consequences": ["F5"], "antipattern": "AP-C13", "role": "member"}
+{"id": "I2691", "element": "B", "consequences": ["F3"], "antipattern": "AP-B16", "role": "member"}
+{"id": "I1743", "element": "H", "consequences": ["F1"], "antipattern": "AP-H19", "role": "member"}
+{"id": "I1848", "element": "E", "consequences": ["F8"], "antipattern": "AP-E32", "role": "member"}
+{"id": "I0980", "element": "D", "consequences": ["F3"], "antipattern": "AP-D33", "role": "member"}
+{"id": "I2096", "element": "G", "consequences": ["F4"], "antipattern": "AP-G31", "role": "member"}
+{"id": "I0920", "element": "C", "consequences": ["F3"], "antipattern": "AP-C12", "role": "member"}
+{"id": "I0964", "element": "A", "consequences": ["F1"], "antipattern": "AP-A43", "role": "member"}
+{"id": "I0855", "element": "D", "consequences": ["F2"], "antipattern": "AP-D39", "role": "member"}
+{"id": "I2234", "element": "B", "consequences": ["F1"], "antipattern": "AP-B07", "role": "member"}
+{"id": "I2918", "element": "F", "consequences": ["F1"], "antipattern": "AP-F08", "role": "member"}
+{"id": "I3188", "element": "D", "consequences": ["F3"], "antipattern": "AP-D41", "role": "member"}
+{"id": "I1841", "element": "I", "consequences": ["F1"], "antipattern": "AP-I10", "role": "member"}
+{"id": "I1823", "element": "D", "consequences": ["F2"], "antipattern": "AP-D28", "role": "member"}
+{"id": "I1700", "element": "E", "consequences": ["F2"], "antipattern": "AP-E14", "role": "member"}
+{"id": "I1989", "element": "C", "consequences": ["F1"], "antipattern": "AP-C03", "role": "member"}
+{"id": "I0415", "element": "I", "consequences": ["F1"], "antipattern": "AP-I07", "role": "member"}
+{"id": "I0316", "element": "I", "consequences": ["F2"], "antipattern": "AP-I20", "role": "member"}
+{"id": "I1187", "element": "H", "consequences": ["F2"], "antipattern": "AP-H49", "role": "counterexample"}
+{"id": "I0743", "element": "A", "consequences": ["F5"], "antipattern": "AP-A23", "role": "member"}
+{"id": "I0157", "element": "B", "consequences": ["F1", "F2"], "antipattern": "AP-B13", "role": "member"}
+{"id": "I2100", "element": "B", "consequences": ["F1", "F4"], "antipattern": "AP-B09", "role": "member"}
+{"id": "I2962", "element": "G", "consequences": ["F1"], "antipattern": "AP-G21", "role": "member"}
+{"id": "I2039", "element": "G", "consequences": ["F7"], "antipattern": "AP-G01", "role": "member"}
+{"id": "I0939", "element": "G", "consequences": ["F6", "F7"], "antipattern": "AP-G25", "role": "member"}
+{"id": "I3195", "element": "G", "consequences": ["F1", "F3"], "antipattern": null, "role": "member"}
+{"id": "I3138", "element": "C", "consequences": ["F1", "F3"], "antipattern": "AP-C02", "role": "member"}
+{"id": "I2193", "element": "D", "consequences": ["F2"], "antipattern": "AP-D04", "role": "member"}
+{"id": "I2924", "element": "G", "consequences": ["F5", "F7"], "antipattern": "AP-G10", "role": "member"}
+{"id": "I0193", "element": "A", "consequences": ["F4"], "antipattern": "AP-A42", "role": "member"}
+{"id": "I2286", "element": "G", "consequences": ["F1"], "antipattern": "AP-G16", "role": "member"}
+{"id": "I3047", "element": "D", "consequences": ["F1"], "antipattern": "AP-D32", "role": "member"}
+{"id": "I3024", "element": "D", "consequences": ["F3"], "antipattern": "AP-D35", "role": "member"}
+{"id": "I2972", "element": "D", "consequences": ["F1"], "antipattern": "AP-D05", "role": "member"}
+{"id": "I0592", "element": "D", "consequences": ["F2"], "antipattern": "AP-D39", "role": "member"}
+{"id": "I1378", "element": "I", "consequences": ["F2", "F4"], "antipattern": "AP-I32", "role": "member"}
+{"id": "I0382", "element": "E", "consequences": ["F1"], "antipattern": "AP-E29", "role": "counterexample"}
+{"id": "I2654", "element": "B", "consequences": ["F3"], "antipattern": "AP-B20", "role": "member"}
+{"id": "I2845", "element": "G", "consequences": ["F1", "F3"], "antipattern": "AP-G05", "role": "member"}
+{"id": "I2988", "element": "A", "consequences": ["F1"], "antipattern": "AP-A13", "role": "member"}
+{"id": "I0978", "element": "B", "consequences": ["F3", "F5"], "antipattern": "AP-B20", "role": "member"}
+{"id": "I1716", "element": "A", "consequences": ["F1", "F5"], "antipattern": "AP-A08", "role": "member"}

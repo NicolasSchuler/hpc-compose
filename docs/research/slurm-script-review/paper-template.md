@@ -26,11 +26,15 @@ State the paper's question and actual design, population/workload and selection,
 
 ## Extracted evidence
 
-| Claim/practice | Exact section/page/table | Source-supported finding | Conditions, exceptions, uncertainty | Evidence kind |
-| --- | --- | --- | --- | --- |
-| [claim] | [locator] | [original concise paraphrase] | [scope] | [measurement / observation / prescription / author explanation] |
+**Synthesis use.** [Actual contribution to the catalog, methods, qualifications or background; explain method-only or outside-catalog material.]
+
+| Claim/practice | Exact section/page/table | Source-supported finding | Conditions, exceptions, uncertainty | Evidence kind | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| [claim] | [locator] | [original concise paraphrase] | [scope] | [measurement / observation / prescription / author explanation] | [full family name and applicable subcode; multiple allowed; Not assigned with a reason when appropriate] | [Support / Advice / Qualification / Method / Background / Unresolved; explain family-specific differences] |
 
 Use accurate values only when verified against the original table/text and preserve denominators. Distinguish support for our catalog from merely analogous mechanisms. Short quotations, if essential, must be brief; do not reproduce the paper.
+
+Apply the [catalog coding rules](catalog.md#passage-assignments-and-synthesis-roles) to every extracted proposition, including counterexamples and methodological material. The record path, descriptive claim label and source locator identify one evidence item even when several families apply. Family assignment does not itself assert a defect. Mark AI coding and human validation separately; recoding an extraction is not another complete primary-source reading.
 
 ## Appraisal
 

@@ -1,0 +1,196 @@
+{
+  "source_id": "W3185218611",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 256,
+  "total_lines": 256,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Operator guideline (PEARC 2021) that names concrete job-level storage practices (file system choice for production jobs, /tmp staging and collection, FLASH requests with sbatch --flash, Python modules on $HOME/$WORK, file counts, striping, open/stat storms) with a should-not-do table, consequences for shared Lustre and remedies used inside job scripts.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "guidance",
+    "credibility_concerns": [
+      "Evidence is operator experience ('nearly a decade of close observation', 'hundreds of use cases') with no controlled measurement or sampling description.",
+      "The only quantitative datum is the 2020 share of suspensions due to I/O issues (almost 70% on Stampede2, over 75% on Frontera), with no absolute counts or definition of an I/O issue.",
+      "The FLASH claim rests on 'non-exclusive experiments' that are not described or quantified.",
+      "Most Table 2 rows give no mechanism or consequence; consequences must be inferred from the general MDS/OSS explanation in Section 2.3.",
+      "Tools (CDTools, Python_Cacher, OOOPS, stripe_scratch) are presented by their developers without evaluation.",
+      "The PDF extraction duplicates or triplicates most sentences in Sections 2.3 to 4; Table 1 is garbled."
+    ],
+    "applicability_to_current_slurm": "medium: the Lustre practices (scratch versus home, many small files, striping, metadata storms, node-local staging, Python imports from shared storage) transfer to most Slurm sites; IME FLASH, sbatch --flash, $SCRATCH1-3, OOOPS and CDTools are TACC-specific."
+  },
+  "instance_review": [
+    {
+      "instance_id": "W3185218611-i01",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim (Table 2 row 1); F4 is stated in 2.2 (an overwhelmed Stockyard affects all resources) and 3.1 (load on MDS/OSS); the minor-access exception is preserved."
+    },
+    {
+      "instance_id": "W3185218611-i02",
+      "verdict": "modify",
+      "corrections": {
+        "benign_cases": "not stated; the source separately says long-running jobs are more likely to benefit from checkpointing in the FLASH file system (see i16)."
+      },
+      "reason": "Quote verbatim and F4 stated; the benign-case cross-reference pointed to i15, but the FLASH checkpointing statement is recorded in i16."
+    },
+    {
+      "instance_id": "W3185218611-i03",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; MDS mechanism and F4 stated; remedy assembled from Table 2 row 6 and 4.1, both in the source."
+    },
+    {
+      "instance_id": "W3185218611-i04",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the 100 GB rule of thumb, lfs setstripe limitation, small-file exception and the 400 GB example are faithful; F4 stated in 4.4 (high OSS workload)."
+    },
+    {
+      "instance_id": "W3185218611-i05",
+      "verdict": "modify",
+      "corrections": {
+        "stance": "warns-against"
+      },
+      "reason": "With the practice coded as striping across very many OSTs, the source warns against it (heavy I/O load, repeated MDS access); it is a counter-case to the striping advice of i04, not a counterexample in which this practice is fine."
+    },
+    {
+      "instance_id": "W3185218611-i06",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim (including the source's 'in on'); consequence correctly inferred."
+    },
+    {
+      "instance_id": "W3185218611-i07",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; consequence correctly inferred."
+    },
+    {
+      "instance_id": "W3185218611-i08",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; remedy matches Table 2 row 4, including the intermediate script files."
+    },
+    {
+      "instance_id": "W3185218611-i09",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim (the source's 'state' for stat); Section 5 restatement correctly linked."
+    },
+    {
+      "instance_id": "W3185218611-i10",
+      "verdict": "modify",
+      "corrections": {
+        "element": "I"
+      },
+      "reason": "Many processes accessing one file is a data-access pattern (I), not a launch geometry or launcher choice (D); the remedies are parallel I/O libraries, fewer I/O processes and file copies."
+    },
+    {
+      "instance_id": "W3185218611-i11",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; F4 stated via the abstract; remedies, including limiting the number of concurrent jobs and OOOPS, are from Table 2 row 8 and 4.3."
+    },
+    {
+      "instance_id": "W3185218611-i12",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F4", "F2"]
+      },
+      "reason": "Section 4.2 also states that loading module files from local storage instead of Lustre improves Python/R application performance, so F2 is stated in addition to MDS/OSS contention."
+    },
+    {
+      "instance_id": "W3185218611-i13",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; no mechanism given, so inferred F4 is appropriate."
+    },
+    {
+      "instance_id": "W3185218611-i14",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; /tmp cleaning at job end and the CDTools remedy are faithful; data loss coded as inferred F1."
+    },
+    {
+      "instance_id": "W3185218611-i15",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; one copy per node for all cores, the size caveat and the extra user effort are all in 3.2, 3.4 and 4.1."
+    },
+    {
+      "instance_id": "W3185218611-i16",
+      "verdict": "modify",
+      "corrections": {
+        "stance": "warns-against"
+      },
+      "reason": "The coded practice is requesting FLASH for short-running or low-I/O jobs, which the source says such jobs 'should refrain from' because of extra copy and synchronisation operations; that is a warning. The benefit for long-running jobs is already captured as a benign case."
+    },
+    {
+      "instance_id": "W3185218611-i17",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; mmap() mechanism is stated and the failure correctly marked as inferred."
+    },
+    {
+      "instance_id": "W3185218611-i18",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; data loss or corruption is stated."
+    },
+    {
+      "instance_id": "W3185218611-i19",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim from the abstract; queue closures, terminations and suspensions in 2.3 faithfully recorded. Overlaps with i11."
+    },
+    {
+      "instance_id": "W3185218611-i20",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; prevalence figure and its lack of detail are recorded."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "W3185218611-o01",
+      "practice": "Continuously submitting many short Python jobs that import user-installed modules from shared Lustre ($HOME or $WORK)",
+      "quote": "Python jobs, such high load persists and the servers become less responsive.",
+      "locator": "4.2 Python_Cacher",
+      "element": "G",
+      "consequences": ["F4"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "User-installed Python modules are built under $HOME or $WORK by default via pip, Anaconda or Miniconda; each Python instance can generate thousands to tens of thousands of open() and stat() requests. The preceding sentence frames the condition as users continuously running many short Python jobs. Distinct from i12, which concerns large-scale runs and module location.",
+      "benign_cases": "not stated",
+      "remedy": "Use Python_Cacher to cache Python-related files on /dev/shm or /tmp on first access; install modules under $SCRATCH or copy them to /tmp (Table 2 row 9); limit the number of concurrent jobs (Table 2 row 8).",
+      "magnitude": "Thousands to tens of thousands of open() and stat() requests per Python instance."
+    },
+    {
+      "instance_id": "W3185218611-o02",
+      "practice": "Leaving job output on the FLASH burst buffer without copying it to $SCRATCH after the job",
+      "quote": "Currently, there is not an automated process in place for migrating this data.",
+      "locator": "3.3 IME FLASH drive",
+      "element": "I",
+      "consequences": ["F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Frontera IME FLASH drive (pre-approval required, 1 TB quota per user). The source says users who wish to retain any application data must manage it themselves; loss of unmigrated data is implied, not stated.",
+      "benign_cases": "not stated",
+      "remedy": "On termination of the job, copy the application's data from the FLASH drive to the user's $SCRATCH partition (Listing 3: copy to a destination folder after the job ends).",
+      "magnitude": "not stated"
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 2,
+    "rejected_instances": 0,
+    "modified_instances": 5,
+    "comment": "Thorough and faithful card with all quotes verbatim; errors were two stance codings (i05, i16) that inverted the coded practice, one element choice, one missing stated consequence and a wrong cross-reference, plus two missed claims (many short Python jobs, no automatic FLASH migration)."
+  }
+}

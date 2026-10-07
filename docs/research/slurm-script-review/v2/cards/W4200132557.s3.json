@@ -1,0 +1,77 @@
+{
+  "source_id": "W4200132557",
+  "title": "Memory Demands in Disaggregated HPC: How Accurate Do We Need to Be?",
+  "year": 2021,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W4200132557.md",
+  "lines_read": 237,
+  "total_lines": 237,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: a simulation study (otherwise closer to E1) that quantifies what over-stated per-job memory requests cost the system and the individual user, but with synthetic traces, injected over-estimation and a disaggregated-memory Slurm allocation policy."
+  },
+  "tier": "B",
+  "summary": "PMBS 2021 workshop paper (BSC, UPC, University of Pittsburgh) using the BSC Slurm simulator extended for disaggregated memory. A 1024-node cluster with CIRNE-generated job traces is simulated while the memory upper bound each job submits is inflated by a fixed percentage (0-60%) or by i.i.d. random 0-100%. System throughput falls as over-estimation grows (up to almost 40% in the worst job mix) and average response time rises (about 5x in the abstract), whereas a single user who inflates the request by 100% sees only a small (about 8%) response time increase and an accurate user is still hurt by others' over-estimation. The authors conclude users have little incentive to be accurate and propose accounting for GB-hours. Over-estimation is injected, not observed.",
+  "instances": [
+    {
+      "instance_id": "W4200132557-i01",
+      "practice": "Over-stating the job memory request relative to actual peak consumption (everyone inflating their requests)",
+      "quote": "Even though for low degrees of overestimation, the impact on throughput is modest, the degradation increases with the mismatch between system and the job mix, reaching almost 40%.",
+      "locator": "IV.A System job throughput",
+      "element": "B",
+      "consequences": ["F3", "F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Simulation on the BSC Slurm simulator with disaggregated-memory allocation and backfill; 1024 nodes of 32 cores, 32 or 64 GB per node, 0/15/25% large nodes, job mixes with 50-100% large jobs; CIRNE-model synthetic traces; all jobs over-estimate by the same percentage from 0% to 60%. The paper states that in the disaggregated system users must give an accurate memory upper bound at submission because most schedulers allocate statically.",
+      "benign_cases": "At low degrees of over-estimation the throughput impact is modest.",
+      "remedy": "Give users incentives to be accurate, for example higher priority, more simultaneous jobs or larger core-hour allocations, and allocate GB-hours explicitly in addition to core-hours (a site policy).",
+      "magnitude": "System throughput drops as over-estimation rises in all scenarios, reaching almost 40% in the worst job mix; the abstract reports a 25% throughput reduction and about 5x average response time when everybody over-estimates by 60%."
+    },
+    {
+      "instance_id": "W4200132557-i02",
+      "practice": "Over-stating the job memory request, which lengthens queueing and response time for all jobs",
+      "quote": "Following a similar trend as the decrease in throughput, the response ... time increases, showing that the system's response time is impacted as a whole when all jobs overestimate their requests.",
+      "locator": "IV.B System job response time",
+      "element": "B",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Same simulations. Response time is defined as queue waiting time plus execution time. The paper says accurate requests by all users would reduce load and queuing time due to lack of resources.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "Normalised response time grows with over-estimation (about 5 times in the abstract at +60% for all jobs; curves only in Fig. 3)."
+    },
+    {
+      "instance_id": "W4200132557-i03",
+      "practice": "An individual user over-stating the memory request",
+      "quote": "there is very little direct incentive for the users to be accurate in their estimates, with only an 8% increase in response time.",
+      "locator": "VI. Conclusion",
+      "element": "B",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Single-user effect obtained from a correlation analysis where each job gets an i.i.d. uniform random over-estimation of 0-100% and response time is compared at +0% (diligent user) and +100% (careless user) across baseline response-time bins. Even a diligent user's jobs are slowed by the load others create, and being accurate while others are not gives only a small benefit. The conclusion states 8% at a 60% memory increase while the single-user experiment compares 0% and 100%.",
+      "benign_cases": "For one user on a large system the over-estimate costs little; the harm is aggregate when many users do it.",
+      "remedy": "Provide incentives for accurate memory usage estimates (priority, number of simultaneous jobs, core-hour allocations).",
+      "magnitude": "About 8% longer single-job response time for a large over-estimate, against a 25% system throughput loss and 5x average response time when everybody does it (as stated in the abstract)."
+    }
+  ],
+  "tools_or_rules": [
+    "BSC Slurm simulator extended with a disaggregated-memory allocation policy and a memory over-estimation module that models the user's submitted memory bound."
+  ],
+  "figure_dependent_claims": [
+    "Fig. 2: system throughput (jobs/s) versus memory over-estimation for all system and job-mix scenarios.",
+    "Fig. 3: normalised average response time versus over-estimation.",
+    "Fig. 4: average response time of diligent (0%) and careless (100%) users versus baseline response time for each scenario.",
+    "Fig. 1: correlation method for deriving the single-job response time trend."
+  ],
+  "snowball_leads": [
+    "Zacarias 2021, Improving HPC system throughput and response time using memory disaggregation",
+    "Peng 2020, On the memory underutilization: Exploring disaggregated memory on HPC systems"
+  ],
+  "notes": "Over-estimation is injected into synthetic CIRNE traces rather than measured from real user behaviour. The memory slowdown model, allocation policy (borrowing remote memory, nodes that lend memory stop running jobs) and results are specific to disaggregated memory, so transfer to ordinary Slurm --mem requests (where over-requested memory may simply block node sharing) is an inference. Inconsistencies: Section III-C says +60% 'doubles the memory demands', although the doubling case is the +100% step; the abstract and conclusion pair the 8% single-user effect with a 60% increase, while the correlation experiment compares 0% with 100%. The headline 25%/5x figures appear only in the abstract and introduction, and the extracted abstract text interleaves two columns. Slurm baseline described as exclusive node allocation."
+}

@@ -1,0 +1,914 @@
+{
+  "element": "C",
+  "antipatterns": [
+    {
+      "key": "C-overlong-time-request",
+      "name": "Time limit (--time) far above the job's actual runtime",
+      "symptom": "The requested wall time is several times the elapsed time recorded for the job or for earlier runs of the same workload (low elapsed/time-limit ratio, e.g. TimeEff in reportseff or the jobstats 'excessive run time limit' note).",
+      "description": "The job asks for much more wall time than it uses, usually as a deliberate pad against being killed at the hard limit, sometimes to get around QoS rules. The scheduler plans with the requested time. An inflated request therefore makes the job harder to fit into backfill gaps and lowers its priority where policies favour short requests. It also makes reservations and predicted start times unreliable. Workload studies across many sites and decades describe over-estimation as the dominant pattern of user estimates. Center documentation calls it the most common user-side misconfiguration.",
+      "conditions": "Stated harm is tied to backfilling schedulers that use the request as the runtime estimate (EASY, conservative, Slurm backfill, Moab, PBS) and to priority functions that reward short requests (Cobalt WFP and utility scores on Intrepid and Mira, short-job-favouring LXF&W backfill on NCSA O2K). Large jobs are padded more because a kill costs more for them. Many white-literature members state the queue-time effect as mechanism or hypothesis rather than measurement. Simulated gains from accurate requests depend on workload and policy: they are clearest under heavy load or very low accuracy. Some members add resource waste: reserved slots stay idle when the job ends early, a job that hangs on an error consumes the whole long limit, and some sites charge the full request. Users kept padding even when kill pressure was removed and accuracy was rewarded in a survey.",
+      "benign_cases": "Simulations under FCFS, EASY or conservative backfilling found little effect, or even better average wait and slowdown, from moderate uniform over-estimation (such as doubling). Those gains came at the expense of fairness and maximum wait, and one source calls them an artefact of artificially inflated estimates. Some padding is justified where runtime varies with system load or where a killed job cannot be recovered; a generous request is described as a safe default when no history is available. Where billing follows used time, unused requested time is not charged, and Princeton notes the unused time is made available to other jobs. Jobs close to the system maximum cannot be much over-estimated, and some users estimate well. A generous limit with manual cancellation once the goal is reached is treated as normal for computations whose completion cannot be predicted. Mission-critical runs with administrator-granted priority waited less despite long requests. Cluster utilization did not change in one simulation.",
+      "mechanism": "The scheduler treats the requested time as the job's runtime. A long request does not fit backfill windows before the next reservation and gets lower priority where priority divides by requested time. It also distorts the reservations and start-time estimates (including sbatch --test-only) computed for other jobs. When the job then ends early, the slot reserved for it is left idle.",
+      "best_practice": "Set --time close to the expected runtime plus a modest margin. Derive the value from previous runs of the same application (sacct, seff, reportseff) or a short calibration run, and lower it for later runs when accounting shows large unused time.",
+      "consequences": [
+        "F5",
+        "F3"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Needs the job's actual elapsed time from accounting or history to compare with the request; the script alone does not show how long the job runs.",
+      "member_instances": [
+        "I0001",
+        "I0002",
+        "I0006",
+        "I0010",
+        "I0026",
+        "I0032",
+        "I0034",
+        "I0037",
+        "I0039",
+        "I0046",
+        "I0067",
+        "I0068",
+        "I0075",
+        "I0076",
+        "I0078",
+        "I0084",
+        "I0091",
+        "I0092",
+        "I0093",
+        "I0094",
+        "I0095",
+        "I0098",
+        "I0154",
+        "I0189",
+        "I0191",
+        "I0206",
+        "I0222",
+        "I0223",
+        "I0224",
+        "I0249",
+        "I0250",
+        "I0292",
+        "I0293",
+        "I0298",
+        "I0299",
+        "I0378",
+        "I0379",
+        "I0402",
+        "I0403",
+        "I0406",
+        "I0408",
+        "I0421",
+        "I0422",
+        "I0424",
+        "I0428",
+        "I0500",
+        "I0501",
+        "I0502",
+        "I0504",
+        "I0629",
+        "I0643",
+        "I0658",
+        "I0669",
+        "I0681",
+        "I0685",
+        "I0686",
+        "I0687",
+        "I0711",
+        "I0734",
+        "I0735",
+        "I0739",
+        "I0740",
+        "I0864",
+        "I0866",
+        "I0921",
+        "I0922",
+        "I0925",
+        "I1243",
+        "I1248",
+        "I1257",
+        "I1287",
+        "I1296",
+        "I1390",
+        "I1440",
+        "I1627",
+        "I1708",
+        "I1791",
+        "I1854",
+        "I1897",
+        "I1991",
+        "I2015",
+        "I2413",
+        "I2414",
+        "I2423",
+        "I2434",
+        "I2474",
+        "I2627",
+        "I2630",
+        "I2651",
+        "I2677",
+        "I2678",
+        "I2682",
+        "I2686",
+        "I3089",
+        "I3098",
+        "I3099",
+        "I3102",
+        "I3103",
+        "I3105",
+        "I3107",
+        "I3108",
+        "I3110",
+        "I3113",
+        "I3114",
+        "I3116",
+        "I3120",
+        "I3121",
+        "I3122",
+        "I3123",
+        "I3129",
+        "I3134",
+        "I3135",
+        "I3137",
+        "I3147",
+        "I3148",
+        "I3155",
+        "I3160",
+        "I3161",
+        "I3162",
+        "I3163",
+        "I3164"
+      ],
+      "counterexample_instances": [
+        "I0011",
+        "I0027",
+        "I0038",
+        "I0080",
+        "I0081",
+        "I0096",
+        "I0097",
+        "I0218",
+        "I0225",
+        "I0297",
+        "I0404",
+        "I0425",
+        "I0503",
+        "I0670",
+        "I0924",
+        "I1119",
+        "I3101",
+        "I3104",
+        "I3106",
+        "I3117",
+        "I3128",
+        "I3130",
+        "I3136",
+        "I3145",
+        "I3152",
+        "I3165",
+        "I3166"
+      ],
+      "notes": "Largest group. It is dominated by white-literature workload studies, many of them pre-Slurm (SP2, O2K, Blue Gene/Cobalt, Torque/Moab, PBS, LoadLeveler), plus center docs and T4 tools (jobstats, Job Defense Shield, reportseff). Many W members propose scheduler-side remedies (prediction, soft walltimes, automatic correction) rather than a user practice, and several F5/F3 codes are inferred. Evidence on the size and even the direction of the queue effect conflicts; see benign_cases. I0081 (simulator doubling user estimates) is coded measures-effect but filed as a counterexample because it reports a benefit of inflation. I1897 and I3137 warn against both too-long and too-short limits and are filed here. I1708 codes F4 for reduced scheduler efficiency and system utilization. I0094, I0206 and I3103 depend on site priority functions, and I0425's benign case is not user-controllable. Reviewer: decide whether the priority-function and start-time-prediction mechanisms should become separate entries."
+    },
+    {
+      "key": "C-time-at-partition-maximum",
+      "name": "Time limit set to the partition/QOS maximum or a coarse class default instead of an estimate",
+      "symptom": "--time equals the MaxTime of the target partition, QOS or queue, or a fixed class default, independent of the job. In logs, a large share of jobs carry exactly the maximum value, including jobs that end within seconds.",
+      "description": "The user requests the largest wall time the partition or QOS allows, or accepts a coarse class default, instead of estimating the run. Workload studies find the maximum among the most popular requests, including for short jobs and jobs that fail at startup. A request at the maximum never fits a backfill hole, and every such job looks the same to the scheduler.",
+      "conditions": "Backfilling schedulers. Reported for SP2-era archive logs (maximum around 18 h, effective limits of 4 h and 2 h), NCSA O2K batch classes, Intrepid and Mira queues, MetaCentrum and CERIT-SC PBS queues, COARE (Slurm), a university Slurm cluster's QoS maxima, NERSC Torque queues, TRUBA and LiDO3. The motive is usually conjectured to be playing safe against kills. slurm-lint flags it using a hard-coded per-partition maximum table that the administrator should configure.",
+      "benign_cases": "For a first run with unknown runtime, Texas A&M recommends requesting the queue maximum once and then right-sizing later runs from seff. On a cluster where wait time is dominated by QoS class limits, picking the QoS whose maximum fits the job was enough, and finer estimates were not shown to reduce wait. A job with the maximum estimate can still backfill onto extra nodes that the reserved job does not need.",
+      "mechanism": "With the maximum as its estimate, the job's planned end always falls after the next reservation, so backfill holes (always shorter than the maximum) never fit it. When many jobs use the maximum, the scheduler cannot tell long jobs from short ones.",
+      "best_practice": "Request an estimated time below the partition maximum once the runtime is known. Use the maximum only for a first exploratory run, then right-size later runs from accounting data.",
+      "consequences": [
+        "F5",
+        "F3"
+      ],
+      "detectability_tier": "T3",
+      "detectability_rationale": "Needs the partition/QOS MaxTime (or class default) from a site description to recognize that the request equals the maximum; confirming the job needs less requires accounting data.",
+      "member_instances": [
+        "I0016",
+        "I0017",
+        "I0035",
+        "I0066",
+        "I0405",
+        "I0423",
+        "I0665",
+        "I0733",
+        "I1990",
+        "I2014",
+        "I2362",
+        "I2681",
+        "I3087",
+        "I3088",
+        "I3092",
+        "I3094",
+        "I3095",
+        "I3096",
+        "I3109",
+        "I3131",
+        "I3132",
+        "I3133",
+        "I3146",
+        "I3149"
+      ],
+      "counterexample_instances": [
+        "I1973",
+        "I0671"
+      ],
+      "notes": "This is the extreme case of C-overlong-time-request, kept separate because a site description (T3) is enough to detect it and slurm-lint implements it. It overlaps C-omitted-time-limit where the default equals the maximum: COARE instances about the site default are filed there (I3086, I3091), and those about requests at the maximum are filed here. I0066 and I3109 concern NCSA O2K class defaults, not a partition maximum. I3095 and I3100 code F2 for scheduler performance, which is closer to F5. Most members report prevalence with F5 inferred."
+    },
+    {
+      "key": "C-coarse-uniform-time-value",
+      "name": "One coarse, round time value reused for jobs of differing runtime",
+      "symptom": "The same round --time value (such as 1:00:00, 12:00:00 or 24:00:00) recurs across many jobs, bursts or a batch/array whose runtimes or sizes differ. In logs, requested times form a staircase of a few modes while runtimes are spread smoothly.",
+      "description": "Users pick from a handful of round or habitual values, or give every job in a burst or batch the limit of the slowest one, instead of estimating each job. Jobs of very different real length then look identical to the scheduler, and most of them carry a limit far above their runtime.",
+      "conditions": "Observed in Parallel Workloads Archive logs (CTC, KTH, SDSC, BLUE), Blue Horizon, CMA LoadLeveler traces, an AAIC GPU cluster, Lomonosov-2 (one user with three time limits for 24 node counts) and SDSC-SP2 session bursts. Also described for Slurm batches in which only a few tasks are expensive. Most members report prevalence only. The scheduling harm is stated as mechanism for modal estimates and conjectured for bursts.",
+      "benign_cases": "Tsafrir and Feitelson are cited as claiming that modal estimates help reduce the heel-toe effect. Coarse values that match a QoS class fitting the job may be enough for wait time on some systems (see C-time-at-partition-maximum).",
+      "mechanism": "Backfilling and SJF-like ordering need estimates that tell job lengths apart. When many jobs share one modal value the scheduler cannot order or backfill them correctly. A single limit sized for the slowest task holds resources for the full limit even for tasks that finish early.",
+      "best_practice": "Set --time per job, or per group of similar array tasks, from its expected runtime instead of a habitual round value. Separate heterogeneous batches so that short tasks get short limits.",
+      "consequences": [
+        "F5",
+        "F3"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "A round or repeated value is visible in script text, but whether it misrepresents runtime needs accounting data for the jobs that share it.",
+      "member_instances": [
+        "I0018",
+        "I0019",
+        "I0036",
+        "I0079",
+        "I0190",
+        "I0294",
+        "I0741",
+        "I3093",
+        "I3100",
+        "I3124",
+        "I3140",
+        "I3141",
+        "I3142",
+        "I3167",
+        "I3250"
+      ],
+      "counterexample_instances": [],
+      "notes": "Only weakly separated from C-overlong-time-request. It is kept separate because the practice (habitual round values, one value for a heterogeneous batch) and the mechanism (loss of discrimination between jobs) differ. I0294 also mentions default and maximum values. I3250 comes from a HyperQueue paper whose remedy (a separate time request and limit) is specific to that meta-scheduler. Most consequence codes are inferred."
+    },
+    {
+      "key": "C-time-crosses-policy-threshold",
+      "name": "Time request above a site time boundary that routes the job into a restricted or lower-priority class",
+      "symptom": "--time exceeds a site boundary (partition, QOS or queue time class) so that the job lands in a longer-limit class with fewer eligible nodes or lower priority, although its expected runtime would fit under the boundary.",
+      "description": "Many sites tie node eligibility, queue or priority to the requested wall time. Long-limit classes may reach only part of the machine, have a lower priority, or backfill less. A request that crosses such a boundary without need moves the job into the slower class. Conversely, users who tune requests to just under a boundary get the better class.",
+      "conditions": "Site-specific. Examples include WestGrid Moab (eligible nodes by walltime and CPU count), Mira prod-long (small jobs over 6 h restricted to a third of the machine), MetaCentrum and CERIT-SC queues (smaller node pools for long queues), DelftBlue rules for jobs under 4 h and 24 h, ROMEO (partition chosen from the requested time), Alliance partitions by duration, LiDO3, a university Slurm cluster's QoS categories, an NCSA O2K 5-hour rule and the SDSC-BLUE 2-hour express queue.",
+      "benign_cases": "Where node eligibility and priority do not depend on requested walltime, lowering the request gains nothing.",
+      "mechanism": "The requested time selects the partition, queue or QoS class. Longer classes can use fewer nodes, have lower priority or are less likely to be backfilled, so the job waits longer.",
+      "best_practice": "Learn the site's time boundaries and request the shortest realistic --time that keeps the job in the shorter, better-served class. Where the application can restart, split long runs into parts that fit the short class.",
+      "consequences": [
+        "F5"
+      ],
+      "detectability_tier": "T3",
+      "detectability_rationale": "Needs the site's partition/QOS/queue time boundaries and node pools to see that a request crosses one; confirming the job would fit below it needs runtime data.",
+      "member_instances": [
+        "I0069",
+        "I0083",
+        "I0207",
+        "I0667",
+        "I0736",
+        "I1425",
+        "I1439",
+        "I1458",
+        "I1898",
+        "I2012",
+        "I3143",
+        "I3150"
+      ],
+      "counterexample_instances": [],
+      "notes": "Separated from C-overlong-time-request because the mechanism is discrete policy routing rather than backfill fit. I0069 and I3143 report users exploiting the boundary, which is the inverse practice. I0667's accuracy argument rests partly on cited work. I2012's remedy (split long runs into parts) overlaps C-monolithic-long-job."
+    },
+    {
+      "key": "C-omitted-time-limit",
+      "name": "No --time in the script, relying on the partition default time limit",
+      "symptom": "No #SBATCH --time/-t directive (and no --time on the command line or in SBATCH_TIMELIMIT), so the partition's DefaultTime, or its limit, applies.",
+      "description": "Without an explicit limit, the job inherits a site-dependent default. Some sites default to the partition maximum or a long value such as days or half the queue limit. Others default to a few minutes so that users must set a limit, and some reject jobs without --time. A long default makes the job unbackfillable and slow to start. A short default kills the job almost immediately.",
+      "conditions": "Defaults stated by members vary: a few minutes at MSU-HPC and TRUBA (TRUBA's own pages disagree on the exact value), half the queue limit at SDumont (where --time is mandatory outside the dev queues), one day at ASC, seven days on the hpclint example cluster, and 7 or 14 days at COARE. On a Stack Exchange case the partition maximum was 8 days but DefaultTime was short. Slurm documentation states that with backfill scheduling, jobs without time limits all receive the partition time limit. Ibex, ROMEO and SDumont require a time limit.",
+      "benign_cases": "hpclint notes that a long default is fine for short jobs.",
+      "mechanism": "Slurm assigns the partition default (or the partition limit) to jobs that omit --time. The backfill scheduler then plans with that value, and the job is killed when it is reached.",
+      "best_practice": "Always set an explicit --time in the job script, sized to the expected runtime and within the partition limit.",
+      "consequences": [
+        "F5",
+        "F1",
+        "F4"
+      ],
+      "detectability_tier": "T1",
+      "detectability_rationale": "Absence of a time option is visible in the directives (plus command-line options and SBATCH_TIMELIMIT when the submission configuration is available); its effect depends on the site default (T3).",
+      "member_instances": [
+        "I0957",
+        "I1249",
+        "I1264",
+        "I1513",
+        "I1557",
+        "I1626",
+        "I1629",
+        "I1639",
+        "I1710",
+        "I1829",
+        "I1989",
+        "I1998",
+        "I2104",
+        "I2132",
+        "I2364",
+        "I2449",
+        "I2794",
+        "I2795",
+        "I3086",
+        "I3091",
+        "I3144"
+      ],
+      "counterexample_instances": [],
+      "notes": "The consequence depends on the site default: F1 where the default is short, F5 where it is long. F4 comes only from I3144, a system-design argument that no upper bound at all lets jobs run indefinitely; it is not a user-practice study. Two checkers implement the rule: slurm-lint (I2364, severity high) and hpclint (I2449, only when the cluster default is long). I1264 and I1513 also mention inaccurate estimates. I0957 also mentions fitting before planned maintenance (see C-time-crosses-maintenance)."
+    },
+    {
+      "key": "C-time-above-partition-limit",
+      "name": "Time limit above the partition, QOS or association maximum",
+      "symptom": "--time exceeds the MaxTime of the chosen partition or the account's MaxWallDurationPerJob; the job pends with reason PartitionTimeLimit, is rejected, or is silently capped.",
+      "description": "Requesting more time than the target partition or account allows does not give the job more time. Depending on the site, the job is rejected, left pending (possibly indefinitely), or capped to the maximum.",
+      "conditions": "Slurm documentation says such a job is left PENDING, possibly indefinitely. Members report the pending reason PartitionTimeLimit at SDumont, a short partition with a two-day request on Perun, LiDO3 partition limits, account association limits (MaxWallDurationPerJob) and Torque queue limits. On one UGE system a job submission verifier silently capped the request to the project maximum.",
+      "benign_cases": "not stated",
+      "mechanism": "The scheduler checks the request against partition, QOS and association limits; a job above them is not eligible to start or is rejected at submission.",
+      "best_practice": "Check partition and association limits (for example with scontrol show partition and sacctmgr show assoc) and request a time within them, or choose a partition that allows the needed time.",
+      "consequences": [
+        "F5",
+        "F1"
+      ],
+      "detectability_tier": "T3",
+      "detectability_rationale": "Needs the partition, QOS and association time limits from a site description to compare with the requested --time.",
+      "member_instances": [
+        "I0265",
+        "I1630",
+        "I1938",
+        "I2032",
+        "I2212",
+        "I2289",
+        "I2687",
+        "I3044"
+      ],
+      "counterexample_instances": [],
+      "notes": "I2289 is semantics-derived (D) but corroborated by G2 (I2212) and G1 pages. Members differ on the outcome (indefinite pending, rejection, silent capping) without explaining which site setting decides it. I0265 is UGE, and its stated consequence is only the JSV correction."
+    },
+    {
+      "key": "C-ambiguous-time-format",
+      "name": "--time written in an unintended format (for example 24:00 or a bare number meant as hours)",
+      "symptom": "A --time value with only two colon-separated fields (such as --time=24:00) or a bare integer, where the surrounding context suggests hours were intended.",
+      "description": "Slurm accepts minutes, minutes:seconds, hours:minutes:seconds and day-based forms. A value such as 24:00 therefore means 24 minutes, and a bare number means minutes. A user who intends hours gets a far shorter limit, and the job is killed early.",
+      "conditions": "Slurm time-format semantics; time resolution is one minute and seconds are rounded up. One center (MSU ARC) explicitly lists --time=24:00 as the wrong format.",
+      "benign_cases": "not stated",
+      "mechanism": "Slurm reads the two-field form as minutes:seconds and a single number as minutes, so the limit is much shorter than the user meant.",
+      "best_practice": "Write --time in an explicit full form such as HH:MM:SS or D-HH:MM:SS.",
+      "consequences": [
+        "F1"
+      ],
+      "detectability_tier": "T1",
+      "detectability_rationale": "The literal value is visible in the directive; judging that hours were intended is a heuristic (T2 if the value comes from a variable).",
+      "member_instances": [
+        "I1673",
+        "I2233",
+        "I2290"
+      ],
+      "counterexample_instances": [],
+      "notes": "Two of three members are semantics-derived (D) from the sbatch man page; one G1 center page corroborates. I2290 also mentions reading the number as seconds. I1173 (LLM-generated scripts requesting seconds where minutes were specified) may be a unit error but is filed under C-underestimated-time-limit because the source does not say so."
+    },
+    {
+      "key": "C-underestimated-time-limit",
+      "name": "Time limit shorter than the job's runtime",
+      "symptom": "The job ends in TIMEOUT (sacct state, exit code 0:1, 'CANCELLED ... DUE TO TIME LIMIT', exit status 140 at some sites) with elapsed time equal to the limit. In the script, sequential steps or a workflow master whose total time exceeds --time.",
+      "description": "The requested wall time is below what the job needs, so the scheduler kills it at the limit. Work since the last save is lost, and the job must be rerun with a larger limit. Production logs rank timeouts among the largest failure categories, and lost core-hours concentrate in long jobs.",
+      "conditions": "Hard kill at the limit in Slurm, PBS, LoadLeveler, Cobalt and Grid Engine. Members attribute underestimates to runtime variability (shared I/O and network contention), inexperience, and parts of the job not counted in the limit. Examples of the last are several sequential job steps in one script, long MPI startup at very high process counts, and a workflow master job (for example Nextflow) placed in a short queue while its child jobs run. Underestimation rates vary strongly by application. Extending the limit of a running job is usually not allowed to users and may need administrator rights.",
+      "benign_cases": "Running to the limit is intentional and normal for applications that checkpoint periodically and continue in the next job; NERSC counts TIMEOUT together with COMPLETED for this reason. Some timeouts come from memory thrashing rather than a user's estimate. TIMEOUT counts alone are therefore an unreliable inefficiency signal, and a walltime exit does not necessarily mean lost production hours.",
+      "mechanism": "The time limit is a hard contract. When it expires the job is terminated, so unsaved results are lost along with the allocated time and the queue wait already spent, and the rerun adds another queue wait.",
+      "best_practice": "Size --time from measured runtimes of comparable runs, covering all steps, startup and the whole workflow. Checkpoint so that a kill loses little. After a TIMEOUT where the job was making progress, resubmit with a longer limit.",
+      "consequences": [
+        "F1",
+        "F3",
+        "F5"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Needs accounting data (TIMEOUT state, elapsed versus limit) or a runtime prediction; only the sum-of-steps and master-job cases are partly visible in the script.",
+      "member_instances": [
+        "I0005",
+        "I0020",
+        "I0028",
+        "I0074",
+        "I0155",
+        "I0195",
+        "I0215",
+        "I0221",
+        "I0275",
+        "I0278",
+        "I0295",
+        "I0296",
+        "I0407",
+        "I0505",
+        "I0656",
+        "I0674",
+        "I0688",
+        "I0689",
+        "I0729",
+        "I0790",
+        "I0923",
+        "I0926",
+        "I0956",
+        "I1110",
+        "I1173",
+        "I1232",
+        "I1339",
+        "I1342",
+        "I1348",
+        "I1495",
+        "I1593",
+        "I1628",
+        "I1955",
+        "I2467",
+        "I2481",
+        "I2628",
+        "I2649",
+        "I2679",
+        "I2680",
+        "I2696",
+        "I2774",
+        "I2775",
+        "I3076",
+        "I3090",
+        "I3097",
+        "I3125",
+        "I3138",
+        "I3151",
+        "I3156",
+        "I3158",
+        "I3159",
+        "I3169"
+      ],
+      "counterexample_instances": [
+        "I0077",
+        "I0156",
+        "I0216",
+        "I0376",
+        "I0690",
+        "I2548"
+      ],
+      "notes": "Many W members only restate kill semantics (mechanism) or report TIMEOUT shares without analysing the cause; some TIMEOUTs may come from hung jobs (I0729) or thrashing (I0155). I0221 (job-state ratio screen) and I2467 (hpclint post-run TIMEOUT check) are T4 tool rules. I0656 is a cost model, not observed behaviour. I1173 concerns LLM-generated scripts. I2775 (relying on extending the limit after start) is folded in as a condition. Overlaps C-no-time-margin, which is a cause of this outcome."
+    },
+    {
+      "key": "C-no-time-margin",
+      "name": "Time limit set to the expected runtime with no safety margin",
+      "symptom": "--time equal to, or barely above, the observed or predicted runtime of earlier runs, with no allowance for run-to-run variation.",
+      "description": "Setting the limit to a point estimate of the runtime leaves no room for normal variation from system load, shared resources or inputs. A slightly slower run is then killed at the limit. Sources recommend an explicit margin above the expected time.",
+      "conditions": "Runtimes fluctuate with system load (MSU-HPC; shared-memory nodes, Jones and Nitzberg) and with task content (Monte Carlo campaigns whose task runtime varies with particle type and energy). Measured for point predictions used as the limit (Theta, Kraken) and for a mean-plus-small-multiple-of-standard-deviation rule (CTC). Sources suggest a proportionally larger margin for short runs than for long ones.",
+      "benign_cases": "Where billing follows the time actually used, a margin costs the project nothing extra (ASC).",
+      "mechanism": "The limit is a hard kill, so any run that takes longer than the point estimate is terminated.",
+      "best_practice": "Add an explicit margin to the expected runtime, proportionally larger for short runs, and review past run times when choosing it.",
+      "consequences": [
+        "F1",
+        "F3"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Needs the runtime history of comparable runs to see that the request sits at the expected runtime without margin.",
+      "member_instances": [
+        "I0082",
+        "I0330",
+        "I0873",
+        "I0927",
+        "I1709",
+        "I2105",
+        "I2629",
+        "I3127"
+      ],
+      "counterexample_instances": [],
+      "notes": "Kept separate from C-underestimated-time-limit because sources give it as distinct advice (add a margin); the reviewer may merge the two. I0082, I0927 and I2629 concern prediction rules rather than user-chosen values. I0330 also cautions against requests far above the elapsed time. I3165 (padding justified under load variation) is attached to C-overlong-time-request as a counterexample but supports this entry."
+    },
+    {
+      "key": "C-test-runs-with-production-time",
+      "name": "Test or debug runs submitted with production-length time requests",
+      "symptom": "Short validation or debugging jobs carry the same long --time as production runs.",
+      "description": "Debugging and test jobs that run for minutes are submitted with conservative, production-sized limits. They wait longer in the queue than needed, and they skew walltime-efficiency metrics.",
+      "conditions": "Debugging cycles (Perun guidance). Monte Carlo campaigns whose test simulations were identified heuristically from metadata and expert input.",
+      "benign_cases": "Test simulations are necessary for validation and debugging; the issue is only their time request.",
+      "mechanism": "A long request makes a short test job harder to schedule, and the unused requested time lowers walltime efficiency.",
+      "best_practice": "Give test and debug runs a short --time, or submit them to a test/debug partition.",
+      "consequences": [
+        "F5",
+        "F3"
+      ],
+      "detectability_tier": "T5",
+      "detectability_rationale": "A detector must know that the job is a test run, which is user intent; metadata heuristics are possible.",
+      "member_instances": [
+        "I0870",
+        "I1953"
+      ],
+      "counterexample_instances": [],
+      "notes": "Weak: one G1 page and one observational paper. Could be folded into C-overlong-time-request as a condition."
+    },
+    {
+      "key": "C-production-in-debug-partition",
+      "name": "Production work submitted to a short debug or test partition",
+      "symptom": "--partition (or queue) names a debug, test or fast partition while the job is long-running or large-scale production work.",
+      "description": "Debug and test partitions have short limits and raised priority so that quick tests can run. Using them for production breaks site policy, and the job can hit the short limit.",
+      "conditions": "PCSS Eagle 'fast' partition (one-hour limit, raised priority, meant for software testing). Texas A&M ACES gpu_debug queue (short limit, at most two jobs at a time).",
+      "benign_cases": "Short software tests are the intended use.",
+      "mechanism": "The partition's short limit terminates longer runs, and its use is restricted by policy to testing.",
+      "best_practice": "Use debug and test partitions only for short tests, and submit production runs to the regular partitions.",
+      "consequences": [
+        "F1",
+        "F8"
+      ],
+      "detectability_tier": "T5",
+      "detectability_rationale": "Needs a site description of partition roles (T3) and knowledge of whether the job is production or testing (intent).",
+      "member_instances": [
+        "I1878",
+        "I1965"
+      ],
+      "counterexample_instances": [],
+      "notes": "Weak (two G1 pages); the F1 code is inferred. Partition choice may fit element A or B better; reviewer to decide."
+    },
+    {
+      "key": "C-time-crosses-maintenance",
+      "name": "Time limit that extends into a scheduled maintenance or reservation",
+      "symptom": "A job submitted before a scheduled maintenance or reservation requests more time than remains before it starts; the job stays pending until the maintenance ends.",
+      "description": "Advance reservations and planned shutdowns restrict which jobs can run at a given time. A job whose requested time cannot complete before a scheduled maintenance starts only after the maintenance ends. Users are rarely aware of these constraints when they choose a time limit.",
+      "conditions": "Stampede3 maintenance windows and reservations; a general statement for clusters with reservations and planned outages (WestGrid study).",
+      "benign_cases": "not stated",
+      "mechanism": "The scheduler decides from the requested time whether the job can finish before the reservation. If it cannot, the job is not started until the reservation is over.",
+      "best_practice": "Before announced maintenance, request a time that lets the job complete before the maintenance begins.",
+      "consequences": [
+        "F5"
+      ],
+      "detectability_tier": "T3",
+      "detectability_rationale": "Needs the site's maintenance/reservation schedule and the submission time to compare with the requested --time.",
+      "member_instances": [
+        "I0090",
+        "I1983"
+      ],
+      "counterexample_instances": [],
+      "notes": "Two members; I0090 does not describe the effect in detail. I0957 (filed under C-omitted-time-limit) also mentions fitting before planned maintenance or reservations."
+    },
+    {
+      "key": "C-fixed-time-without-time-min",
+      "name": "Single fixed long time limit where a flexible minimum time (--time-min) would fit",
+      "symptom": "A long --time with no --time-min for work that can make useful progress in a shorter allocation (for example, checkpointing or iterative codes).",
+      "description": "A job that can use whatever time it is given but requests a single fixed long limit misses backfill windows. Slurm's --time-min (minwclimit in Torque/Moab) lets the scheduler start such a job earlier with a shorter limit.",
+      "conditions": "Backfill scheduling. NERSC best practices, ARCHER2 (guidance adapted from NERSC), and Blue Waters, which discounted backfilled jobs, accurate requests and flexible wall clock times and pointed users to showbf.",
+      "benign_cases": "Workloads that cannot make progress with partial time should not use a flexible minimum.",
+      "mechanism": "The backfill scheduler can lower the job's limit to any value not below the minimum if that lets it start earlier.",
+      "best_practice": "For restartable work, set #SBATCH --time-min=<lower bound> together with --time=<upper bound>, and read the remaining time inside the job (for example squeue -h -j $SLURM_JOBID -o %L).",
+      "consequences": [
+        "F5"
+      ],
+      "detectability_tier": "T5",
+      "detectability_rationale": "Missing --time-min is visible in text, but whether the job can use a shortened allocation is a property of the application (intent).",
+      "member_instances": [
+        "I0148",
+        "I0149",
+        "I1234",
+        "I1683"
+      ],
+      "counterexample_instances": [],
+      "notes": "I0148 and I0149 describe Torque/Moab on Blue Waters; I0149 also asks for accurate requests in general. Pairs with C-time-min-assumes-full-time, which covers the risk of the remedy."
+    },
+    {
+      "key": "C-time-min-assumes-full-time",
+      "name": "--time-min used while the job assumes it receives the full --time",
+      "symptom": "--time-min is set, but the job is sized for the full --time and neither reads the granted limit nor handles a pre-timeout signal.",
+      "description": "With --time-min, the scheduler may lower the limit to any value no lower than --time-min, and does not change it after the job starts. A job that plans for the full --time can therefore be killed before finishing.",
+      "conditions": "The limit is lowered by the backfill scheduler. VSC (ASC) guidance.",
+      "benign_cases": "--time-min can get the job started earlier through backfill if the job can finish within --time-min or adapts to the granted time.",
+      "mechanism": "The effective limit can be anywhere between --time-min and --time; the job is killed at the limit it was actually granted.",
+      "best_practice": "Make sure the job can finish or checkpoint within --time-min, treating the gap up to --time as a safety margin, or query the granted time at runtime.",
+      "consequences": [
+        "F1"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Needs --time-min in the directives plus whether the script reads the granted limit or handles a pre-timeout signal.",
+      "member_instances": [
+        "I2111",
+        "I2237"
+      ],
+      "counterexample_instances": [],
+      "notes": "I2237 is semantics-derived (D) from the sbatch man page; one G1 page (VSC) corroborates."
+    },
+    {
+      "key": "C-no-pre-timeout-signal",
+      "name": "No pre-timeout warning signal (--signal) or handler to save state before the time limit",
+      "symptom": "A long or preemptible job with no #SBATCH --signal and no trap for the termination or warning signal that saves state, and no early stop before the limit (for example with timeout).",
+      "description": "When the limit is reached, Slurm sends SIGTERM to each task and SIGKILL shortly afterwards. A job that neither asks for an earlier warning signal nor handles the signal cannot save its state, so the work since the last save is lost. Users repeatedly ask how to save data before a job is terminated at its limit.",
+      "conditions": "Matters for programs that need longer than the SIGTERM-to-SIGKILL delay to terminate, or that do not stop on the first SIGTERM (DelftBlue). The B: prefix sends the signal to the batch shell and may have to be dropped depending on how the program is started. slurm-lint fires when --time exceeds 24 h, or --qos=preemptible, and no SIGTERM/SIGINT trap is present.",
+      "benign_cases": "not stated",
+      "mechanism": "Without a requested warning, the job only receives the end-of-limit SIGTERM followed by SIGKILL. If that signal is not handled, or the delay is too short, no checkpoint is written.",
+      "best_practice": "Request a warning signal ahead of the limit (for example #SBATCH --signal=B:USR1@<seconds>) and trap it in the script or program to write a checkpoint or stop cleanly. Alternatively, stop the program before the limit (for example with timeout) and requeue or resubmit.",
+      "consequences": [
+        "F1",
+        "F3"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Needs the directives (--time, --signal) and the script's control flow: whether a matching trap exists and whether the signal reaches the program.",
+      "member_instances": [
+        "I1426",
+        "I1599",
+        "I1603",
+        "I2331",
+        "I2769",
+        "I2914",
+        "I2918",
+        "I3003",
+        "I3004",
+        "I3052"
+      ],
+      "counterexample_instances": [],
+      "notes": "Mostly G1 and Stack Exchange; slurm-lint (I2331) implements a text-level heuristic. On LC standby QOS, preemption is immediate and sends no signal (I1598), so this remedy does not cover preemption there. Related to C-checkpoint-unaligned-with-time-limit and C-no-checkpoint-long-run."
+    },
+    {
+      "key": "C-checkpoint-unaligned-with-time-limit",
+      "name": "Fixed-interval checkpointing not aligned with the time limit",
+      "symptom": "The application checkpoints at a fixed interval unrelated to --time, and the job is killed at the limit some time after its last checkpoint.",
+      "description": "When checkpoints come at a fixed interval and the time limit is not aligned with them, the job is killed between checkpoints. The work since the last checkpoint (tail waste) is lost and must be recomputed. Dynamic checkpointing that adapts to the time limit is rarely adopted.",
+      "conditions": "Jobs that checkpoint at fixed intervals and run into the limit (evaluated with synthetic jobs on Marconi). Fixed rule-of-thumb or Young-Daly intervals are described as common. Inaccurate user time limits contribute.",
+      "benign_cases": "Jobs that end just after a checkpoint lose nothing, and jobs that checkpoint frequently lose little.",
+      "mechanism": "Work done between the last checkpoint and the kill at the limit is not saved.",
+      "best_practice": "Align the final checkpoint with the time limit, either with a dynamic interval or by checkpointing on a pre-timeout signal, instead of relying only on a fixed interval.",
+      "consequences": [
+        "F3"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Needs checkpoint timestamps relative to the job's end (runtime data); the interval usually lives in application configuration rather than the script.",
+      "member_instances": [
+        "I0375",
+        "I0811",
+        "I0812",
+        "I0813"
+      ],
+      "counterexample_instances": [],
+      "notes": "Members also propose operator-side remedies (cancel after the last checkpoint, extend the limit, extra cycles to checkpoint at walltime). The best practice overlaps C-no-pre-timeout-signal. I0375's authors could not tell which walltime jobs had checkpointed."
+    },
+    {
+      "key": "C-untuned-checkpoint-interval",
+      "name": "Checkpoint interval chosen without regard to checkpoint cost and failure rate",
+      "symptom": "Long or large jobs checkpoint rarely (such as hourly, or with large save intervals) or block on frequent synchronous checkpoints. The interval is not derived from checkpoint write cost and failure or preemption rate.",
+      "description": "Checkpoint frequency trades lost work against checkpoint overhead. Infrequent checkpoints lose much work at each kill, preemption or node failure, and LLM pretraining teams restart interrupted jobs by hand from distant checkpoints. Very frequent synchronous checkpoints of large model state slow down training.",
+      "conditions": "Large multi-node GPU jobs whose failure rate grows with node count; preemption for on-demand jobs on Blue Gene; LLM pretraining with TB-scale model state.",
+      "benign_cases": "Frequent checkpointing is beneficial once asynchronous checkpointing removes its overhead.",
+      "mechanism": "Expected loss per interruption grows with the interval, while synchronous checkpoint writes block computation. The optimal (Young-Daly) interval depends on write cost and failure rate.",
+      "best_practice": "Choose the checkpoint interval from checkpoint write cost and the expected failure or preemption rate (Young-Daly), and use asynchronous checkpointing so that frequent checkpoints are cheap.",
+      "consequences": [
+        "F3",
+        "F2"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Needs checkpoint write cost and failure/preemption rates; the interval is usually set in application configuration.",
+      "member_instances": [
+        "I0214",
+        "I0696",
+        "I0697",
+        "I0786",
+        "I0787"
+      ],
+      "counterexample_instances": [],
+      "notes": "Mostly application or framework-level behaviour; the reviewer should check whether it is in job-script scope. I0697 covers the too-frequent direction. I0214's quantified loss is site-specific."
+    },
+    {
+      "key": "C-no-checkpoint-long-run",
+      "name": "Long run without checkpoint/restart",
+      "symptom": "A long --time (for example 24 h or more), or work longer than the partition maximum, with no checkpoint, restart or resume logic in the script or application. Killed or failed jobs are rerun from the beginning.",
+      "description": "A long job that cannot resume loses all progress when it hits the time limit, a node failure, an emergency shutdown or preemption. It must then rerun from scratch, costing core-hours, energy and another queue wait. Center documentation requires checkpointing for work beyond the maximum limit, and workload studies attribute large shares of lost core-hours and energy to long failed or timed-out jobs.",
+      "conditions": "Work exceeding site maxima (Adastra, Berzelius, Alliance clusters, RPI default QoS); runtime variability from shared I/O and network; unscheduled emergency shutdowns (LiDO3); multi-day AI training exposed to node failures; large multi-GPU jobs. hpclint flags --time of 24 h or more when no checkpoint/restart keyword appears in the script. A workflow system may also resubmit a task from scratch although the application (metaSPAdes) could resume from its own checkpoints.",
+      "benign_cases": "Many large applications already checkpoint internally (HACC on Mira), which a script-level check cannot see.",
+      "mechanism": "Without saved state, any termination before completion discards all computation since the job started, and the rerun waits in the queue again.",
+      "best_practice": "Checkpoint application state to durable storage periodically and resume from the latest checkpoint in a follow-up job, for example by self-resubmission, scontrol requeue, or a serial job array such as --array=1-10%1.",
+      "consequences": [
+        "F1",
+        "F3",
+        "F5"
+      ],
+      "detectability_tier": "T1",
+      "detectability_rationale": "A heuristic needs only the --time value and checkpoint/restart keywords in the script (as hpclint does); ruling out internal application checkpointing needs application knowledge.",
+      "member_instances": [
+        "I0276",
+        "I0277",
+        "I0445",
+        "I0525",
+        "I0531",
+        "I0725",
+        "I0728",
+        "I0897",
+        "I0920",
+        "I1298",
+        "I1466",
+        "I1761",
+        "I1935",
+        "I1966",
+        "I2013",
+        "I2456",
+        "I3005",
+        "I3051",
+        "I3157"
+      ],
+      "counterexample_instances": [],
+      "notes": "Broad entry; consider splitting into a 'work exceeds the maximum limit without restart' entry (center docs) and a 'failure exposure of long jobs' entry (workload studies). I0725 infers causes without log confirmation. I3157's no-recovery reading is the coder's interpretation. I0920 concerns a workflow system's resubmission policy. I3005 and I1466 recommend self-requeue or arrays, which overlaps C-monolithic-long-job."
+    },
+    {
+      "key": "C-preemptible-without-restart",
+      "name": "Preemptible or standby jobs without checkpoint and requeue handling",
+      "symptom": "The job is submitted to a preemptible, scavenge or standby partition/QOS (or marked preemptible) without checkpoint/restart in the workload and without --requeue where the cluster requeues preempted jobs.",
+      "description": "Jobs on preemptible resources can be terminated or requeued whenever higher-priority work needs the nodes. A job that cannot tolerate abrupt termination and does not checkpoint loses its work. Preempted array tasks that are not marked for requeue are lost.",
+      "conditions": "LC standby QOS (termination is immediate and sends no warning signal); NYU Torch stakeholder resources (jobs can be cancelled after a minimum runtime and requeued with a site-specific comment); scavenge partitions whose PreemptMode is requeue; a large AI cluster where preemption is allowed after a minimum runtime and lost work grows with job size.",
+      "benign_cases": "Standby jobs run to completion if no higher-priority job needs the nodes.",
+      "mechanism": "Preemption terminates or requeues the job without the chance to save state, so without a checkpoint the run restarts from the beginning.",
+      "best_practice": "On preemptible resources, checkpoint progress to durable storage and restore it on restart, and request requeue (#SBATCH --requeue or the site's equivalent) so preempted jobs return to the queue.",
+      "consequences": [
+        "F1",
+        "F3",
+        "F5"
+      ],
+      "detectability_tier": "T3",
+      "detectability_rationale": "Needs a site description of which partitions/QOS are preemptible and their preempt mode, plus script text for checkpoint logic and --requeue.",
+      "member_instances": [
+        "I0785",
+        "I1598",
+        "I1787",
+        "I2981",
+        "I2982"
+      ],
+      "counterexample_instances": [],
+      "notes": "In tension with C-requeue-not-restart-safe: requeue is recommended here only when the job can resume. I2982 depends on the cluster's PreemptMode."
+    },
+    {
+      "key": "C-requeue-not-restart-safe",
+      "name": "Requeue enabled (explicitly or by cluster default) for a script that is not safe to rerun",
+      "symptom": "#SBATCH --requeue, or a cluster JobRequeue default, combined with a batch script that appends to outputs, deletes inputs, overwrites earlier results or always starts from scratch. The job's restart count is above zero.",
+      "description": "When a job is requeued after a node failure, preemption or administrator action, Slurm runs the batch script again from the beginning under the same job ID. A script that is not idempotent then overwrites or duplicates its earlier output or repeats finished work. Large preemptible arrays with --requeue may restart many times.",
+      "conditions": "Requeue after node failure, preemption or administrator action; the cluster default is set by JobRequeue. Clemson owner partitions preempt and requeue batch jobs. TRUBA requeues jobs after compute-node faults. One user had a 10,000-task array in a scavenge partition.",
+      "benign_cases": "Requeue is useful when the job can resume. Retrying from the latest checkpoint after a transient failure saves GPU cycles.",
+      "mechanism": "A requeued job restarts the batch script from the top with the same job ID, so non-idempotent steps run again.",
+      "best_practice": "Make the batch script restart-safe before enabling requeue: resume from checkpoints, and never append to or delete inputs and outputs blindly. Otherwise submit with --no-requeue.",
+      "consequences": [
+        "F1",
+        "F3",
+        "F7"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Needs the requeue setting (directive, or cluster default from the site description) and data-flow analysis of whether the script's file operations are idempotent.",
+      "member_instances": [
+        "I1327",
+        "I1988",
+        "I2002",
+        "I2142",
+        "I2255",
+        "I2882",
+        "I2883"
+      ],
+      "counterexample_instances": [
+        "I0444"
+      ],
+      "notes": "I2142 and I2255 are semantics-derived (D) from Slurm docs and are corroborated by G1 (Clemson, TRUBA) and G3. TRUBA's pages are ambiguous about whether manual resubmission or --no-requeue is preferred. I0444 concerns ML training retries, not Slurm requeue specifically."
+    },
+    {
+      "key": "C-monolithic-long-job",
+      "name": "One long job instead of chained shorter checkpoint/restart jobs",
+      "symptom": "A restartable simulation or iterative computation submitted as a single job with a very long --time (near the partition maximum), instead of a dependency chain or a serial array of shorter segments.",
+      "description": "Long requests wait longer and fit fewer nodes and backfill windows. When the application can checkpoint, splitting the run into a chain of shorter jobs lets each segment start sooner. The chain can use job dependencies or a %1 array that resumes from a state file.",
+      "conditions": "Clusters where only a few nodes accept long jobs and many accept short ones (HPC wiki); SC45, where the multi-day category had fewer eligible nodes and longer waits; NERSC and ARCHER2 guidance; iterative computations whose iteration count depends on convergence. The application must support checkpoints or autosaves.",
+      "benign_cases": "Each segment pays state save/load overhead, so long runtimes minimise checkpoint/restart cost (see C-over-fragmented-chained-jobs).",
+      "mechanism": "Shorter time requests qualify for more nodes, shorter-limit classes and backfill holes, so each segment starts sooner.",
+      "best_practice": "Split long restartable runs into chained shorter jobs (sbatch --dependency, or a job array with %1) that resume from the last checkpoint.",
+      "consequences": [
+        "F5"
+      ],
+      "detectability_tier": "T5",
+      "detectability_rationale": "A long --time is visible, but whether the application can checkpoint and be split is application knowledge.",
+      "member_instances": [
+        "I0086",
+        "I1023",
+        "I1235",
+        "I1684",
+        "I2505",
+        "I3111"
+      ],
+      "counterexample_instances": [],
+      "notes": "I0086 rests on one accounting group, and its authors say many other factors affect waiting time. I3111 is a hypothesised case. Overlaps C-time-crosses-policy-threshold (I2012) and C-no-checkpoint-long-run."
+    },
+    {
+      "key": "C-over-fragmented-chained-jobs",
+      "name": "Long run split into too many short checkpoint/restart jobs",
+      "symptom": "A chain of many very short segments, each paying checkpoint save/load and startup overhead.",
+      "description": "Each job in a checkpoint/restart chain pays startup and shutdown overhead to save and load state. Splitting a run too finely spends more of the allocation on that overhead.",
+      "conditions": "Per-job state save/load overhead (ARCHER2 guidance).",
+      "benign_cases": "Short runtimes maximise queue throughput.",
+      "mechanism": "The save/load and startup overhead is repeated for every job in the chain.",
+      "best_practice": "Experiment to find a segment length that balances checkpoint/restart overhead against queue throughput.",
+      "consequences": [
+        "F2"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Needs measurements of per-segment overhead and queue wait.",
+      "member_instances": [
+        "I1236"
+      ],
+      "counterexample_instances": [],
+      "notes": "Single advice instance and the counterweight to C-monolithic-long-job; the reviewer may fold it into that entry's benign cases."
+    },
+    {
+      "key": "C-monolithic-independent-tasks",
+      "name": "Embarrassingly parallel workload run as one long job without restartable units",
+      "symptom": "Many independent tasks (for example BLAST over many inputs) run inside one long multithreaded or MPI job, with no checkpointing, instead of as array tasks with per-task result files.",
+      "description": "When independent tasks are bundled into one long job without checkpointing, a failure late in the run forces the whole job to rerun. Splitting the input into array tasks makes each task a natural checkpoint, so only the failed tasks need rerunning.",
+      "conditions": "Long-running BLAST workloads using multithreading or MPI. Recovery requires uniformly named per-task result files so that missing results can be listed.",
+      "benign_cases": "not stated",
+      "mechanism": "The single job is one failure domain, so losing it loses every task's progress. Array tasks fail and rerun individually.",
+      "best_practice": "Segment the input into a job array, write one uniformly named result file per task, and resubmit only the IDs whose results are missing.",
+      "consequences": [
+        "F1",
+        "F3"
+      ],
+      "detectability_tier": "T5",
+      "detectability_rationale": "Needs to know that the work consists of independent tasks, which the script does not state.",
+      "member_instances": [
+        "I0196",
+        "I0353",
+        "I0354"
+      ],
+      "counterexample_instances": [],
+      "notes": "Overlaps element G (task granularity, arrays). The example uses SGE (SGE_TASK_ID); the reviewer should confirm transfer to Slurm arrays."
+    },
+    {
+      "key": "C-in-job-time-budget-not-from-allocation",
+      "name": "In-job time budget set separately from the allocation's time limit",
+      "symptom": "A task launcher or tool inside the job gets its own wall-clock setting, or per-task time estimates, typed separately from --time and able to disagree with it.",
+      "description": "When an in-allocation task manager must be told the job's wall clock separately from the scheduler directive, the two values can diverge and time is wasted. Inaccurate per-task time estimates likewise leave idle time at the end of the allocation or let tasks start that are then interrupted.",
+      "conditions": "METAQ-style task bundling inside one allocation, where the allocated wall clock cannot be detected automatically (Titan example).",
+      "benign_cases": "The source mentions one case where deliberately declaring different resource figures to METAQ than the physical allocation was advantageous.",
+      "mechanism": "The launcher decides whether to start a task from its own idea of the remaining time. If that differs from the real end of the allocation, tasks are cut off or the allocation sits idle.",
+      "best_practice": "Derive the in-job time budget from the allocation itself (detect the allocated wall clock automatically), and give the launcher accurate per-task minimum times so that it only starts tasks that fit.",
+      "consequences": [
+        "F3",
+        "F1"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "A detector must find a duplicated time value in the script and compare it with --time; per-task estimates need user knowledge (T5).",
+      "member_instances": [
+        "I3205",
+        "I3212"
+      ],
+      "counterexample_instances": [],
+      "notes": "Single source family (METAQ); weak, and partly figure-based (I3212). Related to C-time-min-assumes-full-time, where the job also assumes a time budget it may not have."
+    }
+  ],
+  "unassigned": [
+    {
+      "id": "I0205",
+      "reason": "Describes how a Cobalt utility function let repeated short, high-node-count debug jobs reach the front of the queue, fixed by a site policy change (wall-time floor and ceiling in the score); the cost is system-wide and no job-script mistake is identified."
+    },
+    {
+      "id": "I0266",
+      "reason": "UGE-specific consistency rule between soft (s_rt) and hard (h_rt) runtime limits enforced by a JSV; Slurm has no soft runtime limit, and no consequence is stated."
+    },
+    {
+      "id": "I0530",
+      "reason": "Describes exploratory hyper-parameter jobs that users cancel by hand as a workload category; there is no job-script construct, and the remedies are site-side (GPU tiers, co-scheduling)."
+    },
+    {
+      "id": "I0684",
+      "reason": "Heterogeneous (hetjob) classical-quantum allocation; heterogeneous jobs are out of the review's scope."
+    },
+    {
+      "id": "I0680",
+      "reason": "Counterexample showing that overlapping predecessor and successor jobs in a checkpoint chain wastes nothing; no instance in element C warns against early successor submission, so there is no anti-pattern for it to qualify."
+    }
+  ],
+  "reassign": [
+    {
+      "id": "I0529",
+      "to_element": "F",
+      "proposed_antipattern": "Interactive or debugging allocation left idle until the time limit instead of being released"
+    },
+    {
+      "id": "I0989",
+      "to_element": "F",
+      "proposed_antipattern": "Interactive or debugging allocation left idle until the time limit instead of being released"
+    },
+    {
+      "id": "I1030",
+      "to_element": "G",
+      "proposed_antipattern": "Aggregating many tasks into one job with a summed wall-clock request (reduced backfill chance)"
+    },
+    {
+      "id": "I1033",
+      "to_element": "G",
+      "proposed_antipattern": "Aggregating many tasks into one job with a summed wall-clock request (reduced backfill chance)"
+    },
+    {
+      "id": "I3225",
+      "to_element": "G",
+      "proposed_antipattern": "Aggregating many tasks into one job with a summed wall-clock request (reduced backfill chance)"
+    },
+    {
+      "id": "I3175",
+      "to_element": "G",
+      "proposed_antipattern": "Pilot allocations provisioned as identical fixed-size blocks with the same short wall-clock limit, so they expire together"
+    }
+  ]
+}

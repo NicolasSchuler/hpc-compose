@@ -1,0 +1,182 @@
+{
+ "AP-H01": {
+  "name": "Required modules or environment not set up inside the job script",
+  "symptom": "The script launches software (MPI binaries, Python, CUDA codes, commands that GNU Parallel runs on other nodes) with no matching module load, conda activate, venv activation or explicit export before the launch line, and relies on modules, PATH, PYTHONPATH, LD_LIBRARY_PATH, locale or other variables set in the submitting or login shell; no --export=NONE (or equivalent) is given; or srun steps are assumed to propagate user variables to all nodes.",
+  "description": "The job relies on modules, conda or virtual environments and variables that were loaded or set in the interactive shell, or omits module loads the application needs. By default sbatch copies the submitting shell's environment into the job, so the job's behavior depends on what was loaded at submission, and sites or login-shell start-up files can change what actually arrives. On the compute nodes the software or the right versions are then missing and the job fails, often after a short time; sources describe this as a typical error of new users.",
+  "conditions": "Reported where login (front-end) and compute (back-end) software live in different locations (JUGENE); where loading the MPI module also sets up runtime services (mpdboot); for conda environments activated at submission time (SDumont); for Python launched through srun that relies on a login-shell virtualenv; for packages installed interactively on another node; for commands that GNU Parallel runs on other nodes; on DeltaAI, whose customized Slurm did not export user variables to the other nodes of a multi-node training job; where the submit-host locale caused failures; under LoadLeveler COPY_ALL and login-shell start-up files that override passed variables (Slurm analogue: scripts started as login shells); and in LLM-generated launch scripts that omitted module loads or loaded wrong CUDA, GCC or communication-library versions. CSC, MSU and the Alliance advise loading modules in the script; ARCHER2, Pawsey, RRZE and GAEA recommend --export=NONE, but Pawsey says --export is valid only on the command line whereas RRZE puts --export=NONE in an #SBATCH line. NERSC instead recommends preparing the environment (module loads, input copying) in a submitting script on the login node.",
+  "benign_cases": "On clusters where Slurm propagates the environment by default, scripts relying on it worked (I0838). --export=NONE made heterogeneous jobs hang on GAEA (see AP-A33, A-export-none-without-environment).",
+  "mechanism": "The job inherits the submit-time environment by default (--export=ALL), but modules and activations made in the login shell do not reliably reach the batch shell or tasks started on other nodes, and sites or login-shell start-up files may change what arrives. Software for compute nodes may live in different locations than login-node software, so the code starts, cannot find its environment and terminates.",
+  "best_practice": "Set up the whole environment inside the job script before the launch line (module purge, every required module load, conda or virtual-environment activation, explicit exports) and submit with --export=NONE where the site recommends it; for commands run on other nodes, load modules in the command file or use env_parallel.",
+  "consequences": [
+   "F1",
+   "F6"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "Needs data flow within the script (tools and variables used but not set in it) plus the --export setting; a T1 rule can flag launches with no module load or activation at all, while mapping executables to the modules they need and knowing the site's default propagation need a site description (T3). Stage 1 assigned T3 to the H candidate and T2 to the A candidate.",
+  "notes": "Most consequences inferred. Conflict: NERSC (I1688) recommends preparing the environment on the login node, against the majority advice to set it up in the script; Pawsey (command line only) and RRZE (#SBATCH line) disagree on where --export belongs, which the reviewer should check. I0843 concerns LLM-generated scripts, not user-written ones; I2457 is an off-by-default hpclint suggestion; I1616 and I1648 are the same SDumont text. I2987 warns against assuming propagation and I0577 concerns overriding by start-up files; both kept because the shared remedy is to build the environment in the script."
+ },
+ "AP-H04": {
+  "name": "Batch shell not initialized for module or conda commands",
+  "symptom": "The script uses module, conda activate or source activate under a non-login shebang (#!/bin/bash without -l, or a shell other than the one the site requires) without sourcing the module or conda initialization; or it works around this with ad hoc sequences such as sourcing a hard-coded .bashrc path, running conda init, chaining deactivate and activate, or using the legacy source activate before running Python.",
+  "description": "Batch scripts run in a non-interactive shell that may not define the module or conda shell functions, so module commands fail or conda activation errors out and the job runs without its environment. Users work around conda's interactive-shell assumptions with chains of sourcing, initialization and re-activation in the job script, which are reported to fail or to be hard to maintain.",
+  "conditions": "PDC Dardel and RRZE require a login-shell shebang; RWTH requires #!/usr/bin/zsh; CRESCO8 requires the Modules init snippet at the top of .bashrc or .kshrc; on Toubkal conda init writes its logic into .bashrc, which Slurm jobs do not pick up, unlike interactive sessions. Stack Overflow reports cover source activate and conda activate in batch scripts that do not run as a login shell, and ad hoc activation chains; no site specifics are stated for the latter.",
+  "benign_cases": "Not stated. Toubkal's documented remedy is to source .bashrc before conda activate, whereas Stack Overflow reports describe hard-coded .bashrc sourcing as fragile.",
+  "mechanism": "The module and conda shell functions are defined by profile or rc files that a non-login batch shell does not read; ad hoc activation sequences depend on that shell initialization state.",
+  "best_practice": "Use the site's login-shell shebang (for example #!/bin/bash -l) or explicitly source the site's module or conda initialization before the first module or conda command, and run conda environments with conda run -n <env> <command> or conda activate rather than the legacy source activate or ad hoc re-activation chains.",
+  "consequences": [
+   "F1",
+   "F7"
+  ],
+  "detectability_tier": "T1",
+  "detectability_rationale": "The shebang, module and conda commands, .bashrc sourcing, conda init and source activate are visible in the script text; whether a given site needs -l or a specific shell is a site fact.",
+  "notes": "Remedies differ by site: -l shebang (Dardel, RRZE, Stack Overflow), zsh (RWTH), init lines in .bashrc (CRESCO8), sourcing .bashrc before conda activate (Toubkal). Conflict: the Toubkal remedy (I2061) vs Stack Overflow advice (I3071) that sourcing .bashrc is fragile. Ad hoc activation evidence comes from three Stack Overflow threads; consequences for I3027 and I3045/I3046 are inferred."
+ },
+ "AP-H05": {
+  "name": "Environment setup steps in the wrong order",
+  "symptom": "In the script's setup block: a package module in a hierarchical (Lmod) module tree is loaded without first loading the compiler, MPI or base modules it depends on; module load cpe/XX.YY appears after other Cray PE module loads; or module load, or edits to PYTHONPATH or PATH, follow source <venv>/bin/activate.",
+  "description": "Environment setup works only when its steps come in the required order. In hierarchical module systems a package module is available only after its prerequisites are loaded; on Cray programming environments the cpe/XX.YY module selects the release, and loading it after other Cray modules does not give the intended set of versions; changing modules or search paths while a virtual environment is active breaks the environment, typically showing as ModuleNotFoundError.",
+  "conditions": "Alliance clusters with Lmod (example: quantumespresso loaded without nixpkgs, intel and openmpi); CINES Adastra CrayPE (cpe module order); Alliance clusters (module or path changes after venv activation).",
+  "benign_cases": "not stated",
+  "mechanism": "The package module requires its prerequisite modules to be loaded first; no mechanism is stated for the cpe and virtual-environment orderings.",
+  "best_practice": "Order the setup block as the site requires: load prerequisite modules (found with module spider) before the package module, load cpe/XX.YY first or preload it, and activate the virtual environment last, after all module loads and path changes (otherwise start over with a new environment).",
+  "consequences": [
+   "F1"
+  ],
+  "detectability_tier": "T1",
+  "detectability_rationale": "Variants differ: the cpe order is visible in the order of module load lines (T1); the virtual-environment order needs the script's control flow (T2); missing prerequisites need the site's module hierarchy (T3).",
+  "notes": "Three single-source rules (Alliance, Adastra, Alliance). The cpe consequence is inferred."
+ },
+ "AP-H20": {
+  "name": "Binary built for an instruction set the run nodes lack",
+  "symptom": "The job runs, on nodes or partitions that lack the instruction set or hardware, a binary built with AVX/AVX2 flags, with the wrong craype-x86 target module, on another system, or with -march=native or hardware auto-detection on a login or front-end node of a different type (including GPU-partition software built on login, CPU or himem nodes, or on a virtualized front end); srun reports 'Illegal instruction (core dumped)'.",
+  "description": "Native or auto-detected build settings target the build host, and instruction-set flags target only nodes with that extension. When login or front-end nodes differ from the compute nodes (different CPU type, no GPUs), or a cluster mixes CPU generations or uses partition-specific target modules, the binary does not match the nodes the job runs on and cannot execute there.",
+  "conditions": "SuperMUC thin nodes (AVX) vs fat nodes and the migration system (SSE4.2); -m<extension> performs no processor check; a cluster with two Xeon generations; CINES Adastra (craype-x86-trento for MI250, craype-x86-genoa for GENOA; login nodes have no GPUs); Toubkal (A100 GPU nodes have a different CPU type than other nodes); RPI ERP (virtualized front end); zero-memory jobs interpreted, hedged, as possibly failing from compiling problems. Sources disagree on where to build: Toubkal and RPI recommend the target node type, whereas Cori advises building on login nodes.",
+  "benign_cases": "A generic build runs on all CPU types at some performance cost (I1056); the binary is safe wherever the extension is available (I0569).",
+  "mechanism": "-march=native and hardware auto-detection use the build host's hardware, and nodes cannot execute an instruction-set extension the binary was built for.",
+  "best_practice": "Build for the nodes the job runs on: build on the target node type (an interactive session or allocated node on that partition) or with explicit target-architecture modules and flags matched to the partition (machine files or CMake toolchains, -x<extension> for a start-time processor check, -ax<extension> for a generic plus optimized code path), use a generic build when node CPUs vary, or restrict the job to capable nodes.",
+  "consequences": [
+   "F1",
+   "F6"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "A detector needs the binary's instruction set or build host and the CPU types of the requested partition; the build itself usually happens outside the job script.",
+  "notes": "Conflict: the Cori advice to build on login nodes (I2546, in AP-H23) vs Toubkal and RPI, which recommend building on the target node type. Consequences of building on another node type are inferred; the build happens outside the job script and affects jobs through the binary. I2632 is an interpretation of zero-memory jobs, not a measured cause. I1056 does not name a Slurm constraint for restricting nodes."
+ },
+ "AP-H22": {
+  "name": "Self-installed or substitute builds used instead of the site's optimized builds",
+  "symptom": "The job uses user-installed copies of libraries, public conda or PyPI packages, a private conda installation, or a self-built or alternative MPI where the site provides optimized modules, wheels or a default vendor MPI module.",
+  "description": "Users install their own copies of popular libraries, pull generic packages from PyPI or Anaconda, install their own conda, or build or choose a substitute MPI, for example for a missing feature. Such builds may lack HPC optimization, bundle their own MPI libraries or interact badly with the site environment (in one case breaking job output and file copying), and a substitute MPI may not use the high-speed interconnect, falling back to Ethernet, or run slower than the vendor MPI.",
+  "conditions": "Library usage snapshots showing many popular libraries were not pre-installed; GPU jobs running user-installed rather than staff-installed applications (XALT data, no causal claim); the Alliance wheelhouse for recent Python versions; sites that do not favour Anaconda; miniconda3 installed on Cirrus (cause not stated). MPI: CORAL systems, where Spectrum MPI lacked MPI_Comm_spawn and the substitute library cost performance; Toubkal GPU nodes; TACC monitoring flags excessive GigE network use.",
+  "benign_cases": "Some conda packages are optimized for HPC (Intel SciPy and NumPy), and a site-installed, properly configured Anaconda is usually acceptable (I1112); users who prefer PyPI can compile from source with --no-binary (I1447); the centrally provided miniconda2 worked (I1204); the MPI penalty depends on the substitute library (I0233).",
+  "mechanism": "Public conda packages may bundle their own MPI libraries or lack HPC optimisation; a self-built MPI may communicate over Ethernet instead of InfiniBand.",
+  "best_practice": "Prefer the site-provided modules, wheels (pip install --no-index where a wheel is provided) and default vendor MPI on the high-speed network, consult the site documentation or support before using Anaconda, and report missing MPI features to the vendor rather than substituting a slower library.",
+  "consequences": [
+   "F1",
+   "F2"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "A detector needs the site's software inventory and recommended MPI to see that a site build exists; network counters (T4) confirm Ethernet use.",
+  "notes": "I0168 frames the fix as administrator action (pre-install popular libraries). I2637 gives no causal claim in the text. I1204's failure cause is not stated. I2060's consequence is inferred."
+ },
+ "AP-H23": {
+  "name": "Compiling or heavy setup inside the production job",
+  "symptom": "make, cmake or compiler commands, environment builds, input preprocessing or other long task-independent commands (database queries, populating task folders, resubmitting the next job of a chain) precede the srun or launch line of the batch job; node counters show a long low-activity phase followed by a sudden jump.",
+  "description": "Building the code or doing other work that does not need the allocated nodes inside the batch job holds those nodes, idle or poorly used, before the run starts. Monitoring tools recognise the pattern from counters and flag it as resource misuse. Compute nodes may also lack compiler licences or a full build environment.",
+  "conditions": "LRZ SuperMUC (no compiler licences on compute nodes; massively parallel jobs whose tasks each request licences); Cori KNL compute nodes, whose OS image is held in memory and kept small; TACC tacc_stats Catastrophe test and the 'sudden performance increase' flag; NERSC says compute nodes are optimized for processing data and running simulations, and also counts module loading and input copying as setup that burdens global home; multi-node jobs that resubmit the next job of a chained workflow or populate task folders from a database before the launch (I3206).",
+  "benign_cases": "Not stated by the members. LLNL (I1585) and ISSP (I1505) direct heavy compilation away from login nodes to compute nodes, and Toubkal and RPI recommend building on the target node type (AP-H20).",
+  "mechanism": "Allocated resources are idle or poorly used while the batch shell compiles or runs setup; compiler licences are not provided on compute nodes; compute nodes may lack the build environment.",
+  "best_practice": "Compile and prepare before submission on the login node (for example with a here-document script that generates and submits the batch script), keep task-independent setup before the launch short, and keep the batch job for the run.",
+  "consequences": [
+   "F1",
+   "F3",
+   "F4"
+  ],
+  "detectability_tier": "T1",
+  "detectability_rationale": "Compiler, build and setup commands before the launch line are visible in the script; whether generic setup takes long needs runtime or accounting data (T4, the tier of the F candidate), which can also confirm the compile phase.",
+  "notes": "Conflict: LLNL (I1585) and ISSP (I1505), unassigned as login-node etiquette, direct heavy compilation to compute nodes; Toubkal and RPI (AP-H20) recommend building on the target node type. I1688 treats module loads in the batch script as setup to move to the login node, conflicting with AP-H01. I2726 and I2732 come from the same tacc_stats source. The F candidate is a single source, not Opus-verified, and its remedy is only implied."
+ },
+ "AP-H29": {
+  "name": "Communication-library runtime settings left at defaults where the site documents others",
+  "symptom": "The script does not export or load the runtime settings the site documents for its MPI, OpenMP or collective-communication library and job type: MPI or OpenMP variables (for example I_MPI_FABRICS, I_MPI_SHM_HEAP_VSIZE, MPICH_OFI_STARTUP_CONNECT, MPICH_GPU_SUPPORT_ENABLED, MP_SINGLE_THREAD, MP_BULK_MIN_MSG_SIZE, DCMF_EAGER, KMP_LIBRARY); FI_MR_CACHE_MONITOR set to memhooks or not set to kdreg2, or FI_PROVIDER missing; multi-node RCCL without module load rccl-net-plugin after rocm, or with many hand-set RCCL/NCCL variables; multi-node GPU jobs without NCCL_SOCKET_IFNAME or NCCL_IB_HCA, with heavy communication over Ethernet; collective-heavy codes on Cray Aries without libdmapp and MPICH_USE_DMAPP_COLL=1; or MPI parameter checking that does not fit the code (MP_EUIDEVELOP debug checking left on in production, or MP_EUIDEVELOP=min for applications that are not well tested).",
+  "description": "Site guides and papers document runtime settings whose defaults break or slow specific job types. Intel MPI without an explicit fabric selection hit a memory-registration error (SDumont), large multi-task Intel MPI jobs crashed with the default shared-memory heap (NOAA Hercules), point-to-point-heavy codes scaled poorly on HPE Cray EX with on-demand connection setup, multi-GPU GROMACS needs GPU-aware MPI enabled (LUMI), and jobs that keep default or unsafe libfabric settings after interconnect or MPI upgrades run slower, error out or time out silently. Without the network plugin RCCL falls back to TCP/IP sockets, NCCL may communicate over Ethernet instead of InfiniBand, and Cray Aries codes forgo hardware-accelerated collectives without DMAPP. Debug parameter checking slows production runs, while disabling checking lets errors in untested applications go undetected.",
+  "conditions": "Specific libraries, versions and systems: Intel MPI (SDumont, NOAA Hercules); HPE Cray EX with libfabric older than 1.15 (Setonix); Cray MPICH on LUMI-G; IBM PE on SuperMUC (the default does only inexpensive local parameter checking); Blue Gene/P DCMF and MPI-IO; Intel OpenMP on dedicated nodes; CINES Adastra after the Slingshot 2.2.0 update; Frontier with the RCCL OFI plugin, and Frontier large jobs on Slingshot, which needs a dynamically loaded plugin; ISSP Intel oneAPI MPI after the 2023/04 upgrade (UCX xpmem errors or silent time-outs); multi-node InfiniBand GPU jobs (NCCL); codes dominated by collective and RDMA operations on Cray Aries (Cori).",
+  "benign_cases": "Defaults suit some message profiles (large messages on the Blue Gene/P torus; application message sizes may favour the default bulk threshold); MP_SINGLE_THREAD=yes suits programs known to be single-threaded; Intel OpenMP's throughput mode is meant for sharing resources with other programs; the kdreg2 and userfaultfd cache monitors are safe with the RCCL plugin (I1809); debug checking is meant for development, and reduced checking is acceptable for well-tested applications.",
+  "mechanism": "Members state: messages above the eager threshold use a rendezvous protocol with an extra handshake; on-demand connection setup scaled poorly with the affected libfabric; MP_SINGLE_THREAD=yes makes MPI-IO and one-sided communication unavailable; without GPU-aware MPI, GPU communication is staged; RCCL's default transport is TCP/IP sockets unless the plugin is loaded; NCCL may select an unexpected interface or HCA; hardware acceleration for some collectives is used only with DMAPP enabled; debug checking adds inter-task parameter checks, while MP_EUIDEVELOP=min bypasses parameter checking on all send and receive operations. No mechanism is stated for the libfabric settings.",
+  "best_practice": "Before srun, export or load the runtime settings the site documents for the communication library, interconnect and job type (for example I_MPI_FABRICS, MPICH_GPU_SUPPORT_ENABLED=1, MP_SINGLE_THREAD=no for multithreaded MPI, FI_MR_CACHE_MONITOR=kdreg2, NCCL_SOCKET_IFNAME and NCCL_IB_HCA, module load rccl-net-plugin instead of hand-tuning RCCL variables, libdmapp with MPICH_USE_DMAPP_COLL=1), and keep MPI debug checking off in production but normal checking on for applications that are not well tested.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F7"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "Most variants need the site's documented settings, plugin modules and interface names for the library in use; variants differ: recognizing a collective-dominated code (DMAPP) or actual Ethernet use needs runtime data (T4), and judging whether an application is well tested enough to disable checking needs user knowledge (T5).",
+  "notes": "Vendor-, version- and era-specific; many members come from IBM PE and Blue Gene/P guides, and the libfabric cases are site known-issue workarounds that may age quickly. Reviewer should decide whether tuning advice and omitted optimizations (DMAPP: single source, retired platform) count as anti-patterns, and whether the libfabric cases are a recurring user practice or site bugs. The parameter-checking members point in opposite directions (debug checking on in production vs checking disabled for untested codes); J-mpi-checking-disabled is a legacy IBM PE setting whose transfer to Slurm is reviewer judgment. The RCCL plugin rule is single-site (OLCF); related container case AP-H46. I2398 is a planned, unimplemented Jobanalyzer rule that recommends code changes; the NCCL linter's 'ib' substring test is loose."
+ },
+ "AP-H30": {
+  "name": "Huge-page settings not matched to the application",
+  "symptom": "A communication-heavy MPI code (many small point-to-point messages or small-buffer MPI_Alltoall) built and run without the craype-hugepages module (default small pages); craype-hugepages loaded with huge-page errors or warnings at run time; craype-hugepages loaded for an application with many steering programs besides the core program without HUGETLB_RESTRICT_EXE; or a latency-sensitive application on GH200 nodes submitted without --constraint=thp_never or thp_madvise.",
+  "description": "Huge pages help some codes and hurt others, so the setting must match the application. Communication-heavy MPI codes (on Cori, MILC, MFDn and HipMer) gain from large pages and forgo this with default small pages. Conversely, on fragmented nodes not enough huge pages may be available and hugepage-enabled applications fail or emit errors and warnings; enabled for every program of a multi-program application, huge pages also go to the steering programs, which costs performance and memory; and on CSCS GH200 nodes the default THP always mode degraded a latency-sensitive application.",
+  "conditions": "Cori (craype-hugepages2M); NERSC states huge pages help MPI, SHMEM, PGAS and heavy-I/O applications; AIX link and run-time page-size options, whose transfer to Slurm is weak; ARCHER2 and NERSC craype-hugepages modules (memory fragmentation; applications with many steering programs plus a core application); CSCS GH200 nodes only, where THP always is the default (example application ICON).",
+  "benign_cases": "Applications that fork subprocesses (e.g. pthreads), whose newly allocated memory uses small 4K pages, may slow down with huge pages; NERSC advises unloading the module then (I1706). THP generally improves performance (CSCS).",
+  "mechanism": "Members state: the benefit comes from page size (not elaborated); memory fragmentation leaves too few huge pages on the node; page coalescing under THP can block progress on certain operations, which hurts latency-sensitive codes. No mechanism is stated for the steering-program cost.",
+  "best_practice": "Choose the page setting per application: load craype-hugepages2M for building and running communication-heavy MPI codes (or use the platform's large-page options), restrict huge pages to the programs that use them with HUGETLB_RESTRICT_EXE, unload the module if it causes issues (raise HUGETLB_VERBOSE to diagnose), and select --constraint=thp_never or thp_madvise for latency-sensitive applications on GH200.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "The module loads and constraints are visible in the script, but every variant needs run-time information: the application's communication, memory or latency profile, its process structure, or the node's fragmentation state.",
+  "notes": "I0055 is AIX-specific with weak Slurm transfer. ARCHER2 and NERSC texts are near-identical (likely shared Cray documentation). The fragmentation variant is closer to a known platform issue than a user mistake; the user-controlled part is loading the module. The THP variant is single-site, single-instance."
+ },
+ "AP-H33": {
+  "name": "Software stack loaded from a shared file system by many processes at start",
+  "symptom": "A job with many ranks or nodes, or many simultaneous jobs, runs Python/R or dynamically linked code, or activates a virtualenv or conda environment, whose interpreter, packages, libraries or environment scripts live on shared storage ($HOME, $WORK, Lustre, GPFS, NFS, CVMFS via DVS), without a container image (squashfs), staging to node-local storage or a start-up stagger; variants are a long PYTHONPATH (one entry per package module) or unset PYTHONUSERBASE, and sourced setup scripts that run ls -l, find or similar against a shared software mount.",
+  "description": "At start every process imports the interpreter, packages and shared libraries, or sources its environment, from the shared file system. Python imports many small files and searches every sys.path entry, including the home directory when PYTHONUSERBASE is unset, and setup scripts that list or search a shared software repository add further lookups. The metadata requests grow with the number of ranks and jobs, so start-up becomes slow and sensitive to file system load, the time is charged to the allocation, and metadata and object servers become contended for everyone.",
+  "conditions": "Large rank or node counts, described as a common complaint at NERSC and other large sites; user-installed pip/conda modules under $HOME or $WORK at TACC; GPFS (Tractor); Lustre scratch (Pynamic); Frontier PyTorch environments on NFS or Orion Lustre; Alliance clusters, especially single-node Python jobs; Python/R stacks of many small files in high-throughput workloads (CSC); a congested shared file system (e.g. another user's large Python job); CVMFS on Cori through Cray DVS servers without a metadata cache, with many jobs starting simultaneously; environment-module systems where each package adds a PYTHONPATH entry; peta-scale systems whose home file system is the slowest. NERSC recommends containers for large-scale jobs.",
+  "benign_cases": "Under normal load, leaving the script on the shared file system costs little (I0141); AstroPy imports from a well-performing GPFS did not benefit from containers, and the container penalty grew with job size (I1198); sbcast staging costs time in every job (I1804); NFS avoids purge policies (I1803); RAM-disk staging competes with application memory (I1129).",
+  "mechanism": "Python prepends the start-up script's directory to the search path and, like the dynamic loader, traverses many directories and opens many candidate files, each a metadata request to the shared file system; requests grow linearly with MPI ranks and with sys.path entries; an unset PYTHONUSERBASE adds the home directory to the search; DVS servers keep no metadata cache, so each lookup goes back to the main servers. Per-node squashfs loopback mounts avoid the metadata contention.",
+  "best_practice": "Keep start-up file access off the shared file system: run large stacks from a container image mounted per node as squashfs, or stage the environment to node-local storage before launch (conda-pack plus sbcast to NVMe, virtualenv in $SLURM_TMPDIR, broadcast or cache to /dev/shm or /tmp, bundled mirror of the script tree); set PYTHONPATH to a single location and PYTHONUSERBASE to a non-existent local path, keep metadata-heavy commands out of sourced setup scripts, and stagger environment sourcing across many simultaneous jobs with a short random sleep.",
+  "consequences": [
+   "F2",
+   "F3",
+   "F4"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "Needs the rank or node count and environment paths from the script (T2) plus knowledge of which paths are on shared, metadata-limited storage (T3); the long-PYTHONPATH variant is detectable at T2 from the resolved PYTHONPATH and PYTHONUSERBASE values.",
+  "notes": "Conflict: evidence on containers vs shared-file-system installs is mixed (I1197 vs I1198), and staging has its own costs (I1804, I1129). I0187 and I3237 attribute start-up cost to imports without isolating the cause; I0029's workaround is not described; I1689 recommends containers without stating the mechanism. I0360 adds the stagger remedy; the metadata-heavy setup member is a single source from the same paper. The PYTHONPATH members are one source family (python-mpi-bcast)."
+ },
+ "AP-H34": {
+  "name": "Environment installed on storage the site does not recommend",
+  "symptom": "The activated conda or venv path, or the pip/conda install target, is under $HOME (NFS), home on a parallel file system or another tier the site marks as slow, or under a $SCRATCH path on a system with automatic scratch purging.",
+  "description": "Conda and pip trees consist of very many small files. On NFS-served home or another slow tier that many concurrent jobs read, environment resolution and imports slow job start-up and load the file system; on automatically purged scratch, files of the environment are removed, which makes it nonfunctional and the jobs that use it fail. The recommended location differs by site.",
+  "conditions": "TRUBA /arf home; LiDO3 NFS-served $HOME (the site symlinks .local and .conda to $WORK); NERSC for complex stacks when a container is not possible; hpclint flags paths under configured slow_io_paths; Alliance clusters with automatic scratch purging. Recommended locations differ: parallel $WORK, NERSC Global Common, node-local $SLURM_TMPDIR created inside the job (Alliance), HOME with the environment created on a login node (Trillium), and $SCRATCH for conda environments (SDumont).",
+  "benign_cases": "Ibex: compiling and storing results are acceptable uses of /home even though /home is not for running compute jobs (I1558). hpclint does not flag conda activate by bare name, where the location is unknown (I2453). Trillium advises creating the environment on a login node in HOME and sourcing it in the job script rather than creating it inside the job (I1445); SDumont recommends conda environments under $SCRATCH (I1615).",
+  "mechanism": "Each environment holds very many small files, and NFS home is served by few servers that many jobs read concurrently; automatic purge removes files of the environment.",
+  "best_practice": "Install environments where the site recommends (for example parallel $WORK, NERSC Global Common, or node-local $SLURM_TMPDIR on Alliance clusters) rather than on slow home or purged scratch, or use central modules or an Apptainer container.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F4"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "A detector needs the site's storage tiers and purge policy to classify the environment path.",
+  "notes": "Conflict: the merged candidates are paired opposites, and recommended locations differ by site (Alliance node-local, Trillium HOME, SDumont $SCRATCH, which contradicts avoiding purged scratch). I1558 is a weak fit (storage policy for compiling). Close to AP-H33, which covers the at-scale start-up effect."
+ },
+ "AP-H55": {
+  "name": "Container started separately for each task or rank",
+  "symptom": "A container CLI (shifter, singularity exec) is invoked for each launch or task inside a job with many launches, or srun starts a container runtime once per MPI rank (container-per-process) with many ranks per node, instead of specifying the image at submission, running one long-lived container, or using one container per node.",
+  "description": "When the container is set up anew for every launch, task or rank, start-up time grows with the number of launches and processes per node, each rank pays a container start or attach cost, and ranks in separate containers cannot use shared-memory transports. Specifying the image at submission lets the prologue mount it once on all nodes, high-throughput work can run inside one long-lived container, and MPI ranks can join one container per node; Podman-HPC measurements on Perlmutter showed container-per-process slower than one container per node with podman exec at scale.",
+  "conditions": "Blue Waters Shifter with aprun, where start-up with the image given as a PBS directive did not change with processes per node while the CLI route did; high-throughput workloads (CSC); many ranks per node; rootless or unprivileged user-namespace containers; metadata-heavy Python workloads at scale.",
+  "benign_cases": "The CLI route is arguably best suited for single-task applications and is the way to use several images in one job (I1182, I1183). For import-heavy Python with many tasks per node, container-per-process gave faster import time, although total time was still slower; exec mode was also slower for EXAALT at small scale.",
+  "mechanism": "When the image is given at submission, the prologue mounts it on all allocated nodes once, whereas per-launch selection repeats container setup; each rank pays the container start or attach handshake, and ranks in separate user namespaces cannot use shared-memory system calls such as Cross-Memory Attach.",
+  "best_practice": "Set the container up once per node rather than per task or rank: specify the image at submission (e.g. the Shifter image directive), or run one long-lived container in which the task-farming or workflow tool runs or all ranks join its namespaces (exec mode or setns), keeping rank creation under Slurm.",
+  "consequences": [
+   "F1",
+   "F2"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "Needs control flow to see container invocations inside loops of launches, or recognition of a container runtime invoked inside the srun line with per-rank semantics.",
+  "notes": "The Shifter measurement is PBS/ALPS-specific; I1183's consequence is inferred. The per-rank evidence comes from two families; I1193 is a counterexample."
+ }
+}

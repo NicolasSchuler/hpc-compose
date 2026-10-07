@@ -1,0 +1,136 @@
+{
+  "source_id": "W2772980054",
+  "title": "Study and Analysis of the High Performance Computing Failures in China Meteorological Field",
+  "year": 2017,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W2772980054.md",
+  "lines_read": 184,
+  "total_lines": 184,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Operator report on a LoadLeveler system that notes user-controlled practices (over-estimated wall-clock requests, abnormal user actions on the submit node, high submission frequency) with queue consequences, transferable to Slurm; the failure-statistics core is administration but practice-level remarks are present."
+  },
+  "tier": "B",
+  "summary": "Operator case study of the China Meteorological Administration IBM Power7 HPC system (LoadLeveler, GPFS), based on 44 months of workload traces (Nov 2013 to Jun 2017) and 1,191 recorded failures. It describes failure categories, a monitoring system and maintenance strategies. Job-script-relevant remarks: users choose round wall-clock-request (WCR) values, many over-estimate WCR to avoid termination, which in principle lengthens queue wait; jobs with more cores and less wall clock avoid long waits; waits beyond 30 minutes come from quota exhaustion or high submission frequency; heavy work on the submit node and infinite-loop command files are monitored as abnormal user actions. Staff encourage exact WCR values.",
+  "instances": [
+    {
+      "instance_id": "W2772980054-i01",
+      "practice": "Over-estimating the wall-clock request to avoid termination at the limit",
+      "quote": "some users take the incentive to overestimate their jobs’ WCR to prevent unexpected termination. As a result, the larger WCR estimates, in principle, increase the job’s queuing time as it reduces the chance of fitting in smaller but vacant space",
+      "locator": "Section 4 Solutions and Maintenance Strategies, item 5 User Guide and Scheduling Policies",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "LoadLeveler with backfilling; the effect is stated 'in principle' and cites a reference. Users overestimate because jobs exceeding WCR are forced to terminate with incomplete results.",
+      "benign_cases": "not stated",
+      "remedy": "Choose WCR values that are more exact (source encourages this; see notes on garbled wording about backfill efficiency).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2772980054-i02",
+      "practice": "Wall-clock request set to a rough round value",
+      "quote": "Users tend to choose rough time for the estimation for Wall Clock Requested (WCR), a similar user behavior has been found in other HPC machines",
+      "locator": "Section 1.2 CMA HPCS Performance, item 6 Round Estimates for Wall Clock Request Values",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Observed in the 44-month CMA workload traces; the source states no consequence for round values themselves, so F5 is inferred from the WCR discussion elsewhere in the report.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2772980054-i03",
+      "practice": "Requesting few cores with a long wall-clock time",
+      "quote": "jobs requiring more compute cores with less wall clock time overall have more chance of avoiding long-time waiting in the queue",
+      "locator": "Section 1.2 CMA HPCS Performance, item 6",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "measures-effect",
+      "conditions": "Comparison is against jobs requiring fewer compute cores with more wall clock time; analysis of the CMA LoadLeveler traces; no statistics given. Overall 96.15% of jobs run within 3 minutes of submission.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2772980054-i04",
+      "practice": "High frequency of job submission by the same user",
+      "quote": "for those jobs requiring to wait more than 30 minutes are either out of the user’s resource quota or high frequency of job submission by the same user",
+      "locator": "Section 1.2 CMA HPCS Performance, item 3 Short Job Waiting Time",
+      "element": "G",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Jobs that waited more than 30 minutes; the other cause named is exhausting the user's resource quota. About 60,000 jobs are submitted per day and 84.81% run on a single core (dataset description).",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2772980054-i05",
+      "practice": "Running a memory-heavy job on the submit node",
+      "quote": "running the job with high demand of memory at the submit node",
+      "locator": "Section 2 CMA HPC Operation Monitoring System, item 5 Users abnormal actions",
+      "element": "A",
+      "consequences": ["F4"],
+      "consequence_basis": "inferred",
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "Listed among the user actions the operator monitors; the consequence is only stated for the infinite-loop example (resources of the node exhausted, other jobs held), so F4 is inferred here.",
+      "benign_cases": "not stated",
+      "remedy": "Detected by the HPC operation monitoring system; no user-side fix is given.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2772980054-i06",
+      "practice": "Command file with an infinite loop",
+      "quote": "command file with an infinite loop which will run out the resources of the node to make other jobs being held",
+      "locator": "Section 2 CMA HPC Operation Monitoring System, item 5 Users abnormal actions",
+      "element": "J",
+      "consequences": ["F4", "F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "Monitored as a user abnormal action; the node's resources are exhausted so other jobs are held.",
+      "benign_cases": "not stated",
+      "remedy": "Detected by the monitoring system; no script-level remedy is given.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2772980054-i07",
+      "practice": "Wall-clock request shorter than actual run time, so the job is terminated with incomplete results",
+      "quote": "the jobs’ running time that exceeds their WCR limits would be forced to terminate hence yield incomplete results",
+      "locator": "Section 4 Solutions and Maintenance Strategies, item 5 User Guide and Scheduling Policies",
+      "element": "C",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Stated as the rule in the CMA user guide; it is the reason users overestimate WCR.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "CMA HPC Operation Monitoring System: monitors node hardware and software, busy queues and jobs, GPFS, InfiniBand, user abnormal actions (heavy work on submit node, infinite-loop command files), special nodes, SMS server and LoadLeveler status, I/O node waiting",
+    "SMS or ECFLOW used to define the whole NWP and climate-model workflow process"
+  ],
+  "figure_dependent_claims": [
+    "CPU utilization by month and time slot, production users using more cores in busy time slots (Figures 1 to 3)",
+    "Hardware and software failure distributions (Figures 4 to 6)"
+  ],
+  "snowball_leads": [
+    "Tsafrir et al. 2005, Modeling User Runtime Estimates",
+    "Tsafrir et al. 2007, Backfilling Using System-Generated Predictions Rather Than User Runtime Estimates"
+  ],
+  "notes": "LoadLeveler system, not Slurm, but the WCR and submit-node findings transfer. The report's main body is failure statistics (1,191 failures in 44 months; IO waiting is about 68% and 58% of software failures on Uranus and Neptune; memory overflow is among the top failures; segmentation fault, necessary data delay and program bugs dominate NWP failures); none of these is tied to a job-script practice, so no instances were extracted. The source also says 'Some users don't write the WCR limits' without stating a consequence, and encourages exact WCR values 'which could reduce the efficiency of backfilling for better packing', a sentence that reads as garbled (the intended meaning is likely higher backfill efficiency). The WCR queue-time claim cites reference [8] (LetGo, an application failure-recovery paper), which looks like a mis-citation. Dataset descriptive statistics (84.81% single-core jobs, 96.15% of jobs start within 3 minutes) are not anti-pattern magnitudes."
+}

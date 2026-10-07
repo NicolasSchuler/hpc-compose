@@ -364,19 +364,24 @@
     "access_state": "main_text_available_and_read"
   },
   {
-    "status": "candidate",
-    "reader": "/root/review_workflow_execution",
-    "record_path": null,
+    "status": "full_read",
+    "reader": "/root/remaining_workflows",
+    "record_path": "papers/workflows-job-management-task-bundling.md",
     "page_count": 8,
-    "key_finding": null,
-    "limitation": "Metadata/abstract screening only; complete text has not been read. Eligibility and effect claims remain provisional.",
-    "exclusion_or_access_reason": "Public arXiv full-text link present; full-text retrieval/reading not attempted in this batch. Not counted as read.",
+    "key_finding": "Task backfill can occupy freed resources, but trusted resource metadata, block geometry, site co-use policy and shared launcher pressure constrain it. Intentionally idle CPUs can protect bandwidth.",
+    "limitation": "Unmatched Titan task mixes; reused METAQ incident/history; mpi_jm not benchmarked here; no repetitions, raw logs or prevalence. Versioned arXiv and PDF metadata dates differ; publisher edition not compared.",
+    "exclusion_or_access_reason": null,
     "human_validation": "pending",
-    "screening_basis": "Primary-source metadata/abstract or first-page screening; no full-reading claim.",
+    "screening_basis": "Complete sequential main-text reading, references and visual figure/table inspection; exact receipt in paper record.",
     "access_attempts": [
       {
         "url": "https://arxiv.org/abs/1710.01986v1",
         "result": "Primary arXiv metadata/abstract opened; full text linked, not read."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://arxiv.org/pdf/1710.01986v1",
+        "result": "Complete 8-page versioned PDF retrieved and sequentially read; all figures inspected. Sandbox DNS failure resolved by authorized network escalation."
       }
     ],
     "id": "workflows-job-management-task-bundling",
@@ -391,11 +396,26 @@
     "doi_or_arxiv": "10.1051/epjconf/201817509007; arXiv:1710.01986v1",
     "url": "https://arxiv.org/abs/1710.01986v1",
     "relevance_class": "Direct",
-    "relevance_reason": "Discusses task bundling, idle-time backfill, and mpi_jm versus launcher-per-task configurations.",
-    "study_family": "METAQ/mpi_jm; likely overlapping CalLat/Titan evidence; independent contribution unresolved",
+    "relevance_reason": "Explicit user task-resource declarations, Slurm/run-command arrangements, task/block fit, allocation tails and CPU/GPU co-use policies; observational production evidence rather than a controlled speedup.",
+    "study_family": "METAQ/mpi_jm CalLat lattice-QCD family; repeated METAQ production examples/launcher incident, with later Sierra tests separately reported.",
     "queue_priority": 11,
-    "page_count_basis": "arXiv abstract-page declaration; PDF count not yet verified",
-    "access_state": "available_unread"
+    "page_count_basis": "PDF metadata verified against complete sequential reading.",
+    "access_state": "available_read",
+    "source_lane": "workflows",
+    "pdf_url": "https://arxiv.org/pdf/1710.01986v1",
+    "page_ranges_read": [
+      "1-4",
+      "5-8"
+    ],
+    "visual_pages": [
+      2,
+      3,
+      5
+    ],
+    "retrieval_date": "2026-10-03",
+    "supplementary_coverage": "No designated supplement/appendix identified; linked software, raw data and external reports not audited or run.",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/workflows/job-management-task-bundling.pdf",
+    "exact_edition": "arXiv:1710.01986v1 (2017 submission), associated with EPJ Web of Conferences 175,09007 (2018); PDF creation metadata March 2022; edition/date reconciliation unperformed."
   },
   {
     "status": "full_read",
@@ -619,19 +639,24 @@
     "access_state": "main_text_available_and_read"
   },
   {
-    "status": "candidate",
-    "reader": "/root/review_workflow_execution",
-    "record_path": null,
-    "page_count": null,
-    "key_finding": null,
-    "limitation": "Metadata/abstract screening only; complete text has not been read. Eligibility and effect claims remain provisional.",
-    "exclusion_or_access_reason": "Public arXiv full-text link present; full-text retrieval/reading not attempted in this batch. Not counted as read.",
+    "status": "full_read",
+    "reader": "/root/remaining_workflows",
+    "record_path": "papers/workflows-swift-grid.md",
+    "page_count": 40,
+    "key_finding": "Pipelining and fine-task grouping improve selected historical workflow timings, but resource budgets/final-stage implementations differ. fMRI values repeat the existing SC07 Falkon record; occupied-task efficiency is not useful CPU work.",
+    "limitation": "Historical Grid/PBS/Condor environment; reused fMRI/Montage experiments; unequal available nodes; unmatched 244-versus-50-ligand campaigns; missing campaign uncertainty and unresolved 480-volume task-count inconsistency.",
+    "exclusion_or_access_reason": null,
     "human_validation": "pending",
-    "screening_basis": "Primary-source metadata/abstract or first-page screening; no full-reading claim.",
+    "screening_basis": "Complete sequential main-text reading, references and visual figure/table inspection; exact receipt in paper record.",
     "access_attempts": [
       {
         "url": "https://arxiv.org/abs/0808.3548v1",
         "result": "Primary arXiv metadata/abstract opened; full text linked, not read."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://arxiv.org/pdf/0808.3548v1",
+        "result": "Complete 40-page versioned chapter retrieved and sequentially read; all 18 figures and 2 tables visually inspected. Sandbox DNS failure resolved by authorized network escalation."
       }
     ],
     "id": "workflows-swift-grid",
@@ -648,10 +673,47 @@
     "doi_or_arxiv": "arXiv:0808.3548v1",
     "url": "https://arxiv.org/abs/0808.3548v1",
     "relevance_class": "Supporting HPC evidence",
-    "relevance_reason": "Fine-grained scientific tasks evaluated against batch-scheduler execution; must verify specific submission, allocation and data decisions.",
-    "study_family": "Falkon/Swift/Karajan; may reuse experiments of other Falkon reports",
+    "relevance_reason": "User provider selection, task clustering, pipelining and site allocation granularity evaluated in scientific workflows; concrete connection to user execution configuration.",
+    "study_family": "Swift/Karajan/Falkon; exact SC07 fMRI values repeated and Montage comparison reused. Molecular-dynamics run is incremental evidence, not independent implementation replication.",
     "queue_priority": 18,
-    "access_state": "available_unread"
+    "access_state": "available_read",
+    "source_lane": "workflows",
+    "pdf_url": "https://arxiv.org/pdf/0808.3548v1",
+    "page_ranges_read": [
+      "1-5",
+      "6-10",
+      "11-15",
+      "16-20",
+      "21-25",
+      "26-30",
+      "31-35",
+      "36-40"
+    ],
+    "visual_pages": [
+      9,
+      12,
+      13,
+      14,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      30,
+      31,
+      32,
+      33,
+      34
+    ],
+    "page_count_basis": "PDF metadata verified against complete sequential reading.",
+    "retrieval_date": "2026-10-03",
+    "supplementary_coverage": "No designated supplement/appendix identified; linked software, raw data and external reports not audited or run.",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/workflows/swift-grid.pdf",
+    "exact_edition": "arXiv:0808.3548v1, 40-page manuscript chapter in Grid Computing Research Progress (2008); publisher edition not compared."
   },
   {
     "status": "full_read",
@@ -821,15 +883,15 @@
     "page_count_basis": "Local PDF metadata and complete sequential reading."
   },
   {
-    "status": "candidate",
-    "reader": "/root/review_workflow_execution",
-    "record_path": null,
+    "status": "full_read",
+    "reader": "/root/remaining_workflows",
+    "record_path": "papers/workflows-mpi-jm.md",
     "page_count": 8,
-    "key_finding": null,
-    "limitation": "Discovery/primary metadata screening only; full reading and final eligibility pending.",
-    "exclusion_or_access_reason": "Publisher PDF successfully retrieved but unread; no access request currently needed.",
+    "key_finding": "Sierra GPU linear solves preserve GPU throughput when co-run with CPU contractions over tested overlapping points; MPI spawn/disconnect support and task geometry limit feasibility. CPU throughput/resource savings are not reported.",
+    "limitation": "Preliminary application/backend tests, no repeat count or variability; GPU-only measurement with unequal plotted scale; large-launch workaround unspecified; arbitrary scaling is expectation, not result.",
+    "exclusion_or_access_reason": null,
     "human_validation": "pending",
-    "screening_basis": "Primary abstract or metadata screening only.",
+    "screening_basis": "Complete sequential main-text reading, references and visual figure/table inspection; exact receipt in paper record.",
     "access_attempts": [
       {
         "url": "https://doi.org/10.1007/978-3-030-02465-9_30",
@@ -842,6 +904,11 @@
       {
         "url": "https://link.springer.com/content/pdf/10.1007/978-3-030-02465-9_30.pdf",
         "result": "curl HTTP200, valid 8-page PDF at /private/tmp/icpe-slr-corpus/workflows/mpi-jm-reserve.pdf; unread."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://link.springer.com/content/pdf/10.1007/978-3-030-02465-9_30.pdf",
+        "result": "Existing downloaded publisher PDF reused, title/page count verified, all 8 pages sequentially read, both figures visually inspected; no new retrieval claimed."
       }
     ],
     "id": "workflows-mpi-jm",
@@ -855,26 +922,45 @@
     "year": 2018,
     "doi_or_arxiv": "10.1007/978-3-030-02465-9_30",
     "url": "https://link.springer.com/chapter/10.1007/978-3-030-02465-9_30",
-    "page_count_basis": "Downloaded PDF metadata only; no full reading.",
+    "page_count_basis": "PDF metadata verified against complete sequential reading.",
     "relevance_class": "Supporting HPC evidence",
-    "relevance_reason": "Publisher abstract explicitly connects per-task mpirun service-node pressure, allocation bundling and CPU/GPU co-execution.",
-    "study_family": "METAQ/mpi_jm; distinguish incremental content and reused examples from Job Management and Task Bundling before counting independently.",
-    "access_state": "available_unread"
+    "relevance_reason": "User resource/time/priority metadata, within-allocation block geometry, MPI launch capability and CPU/GPU co-execution; measured deployment is not identified as Slurm.",
+    "study_family": "METAQ/mpi_jm CalLat lineage; shared architecture/history with bundling report, distinct early Sierra co-execution experiment.",
+    "access_state": "available_read",
+    "source_lane": "workflows",
+    "pdf_url": "https://link.springer.com/content/pdf/10.1007/978-3-030-02465-9_30.pdf",
+    "page_ranges_read": [
+      "1-4",
+      "5-8"
+    ],
+    "visual_pages": [
+      4,
+      6
+    ],
+    "retrieval_date": "2026-10-03",
+    "supplementary_coverage": "No designated supplement/appendix identified; linked software, raw data and external reports not audited or run.",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/workflows/mpi-jm-reserve.pdf",
+    "exact_edition": "Complete publisher chapter, ISC High Performance 2018 International Workshops, LNCS 11203, printed pp. 432-439; PDF creation December 2018."
   },
   {
-    "status": "candidate",
-    "reader": "/root/review_workflow_execution",
-    "record_path": null,
-    "page_count": null,
-    "key_finding": null,
-    "limitation": "Discovery/primary metadata screening only; full reading and final eligibility pending.",
-    "exclusion_or_access_reason": "Primary institutional abstract inspected; main-text retrieval not attempted. Do not label inaccessible.",
+    "status": "full_read",
+    "reader": "/root/remaining_workflows",
+    "record_path": "papers/workflows-trailing-tasks.md",
+    "page_count": 10,
+    "key_finding": "Real DOCK6 tail chopping lowers allocation use from 1,251 to 1,179 CPU-hours and raises utilization from 83.7% to 89.0%, but completion time rises from 39.6 to 87.7 minutes; sorting can remove chopping benefit.",
+    "limitation": "Fixed runtimes and simplified queues/zero dispatch overhead in simulation; one empirical comparison without uncertainty; DOCK5 trace reused with unresolved934,710 versus 934,803 task-count difference.",
+    "exclusion_or_access_reason": null,
     "human_validation": "pending",
-    "screening_basis": "Primary abstract or metadata screening only.",
+    "screening_basis": "Complete sequential main-text reading, references and visual figure/table inspection; exact receipt in paper record.",
     "access_attempts": [
       {
         "url": "https://experts.illinois.edu/en/publications/scheduling-many-task-workloads-on-supercomputers-dealing-with-tra/",
         "result": "Institutional abstract and DOI available; no full paper read."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://datasys.cs.iit.edu/events/MTAGS10/paper10.pdf",
+        "result": "Official workshop program title link resolved to complete10-page PDF, retrieved and fully read. IEEE web page unavailable; complete main text available."
       }
     ],
     "id": "workflows-trailing-tasks",
@@ -891,24 +977,50 @@
     "url": "https://experts.illinois.edu/en/publications/scheduling-many-task-workloads-on-supercomputers-dealing-with-tra/",
     "publisher_url": "https://doi.org/10.1109/MTAGS.2010.5699433",
     "relevance_class": "Supporting HPC evidence",
-    "relevance_reason": "Institutional abstract explicitly links large-block allocation policy, task order and an allocation-downsizing threshold to utilization/time-to-solution tradeoffs.",
-    "study_family": "Swift/Falkon/Blue Gene/P; possible reused DOCK runtime traces, unresolved.",
-    "access_state": "not_attempted"
+    "relevance_reason": "Internal task order, allocation size and idle-fraction cancellation threshold affect user workflow resource cost and completion latency; not generic global scheduler optimization.",
+    "study_family": "Swift/Falkon/Blue Gene/P; reused 2008 DOCK5 runtimes, new DOCK6 validation and simulation settings.",
+    "access_state": "available_read",
+    "source_lane": "workflows",
+    "pdf_url": "https://datasys.cs.iit.edu/events/MTAGS10/paper10.pdf",
+    "page_ranges_read": [
+      "1-3",
+      "4-6",
+      "7-10"
+    ],
+    "visual_pages": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ],
+    "page_count_basis": "PDF metadata verified against complete sequential reading.",
+    "retrieval_date": "2026-10-03",
+    "supplementary_coverage": "No designated supplement/appendix identified; linked software, raw data and external reports not audited or run.",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/workflows/trailing-tasks.pdf",
+    "exact_edition": "Complete 10-page MTAGS 2010 proceedings manuscript linked by official workshop program; publisher edition not compared."
   },
   {
-    "status": "candidate",
-    "reader": "/root/review_workflow_execution",
-    "record_path": null,
-    "page_count": null,
-    "key_finding": null,
-    "limitation": "Discovery/primary metadata screening only; full reading and final eligibility pending.",
-    "exclusion_or_access_reason": "Public arXiv PDF linked; not retrieved/read in this batch.",
+    "status": "full_read",
+    "reader": "/root/remaining_workflows",
+    "record_path": "papers/workflows-data-diffusion.md",
+    "page_count": 9,
+    "key_finding": "Small-task GPFS wrapper metadata cost is large but amortizes for 100-MB tasks; cache benefit depends on reuse/cold start, and compression trades CPU cost for shared-I/O reduction at scale.",
+    "limitation": "Warm-cache setup excluded, locality subsets have different task counts, historical platform, sparse run uncertainty;896 configurations are not replicates. Dynamic acquisition/release effects explicitly not evaluated.",
+    "exclusion_or_access_reason": null,
     "human_validation": "pending",
-    "screening_basis": "Primary abstract or metadata screening only.",
+    "screening_basis": "Complete sequential main-text reading, references and visual figure/table inspection; exact receipt in paper record.",
     "access_attempts": [
       {
         "url": "https://arxiv.org/abs/0808.3546",
         "result": "Primary abstract, version and related publisher DOI inspected."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://arxiv.org/pdf/0808.3546v1",
+        "result": "Complete9-page versioned PDF retrieved and fully read. Truncated layout extraction for pp4-6 replaced by untruncated default text; all13 figures/2 tables visually inspected."
       }
     ],
     "id": "workflows-data-diffusion",
@@ -923,24 +1035,49 @@
     "doi_or_arxiv": "10.1145/1383519.1383521; arXiv:0808.3546v1",
     "url": "https://arxiv.org/abs/0808.3546v1",
     "relevance_class": "Supporting HPC evidence",
-    "relevance_reason": "Primary abstract links dynamically acquired compute/storage, cached input placement and resource release to performance against alternate execution approaches; verify user-configurable settings in full text.",
-    "study_family": "Falkon data diffusion; shared framework/application family with Falkon and Swift reports.",
-    "access_state": "available_unread"
+    "relevance_reason": "Concrete task scratch-wrapper operations, input compression, node-local caching and data placement have measured resource/performance consequences. Dynamic provisioning effects are outside the evaluation.",
+    "study_family": "Falkon data diffusion extension; shared platform/GPFS characterization with SC07, incremental SDSS storage/locality experiments.",
+    "access_state": "available_read",
+    "source_lane": "workflows",
+    "pdf_url": "https://arxiv.org/pdf/0808.3546v1",
+    "page_ranges_read": [
+      "1-3",
+      "4-6",
+      "7-9"
+    ],
+    "visual_pages": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "page_count_basis": "PDF metadata verified against complete sequential reading.",
+    "retrieval_date": "2026-10-03",
+    "supplementary_coverage": "No designated supplement/appendix identified; linked software, raw data and external reports not audited or run.",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/workflows/data-diffusion.pdf",
+    "exact_edition": "arXiv:0808.3546v1 associated with DADC 2008; complete 9-page manuscript; publisher edition not compared."
   },
   {
-    "status": "candidate",
-    "reader": "/root/review_workflow_execution",
-    "record_path": null,
-    "page_count": null,
-    "key_finding": null,
-    "limitation": "Discovery/primary metadata screening only; full reading and final eligibility pending.",
-    "exclusion_or_access_reason": "Author manuscript link available; neither manuscript nor complete publisher text read.",
+    "status": "full_read",
+    "reader": "/root/remaining_workflows",
+    "record_path": "papers/workflows-insitu-ensemble-assessment.md",
+    "page_count": 18,
+    "key_finding": "More analysis cores can leave makespan unchanged; slowed memory-bound analyses can raise activity-based efficiency, while dense placement can exhaust memory. Composite indicators encode resource/placement preferences rather than prove optimality.",
+    "limitation": "One MD/eigenvalue workload; missing versions/exact scripts; manuscript DOI/production placeholders; publisher comparison blocked by 403; expanded 2021 lineage; across-member SD differs from trial uncertainty and 32-member slowdown explanation remains hypothesis.",
+    "exclusion_or_access_reason": null,
     "human_validation": "pending",
-    "screening_basis": "Primary abstract or metadata screening only.",
+    "screening_basis": "Complete sequential main-text reading, references and visual figure/table inspection; exact receipt in paper record.",
     "access_attempts": [
       {
         "url": "https://rafaelsilva.com/files/publications/do2022cpe.pdf",
         "result": "Author-hosted PDF found through primary search; retrieval/reading not attempted."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://rafaelsilva.com/files/publications/do2022cpe.pdf",
+        "result": "Complete18-page author manuscript retrieved and read, including33 references; all11 figures/6 tables inspected. Wiley publisher page403; full author text available, final-edition equivalence unverified."
       }
     ],
     "id": "workflows-insitu-ensemble-assessment",
@@ -958,8 +1095,35 @@
     "url": "https://onlinelibrary.wiley.com/doi/abs/10.1002/cpe.7111",
     "publication_note": "2022 author-list/online date; 2023 journal issue shown by publisher. One report, not two versions.",
     "relevance_class": "Supporting HPC evidence",
-    "relevance_reason": "Publisher excerpts specify simulation/analysis core allocations and co-location variants; utilization metrics can improve when interference slows useful work. Full reading required to assess experiments.",
-    "study_family": "Do/Pottier/Pegasus in-situ ensemble family; relation to 2021 Assessing Resource Provisioning and Allocation of Ensembles of In Situ Workflows and 2022 co-scheduling report unresolved.",
-    "access_state": "available_unread"
+    "relevance_reason": "Simulation/analysis core allocation, node placement, synchronous in-memory data flow and resource-use metrics evaluated on Cori; exact Slurm scripts/scheduler version not reported.",
+    "study_family": "Do/Pottier DIMES molecular in-situ ensemble family, explicitly expanded 2021 provisioning report and prior single-workflow models. Distinct experiment/application from existing 2022 Decaf genome paper.",
+    "access_state": "available_read",
+    "source_lane": "workflows",
+    "pdf_url": "https://rafaelsilva.com/files/publications/do2022cpe.pdf",
+    "page_ranges_read": [
+      "1-4",
+      "5-8",
+      "9-12",
+      "13-15",
+      "16-18"
+    ],
+    "visual_pages": [
+      3,
+      5,
+      6,
+      7,
+      8,
+      9,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "page_count_basis": "PDF metadata verified against complete sequential reading.",
+    "retrieval_date": "2026-10-03",
+    "supplementary_coverage": "No designated supplement/appendix identified; linked software, raw data and external reports not audited or run.",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/workflows/insitu-ensemble-assessment.pdf",
+    "exact_edition": "Complete 18-page author special-issue manuscript created June 2022 with DOI/production placeholders; canonical CPE paper online 2022, journal issue 2023, DOI 10.1002/cpe.7111."
   }
 ]

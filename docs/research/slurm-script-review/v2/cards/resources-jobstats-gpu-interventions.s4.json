@@ -1,0 +1,150 @@
+{
+  "source_id": "resources-jobstats-gpu-interventions",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 115,
+  "total_lines": 115,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "PEARC 2026 operator paper with detection rules and site prevalence for idle or low-utilisation GPU batch jobs and full-GPU requests that MIG slices could serve, both tied to how users request and run GPU jobs on Slurm.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "experience-report",
+    "credibility_concerns": [
+      "The headline 6% of GPU-hours is an estimate that assumes cancelled jobs would have run for one-half of their time limit; no measured counterfactual is given.",
+      "The 20-site survey was purposively aimed at sites believed likely to auto-cancel, which the authors acknowledge; individual responses are not reported.",
+      "The second university's 'thousands of GPU-hours' saved in three months and 'little negative feedback' are unverifiable anecdotes.",
+      "No breakdown of why GPUs sit idle is given; the claim that inefficiencies often stem from misconfigured job scripts is asserted without data.",
+      "The Fig. 1 MIG analysis covers a cluster of forty 40 GB A100 GPUs, while the conversions reported at Princeton were of 80 GB A100s; the link between the two and the derivation of the 15% increase are not explained in the text.",
+      "Thresholds differ by tool (0% at Princeton, under 5% over four hours at ASU, zero for two hours in custom scripts), and Section 4 notes that nvidia-smi GPU utilisation only measures the fraction of time a kernel runs, so utilisation-threshold rules miss jobs that look busy but underuse the GPU.",
+      "The authors develop the tools they report on (Jobstats, Job Defense Shield, HPC Dashboard) and acknowledge using Gemini 3 for text generation."
+    ],
+    "applicability_to_current_slurm": "high: current Slurm GPU clusters (H100, A100 MIG, DCGM, Prometheus), 2026 data; thresholds and exclusion policies are site-specific."
+  },
+  "instance_review": [
+    {
+      "instance_id": "resources-jobstats-gpu-interventions-i01",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F3", "F1", "F5"],
+        "consequence_basis": "stated"
+      },
+      "reason": "Quote verbatim, conditions, benign cases and remedy faithful. The source names further consequences of idle-GPU batch jobs in the same section: users otherwise return 'only to find no results' (F1) and suffer 'an unnecessary reduction of their fairshare value' (F5); these were in the conditions but not coded."
+    },
+    {
+      "instance_id": "resources-jobstats-gpu-interventions-i02",
+      "verdict": "modify",
+      "corrections": {
+        "magnitude": "Estimated 6% of total GPU-hours (Princeton, 336 H100 GPUs for LLM research, last six months, assuming cancelled jobs would have run half their time limit); 52% of users had at least one job auto-cancelled for idle GPUs in that period. Separately, adoption of the remedy: nine of twenty purposively contacted sites auto-cancel."
+      },
+      "reason": "Quote verbatim and the half-time-limit assumption is preserved. The magnitude mixed adoption of auto-cancellation (nine of twenty sites) with prevalence of the practice; they are now separated."
+    },
+    {
+      "instance_id": "resources-jobstats-gpu-interventions-i03",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the source gives no cause, which the card states, and the codes are correctly inferred."
+    },
+    {
+      "instance_id": "resources-jobstats-gpu-interventions-i04",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; 'substantial resource waste and inflated operational costs' states F3; the card correctly records that no data or breakdown support the claim."
+    },
+    {
+      "instance_id": "resources-jobstats-gpu-interventions-i05",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "stated"
+      },
+      "reason": "Quote verbatim; the default (under 5% average over four hours, 'calculating' until enough samples) is faithful. The gpuseff rule is computed together with 'estimated wasted GPU-hours' and defines an 'underutilized job', so the waste consequence is named by the source."
+    },
+    {
+      "instance_id": "resources-jobstats-gpu-interventions-i06",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; five-minute sampling and two-hour zero rule faithful, and the GPU-Watch and Job Defense Shield details in the conditions match Sections 2.1.1 and 2.1.3."
+    },
+    {
+      "instance_id": "resources-jobstats-gpu-interventions-i07",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Running JAX or AlphaFold workloads that the idle-GPU cancellation rule would otherwise cancel (legitimate exceptions; the reason is not stated)"
+      },
+      "reason": "Quote verbatim and conditions faithful, including the 0% to 9% threshold change reverted after two days. The S3 practice asserted that these jobs 'show zero GPU utilization', which the source does not say; it only says two users needed an exclusion."
+    },
+    {
+      "instance_id": "resources-jobstats-gpu-interventions-i08",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; 150 days, jobs of at least one hour, forty 40 GB A100s, the 8% and the 15% figures are faithful, and the waste code is correctly inferred. The card keeps the Fig. 1 cluster and the Princeton conversions as separate facts."
+    },
+    {
+      "instance_id": "resources-jobstats-gpu-interventions-i09",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Requesting full GPUs instead of MIG slices for workloads that need NVLink (counterexample to MIG right-sizing)",
+        "element": "B"
+      },
+      "reason": "Quote verbatim. The S3 practice ('moving an NVLink workload onto MIG slices') would need stance warns-against; as a counterexample the practice must be the full-GPU request that MIG sizing would flag. Element B matches the paired sizing instance i08."
+    },
+    {
+      "instance_id": "resources-jobstats-gpu-interventions-i10",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F3", "F1", "F2"],
+        "consequence_basis": "inferred"
+      },
+      "reason": "Quote verbatim, but over- and under-estimation are both named. Under-estimating GPU memory leads to out-of-memory faults in the same section's context, so F1 is added; all codes remain inferred since the passage names no consequence of mis-estimation."
+    },
+    {
+      "instance_id": "resources-jobstats-gpu-interventions-i11",
+      "verdict": "modify",
+      "corrections": {
+        "benign_cases": "The source states that GPU sharing offers a compelling approach: packing multiple jobs onto a single device improves resource utilization, reduces queue times and enables dynamic resource scaling. The warning targets the missing isolation of current MPS and time-slicing mechanisms, not sharing as such."
+      },
+      "reason": "Quote verbatim, F1 and F2 are stated. The card lost the source's own positive framing of GPU sharing, which bounds the warning."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "resources-jobstats-gpu-interventions-o01",
+      "practice": "Requesting more memory or CPU cores than the job uses",
+      "quote": "actionable feedback (such as suggestions to reduce memory or core allocations) to help researchers optimize their resource requests and decrease queue times",
+      "locator": "2.1.1 Jobstats Job Monitoring Platform",
+      "element": "B",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "Jobstats efficiency reports generated from Prometheus, Grafana and the Slurm database; the paper gives no thresholds for when a reduction is suggested (they are in the companion Jobstats paper and repositories).",
+      "benign_cases": "not stated",
+      "remedy": "Reduce the memory or core allocation as suggested in the Jobstats report.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "resources-jobstats-gpu-interventions-o02",
+      "practice": "Running jobs on full GPUs that could have run on MIG GPU slices",
+      "quote": "one can configure automated email alerts to notify users about jobs that ran on full GPUs but could have been run on MIG GPUs",
+      "locator": "3 GPU Fractionalization",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "Job Defense Shield alert on a cluster that offers MIG instances; the detection criteria are not given in the text (the Fig. 1 analysis uses GPU utilization under 20% and GPU memory under 10 GB as the MIG-eligible region). The source calls this the ideal way to inform users because it requires no staff time.",
+      "benign_cases": "Workloads that need NVLink, which MIG disables (Section 5).",
+      "remedy": "Submit such jobs to MIG GPUs.",
+      "magnitude": "not stated"
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 2,
+    "rejected_instances": 0,
+    "modified_instances": 7,
+    "comment": "Quotes were verbatim and numbers faithful, but S3 left stated consequences uncoded, mixed adoption with prevalence, framed one counterexample inconsistently, dropped the positive framing of GPU sharing and missed two tool rules."
+  }
+}

@@ -1,0 +1,144 @@
+{
+  "source_id": "W7117503081",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 151,
+  "total_lines": 151,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Controlled experiment on a production cluster measuring how user-chosen job configuration (MPI processes per node, threads per process, node count, core occupancy) changes time, credit, system and energy quality, and naming the user misconception (few processes, many threads, even one process per socket) that the results argue against.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "experiment",
+    "credibility_concerns": [
+      "One run per configuration (471-528 runs per application, no repetitions or averages); the authors acknowledge that some data points could be outliers due to interference.",
+      "Single system (Purdue Anvil, two 64-core AMD EPYC 7763 per node, no hardware multithreading) and four CPU-only applications; thread-efficient applications are explicitly left to future work.",
+      "Internal inconsistency in the number of applications: Section V describes two mini-applications and two real applications and Section VI says 'all four applications', but the conclusion says 'five applications'.",
+      "The launcher, MPI library, compiler, OpenMP placement/binding settings and Slurm options are not reported, so poor high-thread results may partly reflect default thread placement rather than the process/thread ratio itself.",
+      "Quality values are relative to the best configuration within each plotted subset, not the whole data set, and most numeric results exist only in heatmaps and line plots (Figs. 1-3).",
+      "The generalisation 'four or eight threads per process were best' does not fit LAMMPS, whose best configuration is 64 processes x 2 threads per node.",
+      "Energy quality is a preliminary CPU-only estimate from idle/maximum socket power and average utilisation; problem-size metrics ignore problem complexity; the System metric is biased towards low parallelism (authors' admission).",
+      "The evidence about site and application documentation (TACC, LAMMPS) is explicitly anecdotal; no survey of user documentation was done."
+    ],
+    "applicability_to_current_slurm": "high: node count, processes per node and threads per process are exactly what users set with --nodes, --ntasks-per-node, --cpus-per-task and OMP_NUM_THREADS on current Slurm systems (reviewer note: Anvil is Slurm-managed, but the paper names no Slurm options); results come from one AMD EPYC system and four CPU codes."
+  },
+  "instance_review": [
+    {
+      "instance_id": "W7117503081-i01",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F2", "F3"],
+        "conditions": "Anvil nodes with two 64-core AMD EPYC 7763 CPUs (128 cores, no hardware multithreading), 1-8 whole nodes, 2-64 processes and threads per process, one run per configuration, CPU-only. The authors suggest the result is 'probably' because these applications focus on good MPI parallelism and because MPI runtimes are heavily engineered for local parallelism. The LAMMPS documentation is quoted as saying that for many problems on current CPUs a single thread per task is faster than multiple threads. At a constant node count (8 nodes, Fig. 2) credit quality tracks time quality and energy quality correlates strongly with time quality, so a poor process/thread ratio also lowers node-proportional credit and energy quality.",
+        "benign_cases": "Not tested: the authors note that newer applications 'may have better local (thread) parallelism performance' (future work). The penalty is application dependent: PENNANT's 'performance is not terrible in all full occupancy configurations' and its 8p-16t configuration is 'not far behind' the best."
+      },
+      "reason": "Quote verbatim, F2 stated and measured. S3's benign case 'Half-core occupancy can be comparable to full occupancy' is unrelated to the few-processes/many-threads practice (LAMMPS does well at half occupancy only with minimal thread counts) and is replaced by the stated application dependence and the untested thread-efficient applications. F3 added because the source states that credit and energy quality track time quality at constant node count; the 'probably' hedge on the explanation was restored."
+    },
+    {
+      "instance_id": "W7117503081-i02",
+      "verdict": "modify",
+      "corrections": {
+        "element": "D",
+        "benign_cases": "Not tested: applications with better thread parallelism are listed as future work."
+      },
+      "reason": "Quote verbatim, measured warning, F2 stated ('severely degraded'). The varied factor is the ratio of processes per node to threads per process (2 processes x 64 threads per node is one process per socket), not binding or device placement, and no binding settings are reported, so element D fits better than E. Overlaps with i01 but captures the named user misconception and the older-guide claim."
+    },
+    {
+      "instance_id": "W7117503081-i03",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "Quoted from the TACC Stampede3 user guide as one of the 'main statements' on process and thread parallelization, framed 'As a practical guideline'; the same guide says that when launching a single application one generally need not worry about affinity because Intel MPI and MVAPICH distribute and pin tasks and threads sensibly. The paper includes a few over-allocated configurations above the diagonal of Fig. 2, where threads must share real cores (Anvil does not use hardware multithreading), but the text reports no result for them; the System metric assumes runs do not oversubscribe cores."
+      },
+      "reason": "Quote verbatim, advice, consequence correctly marked inferred. S3 called it the 'only' statement the authors found (the source says 'main statements') and said the paper does not test oversubscription while also noting over-allocated configurations; corrected to what the text says."
+    },
+    {
+      "instance_id": "W7117503081-i04",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "Whole nodes were reserved in all runs, so the idle cores were still allocated (credits are proportional to nodes). The authors attribute half occupancy being comparable to full occupancy 'for some applications' to likely memory bandwidth limitations and note that with memory and other contention the very high core counts give diminishing returns. PENNANT does nearly as well at half occupancy across process counts (likely memory-bandwidth limited); MiniAMR's two best time-quality configurations are half occupancy, only slightly better than similar full-occupancy ones; SW4 reaches equivalent time quality at half-core allocation on 8 nodes (32 and 16 processes per node); LAMMPS reaches 90% time quality with half-core allocation in the 16-processes-per-node view (Fig. 1) and does fairly well at half occupancy only 'as long as thread count is minimal'. Energy quality is best with fewer nodes and half or quarter occupancy; energy is a CPU-only estimate from idle and maximum power and average utilisation.",
+        "magnitude": "LAMMPS 90% time quality with half-core allocation (16 processes per node); SW4 equivalent time quality at half-core allocation on 8 nodes; MiniAMR's two best configurations are half occupancy and only slightly better than full occupancy; other values only in heatmaps and Fig. 3."
+      },
+      "reason": "Quote verbatim, counterexample correctly coded with inferred F3. S3 merged the 90% LAMMPS figure (from the 16-processes-per-node view) with the 'minimal thread count' condition from Fig. 3 and attributed the memory-bandwidth explanation to MiniAMR specifically; conditions and magnitude now follow the text."
+    },
+    {
+      "instance_id": "W7117503081-i05",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim and keeps the goal qualifier ('not concerned with time performance'); F3 stated via credit quality; benign trade-off (about 2x nodes at nearly the same credit quality, application dependent) and remedy are faithful."
+    },
+    {
+      "instance_id": "W7117503081-i06",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "Shown for the 16-processes-per-node configurations of LAMMPS and SW4 (Fig. 1; results for the mini-applications are said to be similar). Time quality is best with full core allocation over the largest number of nodes; energy quality is best with fewer nodes and half or quarter core occupancy. Energy is a preliminary CPU-only estimate.",
+        "benign_cases": "Users whose goal is the shortest time to completion. At a constant node count (8 nodes, Fig. 2) energy quality correlates strongly with time quality, with only some less-than-full-occupancy configurations achieving better energy quality at the expense of some time quality."
+      },
+      "reason": "Quote verbatim. The source names the consequence (a 'fairly serious hit on energy quality', 'significant energy savings'), so consequence_basis is stated, not inferred. The scope (Fig. 1, two real applications) and the qualifier that time and energy quality largely agree at fixed node count were missing."
+    },
+    {
+      "instance_id": "W7117503081-i07",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Few MPI tasks per node with several OpenMP threads per task (the inverse of the configuration the paper recommends)",
+        "conditions": "The LAMMPS guide, quoted in the Motivation, says that on Intel Xeon 53xx (Clovertown) and 54xx (Harpertown) quad-core processors running one MPI task per core causes significant performance degradation, so running 4 or even 2 MPI tasks per node is faster. The same documentation says that for many problems on current generation CPUs a single thread per task is faster because the MPI parallelization in LAMMPS is often more efficient than its OpenMP threading. The authors judge this content too old to help users configure threads and processes on current 128-core nodes."
+      },
+      "reason": "Quote verbatim, documentation advice coded as a counterexample. The S3 practice ('because older documentation recommends') described a user motive that the counterexample does not support; the counterexample is to the rank/thread practice itself under old quad-core hardware. The documentation's own current-CPU statement is added to keep the condition scoped."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "W7117503081-o01",
+      "practice": "Launching without explicit task/thread affinity (pinning) settings",
+      "quote": "When launching a single application you generally don’t need to worry about affinity: both Intel MPI and MVAPICH will distribute and pin tasks and threads in a sensible way.",
+      "locator": "II. Motivation (quoting the TACC Stampede3 guide)",
+      "element": "E",
+      "consequences": ["F2"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "counterexample",
+      "conditions": "Site guidance quoted by the authors as one of the main statements in TACC's Stampede3 guide; applies when launching a single application with Intel MPI or MVAPICH. The paper does not test binding and does not report the binding used in its own Anvil runs.",
+      "benign_cases": "Launching a single application with Intel MPI or MVAPICH, which distribute and pin tasks and threads sensibly according to TACC.",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7117503081-o02",
+      "practice": "Scaling a job up (more resources) so it runs faster, without regard to whether the extra resources are used effectively",
+      "quote": "some users of their cluster scaled their jobs to run faster without realizing that this could harm job performance and system utilization.",
+      "locator": "IV. Related Work (citing Dawson 2024, Jobperf)",
+      "element": "B",
+      "consequences": ["F2", "F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "Secondary report: the Research Computing and Data team at Clemson University, as summarised from Dawson 2024 (PEARC'24); no data in this paper. The Jobperf researchers note that users with little experience running parallel jobs may need help from administrators to tune job configurations.",
+      "benign_cases": "not stated",
+      "remedy": "Jobperf gives users real-time per-node CPU, GPU and memory usage of their jobs; inexperienced users may need administrator help to tune job configurations.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7117503081-o03",
+      "practice": "Allocating more compute resources than the job's parallelisation actually uses",
+      "quote": "Their analysis showed this disparity is due to factors such as a lack of understanding of how to effectively leverage the systems’ parallelization features.",
+      "locator": "IV. Related Work (citing Kessler et al. 2024, MIT Supercloud)",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Secondary report of Kessler et al. 2024 (printed 'Kebler'), who applied a methodology for identifying under-utilisation of allocated resources to the MIT Supercloud dataset and found a significant disparity between resource allocation and utilisation. No figures are given in this paper.",
+      "benign_cases": "not stated",
+      "remedy": "Improved resource allocation and user education.",
+      "magnitude": "not stated ('significant disparity')"
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 3,
+    "rejected_instances": 0,
+    "modified_instances": 6,
+    "comment": "Main findings and the documentation evidence were captured, but one benign case was misattributed, two instances conflated or overstated details, the i02 element and i07 practice were miscoded, one stated consequence was marked inferred, and the TACC affinity counterexample and two related-work practice reports were missed."
+  }
+}

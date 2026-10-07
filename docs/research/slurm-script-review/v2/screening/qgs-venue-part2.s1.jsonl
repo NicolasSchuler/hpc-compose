@@ -1,0 +1,385 @@
+{"rid": "W3043992826", "decision": "exclude", "criterion": "E4", "reason": "System description of Frontera; no practice-level finding."}
+{"rid": "W3185877329", "decision": "exclude", "criterion": "E4", "reason": "Cloud resource description (Jetstream2); no job-script practice."}
+{"rid": "W4386585065", "decision": "uncertain", "criterion": "I1", "reason": "Runtime prediction from user estimates; may report patterns in user walltime requests."}
+{"rid": "W2966274836", "decision": "uncertain", "criterion": "I1", "reason": "ML resource prediction; notes users over-estimate resources, possibly measured."}
+{"rid": "W3044841724", "decision": "exclude", "criterion": "E4", "reason": "Nextflow microbiome pipeline tool; no job-script practice finding."}
+{"rid": "W3045382953", "decision": "exclude", "criterion": "E4", "reason": "Autonomous vehicle neural network; unrelated to HPC job scripts."}
+{"rid": "W2966792976", "decision": "exclude", "criterion": "E2", "reason": "Container runtime performance; no link to job configuration."}
+{"rid": "W3044446911", "decision": "exclude", "criterion": "E4", "reason": "REST API development practices; not HPC job scripts."}
+{"rid": "W3043865213", "decision": "exclude", "criterion": "E4", "reason": "Science gateway web portal framework."}
+{"rid": "W4284964190", "decision": "exclude", "criterion": "E2", "reason": "MPI performance on Slingshot interconnect; no job configuration link."}
+{"rid": "W3044773125", "decision": "exclude", "criterion": "E4", "reason": "Brain circuit simulation on Google Cloud."}
+{"rid": "W3185759206", "decision": "exclude", "criterion": "E3", "reason": "Allocation management system for administrators."}
+{"rid": "W4386588122", "decision": "exclude", "criterion": "E2", "reason": "Scaling of flow simulations on composable infrastructure."}
+{"rid": "W4386585109", "decision": "exclude", "criterion": "E4", "reason": "Authentication approaches for scientific data."}
+{"rid": "W3045381414", "decision": "exclude", "criterion": "E4", "reason": "Survey of cloud versus on-premises expenditures."}
+{"rid": "W3034605405", "decision": "exclude", "criterion": "E4", "reason": "Cloud workflow portability; no batch job-script practice finding."}
+{"rid": "W2965943568", "decision": "exclude", "criterion": "E4", "reason": "Machine learning pitfalls in science; not job scripts."}
+{"rid": "W2966520588", "decision": "exclude", "criterion": "E4", "reason": "Data service description (Petrel)."}
+{"rid": "W2965567176", "decision": "exclude", "criterion": "E4", "reason": "Cybersecurity curriculum; not job scripts."}
+{"rid": "W3186339322", "decision": "exclude", "criterion": "E4", "reason": "Self-hosted Kubernetes experience; not Slurm job scripts."}
+{"rid": "W4284958430", "decision": "exclude", "criterion": "E1", "reason": "Slurm simulator development; scheduler tooling without user practice evidence."}
+{"rid": "W2966328162", "decision": "exclude", "criterion": "E4", "reason": "Elasticsearch data discoverability in science gateways."}
+{"rid": "W4386585127", "decision": "exclude", "criterion": "E2", "reason": "SmartNIC offload micro-benchmark suite."}
+{"rid": "W3044941413", "decision": "exclude", "criterion": "E3", "reason": "Token-based SSH authentication module."}
+{"rid": "W3044032437", "decision": "exclude", "criterion": "E4", "reason": "Provenance tracking for research workflows."}
+{"rid": "W4284969491", "decision": "exclude", "criterion": "E3", "reason": "Kubernetes integration in HPC environment; administration."}
+{"rid": "W4284978131", "decision": "exclude", "criterion": "E4", "reason": "Simulation pipeline for autonomous vehicles; application-level."}
+{"rid": "W4284963190", "decision": "exclude", "criterion": "E3", "reason": "Network topology consolidation at ULHPC; site administration."}
+{"rid": "W2965586933", "decision": "exclude", "criterion": "E4", "reason": "Security of sensitive data on HPC; no job-script practice."}
+{"rid": "W4284974080", "decision": "exclude", "criterion": "E4", "reason": "Proceedings entry with unrelated hate speech abstract."}
+{"rid": "W2965469461", "decision": "exclude", "criterion": "E2", "reason": "Apache Arrow shared memory; application-code performance."}
+{"rid": "W3174367268", "decision": "exclude", "criterion": "E2", "reason": "OpenMP implementation behavior on A64FX; application performance."}
+{"rid": "W3043822357", "decision": "exclude", "criterion": "E4", "reason": "Workforce development for research computing."}
+{"rid": "W2964448856", "decision": "exclude", "criterion": "E4", "reason": "ML model publishing platform."}
+{"rid": "W3045327363", "decision": "exclude", "criterion": "E4", "reason": "NLP workflows for social science."}
+{"rid": "W2965438715", "decision": "exclude", "criterion": "E4", "reason": "Campus Champions program description."}
+{"rid": "W3044089997", "decision": "exclude", "criterion": "E4", "reason": "Science gateway for atomic physics."}
+{"rid": "W2965541195", "decision": "exclude", "criterion": "E4", "reason": "Virtual reality learning environment."}
+{"rid": "W3044053752", "decision": "exclude", "criterion": "E3", "reason": "OAuth authentication extension to OpenSSH."}
+{"rid": "W3045203596", "decision": "exclude", "criterion": "E4", "reason": "Science gateway for watershed modeling."}
+{"rid": "W3154399596", "decision": "exclude", "criterion": "E4", "reason": "Cloud networking cost management; not job scripts."}
+{"rid": "W4284973911", "decision": "exclude", "criterion": "E4", "reason": "Cost model and research computing center description."}
+{"rid": "W2966331784", "decision": "exclude", "criterion": "E4", "reason": "GAN application for lupus diagnostics."}
+{"rid": "W3044925937", "decision": "exclude", "criterion": "E4", "reason": "Mathematics education."}
+{"rid": "W4386585101", "decision": "exclude", "criterion": "E4", "reason": "Cloud-based education for environmental data science."}
+{"rid": "W4386588193", "decision": "exclude", "criterion": "E4", "reason": "System description of Voyager AI resource."}
+{"rid": "W3045311483", "decision": "exclude", "criterion": "E4", "reason": "Women in IT leadership."}
+{"rid": "W3184043604", "decision": "exclude", "criterion": "E4", "reason": "Tapis Streams API for sensor data."}
+{"rid": "W4284965355", "decision": "exclude", "criterion": "E4", "reason": "Genomics tool with graphical interface; no job-script practice finding."}
+{"rid": "W4284975079", "decision": "exclude", "criterion": "E4", "reason": "Library and research computing partnership."}
+{"rid": "W4386585055", "decision": "uncertain", "criterion": "I1", "reason": "Container usage experience on Summit; may cover user practices running containers in jobs."}
+{"rid": "W4386585163", "decision": "exclude", "criterion": "E4", "reason": "Career phases of research computing staff."}
+{"rid": "W4386588891", "decision": "exclude", "criterion": "E2", "reason": "Porting a fusion code from NVIDIA to AMD GPUs."}
+{"rid": "W2964500596", "decision": "exclude", "criterion": "E4", "reason": "User support services description."}
+{"rid": "W3185470918", "decision": "exclude", "criterion": "E4", "reason": "Cyberteam project management portal."}
+{"rid": "W4284967251", "decision": "exclude", "criterion": "E3", "reason": "Network infrastructure as code for DHCP and DNS."}
+{"rid": "W4386585103", "decision": "exclude", "criterion": "E4", "reason": "Undergraduate student motivation in STEM."}
+{"rid": "W4386585121", "decision": "exclude", "criterion": "E2", "reason": "Hugepages performance for FLASH code on A64FX."}
+{"rid": "W3044225470", "decision": "exclude", "criterion": "E4", "reason": "Internship program for CI professionals."}
+{"rid": "W3045415544", "decision": "exclude", "criterion": "E4", "reason": "Clustering techniques for GPS data."}
+{"rid": "W4284974058", "decision": "exclude", "criterion": "E4", "reason": "Cybersecurity and research collaboration."}
+{"rid": "W4386585112", "decision": "exclude", "criterion": "E4", "reason": "Wildfire simulation visualization."}
+{"rid": "W4386587970", "decision": "exclude", "criterion": "E4", "reason": "Open OnDemand user experience features."}
+{"rid": "W3044873098", "decision": "exclude", "criterion": "E4", "reason": "Adversarial attacks on 3D models."}
+{"rid": "W3025629042", "decision": "exclude", "criterion": "E2", "reason": "GPU porting and optimization of UniFrac code."}
+{"rid": "W3184656937", "decision": "exclude", "criterion": "E4", "reason": "Vision for science gateways."}
+{"rid": "W2964680656", "decision": "exclude", "criterion": "E4", "reason": "Education science gateway for systems biology."}
+{"rid": "W2965697747", "decision": "exclude", "criterion": "E2", "reason": "In-situ visualization for earthquake simulation."}
+{"rid": "W2966742042", "decision": "exclude", "criterion": "E3", "reason": "Visual monitoring of HPC system health for administrators."}
+{"rid": "W3044707010", "decision": "exclude", "criterion": "E4", "reason": "Colormaps for environmental visualization."}
+{"rid": "W4284976142", "decision": "exclude", "criterion": "E4", "reason": "Deepfake detection; unrelated to HPC job scripts."}
+{"rid": "W2966268265", "decision": "exclude", "criterion": "E2", "reason": "Spatial data decomposition application load balancing."}
+{"rid": "W3044499867", "decision": "exclude", "criterion": "E2", "reason": "Application load imbalance visualization."}
+{"rid": "W4284970104", "decision": "exclude", "criterion": "E4", "reason": "Many-task execution tool description; no practice-level finding."}
+{"rid": "W2964798399", "decision": "exclude", "criterion": "E4", "reason": "Research computing at a business university."}
+{"rid": "W3024213768", "decision": "exclude", "criterion": "E4", "reason": "Cloud network transfer measurements."}
+{"rid": "W3186019435", "decision": "exclude", "criterion": "E4", "reason": "Research collaboration challenges workshop."}
+{"rid": "W2965791913", "decision": "exclude", "criterion": "E4", "reason": "Retrospective on cyberinfrastructure integration."}
+{"rid": "W2966470678", "decision": "exclude", "criterion": "E4", "reason": "Deep learning for diabetes mortality prediction."}
+{"rid": "W3184469884", "decision": "exclude", "criterion": "E2", "reason": "CPU bottleneck analysis of ThunderX2."}
+{"rid": "W4284961774", "decision": "exclude", "criterion": "E4", "reason": "Institutional value of Nobel Prize; unrelated."}
+{"rid": "W4284974724", "decision": "exclude", "criterion": "E4", "reason": "SDN for LHC data distribution networking."}
+{"rid": "W2965171490", "decision": "exclude", "criterion": "E2", "reason": "OpenCL plus MPI application implementation and speedup."}
+{"rid": "W2965942412", "decision": "exclude", "criterion": "E4", "reason": "Deep learning video analysis of birds."}
+{"rid": "W3044588339", "decision": "exclude", "criterion": "E4", "reason": "Project management best practices for XSEDE."}
+{"rid": "W3044868331", "decision": "exclude", "criterion": "E4", "reason": "Common descriptions of resources and applications for gateways."}
+{"rid": "W3186290376", "decision": "exclude", "criterion": "E2", "reason": "Porting a plasma simulator to Charm++; application code."}
+{"rid": "W4225420370", "decision": "exclude", "criterion": "E3", "reason": "Auto-scaling HTCondor pools with Kubernetes; provisioning infrastructure."}
+{"rid": "W4284963916", "decision": "exclude", "criterion": "E3", "reason": "Administrator scratch storage cleanup tool."}
+{"rid": "W4284971485", "decision": "exclude", "criterion": "E4", "reason": "Biomass furnace simulation and cloud workflow."}
+{"rid": "W4284976267", "decision": "exclude", "criterion": "E4", "reason": "Cryo-EM federated instrument pilot project."}
+{"rid": "W2964700223", "decision": "exclude", "criterion": "E3", "reason": "Virtual reality HPC health monitoring for administrators."}
+{"rid": "W2965973627", "decision": "exclude", "criterion": "E4", "reason": "Module search tool for users; no practice-level finding."}
+{"rid": "W3044259171", "decision": "exclude", "criterion": "E4", "reason": "Containers for online training materials."}
+{"rid": "W3184878582", "decision": "exclude", "criterion": "E4", "reason": "Phylogenetic analysis platform in cloud."}
+{"rid": "W3186519168", "decision": "exclude", "criterion": "E4", "reason": "Kubernetes security for a cybersecurity education platform."}
+{"rid": "W4284960270", "decision": "exclude", "criterion": "E4", "reason": "Job management middleware design pattern; not user script practice."}
+{"rid": "W4284963220", "decision": "exclude", "criterion": "E3", "reason": "Shell history masquerading user detection; security administration."}
+{"rid": "W4284969406", "decision": "exclude", "criterion": "E3", "reason": "Vulnerability management dashboard for security analysts."}
+{"rid": "W4386585076", "decision": "exclude", "criterion": "E4", "reason": "Metadata catalog service for data discovery."}
+{"rid": "W4386585092", "decision": "exclude", "criterion": "E4", "reason": "Greenland ice sheet VR visualization."}
+{"rid": "W4386585108", "decision": "exclude", "criterion": "E3", "reason": "Canonical accounting unit for billing; administrative."}
+{"rid": "W4386585126", "decision": "exclude", "criterion": "E2", "reason": "Parallelization of dynamic programming algorithm."}
+{"rid": "W4386585144", "decision": "exclude", "criterion": "E4", "reason": "Web cyberinfrastructure for plasma simulations."}
+{"rid": "W4386585202", "decision": "exclude", "criterion": "E4", "reason": "Workshop findings on under-resourced institutions."}
+{"rid": "W2965409222", "decision": "exclude", "criterion": "E4", "reason": "Research data management framework."}
+{"rid": "W2965872971", "decision": "exclude", "criterion": "E4", "reason": "Science gateway operations experience."}
+{"rid": "W3044423744", "decision": "exclude", "criterion": "E4", "reason": "K-12 outreach Raspberry Pi cluster."}
+{"rid": "W3185531724", "decision": "exclude", "criterion": "E4", "reason": "Cloud cost management tool."}
+{"rid": "W2964472131", "decision": "exclude", "criterion": "E3", "reason": "Deploying ZFS pools on Lustre; storage administration."}
+{"rid": "W2964721373", "decision": "exclude", "criterion": "E2", "reason": "Question-answering framework scalability; application code."}
+{"rid": "W2965052554", "decision": "exclude", "criterion": "E4", "reason": "Deep learning for domain information extraction."}
+{"rid": "W2965274675", "decision": "exclude", "criterion": "E4", "reason": "Real-time decision support gateway tool."}
+{"rid": "W2965636523", "decision": "exclude", "criterion": "E4", "reason": "Framework for lowering HPC access barriers; no practice-level finding."}
+{"rid": "W2966155176", "decision": "exclude", "criterion": "E2", "reason": "Cactus framework ghost zone synchronization."}
+{"rid": "W3043851106", "decision": "exclude", "criterion": "E4", "reason": "Visualization of supercomputer usage; no script practice."}
+{"rid": "W3044630548", "decision": "exclude", "criterion": "E4", "reason": "Gateway infrastructure for cyber training."}
+{"rid": "W3045021622", "decision": "exclude", "criterion": "E3", "reason": "Software-defined infrastructure and DevOps for HPC platform."}
+{"rid": "W3183962183", "decision": "exclude", "criterion": "E4", "reason": "Photorealistic visualization for plasma simulations."}
+{"rid": "W4284965191", "decision": "exclude", "criterion": "E4", "reason": "Bias in resource allocation for homelessness; unrelated."}
+{"rid": "W4284973479", "decision": "exclude", "criterion": "E4", "reason": "Credential management service for science gateways."}
+{"rid": "W2964393064", "decision": "exclude", "criterion": "E4", "reason": "Campus data-intensive research framework."}
+{"rid": "W2964799226", "decision": "exclude", "criterion": "E4", "reason": "Application-specific simulation and data transfer workflow."}
+{"rid": "W2965115227", "decision": "include", "criterion": "I1", "reason": "Job submission verifier reducing faulty jobs; transferable to Slurm submission checking."}
+{"rid": "W2965445820", "decision": "exclude", "criterion": "E4", "reason": "Neuroscience science gateway expansion."}
+{"rid": "W2965617450", "decision": "exclude", "criterion": "E4", "reason": "Application generation framework for gateways."}
+{"rid": "W2965828051", "decision": "exclude", "criterion": "E4", "reason": "Web framework for farm practices analysis."}
+{"rid": "W2966044414", "decision": "exclude", "criterion": "E4", "reason": "Serverless science gateway on AWS."}
+{"rid": "W2966286697", "decision": "exclude", "criterion": "E4", "reason": "Cloud filesystem design and implementation."}
+{"rid": "W2966635673", "decision": "exclude", "criterion": "E3", "reason": "Edge services for federated infrastructure development."}
+{"rid": "W3043933559", "decision": "exclude", "criterion": "E4", "reason": "Geoscience imagery cyberinfrastructure project."}
+{"rid": "W3044190678", "decision": "exclude", "criterion": "E4", "reason": "Computational chemistry research at undergraduate institution."}
+{"rid": "W3044458479", "decision": "exclude", "criterion": "E2", "reason": "Neural network hyper-parameter tuning; application-level, no job configuration link."}
+{"rid": "W3044629453", "decision": "exclude", "criterion": "E4", "reason": "Integrated assessment model in Pegasus workflow system."}
+{"rid": "W3045202476", "decision": "exclude", "criterion": "E4", "reason": "Documentation and knowledge base server."}
+{"rid": "W3184077941", "decision": "exclude", "criterion": "E4", "reason": "Chemistry science gateway."}
+{"rid": "W3185094729", "decision": "exclude", "criterion": "E4", "reason": "Open OnDemand portal deployment experience."}
+{"rid": "W4284960293", "decision": "exclude", "criterion": "E4", "reason": "Data science outreach program."}
+{"rid": "W4284965832", "decision": "exclude", "criterion": "E4", "reason": "Gateway pipeline migration between Tapis versions."}
+{"rid": "W4284968572", "decision": "exclude", "criterion": "E3", "reason": "Automatic benchmark testing for center operations."}
+{"rid": "W4284973153", "decision": "exclude", "criterion": "E4", "reason": "Kubernetes push-button application deployments."}
+{"rid": "W4284974252", "decision": "exclude", "criterion": "E4", "reason": "Simulation science gateway for education."}
+{"rid": "W4284975497", "decision": "exclude", "criterion": "E3", "reason": "IT service management for supercomputing centers."}
+{"rid": "W4284975894", "decision": "exclude", "criterion": "E4", "reason": "Gateway pipeline migration between Tapis versions."}
+{"rid": "W4386585068", "decision": "exclude", "criterion": "E4", "reason": "Interactive visualization interfaces for scientific workflows."}
+{"rid": "W4386585087", "decision": "exclude", "criterion": "E4", "reason": "Container software quality assurance; build practice, not job scripts."}
+{"rid": "W4386585093", "decision": "exclude", "criterion": "E4", "reason": "VR extension for ray tracing application."}
+{"rid": "W4386585096", "decision": "exclude", "criterion": "E3", "reason": "Web portal for HPC system management by administrators."}
+{"rid": "W4386585102", "decision": "exclude", "criterion": "E4", "reason": "Transposon detection comparison in genomics."}
+{"rid": "W4386585170", "decision": "exclude", "criterion": "E4", "reason": "DOE recruitment pipeline program."}
+{"rid": "W4386585222", "decision": "exclude", "criterion": "E4", "reason": "Security standards for clinical research cyberinfrastructure."}
+{"rid": "W4386587429", "decision": "exclude", "criterion": "E4", "reason": "Workflow system poster for ACCESS users."}
+{"rid": "W4386588063", "decision": "exclude", "criterion": "E1", "reason": "Gateway metascheduler design; no evidence about user practice."}
+{"rid": "W4386588606", "decision": "exclude", "criterion": "E4", "reason": "Epigenetic analysis workflow in genomics."}
+{"rid": "W4386588870", "decision": "exclude", "criterion": "E3", "reason": "SSH cipher benchmarking for security."}
+{"rid": "W3149078497", "decision": "exclude", "criterion": "E2", "reason": "Molecular dynamics parallel algorithms."}
+{"rid": "W2171935755", "decision": "exclude", "criterion": "E2", "reason": "Power-aware runtime system; no job-script link."}
+{"rid": "W4247050054", "decision": "exclude", "criterion": "E2", "reason": "Automated runtime performance tuning system."}
+{"rid": "W2143624342", "decision": "exclude", "criterion": "E2", "reason": "Dynamic voltage scaling for MPI energy savings."}
+{"rid": "W3145506805", "decision": "exclude", "criterion": "E2", "reason": "Programming language for memory hierarchy."}
+{"rid": "W2116377381", "decision": "exclude", "criterion": "E2", "reason": "Optical circuit switching interconnect design; hardware."}
+{"rid": "W2100312757", "decision": "exclude", "criterion": "E2", "reason": "Scalable multigrid solver for finite element analyses."}
+{"rid": "W3143049562", "decision": "exclude", "criterion": "E2", "reason": "MPI runtime frequency scaling for energy."}
+{"rid": "W4231924320", "decision": "exclude", "criterion": "E2", "reason": "Adaptive mesh simulation performance of FLASH."}
+{"rid": "W4232225775", "decision": "exclude", "criterion": "E4", "reason": "BlueGene/L system overview."}
+{"rid": "W4253621724", "decision": "exclude", "criterion": "E2", "reason": "MPI versus hybrid programming model on NAS benchmarks; application-level."}
+{"rid": "W4249968602", "decision": "exclude", "criterion": "E2", "reason": "Compiler tiling optimizations."}
+{"rid": "W4245048867", "decision": "exclude", "criterion": "E2", "reason": "Parallel numerical methods for inverse wave propagation."}
+{"rid": "W4254879828", "decision": "exclude", "criterion": "E2", "reason": "Hardware counter API for performance tuning."}
+{"rid": "W4232616607", "decision": "exclude", "criterion": "E2", "reason": "MPI correctness debugging tool."}
+{"rid": "W2121288477", "decision": "exclude", "criterion": "E2", "reason": "Memory locality characterization of applications."}
+{"rid": "W2133872395", "decision": "exclude", "criterion": "E2", "reason": "Application communication analysis for interconnect design."}
+{"rid": "W4230185243", "decision": "exclude", "criterion": "E4", "reason": "Grid simulation tools."}
+{"rid": "W3148876425", "decision": "exclude", "criterion": "E2", "reason": "Task topology mapping on Blue Gene/L; application-level."}
+{"rid": "W2110938166", "decision": "exclude", "criterion": "E4", "reason": "Grid activity deployment framework."}
+{"rid": "W1606633049", "decision": "exclude", "criterion": "E2", "reason": "Online parameter tuning algorithms for parallel programs."}
+{"rid": "W2145475590", "decision": "exclude", "criterion": "E4", "reason": "Peer-to-peer replica location service."}
+{"rid": "W2028133900", "decision": "exclude", "criterion": "E2", "reason": "Application-level MPI checkpoint-recovery implementation."}
+{"rid": "W2132777761", "decision": "exclude", "criterion": "E2", "reason": "Program transformations for communication overlap."}
+{"rid": "W2111491473", "decision": "exclude", "criterion": "E4", "reason": "Desktop storage scavenging framework."}
+{"rid": "W4249613779", "decision": "exclude", "criterion": "E2", "reason": "Parallel multigrid aggregation algorithms."}
+{"rid": "W2080035108", "decision": "exclude", "criterion": "E2", "reason": "BlueGene/L architecture performance analysis."}
+{"rid": "W4234692986", "decision": "exclude", "criterion": "E4", "reason": "Network weather forecasting technique."}
+{"rid": "W4254514041", "decision": "exclude", "criterion": "E2", "reason": "MPI topology mechanism implementation."}
+{"rid": "W2115617161", "decision": "exclude", "criterion": "E2", "reason": "Hardware counter based page migration."}
+{"rid": "W4232939339", "decision": "exclude", "criterion": "E4", "reason": "Web service discovery architecture."}
+{"rid": "W2117528811", "decision": "exclude", "criterion": "E4", "reason": "Peer-to-peer enhancement for NFS."}
+{"rid": "W3145311561", "decision": "exclude", "criterion": "E2", "reason": "Anomaly diagnosis via dynamic instrumentation traces."}
+{"rid": "W4245072421", "decision": "exclude", "criterion": "E2", "reason": "Trace analysis and visualization framework."}
+{"rid": "W2109501797", "decision": "exclude", "criterion": "E4", "reason": "Columbia supercluster performance characterization."}
+{"rid": "W2100078629", "decision": "exclude", "criterion": "E2", "reason": "Task pool implementation performance."}
+{"rid": "W3145540143", "decision": "exclude", "criterion": "E4", "reason": "Supercomputer benchmark comparison."}
+{"rid": "W3151881789", "decision": "exclude", "criterion": "E3", "reason": "Grid hosting resource control for providers."}
+{"rid": "W1986234180", "decision": "exclude", "criterion": "E2", "reason": "Multirail InfiniBand MPI design."}
+{"rid": "W4246054265", "decision": "exclude", "criterion": "E4", "reason": "Grid service architecture."}
+{"rid": "W2122492666", "decision": "exclude", "criterion": "E4", "reason": "Self-organizing storage cluster design."}
+{"rid": "W4256447322", "decision": "exclude", "criterion": "E4", "reason": "Scientific data portal clients."}
+{"rid": "W1608355481", "decision": "exclude", "criterion": "E2", "reason": "Aerospace application parallel performance on Columbia."}
+{"rid": "W3149369343", "decision": "exclude", "criterion": "E4", "reason": "Grid computing for image guided neurosurgery."}
+{"rid": "W3149897765", "decision": "exclude", "criterion": "E3", "reason": "Blue Gene/L operating system design."}
+{"rid": "W4241246776", "decision": "exclude", "criterion": "E2", "reason": "Processor-in-memory architecture design."}
+{"rid": "W2111960802", "decision": "exclude", "criterion": "E4", "reason": "QCD-specific computer hardware description."}
+{"rid": "W3151832975", "decision": "exclude", "criterion": "E4", "reason": "Web server workload invariants."}
+{"rid": "W2156838587", "decision": "exclude", "criterion": "E2", "reason": "PIM architecture tradeoff modeling."}
+{"rid": "W3151103938", "decision": "exclude", "criterion": "E2", "reason": "Fat-tree interconnect scheduling hardware."}
+{"rid": "W4254160181", "decision": "exclude", "criterion": "E2", "reason": "Distributed rendering for tiled displays."}
+{"rid": "W4246404804", "decision": "exclude", "criterion": "E2", "reason": "Cache analysis simulator tools."}
+{"rid": "W2151434489", "decision": "exclude", "criterion": "E2", "reason": "MPI message compression library."}
+{"rid": "W2147528749", "decision": "exclude", "criterion": "E2", "reason": "Spectral hydrodynamics solver algorithms."}
+{"rid": "W2132917113", "decision": "exclude", "criterion": "E4", "reason": "Low-power cluster hardware prototype."}
+{"rid": "W2155967587", "decision": "exclude", "criterion": "E2", "reason": "Large finite element solver framework."}
+{"rid": "W3150878027", "decision": "exclude", "criterion": "E2", "reason": "Reconfigurable computing for molecular dynamics."}
+{"rid": "W2057728993", "decision": "exclude", "criterion": "E4", "reason": "Parallel TCP stream coordination."}
+{"rid": "W4250560638", "decision": "exclude", "criterion": "E4", "reason": "Disk cache replacement for data grids."}
+{"rid": "W2108244650", "decision": "exclude", "criterion": "E2", "reason": "All-to-all collective communication optimization."}
+{"rid": "W1568141040", "decision": "exclude", "criterion": "E4", "reason": "Highway traffic change detection."}
+{"rid": "W3144888930", "decision": "exclude", "criterion": "E4", "reason": "XML processor benchmarking for grid services."}
+{"rid": "W4249456511", "decision": "exclude", "criterion": "E2", "reason": "Sparse matrix code synthesis compiler."}
+{"rid": "W4234596879", "decision": "exclude", "criterion": "E2", "reason": "MPI quality-of-service architecture."}
+{"rid": "W2103520950", "decision": "exclude", "criterion": "E3", "reason": "Global identity technique for grid administration."}
+{"rid": "W4244944062", "decision": "exclude", "criterion": "E2", "reason": "Parallel Lagrangian flow simulation method."}
+{"rid": "W4230512505", "decision": "exclude", "criterion": "E4", "reason": "Multiscale simulation on grid of clusters."}
+{"rid": "W1995349618", "decision": "exclude", "criterion": "E2", "reason": "Parallel texture analysis implementation."}
+{"rid": "W2123412159", "decision": "exclude", "criterion": "E2", "reason": "Execution model for data distribution on heterogeneous clusters."}
+{"rid": "W4243208747", "decision": "exclude", "criterion": "E2", "reason": "Plasma simulation performance on Earth Simulator."}
+{"rid": "W2140583845", "decision": "exclude", "criterion": "E2", "reason": "Scientific application performance on scalar and vector platforms."}
+{"rid": "W4247060036", "decision": "exclude", "criterion": "E1", "reason": "Resource management framework design; no user practice evidence."}
+{"rid": "W4241489583", "decision": "exclude", "criterion": "E2", "reason": "MPI-2 one-sided communication implementation."}
+{"rid": "W2082260169", "decision": "exclude", "criterion": "E4", "reason": "File-bundle caching algorithms for data grids."}
+{"rid": "W4239293011", "decision": "exclude", "criterion": "E2", "reason": "Hardware counter memory bottleneck isolation."}
+{"rid": "W2117316314", "decision": "exclude", "criterion": "E4", "reason": "Biomolecular simulation grid environment."}
+{"rid": "W4256134767", "decision": "exclude", "criterion": "E2", "reason": "Parallel language comparison on NAS MG."}
+{"rid": "W4235816673", "decision": "exclude", "criterion": "E4", "reason": "Network processor route lookup cache."}
+{"rid": "W2162870125", "decision": "exclude", "criterion": "E4", "reason": "Moore's Law and supercomputer simulation argument."}
+{"rid": "W2059082469", "decision": "exclude", "criterion": "E2", "reason": "Computation regrouping for cache locality."}
+{"rid": "W4238394258", "decision": "exclude", "criterion": "E2", "reason": "Turbopump simulation code performance."}
+{"rid": "W4230590135", "decision": "exclude", "criterion": "E4", "reason": "Web server cluster fault resilience."}
+{"rid": "W4252552241", "decision": "exclude", "criterion": "E4", "reason": "Merging data streams over networks."}
+{"rid": "W2061458716", "decision": "exclude", "criterion": "E4", "reason": "Vehicle blade design on computing grid."}
+{"rid": "W4230795913", "decision": "exclude", "criterion": "E2", "reason": "Static scheduling for sparse LU factorization code."}
+{"rid": "W2541679786", "decision": "exclude", "criterion": "E2", "reason": "One-sided communication interface for Blue Gene/L."}
+{"rid": "W3145961007", "decision": "exclude", "criterion": "E4", "reason": "Distributed query processing middleware."}
+{"rid": "W4246174599", "decision": "exclude", "criterion": "E2", "reason": "Pipelined loop scheduling with network interfaces."}
+{"rid": "W3147623466", "decision": "exclude", "criterion": "E1", "reason": "Dynamic migration support for grid applications; resource reallocation design."}
+{"rid": "W4237398375", "decision": "exclude", "criterion": "E4", "reason": "Cluster-based IP router."}
+{"rid": "W3147233340", "decision": "exclude", "criterion": "E2", "reason": "Performance modeling of a beam simulation code."}
+{"rid": "W4239391167", "decision": "exclude", "criterion": "E2", "reason": "Interconnect performance evaluation of GigaNet and Myrinet."}
+{"rid": "W4252392420", "decision": "exclude", "criterion": "E4", "reason": "Middleware integrating cluster managers in network-computing hubs."}
+{"rid": "W4234438392", "decision": "exclude", "criterion": "E2", "reason": "Atmospheric simulation performance on Earth Simulator."}
+{"rid": "W218662996", "decision": "exclude", "criterion": "E4", "reason": "Network traffic analytics workflow."}
+{"rid": "W2129965536", "decision": "exclude", "criterion": "E2", "reason": "MPI performance analysis tool."}
+{"rid": "W4253274842", "decision": "exclude", "criterion": "E4", "reason": "Data transfer facility over backbone networks."}
+{"rid": "W2150174818", "decision": "exclude", "criterion": "E4", "reason": "Music information retrieval project."}
+{"rid": "W4252065793", "decision": "exclude", "criterion": "E4", "reason": "Grid integration of chemistry applications."}
+{"rid": "W1819622100", "decision": "exclude", "criterion": "E4", "reason": "Superconductor technology roadmap."}
+{"rid": "W4251918647", "decision": "exclude", "criterion": "E4", "reason": "Grid monitoring data archives."}
+{"rid": "W2062616953", "decision": "exclude", "criterion": "E4", "reason": "Keynote on HPC economy; no abstract, title unrelated to job scripts."}
+{"rid": "W4232200887", "decision": "exclude", "criterion": "E4", "reason": "Conference title page."}
+{"rid": "W4247905953", "decision": "exclude", "criterion": "E4", "reason": "Tapping sound analysis on computing grid."}
+{"rid": "W1519941942", "decision": "exclude", "criterion": "E4", "reason": "Technology and architecture hybrid outlook."}
+{"rid": "W2068368155", "decision": "exclude", "criterion": "E4", "reason": "Keynote on computing for discovery; no abstract."}
+{"rid": "W4206330801", "decision": "exclude", "criterion": "E4", "reason": "Conference cover page."}
+{"rid": "W4239028682", "decision": "exclude", "criterion": "E4", "reason": "Conference committees listing."}
+{"rid": "W4243410245", "decision": "exclude", "criterion": "E2", "reason": "Hardware coherency prediction."}
+{"rid": "W4249523158", "decision": "exclude", "criterion": "E4", "reason": "Conference title page."}
+{"rid": "W4251929694", "decision": "exclude", "criterion": "E4", "reason": "Conference copyright page."}
+{"rid": "W4253153194", "decision": "exclude", "criterion": "E2", "reason": "Scalable algorithms for adaptive statistical designs."}
+{"rid": "W4254395649", "decision": "exclude", "criterion": "E4", "reason": "Conference front matter topic list."}
+{"rid": "W2964301053", "decision": "uncertain", "criterion": "I1", "reason": "Supercomputer monitoring and analytics for users; may report job efficiency findings."}
+{"rid": "W1496414880", "decision": "exclude", "criterion": "E2", "reason": "Memory system research problems."}
+{"rid": "W2553043960", "decision": "exclude", "criterion": "E2", "reason": "Number format for computation."}
+{"rid": "W2803016101", "decision": "exclude", "criterion": "E4", "reason": "Survey of HPC storage systems."}
+{"rid": "W2471888666", "decision": "exclude", "criterion": "E2", "reason": "Data compression for climate data."}
+{"rid": "W2593708678", "decision": "exclude", "criterion": "E4", "reason": "Scientific software development kit foundations."}
+{"rid": "W4210359307", "decision": "exclude", "criterion": "E4", "reason": "Turbulence model for urban canopy."}
+{"rid": "W4312841130", "decision": "exclude", "criterion": "E2", "reason": "Neural network PDE identification on AI accelerator."}
+{"rid": "W2914386966", "decision": "exclude", "criterion": "E4", "reason": "Molecular docking for enzyme inhibition."}
+{"rid": "W2433127051", "decision": "exclude", "criterion": "E2", "reason": "Numerical modeling framework INMOST."}
+{"rid": "W2901673260", "decision": "exclude", "criterion": "E2", "reason": "Graph algorithm implementations for vector systems."}
+{"rid": "W2340091566", "decision": "exclude", "criterion": "E2", "reason": "Parallel programming models for dense linear algebra."}
+{"rid": "W2896835840", "decision": "exclude", "criterion": "E2", "reason": "Parallel numerical algorithm implementation."}
+{"rid": "W2799803262", "decision": "exclude", "criterion": "E4", "reason": "Machine learning for computer architecture guide."}
+{"rid": "W4210731778", "decision": "exclude", "criterion": "E2", "reason": "Shallow water model parallel implementation."}
+{"rid": "W4380249024", "decision": "exclude", "criterion": "E4", "reason": "Propeller noise simulation."}
+{"rid": "W1582213161", "decision": "exclude", "criterion": "E2", "reason": "Parallel performance measurement tools survey."}
+{"rid": "W2566279479", "decision": "exclude", "criterion": "E2", "reason": "Predicting Lustre file access times with neural networks."}
+{"rid": "W3105771019", "decision": "exclude", "criterion": "E4", "reason": "Drug design docking study."}
+{"rid": "W2533137494", "decision": "exclude", "criterion": "E3", "reason": "System observability and monitoring for exascale."}
+{"rid": "W1915110896", "decision": "exclude", "criterion": "E2", "reason": "Energy-efficient algorithms for ultrascale systems."}
+{"rid": "W3045470177", "decision": "exclude", "criterion": "E2", "reason": "Domain-specific language compiler for climate codes."}
+{"rid": "W2248320453", "decision": "exclude", "criterion": "E2", "reason": "In situ visualization and data exploration."}
+{"rid": "W3117216341", "decision": "exclude", "criterion": "E4", "reason": "Hemostatic response modeling."}
+{"rid": "W4210498924", "decision": "exclude", "criterion": "E2", "reason": "Molecular dynamics plugin integration."}
+{"rid": "W2954208457", "decision": "exclude", "criterion": "E2", "reason": "Galactic disk code parallel implementation."}
+{"rid": "W3004174057", "decision": "exclude", "criterion": "E2", "reason": "CFD code reliability engineering."}
+{"rid": "W3116215207", "decision": "exclude", "criterion": "E2", "reason": "Regional climate model parallel scaling; application-level efficiency."}
+{"rid": "W2913371107", "decision": "exclude", "criterion": "E4", "reason": "Qubit modelling with quantum chemistry package."}
+{"rid": "W4403777315", "decision": "exclude", "criterion": "E4", "reason": "Quantum-chemical study of compounds."}
+{"rid": "W2569997548", "decision": "exclude", "criterion": "E2", "reason": "Algorithm properties analysis of Cholesky decomposition."}
+{"rid": "W2784083101", "decision": "exclude", "criterion": "E4", "reason": "Load balancing dashboard for distributed systems."}
+{"rid": "W2096831469", "decision": "exclude", "criterion": "E2", "reason": "Energy measurement tools survey."}
+{"rid": "W3085234394", "decision": "exclude", "criterion": "E2", "reason": "Record-and-replay techniques survey."}
+{"rid": "W2963943756", "decision": "exclude", "criterion": "E2", "reason": "Stencil code GPU performance limits."}
+{"rid": "W3196146255", "decision": "exclude", "criterion": "E2", "reason": "Seismic redatuming acceleration on vector hardware."}
+{"rid": "W2596708748", "decision": "exclude", "criterion": "E4", "reason": "CPU usage data accuracy in Linux kernel."}
+{"rid": "W4313025707", "decision": "exclude", "criterion": "E4", "reason": "Molecular dynamics of protein-DNA complexes."}
+{"rid": "W2947212999", "decision": "exclude", "criterion": "E2", "reason": "Flow solver vectorization performance."}
+{"rid": "W1688172696", "decision": "exclude", "criterion": "E4", "reason": "Ultrascale applications overview."}
+{"rid": "W2515406283", "decision": "exclude", "criterion": "E2", "reason": "Fault-resilient MPI library design."}
+{"rid": "W3045184152", "decision": "exclude", "criterion": "E4", "reason": "Reproducibility vision for cyberinfrastructure; no job-script practice finding."}
+{"rid": "W4390957975", "decision": "exclude", "criterion": "E4", "reason": "Quantum-chemical study of tetrazine compounds."}
+{"rid": "W4281485595", "decision": "exclude", "criterion": "E2", "reason": "Land surface model parallel implementation."}
+{"rid": "W4390961710", "decision": "exclude", "criterion": "E4", "reason": "Molecular ordering analysis utilities."}
+{"rid": "W4390958076", "decision": "exclude", "criterion": "E4", "reason": "Digital twins overview."}
+{"rid": "W4407139656", "decision": "exclude", "criterion": "E4", "reason": "Seismology numerical modeling."}
+{"rid": "W4410390307", "decision": "exclude", "criterion": "E4", "reason": "Vortex flow numerical simulation."}
+{"rid": "W7124717512", "decision": "exclude", "criterion": "E4", "reason": "Variational data assimilation for soil carbon models."}
+{"rid": "W2513311087", "decision": "exclude", "criterion": "E4", "reason": "Reconfigurable computer systems history."}
+{"rid": "W2994829816", "decision": "exclude", "criterion": "E2", "reason": "Automatic OpenACC porting compiler tool."}
+{"rid": "W3044049479", "decision": "exclude", "criterion": "E2", "reason": "Mapping task graphs onto reconfigurable hardware."}
+{"rid": "W3208541341", "decision": "exclude", "criterion": "E2", "reason": "Linear programming validation algorithm on clusters."}
+{"rid": "W4313318966", "decision": "exclude", "criterion": "E2", "reason": "CFD code adaptation for hybrid supercomputers."}
+{"rid": "W2907928897", "decision": "exclude", "criterion": "E4", "reason": "Numerical scheme for nonlinear Schrodinger equation."}
+{"rid": "W4281491322", "decision": "exclude", "criterion": "E4", "reason": "Air quality modeling system."}
+{"rid": "W4313056585", "decision": "exclude", "criterion": "E4", "reason": "Enzyme oxygen binding molecular modeling."}
+{"rid": "W2463703454", "decision": "exclude", "criterion": "E2", "reason": "Live programming for simulation codes."}
+{"rid": "W2884342861", "decision": "exclude", "criterion": "E4", "reason": "Coarse-grained biomolecule model."}
+{"rid": "W2232738904", "decision": "exclude", "criterion": "E3", "reason": "Green500 cluster hardware power optimization."}
+{"rid": "W2909322509", "decision": "exclude", "criterion": "E4", "reason": "Parachute flight dynamics modeling."}
+{"rid": "W3106064488", "decision": "exclude", "criterion": "E4", "reason": "Drug design for SARS-CoV-2 protease."}
+{"rid": "W2778327284", "decision": "exclude", "criterion": "E2", "reason": "In-situ volume rendering framework performance."}
+{"rid": "W2948208947", "decision": "exclude", "criterion": "E4", "reason": "Thin film molecular dynamics simulation."}
+{"rid": "W3166030858", "decision": "exclude", "criterion": "E4", "reason": "Wind forecastability for deep learning."}
+{"rid": "W4312972211", "decision": "exclude", "criterion": "E4", "reason": "Nucleosome ion atmosphere simulation."}
+{"rid": "W4380248971", "decision": "exclude", "criterion": "E4", "reason": "Gas cloud expansion kinetic simulation."}
+{"rid": "W2566776102", "decision": "exclude", "criterion": "E4", "reason": "Cultural heritage imaging data processing."}
+{"rid": "W2953381973", "decision": "exclude", "criterion": "E2", "reason": "Processor architecture for sparse matrices."}
+{"rid": "W3117173923", "decision": "exclude", "criterion": "E4", "reason": "Ultrasound tomography simulation design."}
+{"rid": "W4380248967", "decision": "exclude", "criterion": "E4", "reason": "Car tire transient wave analysis."}
+{"rid": "W4390957974", "decision": "exclude", "criterion": "E4", "reason": "Plasma injection simulation."}
+{"rid": "W4399398210", "decision": "exclude", "criterion": "E4", "reason": "Gravity field recovery program."}
+{"rid": "W4414929235", "decision": "exclude", "criterion": "E4", "reason": "Cosmic ray detector data analysis."}
+{"rid": "W2939325466", "decision": "exclude", "criterion": "E2", "reason": "FPGA kernel benchmarks for lattice QCD."}
+{"rid": "W2144423531", "decision": "exclude", "criterion": "E4", "reason": "Ultrascale resilience challenges overview."}
+{"rid": "W2883169847", "decision": "exclude", "criterion": "E2", "reason": "Ensemble averaging for turbulent flow simulation performance."}
+{"rid": "W2914556449", "decision": "exclude", "criterion": "E4", "reason": "Quantum chemistry of metal ions on graphene."}
+{"rid": "W2949272455", "decision": "exclude", "criterion": "E2", "reason": "Stencil performance measurement methodology."}
+{"rid": "W3000814864", "decision": "exclude", "criterion": "E4", "reason": "Computational chemistry method assessment."}
+{"rid": "W3173381570", "decision": "exclude", "criterion": "E2", "reason": "Deep learning image training benchmarks for hardware."}
+{"rid": "W4210290662", "decision": "exclude", "criterion": "E2", "reason": "Scalability of mapping computational tasks to architectures."}
+{"rid": "W4313316969", "decision": "exclude", "criterion": "E4", "reason": "Propeller flow acoustic simulation method."}
+{"rid": "W1677891025", "decision": "exclude", "criterion": "E2", "reason": "MPI mechanism acceleration."}
+{"rid": "W2560894294", "decision": "exclude", "criterion": "E2", "reason": "Hybrid CPU and Xeon Phi plasma code implementation."}
+{"rid": "W2582721255", "decision": "exclude", "criterion": "E2", "reason": "In situ visualization and extract databases."}
+{"rid": "W2781369399", "decision": "exclude", "criterion": "E2", "reason": "Seismic processing hardware performance comparison."}
+{"rid": "W2908310689", "decision": "exclude", "criterion": "E4", "reason": "Heterostructure magnetic properties modeling."}
+{"rid": "W2914611102", "decision": "exclude", "criterion": "E2", "reason": "Flux splitting numerical method."}
+{"rid": "W2963943767", "decision": "exclude", "criterion": "E2", "reason": "Application file-access pattern interference; code-level I/O."}
+{"rid": "W2992037879", "decision": "exclude", "criterion": "E2", "reason": "Vector processor cache design."}
+{"rid": "W3118037710", "decision": "exclude", "criterion": "E4", "reason": "Chromosome structure computational modeling."}
+{"rid": "W3211825991", "decision": "exclude", "criterion": "E2", "reason": "Porting liquid crystal simulation software to architectures."}
+{"rid": "W4312837569", "decision": "exclude", "criterion": "E4", "reason": "Enzyme molecular modeling study."}
+{"rid": "W4313121875", "decision": "exclude", "criterion": "E4", "reason": "Enzyme structure modeling study."}
+{"rid": "W4386228146", "decision": "exclude", "criterion": "E2", "reason": "High-level synthesis toolchain for FPGAs."}
+{"rid": "W4386228209", "decision": "exclude", "criterion": "E2", "reason": "Parallel programming language semantics."}
+{"rid": "W4392055222", "decision": "exclude", "criterion": "E4", "reason": "Micro-jet excitation simulation."}
+{"rid": "W4399398194", "decision": "exclude", "criterion": "E4", "reason": "Thin film atomistic simulation study."}
+{"rid": "W4401341491", "decision": "exclude", "criterion": "E2", "reason": "GPU CFD method for jet noise."}
+{"rid": "W4403777021", "decision": "exclude", "criterion": "E4", "reason": "Wing noise simulation study."}
+{"rid": "W4403777416", "decision": "exclude", "criterion": "E2", "reason": "Linear programming algorithm scalable implementation."}
+{"rid": "W4407139674", "decision": "exclude", "criterion": "E4", "reason": "Composite structure vibration inverse problem."}
+{"rid": "W4407139714", "decision": "exclude", "criterion": "E2", "reason": "Greedy algorithm for decomposing seismic computations."}
+{"rid": "W4410390324", "decision": "exclude", "criterion": "E4", "reason": "Wing noise source numerical study."}
+{"rid": "W4414929216", "decision": "exclude", "criterion": "E4", "reason": "Bacterial microtubule molecular dynamics."}
+{"rid": "W4414929236", "decision": "exclude", "criterion": "E2", "reason": "Hydrodynamic simulation efficiency with more GPUs per node; application scaling."}
+{"rid": "W7116629949", "decision": "exclude", "criterion": "E4", "reason": "Russian language model evaluation dataset."}
+{"rid": "W7116630812", "decision": "exclude", "criterion": "E4", "reason": "Language models emotional word assessment."}
+{"rid": "W7116631494", "decision": "exclude", "criterion": "E4", "reason": "Language model prompting for Russian parsing."}
+{"rid": "W7124726916", "decision": "exclude", "criterion": "E2", "reason": "GPU large-eddy simulation model development."}
+{"rid": "W7124812048", "decision": "exclude", "criterion": "E4", "reason": "Language model distillation for Russian."}
+{"rid": "W7156151119", "decision": "exclude", "criterion": "E4", "reason": "Polymer molecular dynamics modeling."}
+{"rid": "W7156335155", "decision": "exclude", "criterion": "E4", "reason": "Threonine conformational molecular modeling."}
+{"rid": "W7171797170", "decision": "uncertain", "criterion": "I1", "reason": "Survival ML predicting execution time for jobs exceeding allotted time windows."}
+{"rid": "W7171822754", "decision": "exclude", "criterion": "E2", "reason": "GPU performance for Poisson equation solver."}
+{"rid": "W7171863250", "decision": "exclude", "criterion": "E2", "reason": "FPGA parallelizing compiler."}

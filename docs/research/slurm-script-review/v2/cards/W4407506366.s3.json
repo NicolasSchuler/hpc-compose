@@ -1,0 +1,27 @@
+{
+  "source_id": "W4407506366",
+  "title": "Impact of Job Scheduling Policy Changes on User Behaviour and System Response: The Case of the Santos Dumont Supercomputer in Brazil",
+  "year": 2025,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W4407506366.md",
+  "lines_read": 329,
+  "total_lines": 329,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "exclude",
+    "criterion": "E3",
+    "reason": "Analyses the aggregate effect of a site-level queue-policy change on job geometry, interarrival and waiting-time distributions, finds no attributable change in user behaviour, and reports no job-script practice."
+  },
+  "tier": "X",
+  "summary": "Exploratory analysis of Santos Dumont (LNCC, Slurm) accounting records from mid-2017 to mid-2019 around a May 2018 queue-policy change that added geometry-tailored queues (small, minimum core counts). It compares interarrival time, expected job geometry (requested cores x requested wall-clock time) and queue waiting time before and after the change with Kolmogorov-Smirnov tests, then by waiting-time cohort and by project. It finds the change affected short- and long-waiting jobs differently (shorter jobs waited longer, longer ones less) but cannot attribute user behaviour changes to the policy. There is no practice-level finding about job scripts.",
+  "instances": [],
+  "tools_or_rules": [],
+  "figure_dependent_claims": [
+    "Fig. 1: ECDFs of queue waiting time by quartile before and after the change.",
+    "Fig. 2: AC-to-BC ratios of medians per project and cohort."
+  ],
+  "snowball_leads": [
+    "Rodrigo, Ostberg, Elmroth, Antypas, Gerber, Ramakrishnan 2018, Towards understanding HPC users and systems: a NERSC case study",
+    "Jakobsche, Lachiche, Ciorba 2023, Investigating HPC job resource requests and job efficiency reporting"
+  ],
+  "notes": "Context only. The text states, citing a prior lecture-style analysis [4], that geometry-tailored queues increased wall-clock time estimation accuracy and helped Slurm backfilling, with the 95th percentile waiting time falling from about 54 h to about 18 h; this is a claim about a site policy and is not independently shown in this paper. Resource limits in the first cluster were per queue (max wall-clock hours, cores, running and enqueued jobs per user) and nodes were exclusive. The Jakobsche 2023 paper on resource-request accuracy reporting is the more relevant lead."
+}

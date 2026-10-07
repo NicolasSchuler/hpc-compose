@@ -1,27 +1,29 @@
 # Scholarly corpus and reading inventory
 
-Reconciled inventory after Zotero recovery, 2026-10-03.
+Reconciled inventory after the remaining-candidate continuation, 2026-10-03.
 
-**122 distinct relevant papers fully read**, comprising **44 Direct**, **52 Supporting HPC evidence**, and **26 Transferable analysis method** papers. Complete supplied editions total **1,496 PDF pages**, including covers/references/appendices where present. Page totals measure reading scope, not evidence quality or independence. Each record gives actual sequential coverage, visuals, limitations and pending human validation.
+**141 distinct relevant papers fully read**, comprising **48 Direct**, **61 Supporting HPC evidence**, and **32 Transferable analysis method** papers. Complete supplied editions total **1,971 PDF pages**, including covers/references/appendices where present. Page totals measure reading scope, not evidence quality or independence. Each record gives actual sequential coverage, visuals, limitations and pending human validation.
 
-These are papers relevant to the declared review questions, not all direct Slurm-script studies. Transferable-method findings do not establish HPC prevalence or performance effects. The separate center stream has 17 full documents from 14 producers and contributes zero to the paper count.
+These papers address the declared review questions; they are not all direct Slurm-script studies. Transferable-method findings do not establish HPC prevalence or performance effects. The separate center stream has 17 full documents from 14 producers and contributes zero to the paper count.
 
-The lane registers contain 151 entries. Removing 5 resource-to-parent ownership aliases leaves 146 distinct candidate records: 17 candidate, 6 excluded, 122 full read, 1 partial.
+The lane registers contain 151 entries. Removing five resource-to-parent ownership aliases leaves 146 canonical records: 141 full read, 0 partial, 0 candidate, 0 unavailable, 5 excluded.
 
-These are retained-candidate inventory counts, not a count of all search hits or an exhaustive PRISMA screening flow. Candidates can have accessible text without having been read. Unavailable means the main text could not be obtained through the recorded attempts, not that it is unavailable worldwide. One complete supplied edition is counted once; related reports and datasets are discussed in [study-families.md](study-families.md).
+These are retained-candidate inventory counts, not all search hits or an exhaustive PRISMA screening flow. Full reading and eligibility are separate: a completely read exclusion does not enter the eligible-paper total. Unavailable means the main text could not be obtained through the recorded attempts, not that it is unavailable worldwide. One complete supplied edition is counted once; [study families](study-families.md) identify important report/data dependencies.
 
-Bibliographic metadata, candidate dispositions and source links are in [corpus.json](corpus.json); its record_path values are relative to this review directory. The original lane indexes preserve access attempts and ownership in their original path conventions. Missing-main-text requests are collected in [access-requests.md](access-requests.md).
+Bibliographic metadata, dispositions and source links are in [corpus.json](corpus.json); record_path values are relative to this review directory. Lane indexes retain previous access attempts and now reflect the updated decisions. The [continuation summary](continuation/README.md) records the 18 queued assessments; [access requests](access-requests.md) distinguish access gaps from unresolved reading or identity.
+
+The adversarial eligibility check reopened two previously excluded methods reports after complete primary-text reading: the [GLITCH extension](papers/methods-glitch-demo-companion.md) and [IaC taxonomy study](papers/methods-security-taxonomy.md). Initial exclusions remain in their machine-readable screening histories. Each included source now states its synthesis use, and every extracted evidence row has explicit [family and role codes](catalog.md#passage-assignments-and-synthesis-roles). This AI coding coverage does not establish full-source extraction completeness or human validation.
 
 ## Completed readings by lane
 
 | Lane | Full papers | PDF pages |
 | --- | ---: | ---: |
-| batch | 21 | 257 |
-| methods | 25 | 337 |
-| placement | 22 | 261 |
+| batch | 22 | 351 |
+| methods | 31 | 476 |
+| placement | 26 | 344 |
 | resources | 26 | 263 |
-| walltime | 8 | 127 |
-| workflows | 20 | 251 |
+| walltime | 10 | 193 |
+| workflows | 26 | 344 |
 
 ## Direct
 
@@ -30,8 +32,10 @@ Bibliographic metadata, candidate dispositions and source links are in [corpus.j
 | [The Impact of More Accurate Requested Runtimes on Production Job Scheduling Performance](papers/walltime-impact.md) | 2002 | 24 | [10.1007/3-540-36180-4_7](https://pages.cs.wisc.edu/~vernon/papers/hpjs.02jsspp.pdf) |
 | [SLURM: Simple Linux Utility for Resource Management](papers/batch-yoo-2003-slurm.md) | 2003 | 18 | [10.1007/10968987_3](https://www.osti.gov/servlets/purl/15003520) |
 | [Are User Runtime Estimates Inherently Inaccurate?](papers/walltime-inherently-inaccurate.md) | 2005 | 11 | [10.1007/11407522_14](https://link.springer.com/content/pdf/10.1007/11407522_14.pdf) |
+| [Modeling User Runtime Estimates](papers/walltime-modeling.md) | 2005 | 34 | [10.1007/11605300_1](https://yoav.net.technion.ac.il/files/2016/05/Est05JSSPP.pdf) |
 | [On the User–Scheduler Dialogue: Studies of User-Provided Runtime Estimates and Utility Functions](papers/walltime-user-dialogue.md) | 2006 | 12 | [10.1177/1094342006068414](https://journals.sagepub.com/doi/10.1177/1094342006068414) |
 | [The Dynamics of Backfilling: Solving the Mystery of Why Increased Inaccuracy May Help](papers/walltime-dynamics.md) | 2006 | 11 | [10.1109/IISWC.2006.302737](https://dants.github.io/papers/BackfillDyn06IISWC.pdf) |
+| [Backfilling Using System-Generated Predictions Rather Than User Runtime Estimates](papers/walltime-predictions.md) | 2007 | 32 | [10.1109/TPDS.2007.70606](https://yoav.net.technion.ac.il/files/2016/05/Pred07TPDS.pdf) |
 | [HPC Usage Behavior Analysis and Performance Estimation with Machine Learning Techniques](papers/resources-hpc-usage-behavior.md) | 2012 | 7 | [full-text source](https://worldcomp-proceedings.com/proc/p2012/PDP4282.pdf) |
 | [Comprehensive Resource Use Monitoring for HPC Systems with TACC Stats](papers/resources-tacc-stats.md) | 2014 | 9 | [10.1109/HUST.2014.7](https://tacc.utexas.edu/media/filer_public/35/b3/35b3a32a-3c48-4d4b-a803-f9aa30c92b52/tacc_stats_hust.pdf) |
 | [User Environment Tracking and Problem Detection with XALT](papers/batch-agrawal-2014-xalt.md) | 2014 | 9 | [10.1109/HUST.2014.6](https://www.osti.gov/servlets/purl/1286770) |
@@ -43,11 +47,13 @@ Bibliographic metadata, candidate dispositions and source links are in [corpus.j
 | [Understanding Application and System Performance Through System-wide Monitoring](papers/resources-tacc-system-monitoring.md) | 2016 | 9 | [10.1109/IPDPSW.2016.145](https://doi.org/10.1109/IPDPSW.2016.145) |
 | [METAQ: Bundle Supercomputing Tasks](papers/workflows-metaq.md) | 2017 | 15 | [arXiv:1702.06122v1](https://arxiv.org/abs/1702.06122v1) |
 | [Preparing NERSC users for Cori, a Cray XC40 system with Intel Many Integrated Cores](papers/placement-cori-users.md) | 2017 | 15 | [10.1002/cpe.4291 (2018 journal edition; 2017 CUG preprint read)](https://cug.org/proceedings/cug2017_proceedings/includes/files/pap161s2-file1.pdf) |
+| [Job Management and Task Bundling](papers/workflows-job-management-task-bundling.md) | 2018 | 8 | [10.1051/epjconf/201817509007; arXiv:1710.01986v1](https://arxiv.org/abs/1710.01986v1) |
 | [Machine Learning Predictions for Underestimation of Job Runtime on HPC System](papers/walltime-underestimation-ml.md) | 2018 | 20 | [10.1007/978-3-319-69953-0_11](https://link.springer.com/content/pdf/10.1007/978-3-319-69953-0_11.pdf) |
 | [Sarus: Highly Scalable Docker Containers for HPC Systems](papers/batch-benedicic-2019-sarus.md) | 2019 | 15 | [10.1007/978-3-030-34356-9_5](https://doi.org/10.1007/978-3-030-34356-9_5) |
 | [User Estimates Inaccuracy Study in HPC Scheduler](papers/walltime-inaccuracy-study.md) | 2019 | 11 | [10.1007/978-3-319-91446-6_47](https://link.springer.com/content/pdf/10.1007/978-3-319-91446-6_47.pdf) |
 | [Correcting Job Walltime in a Resource-Constrained Environment](papers/walltime-correction.md) | 2020 | 20 | [10.1007/978-3-030-48842-0_8](https://link.springer.com/content/pdf/10.1007/978-3-030-48842-0_8.pdf) |
 | [Exascale potholes for HPC: Execution performance and variability analysis of the flagship application code HemeLB](papers/placement-hemelb-variability.md) | 2020 | 12 | [10.1109/HUSTProtools51951.2020.00014](https://apps.fz-juelich.de/jsc-pubsystem/zotero-lists/attachments/2020-Exascale_potholes_for_HPC__Execution_performance_and_variability_analysis_of_the_flagship_application_code_HemeLB-PYUF4KXY.pdf) |
+| [PAP: Performance Analysis Portal for HPC Applications](papers/batch-jakobsche-2020-pap.md) | 2020 | 94 | [full-text source](https://hpc.dmi.unibas.ch/wp-content/uploads/sites/87/2020/10/2020_thomas_jakobsche_ma_thesisfebruary2020.pdf) |
 | [Fifteen quick tips for success with HPC, i.e., responsibly BASHing that Linux cluster](papers/batch-alnasir-2021-fifteen-tips.md) | 2021 | 9 | [10.1371/journal.pcbi.1009207](https://journals.plos.org/ploscompbiol/article?id=10.1371/journal.pcbi.1009207) |
 | [Toward Real-time Analysis of Experimental Science Workloads on Geographically Distributed Supercomputers](papers/workflows-balsam-realtime.md) | 2021 | 13 | [arXiv:2105.06571v2](https://arxiv.org/abs/2105.06571v2) |
 | [Accelerating Scientific Workflows on HPC Platforms with In Situ Processing](papers/workflows-insitu-workflows.md) | 2022 | 10 | [10.1109/CCGrid54584.2022.00009](https://web.cels.anl.gov/~tpeterka/papers/2022/do-ccgrid22-paper.pdf) |
@@ -78,34 +84,42 @@ Bibliographic metadata, candidate dispositions and source links are in [corpus.j
 | --- | ---: | ---: | --- |
 | [MPIPP: An Automatic Profile-guided Parallel Process Placement Toolset for SMP Clusters and Multiclusters](papers/placement-mpipp.md) | 2006 | 8 | [10.1145/1183401.1183451](https://pacman.cs.tsinghua.edu.cn/~cwg/papers_cwg/mpipp.pdf) |
 | [Falkon: a Fast and Light-weight tasK executiON framework](papers/workflows-falkon.md) | 2007 | 12 | [10.1145/1362622.1362680](https://www.cs.iit.edu/~iraicu/research/publications/2007_SC07_Falkon.pdf) |
+| [Accelerating Large-scale Data Exploration through Data Diffusion](papers/workflows-data-diffusion.md) | 2008 | 9 | [10.1145/1383519.1383521; arXiv:0808.3546v1](https://arxiv.org/abs/0808.3546v1) |
+| [Realizing Fast, Scalable and Reliable Scientific Computations in Grid Environments](papers/workflows-swift-grid.md) | 2008 | 40 | [arXiv:0808.3548v1](https://arxiv.org/abs/0808.3548v1) |
 | [Towards Loosely-Coupled Programming on Petascale Systems](papers/workflows-loosely-coupled.md) | 2008 | 12 | [10.1109/SC.2008.5219768; arXiv:0808.3540v2](https://arxiv.org/abs/0808.3540v2) |
 | [Workflow Task Clustering for Best Effort Systems with Pegasus](papers/workflows-pegasus-clustering.md) | 2008 | 8 | [10.1145/1341811.1341822](https://scitech.group/files/publications/singh2008clustering.pdf) |
 | [Communication Characteristics and Hybrid MPI/OpenMP Parallel Programming on Clusters of Multi-core SMP Nodes](papers/placement-hybrid-cug.md) | 2009 | 13 | [full-text source](https://blogs.fau.de/hager/files/2010/07/cug09_hager_jost_rabenseifner.pdf) |
 | [Towards an Efficient Process Placement Policy for MPI Applications in Multicore Environments](papers/placement-efficient-mpi-placement.md) | 2009 | 13 | [10.1007/978-3-642-03770-2_17; HAL inria-00392581v2](https://inria.hal.science/inria-00392581) |
+| [hwloc: A Generic Framework for Managing Hardware Affinities in HPC Applications](papers/placement-hwloc.md) | 2010 | 7 | [full-text source](https://www.open-mpi.org/papers/pdp-2010/hwloc-pdp-2010.pdf) |
 | [Near-Optimal Placement of MPI Processes on Hierarchical NUMA Architectures](papers/placement-near-optimal-numa.md) | 2010 | 12 | [10.1007/978-3-642-15291-7_20](https://www.labri.fr/perso/ejeannot/publications/europar10.pdf) |
 | [Parameterized Specification, Configuration and Execution of Data-Intensive Scientific Workflows](papers/workflows-parameterized-workflows.md) | 2010 | 19 | [10.1007/s10586-010-0133-8](https://scitech.group/files/publications/kumar2010ccj.pdf) |
-| [hwloc: A Generic Framework for Managing Hardware Affinities in HPC Applications](papers/placement-hwloc.md) | 2010 | 7 | [full-text source](https://www.open-mpi.org/papers/pdp-2010/hwloc-pdp-2010.pdf) |
+| [Scheduling Many-Task Workloads on Supercomputers: Dealing with Trailing Tasks](papers/workflows-trailing-tasks.md) | 2010 | 10 | [10.1109/MTAGS.2010.5699433](https://experts.illinois.edu/en/publications/scheduling-many-task-workloads-on-supercomputers-dealing-with-tra/) |
 | [LIKWID: Lightweight Performance Tools](papers/placement-likwid.md) | 2011 | 12 | [10.1109/ICPPW.2010.38; arXiv:1104.4874v2](https://arxiv.org/abs/1104.4874v2) |
 | [Performance Evaluation and Analysis of Thread Pinning Strategies on Multi-Core Platforms: Case Study of SPEC OMP Applications on Intel Architectures](papers/placement-thread-pinning.md) | 2011 | 8 | [10.1109/HPCSim.2011.5999834](https://www.labri.fr/perso/barthou/ps/inria-00636845.pdf) |
 | [An Analysis of GPU Utilization Trends on the Keeneland Initial Delivery System](papers/resources-keeneland-gpu.md) | 2012 | 6 | [10.1145/2335755.2335793](https://doi.org/10.1145/2335755.2335793) |
 | [Enabling Large-scale Scientific Workflows on Petascale Resources Using MPI Master/Worker](papers/workflows-pegasus-mpi.md) | 2012 | 8 | [10.1145/2335755.2335846](https://scitech.group/files/publications/rynge2012pmc.pdf) |
 | [Mixed-mode implementation of PETSc for scalable linear algebra on multi-core processors](papers/placement-petsc-mixed-mode.md) | 2012 | 19 | [arXiv:1205.2005v2](https://arxiv.org/abs/1205.2005v2) |
+| [The Design of OpenMP Thread Affinity](papers/placement-openmp-affinity-design.md) | 2012 | 14 | [10.1007/978-3-642-30961-8_2](https://link.springer.com/chapter/10.1007/978-3-642-30961-8_2) |
 | [Comprehensive job level resource usage measurement and analysis for XSEDE HPC systems](papers/resources-xdmod-measurement.md) | 2013 | 8 | [10.1145/2484762.2484781](https://par.nsf.gov/servlets/purl/10404074) |
+| [Optimising CP2K for the Intel Xeon Phi](papers/placement-cp2k-xeon-phi.md) | 2013 | 22 | [full-text source](https://prace-ri.eu/wp-content/uploads/wp140.pdf) |
 | [Optimized Process Placement for Collective I/O Operations](papers/placement-collective-io-placement.md) | 2013 | 6 | [full-text source](https://www.open-mpi.org/papers/euro-mpi-2013-iopp/euro-mpi-2013-iopp.pdf) |
 | [An Analysis of Node Sharing on HPC Clusters using XDMoD/TACC_Stats](papers/resources-node-sharing.md) | 2014 | 8 | [10.1145/2616498.2616533](https://par.nsf.gov/servlets/purl/10404011) |
 | [CP2K Performance from Cray XT3 to XC30](papers/placement-cp2k-cray.md) | 2014 | 11 | [full-text source](https://cug.org/proceedings/cug2014_proceedings/includes/files/pap127.pdf) |
 | [Performance metrics in a hybrid MPI-OpenMP based molecular dynamics simulation with short-range interactions](papers/placement-md-rank-thread-mix.md) | 2014 | 27 | [10.1016/j.jpdc.2013.12.008; arXiv:1507.07068v1 (2015 deposit)](https://arxiv.org/abs/1507.07068v1) |
+| [Process Placement in Multicore Clusters: Algorithmic Issues and Practical Techniques](papers/placement-multicore-placement.md) | 2014 | 37 | [10.1109/TPDS.2013.104; HAL:hal-00803548](https://www.francoistessier.info/documents/RR-8269.pdf) |
 | [Open XDMoD: A Tool for the Comprehensive Management of High-Performance Computing Resources](papers/resources-open-xdmod.md) | 2015 | 11 | [10.1109/MCSE.2015.68](https://par.nsf.gov/servlets/purl/10403090) |
 | [The Impact of Process Placement and Oversubscription on Application Performance: A Case Study for Exascale Computing](papers/placement-oversubscription-wende.md) | 2015 | 6 | [full-text source](https://www.easc2015.ed.ac.uk/sites/default/files/attachments/EASC15Proceedings.pdf) |
+| [Breadth First Search Vectorization on the Intel Xeon Phi](papers/placement-bfs-affinity.md) | 2016 | 10 | [arXiv:1604.02844v1; published DOI10.1145/2903150.2903180](https://arxiv.org/abs/1604.02844v1) |
 | [Accommodating Thread-Level Heterogeneity in Coupled Parallel Applications](papers/placement-thread-heterogeneity.md) | 2017 | 10 | [10.1109/IPDPS.2017.13](https://www.compphys.de/publications/2017b.pdf) |
+| [mpibind: A Memory-Centric Affinity Algorithm for Hybrid Applications](papers/placement-mpibind.md) | 2017 | 5 | [10.1145/3132402.3132415](https://www.osti.gov/servlets/purl/1404834) |
 | [Portable, high-performance containers for HPC](papers/batch-benedicic-2017-portable-containers.md) | 2017 | 11 | [arXiv:1704.03383v1](https://arxiv.org/abs/1704.03383) |
 | [Supporting Task-level Fault-Tolerance in HPC Workflows by Launching MPI Jobs inside MPI Jobs](papers/workflows-mpi-fault-tolerance.md) | 2017 | 12 | [10.1145/3150994.3151001](https://www.mcs.anl.gov/~wozniak/papers/Launch_2017.pdf) |
-| [mpibind: A Memory-Centric Affinity Algorithm for Hybrid Applications](papers/placement-mpibind.md) | 2017 | 5 | [10.1145/3132402.3132415](https://www.osti.gov/servlets/purl/1404834) |
 | [A survey of application memory usage on a national supercomputer: An analysis of memory requirements on ARCHER](papers/resources-archer-memory.md) | 2018 | 10 | [10.1007/978-3-319-72971-8_13](https://www.dcs.warwick.ac.uk/pmbs/pmbs17/PMBS/papers/paper7.pdf) |
 | [Achieving Transparency Mapping Parallel Applications: A Memory Hierarchy Affair](papers/placement-memory-hierarchy-mapping.md) | 2018 | 5 | [10.1145/3240302.3240316](https://doi.org/10.1145/3240302.3240316) |
 | [Balsam: Automated Scheduling and Execution of Dynamic, Data-Intensive HPC Workflows](papers/workflows-balsam-dynamic.md) | 2018 | 12 | [arXiv:1909.08704v1](https://arxiv.org/abs/1909.08704v1) |
 | [Container solutions for HPC Systems: A Case Study of Using Shifter on Blue Waters](papers/batch-belkin-2018-blue-waters.md) | 2018 | 8 | [10.1145/3219104.3219145; arXiv:1808.00556v1](https://arxiv.org/abs/1808.00556) |
 | [GPU Usage Reporting](papers/resources-cscs-gpu.md) | 2018 | 4 | [full-text source](https://cug.org/proceedings/cug2018_proceedings/includes/files/pap152s2-file1.pdf) |
+| [Job Management with mpi_jm](papers/workflows-mpi-jm.md) | 2018 | 8 | [10.1007/978-3-030-02465-9_30](https://link.springer.com/chapter/10.1007/978-3-030-02465-9_30) |
 | [Towards understanding HPC users and systems: A NERSC case study](papers/resources-nersc-users.md) | 2018 | 19 | [10.1016/j.jpdc.2017.09.002](https://www.osti.gov/servlets/purl/1439236) |
 | [Using Pilot Systems to Execute Many Task Workloads on Supercomputers](papers/workflows-pilot-systems.md) | 2018 | 24 | [arXiv:1512.08194v4](https://arxiv.org/abs/1512.08194v4) |
 | [Characterizing the Performance of Executing Many-tasks on Summit](papers/workflows-many-tasks-summit.md) | 2019 | 9 | [arXiv:1909.03057v1](https://arxiv.org/abs/1909.03057v1) |
@@ -125,6 +139,7 @@ Bibliographic metadata, candidate dispositions and source links are in [corpus.j
 | [RADICAL-Pilot and Parsl: Executing Heterogeneous Workflows on HPC Platforms](papers/workflows-radical-parsl.md) | 2022 | 8 | [arXiv:2105.13185v2](https://arxiv.org/abs/2105.13185v2) |
 | [Analyzing Resource Utilization in an HPC System: A Case Study of NERSC’s Perlmutter](papers/resources-perlmutter-utilization.md) | 2023 | 20 | [10.1007/978-3-031-32041-5_16; arXiv:2301.05145v3](https://arxiv.org/abs/2301.05145v3) |
 | [Monitoring and characterizing GPU Usage](papers/resources-iu-gpu.md) | 2023 | 8 | [full-text source](https://cug.org/proceedings/cug2023_proceedings/includes/files/pap139s2-file1.pdf) |
+| [Performance assessment of ensembles of in situ workflows under resource constraints](papers/workflows-insitu-ensemble-assessment.md) | 2023 | 18 | [10.1002/cpe.7111](https://onlinelibrary.wiley.com/doi/abs/10.1002/cpe.7111) |
 | [RADICAL-Pilot and PMIx/PRRTE: Executing Heterogeneous Workloads at Large Scale on Partitioned HPC Resources](papers/workflows-radical-pmix.md) | 2023 | 20 | [full-text source](https://www.ornl.gov/publication/radical-pilot-and-pmixprrte-executing-heterogeneous-workloads-large-scale-partitioned) |
 | [Analyzing HPC Monitoring Data With a View Towards Efficient Resource Utilization](papers/resources-juwels-utilization.md) | 2024 | 12 | [10.1109/SBAC-PAD63648.2024.00023](https://doi.org/10.1109/SBAC-PAD63648.2024.00023) |
 | [Analyzing GPU Utilization in HPC Workloads: Insights from Large-Scale Systems](papers/resources-gpu-utilization-2025.md) | 2025 | 8 | [10.1145/3708035.3736010](https://www.bu.edu/peaclab/files/2025/07/GPU_Utilization_Analysis_PEARC25.pdf) |
@@ -134,6 +149,7 @@ Bibliographic metadata, candidate dispositions and source links are in [corpus.j
 | Paper and completed extraction | Year | Pages | Primary source |
 | --- | ---: | ---: | --- |
 | [ABASH: Finding Bugs in Bash Scripts](papers/methods-abash.md) | 2007 | 10 | [10.1145/1255329.1255347](https://www.cis.upenn.edu/~stevez/papers/MZ07.pdf) |
+| [Asserting Reliable Convergence for Configuration Management Scripts](papers/methods-convergence.md) | 2016 | 16 | [10.1145/2983990.2984000](https://www.infosys.tuwien.ac.at/team/sd/papers/OOPSLA_2016_O_Hanappi.pdf) |
 | [Rehearsal: A Configuration Verification Tool for Puppet](papers/methods-rehearsal.md) | 2016 | 15 | [10.1145/2908080.2908083; arXiv:1509.05100](https://weiss.city/pubs/pldi16-rehearsal.pdf) |
 | [A regression framework for checking the health of large HPC systems](papers/batch-karakasis-2017-reframe.md) | 2017 | 15 | [full-text source](https://cug.org/proceedings/cug2017_proceedings/includes/files/pap122s2-file1.pdf) |
 | [An Empirical Analysis of the Docker Container Ecosystem on GitHub](papers/methods-docker-ecosystem.md) | 2017 | 11 | [10.1109/MSR.2017.67](https://ieeexplore.ieee.org/document/7962382/) |
@@ -157,39 +173,23 @@ Bibliographic metadata, candidate dispositions and source links are in [corpus.j
 | [Bash in the Wild: Language Usage, Code Smells, and Bugs](papers/methods-bash-wild.md) | 2023 | 22 | [10.1145/3517193](https://cs.uwaterloo.ca/~cnsun/public/publication/tosem22/tosem22.pdf) |
 | [Control and Data Flow in Security Smell Detection for Infrastructure as Code: Is It Worth the Effort?](papers/methods-gasel-control-dataflow.md) | 2023 | 14 | [10.1109/MSR59073.2023.00079](https://cris.vub.be/ws/portalfiles/portal/95081933/vub_tr_soft_23_09.pdf) |
 | [DRIVE: Dockerfile Rule Mining and Violation Detection](papers/methods-drive.md) | 2023 | 23 | [10.1145/3617173; arXiv:2212.05648v3](https://arxiv.org/abs/2212.05648v3) |
+| [Polyglot Code Smell Detection for Infrastructure as Code with GLITCH](papers/methods-glitch-demo-companion.md) | 2023 | 4 | [10.1109/ASE56229.2023.00162; arXiv:2308.09458v1](https://arxiv.org/abs/2308.09458v1) |
+| [Fixing Dockerfile smells: an empirical study](papers/methods-fixing-docker-smells.md) | 2024 | 29 | [10.1007/s10664-024-10471-7](https://link.springer.com/article/10.1007/s10664-024-10471-7) |
 | [Do Experts Agree About Smelly Infrastructure?](papers/methods-oracle-agreement.md) | 2025 | 14 | [10.1109/TSE.2025.3553383](https://rebels.cs.uwaterloo.ca/papers/tse2025_masoumzadeh.pdf) |
+| [Security smells in infrastructure as code: a taxonomy update beyond the seven sins](papers/methods-security-taxonomy.md) | 2025 | 20 | [arXiv:2509.18761v1; 10.48550/arXiv.2509.18761](https://arxiv.org/abs/2509.18761v1) |
 | [Your Build Scripts Stink: The State of Code Smells in Build Scripts](papers/methods-build-script-smells.md) | 2025 | 13 | [arXiv:2506.17948v4](https://arxiv.org/abs/2506.17948v4) |
+| [An Empirical Study of Complexity, Heterogeneity, and Compliance of GitHub Actions Workflows](papers/methods-gha-compliance.md) | 2026 | 41 | [arXiv:2507.18062v2](https://arxiv.org/abs/2507.18062v2) |
+| [Why Do GitHub Actions Workflows Fail? An Empirical Study](papers/methods-gha-failures.md) | 2026 | 29 | [10.1145/3749371](https://doi.org/10.1145/3749371) |
 
-## Remaining candidates and exclusions
+## Uncompleted records and exclusions
 
-The following were not used as completed evidence. Availability is detailed in the lane register; a public link is not a reading receipt.
-
-| Paper | Status | Reason or reading boundary |
+| Paper | Status | Decision or remaining boundary |
 | --- | --- | --- |
-| [Accelerating Large-scale Data Exploration through Data Diffusion](https://arxiv.org/abs/0808.3546v1) | candidate | Public arXiv PDF linked; not retrieved/read in this batch. |
-| [An Empirical Study of Complexity, Heterogeneity, and Compliance of GitHub Actions Workflows](https://arxiv.org/abs/2507.18062v2) | candidate | Full author text retrieved but not yet fully read; candidate only, not a missing-main-text access gap. |
-| [Asserting Reliable Convergence for Configuration Management Scripts](https://www.infosys.tuwien.ac.at/team/sd/papers/OOPSLA_2016_O_Hanappi.pdf) | candidate | Complete 16-page author-hosted PDF retrieved on 2026-10-03; only first page screened to verify identity. Candidate, not fully read, and not a missing-main-text access gap. |
-| [Backfilling Using System-Generated Predictions Rather Than User Runtime Estimates](https://yoav.net.technion.ac.il/files/2016/05/Pred07TPDS.pdf) | candidate | Candidate only; full reading and final eligibility not completed. See lane index for retrieval state. |
-| [Breadth First Search Vectorization on the Intel Xeon Phi](https://arxiv.org/abs/1604.02844v1) | candidate | Candidate only; full reading and final eligibility not completed. See lane index for retrieval state. |
-| [DeepOps & SLURM: Your GPU Cluster Guide](https://arxiv.org/abs/2405.00030v1) | candidate | arXiv metadata and abstract only |
-| [Fixing Dockerfile smells: an empirical study](https://link.springer.com/article/10.1007/s10664-024-10471-7) | candidate | Full author-hosted text retrieved but not read; candidate only, not a missing-main-text access gap. |
-| [Job Management and Task Bundling](https://arxiv.org/abs/1710.01986v1) | candidate | Public arXiv full-text link present; full-text retrieval/reading not attempted in this batch. Not counted as read. |
-| [Job Management with mpi_jm](https://link.springer.com/chapter/10.1007/978-3-030-02465-9_30) | candidate | Publisher PDF successfully retrieved but unread; no access request currently needed. |
-| [Modeling User Runtime Estimates](https://yoav.net.technion.ac.il/files/2016/05/Est05JSSPP.pdf) | candidate | Candidate only; full reading and final eligibility not completed. See lane index for retrieval state. |
-| [Optimising CP2K for the Intel Xeon Phi](https://www.cp2k.org/docs) | candidate | Candidate only; full reading and final eligibility not completed. See lane index for retrieval state. |
-| [Performance assessment of ensembles of in situ workflows under resource constraints](https://onlinelibrary.wiley.com/doi/abs/10.1002/cpe.7111) | candidate | Author manuscript link available; neither manuscript nor complete publisher text read. |
-| [Process Placement in Multicore Clusters: Algorithmic Issues and Practical Techniques](https://www.francoistessier.info/documents/RR-8269.pdf) | candidate | Candidate only; full reading and final eligibility not completed. See lane index for retrieval state. |
-| [Realizing Fast, Scalable and Reliable Scientific Computations in Grid Environments](https://arxiv.org/abs/0808.3548v1) | candidate | Public arXiv full-text link present; full-text retrieval/reading not attempted in this batch. Not counted as read. |
-| [Scheduling Many-Task Workloads on Supercomputers: Dealing with Trailing Tasks](https://experts.illinois.edu/en/publications/scheduling-many-task-workloads-on-supercomputers-dealing-with-tra/) | candidate | Primary institutional abstract inspected; main-text retrieval not attempted. Do not label inaccessible. |
-| [The Design of OpenMP Thread Affinity](https://link.springer.com/book/10.1007/978-3-642-30961-8) | candidate | Publisher proceedings contents accessible; individual chapter full text not yet attempted. |
-| [Why Do GitHub Actions Workflows Fail? An Empirical Study](https://doi.org/10.1145/3749371) | candidate | Full author text retrieved but not yet fully read; candidate only, not a missing-main-text access gap. |
 | [An Empirical Study of High Performance Computing (HPC) Performance Bugs](https://foyzulhassan.github.io/files/MSR23_HPC.pdf) | excluded | Methods-lane initial screening found no concrete job-script/configuration connection beyond generic commit taxonomy. Parent notified for possible supporting-HPC reassessment. Not fully read; not included solely because HPC appears in title. |
+| [DeepOps & SLURM: Your GPU Cluster Guide](papers/batch-majee-2024-deepops-excluded.md) | excluded | Excluded after complete 32-page screening as a generic operational tutorial with no qualifying concrete research or original method contribution. Does not count toward eligible full reads; no main-text access block. |
 | [Improving the Performance and Resilience of MPI Parallel Jobs with Topology and Fault-Aware Process Placement](https://arxiv.org/abs/2012.14757) | excluded | Excluded at abstract screen as scheduler policy optimization without verified user-configuration link. Reopen only if specific evidence emerges. |
-| [Outcomes of HPC User Support using a Science Gateway AI Assistant](https://inldigitallibrary.inl.gov/sites/sti/sti/Sort_93465.pdf) | excluded | Excluded after complete reading: no defensible job-configuration finding or transferable configuration-analysis method. Does not count toward eligible full reads. |
-| [Polyglot Code Smell Detection for Infrastructure as Code with GLITCH](https://arxiv.org/abs/2308.09458) | excluded | Do not count separately in this bounded queue: abstract and author tool page identify companion demonstration; no distinct independent empirical study established. Can revisit if full paper adds a substantive new study. |
-| [Security smells in infrastructure as code: a taxonomy update beyond the seven sins](https://arxiv.org/abs/2509.18761) | excluded | Initial abstract screening: no performance/job-configuration connection or additional necessary analysis-method transfer established beyond already queued IaC methods. Excluded from bounded methods queue; not fully read. |
+| [Outcomes of HPC User Support using a Science Gateway AI Assistant](papers/batch-biggs-2024-hpc-support-excluded.md) | excluded | Excluded after complete reading: no defensible job-configuration finding or transferable configuration-analysis method. Does not count toward eligible full reads. |
 | [Task Packing: Efficient task scheduling in unbalanced parallel programs to maximize CPU utilization](https://www.sciencedirect.com/science/article/abs/pii/S0743731519305623) | excluded | Paper focuses within-application parallel-program scheduling/oversubscription; publisher abstract says job-level co-scheduling integration is outside scope. No concrete workflow job-configuration connection established. |
-| [PAP: Performance Analysis Portal for HPC Applications](https://hpc.dmi.unibas.ch/wp-content/uploads/sites/87/2020/10/2020_thomas_jakobsche_ma_thesisfebruary2020.pdf) | partial | Available but incomplete prior-art follow-up, not an access failure; parent authorized retaining if no uniquely close evaluated checker identified in screening. |
 
 ## Ownership aliases
 

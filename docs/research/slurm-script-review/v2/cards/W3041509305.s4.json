@@ -1,0 +1,140 @@
+{
+  "source_id": "W3041509305",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 116,
+  "total_lines": 116,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Experience report (BNL report of an ACAT 2019 contribution) on running STAR production under Slurm on NERSC Cori that names user-controlled job-script practices with stated consequences and remedies: metadata-heavy login/environment scripts at job start, thousands of tasks sourcing software and reading inputs simultaneously, random start-up staggering, tasks-per-node tuning, per-core memory sizing, and dedicating whole nodes to a service.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "experience-report",
+    "credibility_concerns": [
+      "No baseline without the random start-up delays or before the login-script cleanup is reported, so the mitigations are shown to scale, not shown to be necessary or how much they help.",
+      "Main quantitative evidence (events per minute, environment sourcing time) is in Figure 4 and only described qualitatively in text.",
+      "Internal inconsistency: '1.9 tasks per physical cores on the Haswell (or 31 tasks on a node)' does not match the stated 32-core Haswell node (1.9 x 32 is about 61); the abstract also refers to 'a single 48 core HPC node', which matches neither Haswell (32 cores) nor KNL (68 cores).",
+      "Start-up spread of '1 minute to 36 minutes' for 60 tasks with 1-60 s sleeps is an observed range; the theoretical maximum would be about 60 minutes, which the text does not reconcile.",
+      "Single site, single workflow, Cori-specific mechanisms (DVS without a metadata cache, no FUSE on compute nodes, Shifter); Cori has since been retired."
+    ],
+    "applicability_to_current_slurm": "medium: Cori, KNL, DVS and Shifter are gone, but staggering mass start-up against shared software and parallel file systems, keeping environment setup free of metadata-heavy commands, and tuning tasks per node against memory and throughput transfer to current Slurm sites."
+  },
+  "instance_review": [
+    {
+      "instance_id": "W3041509305-i01",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim (curly quotes normalise). 'Significant slowdowns of the entire system' is the stated consequence (F2/F4 stated); the DVS no-metadata-cache condition and the remedy are faithful."
+    },
+    {
+      "instance_id": "W3041509305-i02",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F4", "F2", "F3"],
+        "benign_cases": "not stated",
+        "remedy": "Random sleep of 1-60 s before sourcing the login script and software environment; the source says 'seconds are not consequential over the runtime of our jobs which may be hours'."
+      },
+      "reason": "Quote verbatim. The 'seconds are not consequential' remark is the cost of the remedy, not a condition under which simultaneous sourcing is benign; moved to remedy. The conclusion states that over-using one subsystem (DVS, LustreFS) comes with 'wasting CPU time', so F3 is also stated."
+    },
+    {
+      "instance_id": "W3041509305-i03",
+      "verdict": "modify",
+      "corrections": {
+        "benign_cases": "not stated",
+        "remedy": "Random per-task start delays of 1-60 s to offset the input reads. The source calls seconds of delay inconsequential against job runtimes of hours, although the stated spread for all 60 tasks on a node is 1 to 36 minutes."
+      },
+      "reason": "Quote verbatim and coding fine. S3's benign case generalised 'seconds are not consequential' to the whole start-up spread, which the source puts at up to 36 minutes; that is not faithful and it describes the remedy's cost, not a benign case of the practice."
+    },
+    {
+      "instance_id": "W3041509305-i04",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "Affects database, CVMFS and Lustre subsystems. Section 7 says the possibility of many tasks starting simultaneously 'will be the very core of performance issues you may encounter'. Section 6 frames it as specific to launching 'thousands of jobs (that may start at once)'; Section 4.1 contrasts the HTC test pool, where 'The jobs do not all start at the same time (a typical batch system on HTC behavior)'. The workflow uses many checks before each step and several sleep delays."
+      },
+      "reason": "Quote verbatim; F4/F2 stated is right. Added the HPC-versus-HTC condition the source gives for when simultaneous start-up arises, which bounds the claim."
+    },
+    {
+      "instance_id": "W3041509305-i05",
+      "verdict": "modify",
+      "corrections": {
+        "magnitude": "Optimum 1.9 tasks per physical core ('or 31 tasks on a node') on Haswell and about 60 per node on KNL for this workload; the two Haswell figures are inconsistent with the stated 32-core node; size of the gain not stated."
+      },
+      "reason": "Quote verbatim and coding fine (the 'small inefficiency ... exasperated' at scale is stated, F3 stated). The magnitude repeated an internally inconsistent figure without flagging it."
+    },
+    {
+      "instance_id": "W3041509305-i06",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; KNL/Haswell memory-per-vCore condition faithful. Consequences are reviewer codes and correctly marked inferred."
+    },
+    {
+      "instance_id": "W3041509305-i07",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; 'it would be wasteful' states F3. The test-only exception (one MySQL node per five processing nodes to isolate the CVMFS measurement) is correctly recorded as the benign case."
+    },
+    {
+      "instance_id": "W3041509305-i08",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; maintenance burden on a thin support team is stated (F7). Benign case from Section 7 is faithful. Weak link to the job script itself, but it concerns the software environment used by batch jobs."
+    },
+    {
+      "instance_id": "W3041509305-i09",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Packing the entire software stack into a self-contained container image instead of CVMFS-style provisioning",
+        "consequence_basis": "stated",
+        "conditions": "The source says self-contained images are practical because 'you require no other services (CVMFS, DVS, …)' but 'will require maintenance over time' if the base or library versions change often; CVMFS instead requires additional services to be started and tested at the home institution."
+      },
+      "reason": "Quote verbatim, but the S3 practice named the alternative (relying on CVMFS) while the counterexample is that self-contained images are fine when the stack rarely changes. Reframed so the counterexample attaches to i08's practice; the maintenance consequence is stated in the same sentence."
+    },
+    {
+      "instance_id": "W3041509305-i10",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; purpose (track down issues, see what slows you down, understand scaling) faithful. F7 is a reviewer code, correctly inferred."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "W3041509305-o01",
+      "practice": "Launching processing tasks before the co-located service (database) has been started and confirmed running",
+      "quote": "The Steering Script (left) portion is designed to start the MySQL DB Server Shifter containers, start the DB service, ensure it is running, then launch the STAR Shifter containers.",
+      "locator": "6. STAR Workflow on Cori (Figure 5 caption and text)",
+      "element": "F",
+      "consequences": ["F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "The database containers copy the payload into a RAM disk, start MySQL, then 'confirm with the steering script that all is OK' before r4s.csh is run on the processing nodes. The source says 'there are many checks before moving to a next step' and that without such measures 'it is very easy to break things on Cori', but does not name what fails without the readiness check.",
+      "benign_cases": "not stated",
+      "remedy": "Start the service, verify it is running and report back to the steering script before launching dependent tasks.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3041509305-o02",
+      "practice": "Writing job output or state into the container image instead of a shared file system or RAM disk mounted at start-up",
+      "quote": "you can only write to shared file systems or RAM disks mounted inside the container at start-up.",
+      "locator": "2. Cori",
+      "element": "H",
+      "consequences": ["F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Shifter containers converted from Docker on Cori have 'no root user access', 'no /var or /etc' directories, and run read-only. Stated as a platform constraint rather than as advice; the failure mode is not named.",
+      "benign_cases": "not stated",
+      "remedy": "Write to shared file systems or RAM disks mounted inside the container at start-up (the STAR database payload is copied into a RAM disk).",
+      "magnitude": "not stated"
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 2,
+    "rejected_instances": 0,
+    "modified_instances": 5,
+    "comment": "Good coverage of the main start-up and environment lessons, but two benign cases were really the cost of the remedy (one overstated), a counterexample was attached to the wrong practice, an internal numeric inconsistency went unflagged, and the service readiness check and read-only container constraint were missed."
+  }
+}

@@ -10,16 +10,18 @@
 
 ## Passage records
 
-| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed |
-| --- | --- | --- | --- |
-| Launcher affinity conflicts; Torchrun and Other Distributed Launchers | OLCF reports poor placement with certain distributed launchers and recommends srun; diagnostic examples | The nested-launch example binds processes to one core; correct alternatives can depend on application integration | Diagnose effective allocation/masks, not merely the word `torchrun` |
-| Local versus physical GPU identifiers; Example Usage / NUMA discussion | One assigned GPU can appear as device zero; NUMA suggestions are diagnostic | Suggested physical GPU IDs must not be blindly passed to device selection | Needs visibility remapping and actual process affinity |
-| Environment startup location; Environment Location | Node-local environment staging is recommended over network storage at scale | Broadcasting has overhead; persistence and purge behavior differ | Need scale, file traffic and storage context |
-| Distributed transport; RCCL Network Plugin | Correct network plugin enables the high-speed interconnect | Initialization, library paths and single-node behavior matter | Missing environment variables can be supplied by modules |
-| Tuning can harm another communication path; Alternative Rendezvous | Alternative protocol targets RCCL and may impair MPI | Both allocation flag and runtime setting are required in this configuration | Preserve workload-specific tradeoff |
-| Network/interface/cache choices; manual plugin configuration | Certain monitor/interface choices can cause hangs/deadlocks | Advice is tied to the stated Frontier software stack | Site/version context required |
-| Library initialization order; MPICH mpi4py Errors | Import order can affect reported affinity errors | Advice assumes core mapping is already correct | Error text alone does not identify a script resource error |
-| Harmless warnings and mutable storage; c10d Socket Warnings / Dataset Cache | Some socket warnings are benign; cache placement trades quota against purge exposure | Backend and actual fallback behavior matter | Preserve negative cases and data-lifetime constraints |
+**Synthesis use.** Site-specific launcher, storage and runtime advice. Single-core confinement supports both concurrency and placement; device remapping and harmless warnings remain qualifications.
+
+| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed | Document | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| Launcher affinity conflicts; Torchrun and Other Distributed Launchers | OLCF reports poor placement with certain distributed launchers and recommends srun; diagnostic examples | The nested-launch example binds processes to one core; correct alternatives can depend on application integration | Diagnose effective allocation/masks, not merely the word `torchrun` | PyTorch on Frontier | Effective concurrency; Placement and visibility | Advice; Support |
+| Local versus physical GPU identifiers; Example Usage / NUMA discussion | One assigned GPU can appear as device zero; NUMA suggestions are diagnostic | Suggested physical GPU IDs must not be blindly passed to device selection | Needs visibility remapping and actual process affinity | PyTorch on Frontier | Placement and visibility | Advice; Qualification |
+| Environment startup location; Environment Location | Node-local environment staging is recommended over network storage at scale | Broadcasting has overhead; persistence and purge behavior differ | Need scale, file traffic and storage context | PyTorch on Frontier | Storage and staging; Preparation and runtime environment (preparation location and repetition) | Advice; Qualification |
+| Distributed transport; RCCL Network Plugin | Correct network plugin enables the high-speed interconnect | Initialization, library paths and single-node behavior matter | Missing environment variables can be supplied by modules | PyTorch on Frontier | Preparation and runtime environment (runtime compatibility) | Advice; Qualification |
+| Tuning can harm another communication path; Alternative Rendezvous | Alternative protocol targets RCCL and may impair MPI | Both allocation flag and runtime setting are required in this configuration | Preserve workload-specific tradeoff | PyTorch on Frontier | Preparation and runtime environment (runtime policy tuning) | Advice; Qualification |
+| Network/interface/cache choices; manual plugin configuration | Certain monitor/interface choices can cause hangs/deadlocks | Advice is tied to the stated Frontier software stack | Site/version context required | PyTorch on Frontier | Preparation and runtime environment (runtime compatibility) | Advice |
+| Library initialization order; MPICH mpi4py Errors | Import order can affect reported affinity errors | Advice assumes core mapping is already correct | Error text alone does not identify a script resource error | PyTorch on Frontier | Preparation and runtime environment (runtime compatibility) | Advice; Qualification |
+| Harmless warnings and mutable storage; c10d Socket Warnings / Dataset Cache | Some socket warnings are benign; cache placement trades quota against purge exposure | Backend and actual fallback behavior matter | Preserve negative cases and data-lifetime constraints | PyTorch on Frontier | Storage and staging; Preparation and runtime environment (runtime compatibility) | Qualification |
 
 ## Appraisal and use
 

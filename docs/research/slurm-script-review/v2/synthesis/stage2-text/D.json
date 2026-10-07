@@ -1,0 +1,272 @@
+{
+ "AP-D04": {
+  "name": "srun launch without a PMI interface matching the MPI library",
+  "symptom": "srun starts an MPI executable without --mpi=<plugin> or SLURM_MPI_TYPE, or with a plugin that does not match the MPI library; Intel MPI is launched by srun without I_MPI_PMI_LIBRARY pointing at Slurm's PMI-2 library; an MPI library built without Slurm PMI support (for example an MPICH build configured without --with-slurm or a PMI choice) is launched with srun, including in multi-node jobs.",
+  "description": "srun can wire up MPI ranks only through a PMI interface that the MPI library supports. CSCS, Clemson, DelftBlue and RRZE docs, Slurm docs and a linter warn that a missing or mismatched --mpi plugin, or Intel MPI without I_MPI_PMI_LIBRARY, breaks the launch; Slurm docs add that Intel MPI should use PMI-2 rather than PMI-1 and is not supported with Slurm's PMIx. On the build side, an MPI library not linked against Slurm's PMI cannot be launched by srun at all (Stack Overflow), and an MPICH build without Slurm integration does not cooperate with Slurm's process management for multi-node jobs (Slurm docs).",
+  "conditions": "The right plugin depends on the MPI library (cray_shasta, pmix, pmi2 or none at CSCS); clusters whose MpiDefault is none or unset need --mpi on every srun; Intel MPI under srun (Clemson, DelftBlue, RRZE, Slurm docs); DelftBlue GPU nodes show an intermittent OpenFabrics initialisation error fixed by --mpi=pmix; multi-node jobs using an MPICH build configured without --with-slurm or a PMI choice.",
+  "benign_cases": "Open MPI 4.1.5/4.1.6 builds prebuilt with PMI-2 support can be launched directly with srun (Clemson).",
+  "mechanism": "Without a matching PMI the ranks cannot obtain their wire-up information from Slurm; members report launch errors (for example the OpenFabrics initialisation error) and, for Intel MPI over PMI-1, lower performance. The MPICH build-side variant states no mechanism beyond the missing Slurm integration.",
+  "best_practice": "Launch MPI programs with the --mpi plugin (or SLURM_MPI_TYPE) that matches the MPI library, pointing Intel MPI at Slurm's libpmi2 via I_MPI_PMI_LIBRARY, and if the library lacks Slurm PMI support either build it with Slurm integration (MPICH --with-slurm and a PMI choice) or launch it with its own mpirun/mpiexec.hydra using the Slurm bootstrap.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3",
+   "F6"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "Absence of --mpi or I_MPI_PMI_LIBRARY is textual, but whether it matters needs the cluster's MpiDefault and the MPI library's build configuration; both variants are T3.",
+  "notes": "The linter recognises MPI jobs heuristically (an MPI module load or --ntasks). The mpirun-with-Slurm-bootstrap alternative (I2880) links this entry to AP-D03 (D-mpirun-instead-of-site-launcher). The MPICH build-side variant (from H) is derived (prov D) from Slurm docs with inferred consequences; F3 comes only from it."
+ },
+ "AP-D11": {
+  "name": "Task layout without an explicit per-node task count",
+  "symptom": "A multi-node job with --nodes and --ntasks (and/or -c) but no --ntasks-per-node; --ntasks combined with --ntasks-per-node when an exact per-node layout is intended (LoadLeveler: total_tasks with tasks_per_node); srun -N<n> without -n; -N and -c without -n; socket, core or thread options without -n; --distribution used to change per-node counts.",
+  "description": "Slurm's defaults do not spread tasks evenly across nodes: the default block allocation fills nodes first, srun -N without -n runs one task per node, --ntasks takes precedence over --ntasks-per-node (which becomes only a maximum), -c without -n allocates as many tasks per node as fit, socket/core/thread options without -n may set one task per requested thread, and --distribution changes only the order of assignment, not the counts. Clemson, CSC, Perun and LiDO3 docs and a linter recommend stating --ntasks-per-node with --nodes, and LoadLeveler documentation forbids mixing the total and per-node job-size styles.",
+  "conditions": "Multi-node jobs; select/cons_tres with the default block distribution; full-node partitions where CSC wants predictable distribution and CPU binding (Roihu medium and large); LiDO3 (quoting Slurm semantics); SuperMUC under LoadLeveler, where total and per-node task counts must not be mixed.",
+  "benign_cases": "not stated",
+  "mechanism": "Without --ntasks-per-node the per-node task count follows Slurm's packing rules and current node usage rather than the user's intent; when --ntasks is also given, --ntasks-per-node becomes only an upper bound.",
+  "best_practice": "Specify --nodes with --ntasks-per-node (and --cpus-per-task) instead of --ntasks alone or mixed with --ntasks-per-node, and give -n explicitly whenever -c or socket/core/thread options are used.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3"
+  ],
+  "detectability_tier": "T1",
+  "detectability_rationale": "The combination of layout options present and absent is visible in the directives and srun lines; both variants are T1.",
+  "notes": "Most D members are derived by us from Slurm documentation; the others are centre docs and a slurm-lint rule (MEDIUM severity). The A variant rests on LiDO3 and a LoadLeveler rule (SuperMUC) that transfers to Slurm."
+ },
+ "AP-D12": {
+  "name": "srun step requests exceeding the job allocation",
+  "symptom": "srun -N, -n or -c values larger than the corresponding job request (for example an srun --ntasks far beyond what the requested nodes hold, srun -c larger than the job's -c, or srun --cpus-per-task without a matching #SBATCH line), or several srun steps started at once (for example in the background) whose combined node or task counts exceed the job's allocation.",
+  "description": "A step can use at most the nodes, CPUs and memory allocated to the job (LC). PDC Dardel and Slurm docs warn that srun task or CPU counts above the allocation fail or yield inconsistent allocations, and Stack Overflow users hit errors with srun task counts beyond a small node request and with srun --cpus-per-task given without the matching #SBATCH directive. For scripts that run simultaneous job steps, LLNL advises requesting nodes that cover the aggregate of all of them.",
+  "conditions": "Single oversized steps: shared partitions (Dardel); the inconsistency for a step -c above the job -c is configuration-dependent. Concurrent steps: simultaneous job steps in one batch job (LLNL Slurm tutorial).",
+  "benign_cases": "not stated",
+  "mechanism": "Steps are carved from the job allocation, so a request beyond it cannot be satisfied. The concurrent-step variant states no mechanism.",
+  "best_practice": "Request the full step geometry in #SBATCH (-N, -n, --cpus-per-task), covering the aggregate of all simultaneous steps, and keep every srun at or below it.",
+  "consequences": [
+   "F1"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "Needs the resolved job request compared with each step's options and, for concurrent steps, the control flow showing which steps run together; both variants are T2.",
+  "notes": "The single-step variant spans several independent families. The concurrent-step variant (B1) is a single LLNL source with an inferred consequence and overlaps the concurrent-step entries (AP-D22, AP-D25)."
+ },
+ "AP-D17": {
+  "name": "srun options placed after the executable or misparsed",
+  "symptom": "srun lines with intended srun options after the executable (for example srun ./app -N 2 -n 8, srun -N2 uptime -pdebug), or short options with optional arguments separated from their value by a space (srun -I 60, -K 1).",
+  "description": "srun treats everything after the executable as the program's arguments, so options placed there are passed to the program instead of srun; the srun man page and LC's srun documentation state that srun options must precede the executable. Short options with optional arguments must have the value attached; with a space the value is not taken as the option argument (srun man page).",
+  "conditions": "Documented in the srun man page (Slurm docs) and LC's srun documentation.",
+  "benign_cases": "not stated",
+  "mechanism": "Argument parsing stops at the executable, and optional arguments of short options are recognized only when attached. LC states the rule without a mechanism.",
+  "best_practice": "Put all srun options before the executable and attach optional values directly to their short options (-I60, -K1).",
+  "consequences": [
+   "F1"
+  ],
+  "detectability_tier": "T1",
+  "detectability_rationale": "Option order and spacing on srun lines are visible in the launch line text; both variants are T1.",
+  "notes": "Sources are the Slurm docs (G2) and LC (G1); the LC instance is a single source that states the rule without a mechanism. Stage 1 filed the Slurm-docs half under element A as option-parsing semantics."
+ },
+ "AP-D18": {
+  "name": "Per-task variables, redirections or expansions evaluated in the batch shell instead of in each task",
+  "symptom": "An unescaped $CUDA_VISIBLE_DEVICES on an srun command line, CUDA_VISIBLE_DEVICES read in the batch script body to learn the GPUs of a multi-node job, or srun cmd >> file and srun lines with variable or command expansions where the user expects each node or task to expand or redirect separately.",
+  "description": "Redirections and variable or command expansions written on an srun line in a batch script are handled once by the batch shell, which runs on one node, before srun starts the tasks. Users who expect per-node expansion or per-node output get a single expansion and a single redirection instead (Q&A thread). CUDA_VISIBLE_DEVICES is set per step and per node, so expanding it in the batch shell makes the per-task output or the GPU list wrong; a Stack Overflow thread reports this with backgrounded srun steps, and Slurm docs advise reading the variable inside the tasks on each node.",
+  "conditions": "Multi-node srun steps whose output or arguments should differ per node; multi-node allocations; srun lines with --gpus-per-task in which the batch shell expands the GPU variable.",
+  "benign_cases": "not stated",
+  "mechanism": "The batch shell expands variables and applies redirections that sit outside the srun command once, on the node running the batch script and before srun starts the step, instead of on each node or task.",
+  "best_practice": "Defer per-task evaluation to the tasks by escaping the expansion (\\$CUDA_VISIBLE_DEVICES) or wrapping the command in a step shell (srun bash -c '... >> file').",
+  "consequences": [
+   "F1"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "Needs the shell quoting and expansion context of each expression relative to the srun call and whether it references per-node or per-task values; both variants are T2.",
+  "notes": "The redirection variant rests on a single Q&A thread (I3032); the GPU-variable variant includes a derived member (I2152). Overlaps element J (shell robustness). The working name mentions stdin, but neither stage-1 text covers stdin handling, so it is left out."
+ },
+ "AP-D22": {
+  "name": "Concurrent srun steps without per-step CPU and task limits",
+  "symptom": "Backgrounded srun steps (often a loop of srun ... &) in one allocation that give neither --exact (or --exclusive on older Slurm) nor explicit -n and -c, so each step inherits the full allocation, and no --overlap where sharing is intended.",
+  "description": "Backgrounding steps is not enough for them to run side by side. Job steps inherit the job's task and CPU settings; without per-step limits every step gets access to all CPUs of the job, so steps pile onto the same cores or wait for each other and run one after the other despite &. Centre docs (ARCHER2, CALMIP, CSCS, NSC, SDumont, Perun) and many Stack Overflow threads report this; NSC warns that after Slurm 20.11 old srun --exclusive loops ran only one step per node and left most allocated CPUs idle.",
+  "conditions": "Several steps sharing one allocation, particularly multi-node allocations; Slurm 20.11 or later, where --exact replaced the old srun --exclusive behaviour; jobs sized with the default --ntasks=1, whose steps then run one at a time; srun --ntasks=1 steps without --exclusive were reported to serialize (single problem report, Slurm version not given).",
+  "benign_cases": "Single-node jobs that do not use srun, and jobs that launch MPI with mpprun or mpiexec.hydra and use srun for nothing else, are unaffected by the 20.11 change; steps sized with -c or --exact so that their requests fit side by side; --overlap when steps are meant to share resources; launching more backgrounded srun --exclusive steps than fit the allocation, because Slurm queues the surplus steps ('step creation temporarily disabled, retrying') until resources free up rather than losing them (CINES Adastra).",
+  "mechanism": "Without --exact a step is granted, or waits for, all resources of the allocation, so concurrent steps that are not sized to fit side by side share the same CPUs or block until earlier steps finish.",
+  "best_practice": "Give every concurrent step its own share explicitly (srun --exact -n <tasks> -c <cpus> ... &, or --overlap when sharing is intended), size the job to the sum of the steps, and end with wait.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "Needs control flow to see that steps run concurrently, plus the resolved options of each step and the allocation size; both variants are T2.",
+  "notes": "Large cluster of mostly advice and problem reports. Step semantics changed in Slurm 20.11 (I1777, I1778, I3012); the F members give no versions, so the reviewer should check whether their step-sharing behaviour is version-dependent. I2281 is derived (D) from Slurm docs; I3028 is a single problem report."
+ },
+ "AP-D23": {
+  "name": "Concurrent srun steps without per-step memory",
+  "symptom": "Several backgrounded srun steps in one allocation that request no --mem or --mem-per-cpu, where no default memory per CPU is configured or the job holds the node's memory, or where the job gives a summed job-level --mem instead of a per-step or per-CPU share.",
+  "description": "When parallel job steps do not each reserve a share of memory, they do not run as intended inside the allocation. ISSP states that each srun requests the maximum memory assignable to the node unless memory options are given, so several srun steps on one node in a bulk job fail. Stack Overflow answers describe parallel srun --exclusive steps running one at a time on a cluster without a default memory per CPU, and a job that requested the summed node memory with --mem instead of --mem-per-cpu.",
+  "conditions": "ISSP System B bulk jobs; clusters where no default memory per CPU (DefMemPerCPU) is configured; jobs running parallel steps under a summed job-level --mem.",
+  "benign_cases": "Not stated by the members; both condition the problem on clusters without a default memory per CPU, and B2 names a defined default as an alternative remedy.",
+  "mechanism": "A step without a memory request is given the node's (or job's) full memory, so further steps cannot start (ISSP, Stack Overflow). The B2 members report degraded performance and waste but do not spell out the step-level mechanism.",
+  "best_practice": "Give each concurrent srun step its own memory share with --mem or --mem-per-cpu (for example srun -N 1 -n 1 -c <cores> --mem-per-cpu=<size>) instead of relying on a summed job-level --mem or the cluster's default.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "Concurrent steps without memory options are visible through control flow (T2); whether they serialize or fail depends on the cluster's DefMemPerCPU (T3), which is why the D variant was rated T3.",
+  "notes": "Both B2 members are Stack Overflow answers; the step-serialization mechanism should be checked against the source threads. ARCHER2's advice to add --mem per srun (I1224) is filed under AP-D22."
+ },
+ "AP-D25": {
+  "name": "Concurrent steps or sub-launches without node count or placement",
+  "symptom": "srun -n1 ... & steps, piped srun commands, or several backgrounded srun, ibrun or mpirun launches in an allocation spanning several nodes without -N1/--nodes, a per-launch --nodelist or host offsets; task farms that assign whatever nodes are free.",
+  "description": "When several programs run concurrently inside one multi-node allocation, each launch needs to state its node count and which nodes to use. LC and NOAA docs say simultaneous srun steps must state their node counts, and ARCHER2 and TACC tell users to pass node names or host offsets to each launch. A Stack Overflow user saw backgrounded srun --exclusive -n1 steps without -N1 continue on only one node while processes on the other nodes were killed, another answer recommends --nodes=1 for piped commands, and Slurm docs show that in an unevenly split allocation a step inherits the job's node-count requirement. METAQ papers show that handing out free nodes without regard to the network combines distant nodes and fragments the allocation.",
+  "conditions": "Allocations spanning more than one node; allocations with uneven CPU counts per node (changed by CR_Pack_Nodes); several srun per node (ARCHER2); several concurrent ibrun programs sharing Stampede2 nodes (TACC); piped srun commands; METAQ bundles of variable-size tasks.",
+  "benign_cases": "not stated",
+  "mechanism": "A step without -N inherits the node count of the job allocation, so single-task steps are not packed onto one node and a task that could start on another node does not (Slurm docs). Without explicit host subsets, concurrent launches do not land on specific node ranges (TACC, ARCHER2). Free-node assignment combines nodes that are far apart in communication terms and fragments the allocation, which also makes runtime estimates inaccurate (METAQ).",
+  "best_practice": "Give every concurrent launch its node count and its own node subset (srun --exact -N1 -n1 <cmd> &, srun --nodelist from scontrol show hostnames $SLURM_JOB_NODELIST, or ibrun -n/-o), grouping sub-tasks into blocks of neighbouring nodes, then wait.",
+  "consequences": [
+   "F1",
+   "F2"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "Needs the job's node count and the options of each backgrounded launch, including whether it gets its own node count or host subset; both variants are T2.",
+  "notes": "Mostly problem reports and centre advice; the Slurm-semantics mechanism is stated in the Slurm docs instance (I2282). Overlaps element F (concurrent steps, wait)."
+ },
+ "AP-D27": {
+  "name": "Thread or worker count not tied to --cpus-per-task",
+  "symptom": "OMP_NUM_THREADS, an application thread option (-t, --CPU, -num_threads, -nt, n_jobs) or a Python pool size is a literal or a value that differs from --cpus-per-task instead of being derived from $SLURM_CPUS_PER_TASK; --cpus-per-task missing or different from the thread count the program uses, including programs that spawn one thread per node core; --nodes without --ntasks; a core-scheduled partition used as if whole nodes were allocated.",
+  "description": "Centre docs, tutorials, a linter and benchmark papers tell users to derive thread counts from SLURM_CPUS_PER_TASK and keep --cpus-per-task, OMP_NUM_THREADS and tool thread options consistent. A literal copied from an example drifts from the request: if the program starts more threads or processes than requested, they compete for the allocated cores (or, on shared nodes, for other jobs' cores), slowing the job and its neighbours; if it starts fewer, requested cores stay idle. Defaults make the mismatch easy: without --cpus-per-task a task gets one CPU, without a task count a job gets one core per requested node, and core-scheduled partitions do not grant whole nodes.",
+  "conditions": "Hybrid MPI/OpenMP jobs and threaded tools (Trinity, blastn, minimap2 and sort -m, GATK -nt/-nct and ParallelGCThreads, Python ProcessPoolExecutor task farming, CSC application-specific thread counts, TAMU software without a recommended maximum core count); shared nodes, including LLNL clusters without an interconnect; core-scheduled debug partitions and SDumont sequana partitions; Blue Gene/P execution modes, which fix the cores per task. Programs that size themselves to the node's core count ignore the allocation; for them B1 suggests --exclusive, which depends on the partition's OverSubscribe setting.",
+  "benign_cases": "The thread count can be set by the algorithm (for miniQMC, the number of walkers issuing offload calls), so fewer threads than CPUs per task may be intended; per-thread memory (large private OpenMP stacks) can justify fewer threads (called very unlikely by the Blue Gene/P docs); MPI jobs whose parallelism comes from --ntasks.",
+  "mechanism": "Slurm confines the job to the CPUs it requested, and a hard-coded thread value does not follow later changes to --cpus-per-task, so threads and allocated CPUs diverge: extra threads oversubscribe the allocated cores, fewer threads leave requested cores idle, and a program that sizes itself to the node's core count ignores the allocation.",
+  "best_practice": "Set --ntasks and --cpus-per-task to the processes and threads the program will use and derive OMP_NUM_THREADS and every application thread or worker option from $SLURM_CPUS_PER_TASK (for example --CPU $SLURM_CPUS_PER_TASK, max_workers=int(os.getenv(\"SLURM_CPUS_PER_TASK\", \"1\"))).",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3",
+   "F4",
+   "F5",
+   "F7"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "Needs the resolved thread or worker value compared with the resolved --ntasks and --cpus-per-task, plus a table of application-specific thread flags; programs that size themselves to the node need runtime data (T4).",
+  "notes": "A command-line study (I1149) found mismatches rare: when a thread flag was given it almost always matched the request. I2749 is a reviewer interpretation of sample output, not called a misconfiguration by its authors. I0597 and I0598 come from Blue Gene/P execution modes. I2230 is derived (prov D). I0714 and I0723 are weak fits (generic, or only associated with failure in a trace). Overlaps AP-D29 and AP-D30."
+ },
+ "AP-D29": {
+  "name": "Threaded tasks without --cpus-per-task covering their threads",
+  "symptom": "The script starts an OpenMP or multithreaded program (OMP_NUM_THREADS>1, several worker processes) but requests no --cpus-per-task, so each task keeps the default single CPU, or srun is called without -c; or tasks that each need several processors on one node are requested as a total --ntasks (tasks times processors) with no --cpus-per-task.",
+  "description": "Without --cpus-per-task Slurm gives each task one CPU by default, so all threads of a task share one core, and a total processor count does not let Slurm keep each task's processors together on one node. LC, TU Dortmund, Perun, ERP and SDumont guides and the Slurm docs tell users to request --ntasks for the tasks and --cpus-per-task equal to each task's threads; LC adds that hybrid jobs must request tasks times threads cores. On Frontier, srun with OMP_NUM_THREADS set but no -c ran all threads of each rank on one core until -c was added, and a GPU training job with several I/O workers on the default single CPU core stayed bottlenecked on I/O until the CPU request matched the workers.",
+  "conditions": "Sites where -c defaults to one core (LC serial clusters, TRUBA); hybrid MPI/OpenMP jobs (LC); Frontier srun launched with minimal arguments; GPU jobs with data-loader or I/O worker processes (Fox and Saga); tasks that each need several processors on the same node (Slurm docs).",
+  "benign_cases": "not stated",
+  "mechanism": "Threads inherit the CPU set of their task, so with one CPU per task they time-share a single core; without --cpus-per-task Slurm does not know that a task's processors belong together and cannot keep them on one node.",
+  "best_practice": "Request --ntasks for the tasks and --cpus-per-task equal to the threads or worker processes each task starts, pass it to srun (-c), and set OMP_NUM_THREADS from it.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "Needs the per-task thread or worker count set in the script (OMP_NUM_THREADS, launcher or tool options) compared with the resolved -c; implicit worker counts need application knowledge; both variants are T2.",
+  "notes": "Overlaps AP-D14 (D-srun-cpus-per-task-not-propagated), where -c is requested in #SBATCH but does not reach srun, and AP-D35 when the threaded program is not launched with srun. The B2 variant rests on a Slurm docs example."
+ },
+ "AP-D30": {
+  "name": "More threads or processes than allocated cores",
+  "symptom": "Ranks per node times OMP_NUM_THREADS, or the number of worker processes, exceeds the cores allocated per node or the job's --ntasks times --cpus-per-task (including the default of one core per job while the program uses more); monitoring shows CPU load above the allocated hardware threads.",
+  "description": "Running more compute threads or processes than allocated cores makes them time-share cores and degrades the job and, on shared nodes, co-located jobs. Site docs (OSC, LRZ, TACC, C-DAC, TU Dortmund, Alliance, LLNL), job-classification rules (HPC wiki, LLload) and several papers warn against it; OSC adds that thread oversubscription can crash the node, and LLSC reports that new users do this often because they do not know how desktop and compute-node resources differ. A measurement that raised MPI ranks beyond the hardware-thread count to use fewer nodes lost performance, and task bundlers that rely on inaccurate per-task declarations oversubscribe the allocation in the same way.",
+  "conditions": "Shared and exclusive nodes; hybrid jobs where processes per node are raised without lowering threads per process; Python pools sized above --cpus-per-task; shared-node clusters such as LLNL serial clusters with a default of one core per job and LLSC nodes shared among jobs, where the effect depends on the containment set up by administrators; METAQ bundler declarations; an O2K-era enforcement rule killed jobs running more processes than requested CPUs; TU Dortmund notes that oversubscribed jobs can still show high CPU efficiency.",
+  "benign_cases": "Tasks that do not fully occupy a core (I/O waits) ran well with more than one srun task per core; LC serial clusters with hyper-threading allow more processes than requested cores; LLload's target range allows load above the node's CPU count.",
+  "mechanism": "The scheduler allocates according to the request, so the extra threads or processes compete for the allocated cores with the job's own work (load imbalance and memory contention per LRZ, OS context switching per the oversubscription study) and, on shared nodes, with co-located jobs.",
+  "best_practice": "Keep ranks per node times threads per rank (and pool workers) at or below the allocated cores, telling the scheduler the real count with -n and --cpus-per-task (or requesting a node with enough CPUs) and lowering threads per process as processes per node rise.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3",
+   "F4"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "Explicit counts can be resolved from the script and compared with the request; threads created implicitly by libraries or applications need runtime load data (T4); both variants are T2.",
+  "notes": "Request-level geometry larger than a node is a separate entry (AP-B14, D-task-geometry-exceeds-node). I0072 is a historical enforcement rule. LLSC's own remedy (I0775) was site-side whole-node scheduling. Counterexamples I0807 and I1602 inform the benign cases."
+ },
+ "AP-D35": {
+  "name": "Multiple tasks or nodes for a non-MPI program",
+  "symptom": "--ntasks>1, --nodes>1, --ntasks-per-node>1, or several CPUs or tasks without --nodes=1, for a threaded, serial, Python multiprocessing, R, Perl or Julia program that is not MPI-aware and has no multi-node launcher, often launched with srun; accounting shows whole nodes idle or duplicated outputs.",
+  "description": "A shared-memory or serial program can use only the CPUs of the node it starts on, so extra nodes stay idle, and srun with --ntasks=N starts N identical copies of a non-MPI program. Without --nodes=1, Slurm may place the requested CPUs or tasks on several nodes. Many Q&A threads (Perl threads and ForkManager, Python multiprocessing, R, Julia addprocs), centre guides (Princeton, TU Dortmund, RPI, Spartan, CSC, HPC wiki, Mississippi State, UM6P Toubkal) and operator monitors (TACC's nightly idle-node test and Stampede idle metric, Princeton's job defense shield) report replicated runs or idle nodes and cores, and recommend one node and one task with --cpus-per-task for shared-memory parallelism.",
+  "conditions": "Pure OpenMP/pthreads/TBB, Python multiprocessing, R parallel plans, Perl Parallel::ForkManager, Julia addprocs without SlurmManager; applications that are not MPI-enabled (Spartan); serial and shared-memory jobs, which must run within one node (CSC); shared-memory applications on Stampede; --ntasks cores may be spread over several nodes, whereas --cpus-per-task cores are always on one node (HPC wiki); a Stack Overflow request exceeding one node's cores.",
+  "benign_cases": "Jobs designed to run several independent copies of an application on several nodes at once; intentional inefficient runs, confirmed with the user before action.",
+  "mechanism": "Tasks are separate processes that may be placed on different nodes unless the node count is fixed; a shared-memory or serial program uses only the node it starts on, so without a distributed-parallel launcher the other nodes stay idle, and srun runs one copy of the program per task.",
+  "best_practice": "Request --nodes=1 --ntasks=1 --cpus-per-task=<threads> for shared-memory, multiprocessing or serial programs, and span nodes only through --ntasks with MPI or another cluster-aware mechanism (mpi4py, Julia SlurmManager, one process per node on a data subset).",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "A multi-node or multi-task request without a multi-node launcher is visible in the script (T2), but knowing that the program is not MPI-aware needs program knowledge or user intent (T5) or accounting data on idle nodes and duplicated outputs (T4); the A and B1 variants were rated T2, the D and B2 variants T4.",
+  "notes": "I2832 is coded as a counterexample but confirms the best practice (one task with --cpus-per-task for multiprocessing) and is kept as a member. I2065 (independent copies) is the B1 counterexample. I2725 and I2731 belong to one TACC family. B1 also advises finding out why allocated nodes are unused before submitting more multi-node jobs. Overlaps AP-D29 when the threaded program is not launched with srun."
+ },
+ "AP-D37": {
+  "name": "Nodes under-populated or job spread over more nodes than needed",
+  "symptom": "On an exclusive or full-node allocation, tasks per node times threads per task below the node's core count (one MPI process per node, low wayness, SMP or DUAL mode for a non-threaded MPI code); a multi-node job with few tasks per node, or -n without -N and --ntasks-per-node, although its cores would fit on fewer nodes; a task count that is not a multiple of the cores per node on a whole-node partition; a multi-node GPU job with fewer GPUs per node than the nodes hold, or --gpus=N over several nodes without --gpus-per-node.",
+  "description": "When nodes are allocated whole, cores without a task or thread are charged but idle, a partly filled node is still allocated in full, and a job spread thinly occupies more nodes than its work needs; large node requests also make the scheduler drain nodes to start the job. For communication-intensive MPI jobs, spreading over many partly filled nodes sends more communication over the network and fragments allocations, and splitting GPUs across nodes pushes GPU communication over slower inter-node links and fragments GPU nodes. Field studies (Ranger, Mira, Big Red 200), operator monitors (NCAR, a one-process-per-node rule, Princeton's jobstats and Job Defense Shield) and site guides (ARCHER2, CSC Roihu, Princeton, LC, Pawsey, TRUBA, SDumont, PCSS) report or warn about such layouts, and a CP2K study found leaving cores per socket unused for the system slower than using all cores. Measurements disagree, however, on whether packing or spreading tasks is faster; the best mapping depends on the machine and the job size.",
+  "conditions": "Exclusive node allocation, where charges are proportional to nodes; pure-MPI non-threaded codes (Blue Gene/P VN versus SMP/DUAL modes); full-node partitions (ARCHER2, CSC Roihu); systems with exclusive node access (Pawsey); Quanah and Hrothgar MPI environments, where a submission verifier rejects core counts that are not whole-node multiples; communication-intensive runs at large task counts, where concentrated mappings were faster for LAMMPS, miniFE and bigFFT on Helios and Eagle (whether a LAMMPS run is communication-intensive depends on the atoms per core), under weak scaling on exclusive nodes; multi-node GPU jobs, judged against the site's GPUs per node (SDumont uneven placement with --gpus; PCSS Eagle/Altair GPU servers). Conflicting position: on Stampede distributing tasks was faster, and distributed patterns gave higher efficiency for miniFE on Stampede and Helios.",
+  "benign_cases": "Deliberate under-population for more memory or bandwidth per process (ARCHER2, Mira, TACC Stats, Blue Gene/P), including memory-bandwidth-limited applications where under-populated nodes perform like full ones or that use fewer threads than cores per process; hybrid jobs whose threads fill the remaining cores; single applications that cannot use all of a node's hardware threads efficiently; small jobs, for which packing was not best on Eagle; spreading so that tasks do not compete for node-local resources (cited mini-kernel studies found distribution faster); jobs that use nearly all allocated memory, which are not counted as fragmented; leaving -N unspecified so that the job starts as fast as possible; applications that scale beyond one GPU server (PCSS).",
+  "mechanism": "An exclusive allocation charges all cores of the node, so cores without a task or thread stay idle, and under-populated nodes inflate the node count, which makes the scheduler drain nodes for large requests. For communication-intensive jobs the members attribute the loss to inter-node collective, all-to-all and point-to-point communication, which concentrating tasks keeps inside nodes; GPUs on different nodes communicate over the network rather than within the node, and Slurm may place a per-job GPU count unevenly across nodes. Under UGE any core count is accepted, so only a submission verifier enforces whole-node multiples.",
+  "best_practice": "Fill the nodes you request (tasks per node times threads per task equal to the node's cores, all GPUs of a node before adding nodes, with -N, --ntasks-per-node and --gpus-per-node stated explicitly) unless under-population is a deliberate choice for memory or bandwidth or measurements on the target machine favour spreading.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3",
+   "F5"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "Needs the node's core and GPU counts and whether nodes are allocated exclusively; whether a job is communication-intensive or deliberately under-populated is application knowledge, and the monitoring rules use accounting data (T4); all variants were rated T3.",
+  "notes": "Conflict: machines disagree strongly on spreading versus packing (Stampede against Helios and Eagle); several results are cited from other papers (I0239, I0240, I0241), and I0239's direction is unclear. Many counterexamples (I0023, I0596, I0857, I1157, I2577, I2729; I0237, I0240, I0303, I0304, I2004, I2411): under-population is often deliberate; I0212 is probably memory per rank, and I0021 does not call the layouts wasteful. Tension with AP-B17 (I1024 advises not forcing MPI tasks onto one node to shorten queue wait); memory-driven under-population is also covered by AP-B16. I0258 is a UGE site rule transferred to Slurm exclusive partitions; consequences of I1830 and I2652 are inferred; I2410 is an accounting-based rule. The GPU variant overlaps element B (request shape)."
+ },
+ "AP-D39": {
+  "name": "Rank threads spanning NUMA domains (few ranks, many threads)",
+  "symptom": "--ntasks-per-node=1 (or one or two ranks per socket) with OMP_NUM_THREADS equal to the cores per node or socket on many-core or multi-NUMA nodes; threads per rank (--cpus-per-task, OMP_NUM_THREADS) that exceed or do not divide the cores of a NUMA region; one rank per socket on sockets with several NUMA regions; a single process whose threads span all NUMA domains; rank and thread placement across NUMA domains that is random or left unspecified.",
+  "description": "In hybrid jobs whose ranks span several NUMA regions, threads access remote memory and reuse caches less. Measurements (WRF, LAMMPS and SW4 on Anvil, CP2K on CPU and GPU nodes, CP2K and PETSc on HECToR, Cray XT5, a NUMA placement study) and guides (LRZ, NERSC KNL, ARCHER2, CSCS Eiger, Mississippi State, RPI, an MPI user guide) find one rank per node with all cores as threads, or a rank spanning NUMA domains, slower than several ranks with fewer threads, and advise matching the ranks-by-threads decomposition to the NUMA layout: threads inside one region, ranks across regions. Further stated reasons are that a single communicating thread may not saturate the network (masteronly style) and that parts of codes have weaker thread parallelism than MPI parallelism.",
+  "conditions": "Many-core and multi-NUMA nodes: Anvil; KNL, which needs several processes per node to drive the Aries network; ARCHER2, where threads per rank should divide its NUMA regions; CSCS Eiger AMD Rome with several NUMA regions per socket; HECToR Interlagos; RPI ERP AMD EPYC, with binding by distance from the InfiniBand-closest domain. Applications with limited thread parallelism; more threads per rank than the problem size supports at a given node count. The measured random-placement case (I0746) is an extreme placement defined by the authors.",
+  "benign_cases": "On old quad-core processors LAMMPS ran faster with fewer MPI tasks and more threads; applications with high threading efficiency; a single communicating thread usually saturates the network port on commodity InfiniBand clusters; for small systems a fewer-ranks configuration was fastest in an MD study; spreading threads across sockets can be a deliberate trade-off in mixed models, to keep intra-node MPI inside sockets.",
+  "mechanism": "Threads that cross NUMA regions repeatedly access non-local data, so memory access and cache reuse suffer, and cross-socket access is slower still; masteronly communication becomes a serial component under Amdahl's law; thread-level parallelism in the code can scale worse than MPI.",
+  "best_practice": "Place one or more MPI ranks on each NUMA domain with each rank's threads kept inside its domain (for example --cpus-per-task equal to the cores per NUMA region with --hint=nomultithread and OMP_PLACES=cores, ranks spaced evenly across the node), and test neighbouring rank-by-thread splits.",
+  "consequences": [
+   "F2",
+   "F3"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "Needs the node's NUMA layout (cores per region) to compare with the resolved --cpus-per-task and thread count (T3); whether a given split is actually slower needs performance measurements, which is why the D variant was rated T4.",
+  "notes": "No universal best split (I2586: the optimum depends on problem size). Counterexamples I0860, I1411, I2573, I2586 inform the benign cases. I2563's 'very poor' performance is asserted, not measured; I1920's network-distance binding is a variant. In tension with AP-E13 (E-underpopulated-node-packed-placement), which spreads few threads across regions. Placement aspects overlap element E."
+ },
+ "AP-D40": {
+  "name": "Per-node task and thread counts hard-coded to another node type",
+  "symptom": "A literal --ntasks-per-node, --cpus-per-task, thread count or tasks-times-threads product that equals the core count of one node type, typically another system's or partition's node size than the one the job runs on.",
+  "description": "Scripts that encode one node type's core count break or waste resources when moved to nodes of another size. NCAR found a job script copied unchanged from a system with fewer cores per node that requested only a fraction of the possible MPI tasks per node; a command-line study saw a thread count apparently inherited from smaller nodes on larger ones; CSC warns against reusing the Roihu CPU-node task layout on its smaller hugemem nodes. Setting --cpus-per-task to the node size also assumes the task can use the whole node.",
+  "conditions": "Migration between systems or partitions with different node sizes (NCAR Bluefire; Big Red 200 and Quartz; Roihu CPU versus hugemem; Orion versus Hercules); nodes with different CPU counts. Under select/cons_tres only the requested CPUs are allocated, so --cpus-per-task equal to the node size is not equivalent to a whole-node allocation.",
+  "benign_cases": "not stated",
+  "mechanism": "The layout literals encode the node size they were written for, so on another node type they leave cores idle or ask for more than the node has.",
+  "best_practice": "Recompute tasks per node and threads per task for the target node type (product equal to its cores), or derive them from Slurm variables and per-node limits (--ntasks-per-node, --ntasks-per-socket, --ntasks-per-core) instead of hard-coded node sizes, whenever a script moves between systems.",
+  "consequences": [
+   "F2",
+   "F3",
+   "F6"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "A literal count is visible in the script, but recognizing it as another node type's size needs the target partition's node shapes; both variants are T3.",
+  "notes": "The legacy explanation in I1147 is the authors' speculation. The B1 variant's consequence (F6) is inferred."
+ },
+ "AP-D42": {
+  "name": "Slurm CPUs treated as physical cores on SMT nodes",
+  "symptom": "--cpus-per-task, --ntasks or -c chosen as if a Slurm CPU were a physical core (or a hardware thread) on nodes with ThreadsPerCore > 1, without --threads-per-core, or with --threads-per-core=1 while assuming the job and step allocations agree; tasks times CPUs above the physical core count without --threads-per-core=2.",
+  "description": "On SMT nodes a Slurm CPU can be a hardware thread, while allocation is usually done in whole cores, so users who size requests with the other meaning in mind get a different number of cores or threads than intended: -c 1 can give a whole core, tasks are rounded up to whole cores, and a request above the physical core count fails unless SMT is enabled for the job. CINES Adastra notes that in shared mode without --threads-per-core the default of two threads per core applies, so --cpus-per-task counts threads rather than cores, which may not be what one wants. Slurm docs show an srun -c with --threads-per-core=1 example in which the job's CPU allocation and the step's thread use differ.",
+  "conditions": "Depends on node and Slurm configuration: ThreadsPerCore greater than one, with core-level allocation unless the administrator uses CR_CPU; Adastra GENOA shared mode; JUSUF, where SMT is disabled by default.",
+  "benign_cases": "not stated",
+  "mechanism": "Resources are generally allocated per core, while CPU counts refer to hardware threads when threads per core exceed one, so the requested count, the allocated hardware and the job and step CPU accounting differ from the user's intent.",
+  "best_practice": "On SMT nodes check ThreadsPerCore (scontrol show node) and state explicitly how CPUs map to cores with --threads-per-core or --hint=nomultithread, then check the step's CPU allocation.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "Needs the node's SMT configuration (threads per core) and Slurm's CPU accounting mode; both variants are T3.",
+  "notes": "Overlaps element E (placement and binding). I2140 and I2186 are derived from Slurm documentation and are near-duplicates; the D variant has two members (CINES docs, Slurm docs)."
+ }
+}

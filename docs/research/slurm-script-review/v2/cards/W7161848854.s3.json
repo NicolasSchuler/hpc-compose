@@ -1,0 +1,139 @@
+{
+  "source_id": "W7161848854",
+  "title": "SafeWall: A Risk-Aware Job Walltime Recommendation for HPC Scheduling",
+  "year": 2026,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W7161848854.md",
+  "lines_read": 273,
+  "total_lines": 273,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Beyond proposing a walltime recommendation method, it reports how users set walltime on five traces (runtime-to-walltime ratios, walltime-limit hits) and the termination cost of an unbuffered walltime estimate."
+  },
+  "tier": "B",
+  "summary": "Preprint (2026) on SafeWall, a post-processing layer that adds a nonnegative, user-calibrated safety buffer to learned runtime predictions to control underestimation (job termination at the walltime limit). Evaluated on a 6.5-year Theta trace (540,503 jobs) plus Cori, KIT-FH2, MetaCentrum and CERIT-SC-K8s, with XGBoost and quantile GBR base predictors. An unbuffered point prediction underestimates in about 48 to 49 percent of jobs. SafeWall reaches 3 to 7 percent underestimation. The trace descriptions show conservative user walltime (median runtime-to-walltime ratio 3.5 percent on MetaCentrum, 36.5 percent on Theta) and 4.9 to 6.6 percent walltime-limit hits on two traces.",
+  "instances": [
+    {
+      "instance_id": "W7161848854-i01",
+      "practice": "Padding the walltime request far above the expected runtime to avoid being terminated",
+      "quote": "users tend to overestimate walltime to prevent the scheduler from terminating their jobs prematurely",
+      "locator": "Abstract",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "reports-occurrence",
+      "conditions": "Asserted in general terms without data in this passage; the paper later quantifies the conservatism on traces (instance i05).",
+      "benign_cases": "not stated",
+      "remedy": "A learned recommendation with an explicit safety buffer (SafeWall) is proposed as a submission-time wrapper or recommendation service.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7161848854-i02",
+      "practice": "Overly large walltime request",
+      "quote": "an overly large walltime reduces backfilling opportunities",
+      "locator": "Section 1, Introduction",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Batch scheduler that backfills using the user-supplied walltime, which is described as often a conservative upper bound rather than a calibrated estimate; the paper does not quantify the loss here.",
+      "benign_cases": "not stated",
+      "remedy": "Use system-generated or learned runtime information instead of raw user walltime (cited prior work).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7161848854-i03",
+      "practice": "Walltime request too small for the actual runtime",
+      "quote": "a small walltime may cause premature job termination, wasting all previously performed computation.",
+      "locator": "Section 1, Introduction",
+      "element": "C",
+      "consequences": ["F1", "F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Hard walltime limit enforced by the batch scheduler; the abstract states that underestimation leads to job termination before completion, with lost progress and wasted resources.",
+      "benign_cases": "not stated",
+      "remedy": "Add a nonnegative safety buffer to the predicted runtime before using it as the walltime.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7161848854-i04",
+      "practice": "Generous (over-large) walltime request as a safe default",
+      "quote": "a similarly sized overestimate typically only increases reserved slack",
+      "locator": "Section 1, Introduction",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "counterexample",
+      "conditions": "Stated as the asymmetry of batch scheduling: an underestimate terminates the job, whereas a similarly sized overestimate typically only adds reserved slack.",
+      "benign_cases": "Overestimated walltime typically only increases reserved slack; user-submitted walltime 'provides a safe default when history features are unavailable' because the limit is enforced (Section 3.2). On Theta, users submit conservative requests (median runtime-to-walltime ratio about 36.5 percent) yet the median queue wait is about 1.4 minutes (Section 4.1).",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7161848854-i05",
+      "practice": "Walltime requests much larger than the runtime (low runtime-to-walltime ratio)",
+      "quote": "MetaCentrum users are particularly conservative, with a median runtime-to-walltime ratio of only about 3.5%, compared with roughly 36.5% observed on Theta; KIT-FH2 falls between these extremes.",
+      "locator": "Section 4.3, Cross-System Robustness",
+      "element": "C",
+      "consequences": ["F3", "F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Trace statistics (Theta June 2017 to December 2023; MetaCentrum 2023, 47 clusters; KIT-FH2 June 2016 to January 2018); the consequence of the padding is not measured in this paper.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "Median runtime-to-walltime ratio about 3.5 percent (MetaCentrum) and about 36.5 percent (Theta); KIT-FH2 in between."
+    },
+    {
+      "instance_id": "W7161848854-i06",
+      "practice": "Jobs that run into their walltime limit (limit too tight for the run)",
+      "quote": "exhibits a notable 6.6% censoring rate, indicating frequent walltime exhaustion",
+      "locator": "Section 4.3, Cross-System Robustness (Table 3)",
+      "element": "C",
+      "consequences": ["F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Table 3 defines censored jobs as those whose true runtimes are not observed (for example terminated at the walltime limit or otherwise missing a completion time), so the rate is an upper bound on walltime hits.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "Censored fraction 6.6 percent (KIT-FH2), 4.9 percent (MetaCentrum), 0.1 percent (Theta), 0.0 percent (Cori and CERIT-SC-K8s)."
+    },
+    {
+      "instance_id": "W7161848854-i07",
+      "practice": "Walltime set to a point estimate of the expected runtime with no safety margin",
+      "quote": "when errors are roughly symmetric, this can yield underestimation rates approaching 50% even when global fit is strong.",
+      "locator": "Section 3.4, Risk-Aware Buffer adapter (Tables 2 and 4)",
+      "element": "C",
+      "consequences": ["F1", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Measured on predictions of an XGBoost point regressor trained on submission-time features, not on user-chosen walltimes; underestimated jobs are those with predicted walltime shorter than actual runtime and would hit a hard limit.",
+      "benign_cases": "not stated",
+      "remedy": "Add a buffer: on Theta a fixed +30 s buffer gives 7.05 percent underestimation, a +20 percent buffer 1.06 percent (accuracy 82.83 percent versus 97.20 percent unbuffered), and the user-calibrated SafeWall buffer 4.31 percent.",
+      "magnitude": "Underestimation rate of the unbuffered predictor: 47.85 percent (Theta), 47.92 percent (Cori), 49.23 percent (KIT-FH2), 49.11 percent (CERIT-SC-K8s), 48.16 percent (MetaCentrum)."
+    }
+  ],
+  "tools_or_rules": [
+    "SafeWall: risk-aware buffer adapter that adds a user-calibrated nonnegative margin (residual quantile with shrinkage to a global baseline) to a runtime prediction; deployable as a recommendation service or a submission-time wrapper that adjusts walltime requests.",
+    "Underestimation rate (UR) and request accuracy a = min(wall/runtime, runtime/wall): metrics usable to audit walltime requests."
+  ],
+  "figure_dependent_claims": [
+    "Predicted versus actual runtime scatter showing symmetric residuals around y = y-hat (Fig. 2).",
+    "Joint runtime and node-count distributions of Theta and the cross-system traces (Fig. 3, Fig. 4); the text summarizes them (for example about 65 percent of Theta submissions use 1-127 nodes, about 58 percent finish within 30 minutes, median runtime about 18 minutes)."
+  ],
+  "snowball_leads": [
+    "Fan 2017, Trade-off between prediction accuracy and underestimation rate in job runtime estimates",
+    "Chlumsky 2022, Improving accuracy of walltime estimates in PBS Professional using soft walltimes",
+    "Klusacek 2024, Real-life HPC workload trace featuring refined job runtime estimates",
+    "Tsafrir 2007, Backfilling using system-generated predictions rather than user runtime estimates",
+    "Mu'alem 2001, Utilization, predictability, workloads, and user runtime estimates in scheduling the IBM SP2 with backfilling"
+  ],
+  "notes": "Read completely (273 lines). The paper is mainly a predictor-side contribution (E1-like); it is kept as tier B only for the user-walltime statistics and the underestimation mechanism. The cold-start fallback to the user-supplied walltime and the finding that, among stable test users, 35.8 percent have systematic under-prediction and 64.2 percent over-prediction refer to model residuals, not to how users set walltime, so they were not recorded as user-practice evidence. The extraction splits some numbers with asterisks (for example 47*.*85%), so figures were read from the tables. The preprint is dated 2026 (references accessed 2026-02-07) and cites SchedMD sbatch documentation only for the enforcement of the walltime limit."
+}

@@ -1,0 +1,325 @@
+{
+  "source_id": "batch-alnasir-2021-fifteen-tips",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 160,
+  "total_lines": 160,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Peer-reviewed education article (PLOS Comput Biol) that names concrete user-controlled submission and script practices transferable to Slurm: per-job mail/output defaults on mass submissions, many small jobs instead of arrays, wrong queue/partition and walltime limits, a long-running workflow parent in a short queue, Docker inside batch scripts, thread parameters versus allocation, small-file I/O on parallel file systems.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "guidance",
+    "credibility_concerns": [
+      "Single-author, experience-based tips with no data, no systematic source base and no site attribution beyond Imperial College; the one concrete incident (14,000 LSF job-report emails) is the author's own anecdote from a small research-group cluster without induction or manual.",
+      "Scheduler-generic claims are stated as general rules although they depend on site configuration (queue termination behaviour, automatic queue routing, node-local scratch, recharge models, termination of disk-thrashing jobs).",
+      "Reviewer note, not stated by the source: the queue-limit claim does not match Slurm defaults exactly; a job requesting more than a partition's limits is usually rejected at submission or left pending (depending on EnforcePartLimits), and run-time termination applies to exceeding the time limit.",
+      "Reviewer note: the LSF email default does not transfer verbatim; sbatch writes output to a file by default and mail is opt-in via --mail-type, so the Slurm analogue is enabling per-job mail on large arrays or sbatch loops.",
+      "Reviewer note: GATK3 -nct is described as 'threads per core'; GATK3 documentation defines it as CPU threads per data thread. Minor, but it shows the parallelism advice is loose.",
+      "Several tips (login nodes, file transfers, file naming, recharge, submission timing) concern cluster usage rather than job-script content; their link to scripts is weak.",
+      "Container advice reflects 2021 (Singularity Hub, Docker daemon model); rootless container runtimes are not considered."
+    ],
+    "applicability_to_current_slurm": "medium: arrays versus many small jobs, partition and walltime choice, long-running workflow parents, containers without root daemons and thread settings versus allocation transfer directly, but the advice names no Slurm options and the main anecdote is LSF-specific."
+  },
+  "instance_review": [
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-i01",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "stated"
+      },
+      "reason": "Quote verbatim; the email flood to the IT support lead (14,000 emails) is the stated consequence, coded F4. Conditions (uncommon but not unheard-of default; fallback to the sysadmin when the user's inbox is full) and the bsub -o remedy are faithful. Only consequence_basis added; Slurm transfer caveat recorded in the appraisal."
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-i02",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "inferred"
+      },
+      "reason": "Quote verbatim and the array-job remedy is faithful. The source names 'system time overhead' (forking, spawning, I/O) and says arrays let the scheduler 'optimally manage the system processes involved and scheduling', but it does not say who bears the cost, so F2/F4 are reviewer codes. The claim is parenthetical ('incidentally')."
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-i03",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F4", "F1"],
+        "consequence_basis": "stated",
+        "conditions": "Login nodes are typically light-weight virtual machines reserved for logging in, job submission and non-intensive tasks. Stated consequences: slowing the login nodes for other users, delays in logging in, and such tasks commonly being terminated without prior notice."
+      },
+      "reason": "Quote verbatim and in taxonomy scope (protocol lists login-node abuse under F4), although it concerns work outside any job script. S3 put the termination of such tasks ('terminated often without prior notice') into conditions; it is a stated consequence (F1) and is moved there. Benign case and interactive-job remedy are faithful."
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-i04",
+      "verdict": "reject",
+      "corrections": {
+        "consequence_basis": "inferred"
+      },
+      "reason": "Not a job-script or submission-configuration construct, and the source names no negative consequence of waiting; it only reassures users that the scheduler holds jobs in the queue. The F5 code was entirely inferred, so the instance does not meet the anti-pattern definition."
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-i05",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F2"],
+        "consequence_basis": "stated",
+        "remedy": "Pack the small files into a single Singularity image so that many file accesses map to a single access on the HPC file system (Tip 13, which states improved performance). Tip 5 mentions node-local scratch as something some systems offer 'as a result', which implies but does not explicitly recommend staging small files there."
+      },
+      "reason": "Quote verbatim. The stated consequence is performance (Tip 13: 'This offers improved performance as HPC file systems are ... not ideally suited for repeated accesses to very large numbers of small files'); the source never mentions harm to other users or metadata load, so F4 is dropped rather than presented as source-backed. The scratch remedy was overstated as an explicit recommendation."
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-i06",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "inferred"
+      },
+      "reason": "Quote verbatim. The source gives sharing with other users as the reason but names no consequence of exceeding quotas, so F4/F8 are inferred. Weak link to job scripts (data placement), retained for recall."
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-i07",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Transferring large files into or out of the cluster over the shared interconnect instead of via designated gateway nodes, site transfer tools and procedures",
+        "consequence_basis": "inferred"
+      },
+      "reason": "Quote verbatim and remedy faithful, but the source never mentions login nodes; 'login resources' in the S3 practice is invented. The source states only that bandwidth is finite and shared, so contention (F4) is inferred. Weak link to job scripts."
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-i08",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "inferred"
+      },
+      "reason": "Quote verbatim; S3 already noted that the source states no consequence of a mismatch, so F2/F3 are inferred. GATK examples faithful to the source's wording."
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-i09",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "stated",
+        "benign_cases": "not stated"
+      },
+      "reason": "Quote verbatim and automatic termination (F1) is stated. The S3 benign case (systems that pick the queue automatically) is not an exception to the termination claim; it is a separate condition that belongs to i10 and is moved there. Slurm applicability caveat recorded in the appraisal."
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-i10",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Not choosing the queue/partition deliberately (falling back to the default queue, or not understanding which queue automatic routing picks from the job parameters)",
+        "consequences": ["F5"],
+        "stance": "recommends",
+        "consequence_basis": "stated",
+        "conditions": "A default queue is used if none is specified. Some systems do not let the user pick a queue and route jobs by their parameters; there the user should understand which queue the job goes to and how many nodes it contains. The source says tweaking job parameters properly 'could have a significant impact' on queue wait (hedged, no data)."
+      },
+      "reason": "Quote verbatim. The source recommends choosing the queue rather than warning against defaults; stance changed to recommends. The only stated consequence is queue wait (F5, hedged with 'could'); F1 belongs to i09 and was not stated for the default-queue case. The auto-routing condition was moved here from i09."
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-i11",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "stated"
+      },
+      "reason": "Quote verbatim; premature termination of the master for exceeding the queue's wall time is stated (F1). Conditions and the per-step queue remedy (Nextflow) are faithful."
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-i12",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F8", "F4"],
+        "consequence_basis": "inferred"
+      },
+      "reason": "Quote verbatim. Elevated (root) privileges are stated (F8). The second stated effect, 'detachment from the running container' when the batch script stops, means the container escapes the job's lifecycle; the source does not say it causes job failure, so F1 is replaced by an inferred F4 (work continuing outside the scheduler's control). Basis is inferred because one code is the reviewer's."
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-i13",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F2", "F1"],
+        "consequence_basis": "inferred",
+        "benign_cases": "Some Conda packages are optimised for HPC architecture (e.g. Intel SciPy and NumPy packages); a site-installed and properly configured Anaconda is usually accessed via a module load command.",
+        "remedy": "Be aware of potential issues; if Anaconda is not provided as a module, consult the HPC documentation or support team first."
+      },
+      "reason": "Quote verbatim. The source names 'potential issues': packages not optimised for HPC (F2) and interaction with the existing software environment, especially public packages with their own MPI libraries (F1, inferred). F6 contradicts the source, which presents Conda as aiding reproducibility. The optimised Intel packages are the source's own benign case and were missing; the YAML-pinning advice is a separate recommendation (added as o07), not a remedy for this issue."
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-i14",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "stated"
+      },
+      "reason": "Quote verbatim; lack of interoperability, difficult reproduction and sharing problems are stated (F6), and the source also states such scripts 'will invariably be platform specific' and must handle error conditions (F7). Remedy faithful."
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-i15",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "stated"
+      },
+      "reason": "Quote verbatim; problems for other users and for support-team migrations, transfers and housekeeping are stated. Weak link to job scripts (file naming hygiene), retained under J for recall."
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-i16",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "Stated in the context of running Jupyter on compute nodes and hedged ('may not have internet access', 'could pose a difficulty'). Reviewer note, not linked by the source: Tip 12 separately describes Nextflow downloading Conda packages on the fly."
+      },
+      "reason": "Quote verbatim and 'pose a difficulty' names the consequence. S3 conditions presented the link to Tip 12 on-the-fly downloads as the source's own; it is the reviewer's connection and is now marked as such, and the hedges are kept."
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-i17",
+      "verdict": "modify",
+      "corrections": {
+        "element": "B",
+        "evidence_type": "advice",
+        "consequence_basis": "inferred"
+      },
+      "reason": "Quote verbatim. Requesting GPUs is a resource request (element B covers GPU requests); E concerns binding and device visibility. The sentence is a general remark without semantics or options, so advice fits better than mechanism, and no consequence of omitting the options is stated."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-o01",
+      "practice": "Bypassing the scheduler by logging into individual compute nodes and running jobs directly on them",
+      "quote": "This is the rea- son why logging into individual nodes to run jobs directly on them is bad practice and is usually not permitted.",
+      "locator": "Tip 3: Do not run your commands on a login node",
+      "element": "A",
+      "consequences": ["F4", "F8"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "The reason given is that 'the load on the cluster is balanced by the job scheduler running on the master node'; the source says the practice is usually not permitted (policy) but names no further consequence.",
+      "benign_cases": "not stated",
+      "remedy": "Run work through the scheduler; use the scheduler's interactive job mode for interactive or slightly more intensive tasks.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-o02",
+      "practice": "Submitting jobs without the project code that identifies the billed research group or project",
+      "quote": "HPC jobs are therefore often submitted with a project code to identify the research group or project, particularly when they are billed for use.",
+      "locator": "Tip 7: Be aware of any recharge model",
+      "element": "A",
+      "consequences": ["F8"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "Institutions with a recharge model that bills research groups or departments; the source advises knowing beforehand whether such a model applies, especially before a very intensive or long job or when exceeding the disk quota.",
+      "benign_cases": "not stated",
+      "remedy": "Check whether a recharge model applies and submit with the project code.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-o03",
+      "practice": "Over-requesting wall time on job submission, judged by its billing cost",
+      "quote": "central processing unit (CPU) usage is usually charged in CPU/hours for CPU time used—not wall time requested on job submission",
+      "locator": "Tip 7: Be aware of any recharge model",
+      "element": "C",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "counterexample",
+      "conditions": "Under the recharge models the author describes, CPU time used rather than wall time requested is charged, so a long time request is not itself billed. Billing only; the source says nothing about queue or backfill effects of long requests. Reviewer note: many Slurm sites bill allocated TRES times elapsed time, which differs from both.",
+      "benign_cases": "This is the benign case: no billing penalty for requested but unused wall time under CPU-time charging.",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-o04",
+      "practice": "Relying only on the whole-job scheduler report instead of timing or profiling individual commands in the batch script",
+      "quote": "The Linux time command can be prepended to individual programmes or commands in a batch script and used to monitor the time taken (real time, user time, and system time) for that task to execute.",
+      "locator": "Tip 10: Identify potential bottlenecks in your job",
+      "element": "J",
+      "consequences": ["F2"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "The scheduler's job log reports resource usage for the whole workflow script; the job report should ideally show high % CPU utilisation and low % system time, and a long wall time suggests 'something might be awry'. Some perf events require elevated privileges.",
+      "benign_cases": "not stated",
+      "remedy": "Prefix commands with time or perf (perf stat; perf record and report); with a workflow engine use its per-step reports (Nextflow -with-report and -with-trace).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-o05",
+      "practice": "Disk-bound jobs doing repeated, seek-dominated disk I/O on slow storage (disk thrashing)",
+      "quote": "Execution time is dependent on disk I/O, e.g., seek times. Your job may be ter- minated automatically to prevent disk thrashing from occurring.",
+      "locator": "Tip 10: Identify potential bottlenecks in your job (Disk bound)",
+      "element": "I",
+      "consequences": ["F1", "F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Disk-bound jobs; automatic termination is hedged ('may be') and depends on site policy.",
+      "benign_cases": "not stated",
+      "remedy": "If possible use faster storage media (SSD); cache data in memory to reduce repeated disk access.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-o06",
+      "practice": "Spreading the processes of a network-bound job across hosts when they could run on the same host",
+      "quote": "The network bandwidth is the limiting factor. Where possible, run pro- cesses on the same host so as to obviate network traffic.",
+      "locator": "Tip 10: Identify potential bottlenecks in your job (Network bound)",
+      "element": "E",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "Network-bound jobs; 'where possible'.",
+      "benign_cases": "not stated",
+      "remedy": "Place communicating processes on the same host.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-o07",
+      "practice": "Pipeline steps that run without pinned, exported software environments (tool versions)",
+      "quote": "the reproducibility of pipelines can be assured by pin- ning down specific pipeline steps to use specific versions of tools as defined by designated Conda environments",
+      "locator": "Tip 12: Consider a package manager",
+      "element": "H",
+      "consequences": ["F6"],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "When combined with a workflow language such as Nextflow; the Conda environment is exported to a YAML file referenced by the workflow step, and packages are loaded or downloaded on the fly and cached.",
+      "benign_cases": "not stated",
+      "remedy": "Export Conda environments to YAML and reference them per workflow step.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-o08",
+      "practice": "Maintaining host lists for containerised MPI jobs instead of launching mpirun outside the container with resource-manager integration",
+      "quote": "Singularity resource manager integration takes care of spawning as many containers (as MPI instances) as is required to fill the allocation. In this case, mpirun is executed outside the container, supplying the con- tainer as a parameter",
+      "locator": "Tip 13: Consider containerisation",
+      "element": "D",
+      "consequences": ["F7"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "recommends",
+      "conditions": "Open MPI jobs with Singularity, which integrates with resource managers, InfiniBand, file systems and MPI implementations.",
+      "benign_cases": "not stated",
+      "remedy": "Run mpirun on the host, outside the container, and pass the container as a parameter.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-alnasir-2021-fifteen-tips-o09",
+      "practice": "Writing or submitting complex job scripts without first running simple, controlled examples",
+      "quote": "it can be useful to first run simple “controlled” examples, i.e., by modifying those provided in documen- tation and then progressively increasing the complexity of the jobs.",
+      "locator": "Tip 2: Brush up on your Linux commands and BASH",
+      "element": "J",
+      "consequences": ["F1", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "When familiarising yourself with HPC scripts, whether BASH or other scripting languages; the source names no consequence.",
+      "benign_cases": "not stated",
+      "remedy": "Start from documentation examples and increase the complexity of jobs progressively.",
+      "magnitude": "not stated"
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 9,
+    "rejected_instances": 1,
+    "modified_instances": 9,
+    "comment": "Quotes were accurate and the main tips were captured, but every instance lacked consequence_basis, several consequence codes were unsupported (F4 for small files, F1 for Docker detachment and default queues, F6 for Conda), one practice invented login nodes, a non-anti-pattern (submission timing) was included, and the Tip 7, Tip 10 and Tip 13 practice claims (project code, CPU-time billing counterexample, disk/network bottlenecks, mpirun outside containers) were missed."
+  }
+}

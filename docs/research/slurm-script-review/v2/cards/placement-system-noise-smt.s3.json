@@ -1,0 +1,138 @@
+{
+  "source_id": "placement-system-noise-smt",
+  "title": "System Noise Revisited: Enabling Application Scalability and Reproducibility with Simultaneous Multithreading",
+  "year": 2016,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/placement-system-noise-smt.md",
+  "lines_read": 412,
+  "total_lines": 412,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Measures how the per-job Hyper-Threading request, worker count per core and process and thread binding on a Slurm cluster change application performance and run-to-run variability at scale."
+  },
+  "tier": "B",
+  "summary": "IPDPS 2016 paper from LLNL on the cab cluster (1,296 nodes, SLURM 2.3.3, Sandy Bridge with Hyper-Threading disabled at boot and re-enabled per job on request). It compares one hardware thread per core (ST, default), hyper-threads enabled but left idle (HT), HT with explicit binding (HTbind) and workers on all hardware threads (HTcomp), using FWQ, Allreduce and Barrier microbenchmarks and eight DOE mini-applications up to 1,024 nodes. Leaving hyper-threads idle improves large-scale performance by 20% to 2.4x and reduces run-to-run variation for noise-sensitive codes; HTcomp is never best for memory-bound codes, always best for compute-intense large-message codes, and best for small-message codes only at small scale.",
+  "instances": [
+    {
+      "instance_id": "placement-system-noise-smt-i01",
+      "practice": "Running noise-sensitive MPI jobs at medium or large scale with the default one hardware thread per core, leaving no idle hyper-thread to absorb system noise",
+      "quote": "Performance gains at scale with HT/HTbind vary from 20% for Mercury at 256 nodes to 2.4x for the smaller BLAST problem at 1024 nodes.",
+      "locator": "VIII.B Compute-intense Small Message Applications",
+      "element": "E",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "cab nodes with two 8-core Sandy Bridge processors; on this site secondary hardware threads are disabled at boot and Slurm re-enables them only if the user requests it for the job, otherwise the job gets 16 CPUs per node (ST); at least five runs per configuration; gains grow with scale and are larger for smaller problem sizes (strong scaling); the abstract reports up to 2.4x at 16,384 tasks.",
+      "benign_cases": "miniFE exhibits reproducible performance and does not seem affected by noise even at 1024 nodes; pF3D shows no improvement from HT; enabling hyper-threads for system processing never reduced performance in these experiments.",
+      "remedy": "Enable hyper-threads for the job and keep at most one worker per core (HT), optionally binding each process or thread (HTbind); the authors recommend centers enable hyper-threads and bind processes and threads.",
+      "magnitude": "20% (Mercury, 256 nodes) to 2.4x (smaller BLAST, 1024 nodes); BLAST larger problem 1.5x; LULESH smaller problem 1.44x versus 1.07x for the larger; Ardra 15% at 128 nodes"
+    },
+    {
+      "instance_id": "placement-system-noise-smt-i02",
+      "practice": "Running globally synchronous collectives at 1,024 nodes by 16 ranks per node in the default ST configuration",
+      "quote": "The ST configurations on the top clearly show that the execution time of each operation varies significantly from run to run due to noise.",
+      "locator": "VI Faster and Repeatable Collective Operations; Table III",
+      "element": "E",
+      "consequences": ["F2", "F6"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Back-to-back Allreduce and Barrier microbenchmarks with 16 processes per node, 256 to 16,384 MPI tasks, at least 500K iterations; the idle secondary hardware thread in HT absorbs the noise.",
+      "benign_cases": "not stated",
+      "remedy": "Enable hyper-threads for the job and leave them idle (HT).",
+      "magnitude": "Barrier at 1024 nodes: ST average 71.20 us, std 333.30 us, max 30,428.81 us versus HT average 28.28 us, std 35.22 us, max 7,871.85 us"
+    },
+    {
+      "instance_id": "placement-system-noise-smt-i03",
+      "practice": "Using one worker per hardware thread (HTcomp) for memory-bandwidth-bound applications",
+      "quote": "For the memory-bound applications in this study (AMG, miniFE, and Ardra) turning on hyper-threads and not using them–from an application’s perspective–was always best.",
+      "locator": "VIII.D General Findings and Recommendations",
+      "element": "D",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "warns-against",
+      "conditions": "On-node memory bandwidth saturates (miniFE single-node scaling flattens after small core counts), so extra threads add no benefit and sometimes degrade performance; AMG and miniFE at 16 to 1024 nodes, Ardra at 16 to 128 nodes.",
+      "benign_cases": "not stated",
+      "remedy": "Turn on hyper-threads and leave them unused by the application (HT).",
+      "magnitude": "not stated in text (Figure 5 shows HTcomp slower than ST, HT and HTbind)"
+    },
+    {
+      "instance_id": "placement-system-noise-smt-i04",
+      "practice": "Using hyper-threads for application workers (HTcomp)",
+      "quote": "(UMT and pF3D) using hyper-threads for extra compute was best regardless of scale.",
+      "locator": "VIII.C Compute-intense Large Message Applications",
+      "element": "D",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Compute-intense applications sending large messages (UMT, pF3D) with few synchronizing collectives; tested to 1024 nodes; for pF3D the gap between HTcomp and HT starts to close at larger scale; pF3D remains noise-affected at scale and HT does not reduce its noise.",
+      "benign_cases": "Using hyper-threads for compute is the best choice for UMT and pF3D at all tested scales.",
+      "remedy": "not stated",
+      "magnitude": "pF3D with HTcomp improved performance by 20% on an 8-node job"
+    },
+    {
+      "instance_id": "placement-system-noise-smt-i05",
+      "practice": "Using one worker per hardware thread (HTcomp) for compute-intense small-message codes beyond the scale cross-over",
+      "quote": "At small scale using hyper-threads for compute (HTcomp) results in the best runtime. Then, at larger scale using hyper-threads to mitigate noise (HT or HTbind) is best.",
+      "locator": "VIII.B Compute-intense Small Message Applications",
+      "element": "D",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "LULESH, BLAST and Mercury, which send messages of 10 KB or less; the cross-over is below 16 nodes for LULESH and Mercury and between 16 and 64 nodes for BLAST; gains from HT or HTbind increase with scale.",
+      "benign_cases": "At small scale (below the cross-over node count) HTcomp gives the best runtime.",
+      "remedy": "Switch from HTcomp to HT or HTbind at larger node counts.",
+      "magnitude": "not stated in text beyond the HT/HTbind gains of 20% to 2.4x at scale"
+    },
+    {
+      "instance_id": "placement-system-noise-smt-i06",
+      "practice": "Leaving MPI+OpenMP threads unbound within the core set of their process (Slurm default process-level affinity)",
+      "quote": "This is because with HT, SLURM binds each process (4 PPN) to 4 cores, allowing the 4 threads per process to migrate within these cores.",
+      "locator": "VIII.B Compute-intense Small Message Applications",
+      "element": "E",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "LULESH (4 ranks per node, 4 threads each) is the only MPI+OpenMP code in the group where HTbind beat HT; Slurm's default affinity divides the cores by the number of processes and binds each process to its core subset; only a few HTbind data points were run.",
+      "benign_cases": "For applications with 16 processes per node there is little difference between HT and HTbind because a process can only migrate between two hardware threads of a core.",
+      "remedy": "Bind each thread to a single hardware thread (HTbind).",
+      "magnitude": "not stated in text (Figure 8)"
+    },
+    {
+      "instance_id": "placement-system-noise-smt-i07",
+      "practice": "Letting OpenMP default to all available CPUs after Hyper-Threading is enabled for the job",
+      "quote": "In this case, a user may need to specify an appropriate number of threads when Hyper-Threading is enabled.",
+      "locator": "VIII.D General Findings and Recommendations",
+      "element": "D",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Stated as a caution that OpenMP using all available CPUs can be slower with Hyper-Threading enabled than with it disabled; no data or variable name is given in this passage.",
+      "benign_cases": "not stated",
+      "remedy": "Specify an appropriate number of threads when Hyper-Threading is enabled.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "FWQ (Fixed Work Quantum) benchmark, modified to run one MPI task per core: records the time of fixed work samples to expose system noise.",
+    "Back-to-back MPI_Allreduce and MPI_Barrier microbenchmarks measuring cycles per operation on rank zero to quantify noise at scale."
+  ],
+  "figure_dependent_claims": [
+    "Figure 1: FWQ noise patterns on a single node with and without system processes.",
+    "Figures 2 and 3: Allreduce cost histograms for ST versus HT at 64, 256 and 1024 nodes.",
+    "Figures 5 and 7: application scaling for ST, HT, HTbind and HTcomp (HTcomp slower for memory-bound codes; cross-over for small-message codes).",
+    "Figures 6, 8 and 9c: run-to-run variability box plots, including HTbind versus HT for LULESH and pF3D noise at scale."
+  ],
+  "snowball_leads": [
+    "Rosenthal, Leon and Moody 2013, Mitigating system noise with simultaneous multi-threading (SC'13 poster)",
+    "De, Mann and Mittal 2009, Handling OS jitter on multicore multithreaded systems"
+  ],
+  "notes": "Measured on a 2015-era cluster (TOSS 2.2, SLURM 2.3.3, Sandy Bridge SMT-2) where hyper-threads are disabled by default and enabled per job; the paper names no Slurm option for the request, so the script-level spelling is unknown. The recommendation is mainly aimed at centers; user-facing guidance is limited to using hyper-threads for compute only where the application benefits and setting thread counts when HT is on. Noise from system daemons (Lustre, snmpd, slurmd, crond, irqbalance, cerebrod) is an administration matter and is not recorded as a job-script instance. HTbind was run for only a few data points because of limited machine time. Table III is captioned as Barrier statistics for 500K observations although Section VI describes an Allreduce benchmark; the Quiet column is copied from Table I (1M observations)."
+}

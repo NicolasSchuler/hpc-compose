@@ -28,13 +28,15 @@ The case study uses the Borderline Grid'5000 cluster: ten available nodes, eight
 
 ## Extracted evidence
 
-| Claim/practice | Exact section/page/table | Source-supported finding | Conditions, exceptions, uncertainty | Evidence kind |
-| --- | --- | --- | --- | --- |
-| Mapping becomes a launch configuration | §2.4, PDF p. 6; Table 1 | Scotch rank/core mapping is translated into a tailored command line using numactl for each process. | Requires prior application run and stable number of entities; no script-only inference demonstrated. | Implemented method |
-| Combined placement improves selected benchmarks | §3.2, pp. 7-8; Table 2 | Nemesis CG-C runtime changes from 23.9 to 15.6 s; CG-D from 1,177.5 to 848.4 s. | Combined grouping/pinning relative to OS-selected intranode placement, not isolated NUMA gain. | Measurement |
-| More local traffic is not sufficient | §3.3, pp. 9-10; Table 3/Fig. 7 | CG intranode traffic rises from 0% to 78%; regrouping without pinning can nevertheless remain near the original runtime, whereas pinning improves it. | Volume ratio is not cache reuse or execution time; no hardware-counter causal measurement supplied. | Measurement / explanation |
-| Pinning and die locality are distinct | §3.3, Fig. 7 | Bound round-robin and pinned reversed-die policies often approach full placement; reversing die locality has limited additional cost here. | Private L2 and weak observed NUMA effects limit discrimination among sophisticated mappings. | Measurement |
-| Generality has explicit constraints | §§2.1, 4-5, pp. 3, 11-12 | Requires dedicated static nonthreaded MPI; obtaining a representative prior run may be impossible. Temporal phase remapping and hybrid support are future work. | The method's stated applicability is narrower than broad claims about arbitrary MPI applications. | Limitation |
+**Synthesis use.** The method and selected NAS comparisons separate process grouping, pinning and die locality while requiring a representative communication profile. Combined grouping/pinning gains, weak additional NUMA effects and static dedicated-MPI restrictions qualify the placement contribution; reused hwloc demonstrations are not independent replication or a script-defect rate.
+
+| Claim/practice | Exact section/page/table | Source-supported finding | Conditions, exceptions, uncertainty | Evidence kind | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| Mapping becomes a launch configuration | §2.4, PDF p. 6; Table 1 | Scotch rank/core mapping is translated into a tailored command line using numactl for each process. | Requires prior application run and stable number of entities; no script-only inference demonstrated. | Implemented method | Placement and visibility | Method: prior-profile mapping is translated into executable per-process bindings |
+| Combined placement improves selected benchmarks | §3.2, pp. 7-8; Table 2 | Nemesis CG-C runtime changes from 23.9 to 15.6 s; CG-D from 1,177.5 to 848.4 s. | Combined grouping/pinning relative to OS-selected intranode placement, not isolated NUMA gain. | Measurement | Placement and visibility | Support; Qualification: grouping and pinning change together |
+| More local traffic is not sufficient | §3.3, pp. 9-10; Table 3/Fig. 7 | CG intranode traffic rises from 0% to 78%; regrouping without pinning can nevertheless remain near the original runtime, whereas pinning improves it. | Volume ratio is not cache reuse or execution time; no hardware-counter causal measurement supplied. | Measurement / explanation | Placement and visibility | Support; Qualification: more intranode traffic alone need not lower runtime |
+| Pinning and die locality are distinct | §3.3, Fig. 7 | Bound round-robin and pinned reversed-die policies often approach full placement; reversing die locality has limited additional cost here. | Private L2 and weak observed NUMA effects limit discrimination among sophisticated mappings. | Measurement | Placement and visibility | Qualification: simple pinning approaches the full mapping on this topology |
+| Generality has explicit constraints | §§2.1, 4-5, pp. 3, 11-12 | Requires dedicated static nonthreaded MPI; obtaining a representative prior run may be impossible. Temporal phase remapping and hybrid support are future work. | The method's stated applicability is narrower than broad claims about arbitrary MPI applications. | Limitation | Placement and visibility | Qualification; Method: static dedicated MPI and representative prior profiles required |
 
 ## Appraisal
 

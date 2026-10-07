@@ -1,0 +1,186 @@
+{
+  "source_id": "W2264482916",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 330,
+  "total_lines": 330,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "Grey literature (training material, G5-type); white-literature I2 not met",
+    "reason": "A May 2018 training slide deck by an identifiable producer (Chrysovalantis Paschoulas, HPS group at Jülich Supercomputing Centre) on batch usage of JURECA. It gives advice and warnings on job-script practice: #SBATCH directives at the top of the script, OMP_NUM_THREADS matching --cpus-per-task, srun rather than mpiexec, SMT allocation, and default limits when options are omitted. It also lists the rules of the site's Slurm submission filter. It is training material with no method or data, not a paper, report, thesis or preprint, so it fails white-literature I2. It meets the grey-literature inclusion rule, as other slide decks did (W3010502706, W7165158046). The include decision is unchanged; S3's criterion 'I1' is reassigned to the grey arm.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "guidance",
+    "credibility_concerns": [
+      "Advice and site policy only, with no measurements and no rationale for most rules.",
+      "Text extraction is poor. Ligature letters are missing ('optons', 'defne', 'Walltme'), watermark fragments are interleaved, and the OpenMP, MPI and SMT slides come out in reversed or scrambled order, so their reading is partly reconstructive.",
+      "The examples are internally inconsistent, and the slides do not discuss any of this. The Tasks-in-Parallel text says 4 nodes for 1 hour with an srun walltime of 10 minutes, but the script sets --time=10 and gives srun no time limit. The interactive example allocates 'salloc --nodes=2' and then runs 'srun -N 4', more nodes than allocated, which would fail (reviewer knowledge). The job-chain loop lacks a space before ']' (possibly an extraction artifact) and submits NO_OF_JOBS+1 further jobs. The hybrid script has '--time= 02:00:00' with a space after '=' (possibly an extraction artifact).",
+      "Some examples show idle-allocation patterns without comment. The job-step example runs 16-node and 2-node steps sequentially inside a 32-node allocation. The job-array example runs one task per array element on whole nodes without node sharing.",
+      "Site- and era-specific: psslurm replaces slurmd, with ParaStationMPI, no node sharing, a custom submission filter, memXXX GRES and K80/K40 GPUs. '--cuda-mps' is a site submission option; standard Slurm offers MPS through gres/mps (reviewer knowledge). The deck dates from 2018."
+    ],
+    "applicability_to_current_slurm": "medium: the general rules are current: directives before the first command, OMP_NUM_THREADS equal to --cpus-per-task, srun as the launcher, and site defaults applied when options are omitted. The filter rules, memXXX GRES, --cuda-mps and psslurm behaviour are specific to JSC and to 2018."
+  },
+  "instance_review": [
+    {
+      "instance_id": "W2264482916-i01",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F6", "F7"]
+      },
+      "reason": "The quote is verbatim (garbled ligatures preserved). The source gives no reason, so the basis stays 'inferred'. The usual concern is that options given only on the command line are not recorded with the script (F6). Other cards code the same practice F6 (W7165158046-i14) or F6/F7 (W4301653940-i09)."
+    },
+    {
+      "instance_id": "W2264482916-i02",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "The quote is verbatim; it is truncated before '<u>beginning of the job-script</u>!' because of markup, which is acceptable. It states a rule of directive semantics with no stated consequence, so F1 is correctly inferred."
+    },
+    {
+      "instance_id": "W2264482916-i03",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Both fragments are verbatim. The slide is scrambled, but the reconstructed sentence is 'It is important to define and export the variable OMP_NUM_THREADS that will be used by the executable'. Conditions (whole node, no node sharing, OMP_NUM_THREADS=48) are faithful, and the consequences are correctly inferred."
+    },
+    {
+      "instance_id": "W2264482916-i04",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "The quote is verbatim. The hybrid example values and the SLURM_CPUS_PER_TASK derivation in the SMT example are faithful. No consequence is stated, so the coding as inferred is correct."
+    },
+    {
+      "instance_id": "W2264482916-i05",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F1", "F2"]
+      },
+      "reason": "Both fragments are verbatim. The reconstructed rule is that 'In order to use SMT, the users must either allocate more than half of the Logical Cores on each Socket or by setting some specific CPU-Binding(Affinity)'. If the condition is not met, SMT is silently not used, so the job runs differently from what the user intended (F1). F2 applies only when the application benefits from SMT. Both codes are inferred."
+    },
+    {
+      "instance_id": "W2264482916-i06",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "The quote is verbatim. The psslurm/ParaStationMPI context is correctly recorded as site-specific, and the inferred F1 is acceptable because the source gives no reason."
+    },
+    {
+      "instance_id": "W2264482916-i07",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "The quote is verbatim, and the card already notes that this is interactive use and that no reason is given. F7 is inferred; the instance is weakly linked to batch scripts and is kept for recall."
+    },
+    {
+      "instance_id": "W2264482916-i08",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F1", "F8"],
+        "consequence_basis": "stated",
+        "conditions": "Site-specific rule of the JURECA Slurm submission filter: the submission is denied ('we allows only one'). No technical reason is given."
+      },
+      "reason": "The quote is verbatim. The source names both the outcome (the job is denied, F1) and the policy (only one partition allowed, F8), so the basis is 'stated'. Requesting several partitions is standard Slurm functionality and can shorten queue waits elsewhere (reviewer knowledge), so this rule does not generalise beyond the site."
+    },
+    {
+      "instance_id": "W2264482916-i09",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "Site-specific rule of the JURECA submission filter. 'Disable' does not say whether the option is silently dropped or the job rejected, and no technical reason is given."
+      },
+      "reason": "The quote is verbatim. 'We do not allow users to requeue their jobs' names the policy violation (F8), so the basis is 'stated'. The added condition records that the filter's exact action is unclear."
+    },
+    {
+      "instance_id": "W2264482916-i10",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F1", "F8"],
+        "consequence_basis": "stated",
+        "conditions": "JURECA gpus and vis partitions; example request 'sbatch -N 2 -p gpus --gres=gpu:4'. The submission filter denies the job. The rationale for the rule is not stated."
+      },
+      "reason": "The quote is verbatim. The source states that the submission is denied (F1) under site policy (F8). S3's F3 (GPU nodes held without GPU use) is a plausible rationale that the source does not give, so it is dropped rather than mixed with the stated codes."
+    },
+    {
+      "instance_id": "W2264482916-i11",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "stated"
+      },
+      "reason": "The quote is verbatim. 'Deny jobs with wrong memXXX GRESs' states the outcome (F1) and the site rule (F8), so the basis is 'stated'. The default-GRES behaviour is correctly recorded in the conditions and remedy."
+    },
+    {
+      "instance_id": "W2264482916-i12",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "More than one task per node on the GPU nodes (example: 4 nodes, 24 tasks per node, 4 GPUs per node, PGI/MVAPICH2-GDR). The source adds that there are currently issues with the PGI compiler and MVAPICH2 runtime versions, so the improvement is only 'expected'. '--cuda-mps' is a JURECA site submission option; standard Slurm exposes MPS through gres/mps instead (reviewer knowledge)."
+      },
+      "reason": "All three fragments are verbatim. F2 is stated ('expected to improve the performance'), and the hedge and the benign case are faithful. The card did not note that the option is site-specific, which limits transfer to other Slurm sites."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "W2264482916-o01",
+      "practice": "Omitting node count, tasks per node or walltime and silently getting the site defaults",
+      "quote": "Default limits/setngs are used when not given by the users, like: number of nodes, number of tasks per node, wall-tme limit, etc.",
+      "locator": "Slurm Introduction (2); JURECA Partitions table",
+      "element": "A",
+      "consequences": ["F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "JURECA defaults per the partition table: batch, the default partition, has a 1-hour default walltime (24 h maximum), and most other partitions also default to 1 hour; devel and develgpus default to 30 minutes. The source states the mechanism without a warning or consequence; a job that needs more than the default would hit its limit (reviewer inference).",
+      "benign_cases": "not stated",
+      "remedy": "Not stated as a rule; the example scripts set -N and --time explicitly.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2264482916-o02",
+      "practice": "Running jobs that use only part of a node on a system without node sharing",
+      "quote": "The smallest allocaton for jobs is one compute node. ... Accounted CPU-Quotas/job = Number-of-nodes x Walltme (x cores/node)",
+      "locator": "JSC Batch Model",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "JURECA has no node sharing, and quota is charged as nodes x walltime (x cores/node), so the whole node is charged. The source states the accounting rule and the benefit that 'Running jobs do not disturb each other', but does not draw the conclusion about partly used nodes. Its own job-array example runs one task per node per array element.",
+      "benign_cases": "Exclusive nodes mean that 'Running jobs do not disturb each other'.",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2264482916-o03",
+      "practice": "Starting a parallel program in a multi-node job script without srun",
+      "quote": "In order to start a parallel job, users have to use the *srun* command that will spawn processes on the allocated compute nodes of the job.",
+      "locator": "Job-Script – Tasks in Parallel; Job-Script – Multiple Job-Steps",
+      "element": "D",
+      "consequences": ["F1", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Stated for the 4-node Tasks-in-Parallel example; the job-step slide adds 'Job-steps can be started only with the srun command.' The consequence of omitting srun (processes not spread over the allocated nodes) is not stated.",
+      "benign_cases": "not stated",
+      "remedy": "Launch parallel work with srun inside the job script.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2264482916-o04",
+      "practice": "Running applications directly in the salloc shell instead of through srun",
+      "quote": "Afer a successful allocaton, *salloc* will start a shell on the <u>login node</u> where the submission happened.",
+      "locator": "Interactive Jobs",
+      "element": "D",
+      "consequences": ["F4", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Interactive allocation, not a batch script. The source states that the salloc shell runs on the login node and that users 'can execute srun' to run on the compute nodes; it does not state the consequence of running work in the shell.",
+      "benign_cases": "not stated",
+      "remedy": "Use srun inside the salloc allocation to run applications on the compute nodes.",
+      "magnitude": "not stated"
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 4,
+    "rejected_instances": 0,
+    "modified_instances": 7,
+    "comment": "Quotes and site conditions were careful. S3 classed the deck as white literature instead of grey training material and marked denials stated by the submission filter as inferred consequences. It added an unstated F3 rationale, missed four mechanism statements (defaults when options are omitted, whole-node charging, srun needed for parallel launch, salloc shell on the login node), and did not flag --cuda-mps as site-specific."
+  }
+}

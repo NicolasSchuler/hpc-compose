@@ -1,0 +1,21 @@
+{
+  "source_id": "W4226366561",
+  "title": "A Study on the Resource Utilization and User Behavior on Titan Supercomputer",
+  "year": 2022,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W4226366561.md",
+  "lines_read": 155,
+  "total_lines": 155,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "exclude",
+    "criterion": "E4",
+    "reason": "A data-science characterization of Titan RUR logs (correlations, clustering, seasonality, LSTM forecast) with no finding about a user-controlled batch-script practice."
+  },
+  "tier": "X",
+  "summary": "Analysis of the 2021 SMC Data Challenge 4 datasets from Titan (a Cray XK7 using ALPS): scheduler traces of 12,981,186 jobs from 2,372 users between 2015 and 2019, plus a GPU failure log. After preprocessing (successful GPU jobs of at least 13 minutes with project and area identifiers) 685,101 jobs remain. Correlation analysis links project to CPU and GPU memory, duration and node count; K-means clustering is inconclusive (99.95% of samples in one cluster); STL decomposition shows monthly seasonality and long jobs in August and at year end; an LSTM forecasts seven-day usage features. The paper reports no practice-level finding about job configuration.",
+  "instances": [],
+  "tools_or_rules": [],
+  "figure_dependent_claims": [],
+  "snowball_leads": [],
+  "notes": "Titan used ALPS/aprun records, not Slurm. The only remotely relevant statement is an unsupported remark in the conclusions that jobs requesting large amounts of resources tend to wait long in the queue; no data back it here. The arXiv stamp of the extracted text is May 2026 although the work is the 2021 SMC Data Challenge entry (DOI 10.1007/978-3-030-96498-6_23), so the year follows the proceedings."
+}

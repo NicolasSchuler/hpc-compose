@@ -1,0 +1,207 @@
+{
+  "source_id": "resources-remora",
+  "title": "REMORA: a Resource Monitoring Tool for Everyone",
+  "year": 2015,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/resources-remora.md",
+  "lines_read": 224,
+  "total_lines": 224,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "A TACC user-space monitoring wrapper added to the submission script (prepended to the launch command) whose case studies document memory over-requesting on large-memory nodes, OOM crashes from task-per-node choices, missing thread affinity and I/O load on metadata servers."
+  },
+  "tier": "B",
+  "summary": "HUST 2015 paper from TACC introducing REMORA, a module on Stampede that the user prepends to the launch command (remora mpirun ./app) to collect per-node CPU, memory, NUMA, Lustre, InfiniBand and I/O statistics at a configurable period, started through a flat ssh tree. Overhead is below 10 percent of runtime in a Lattice Boltzmann test, but setup overhead grows strongly with node count. Case studies: an OpenMX job on 1 TB large-memory nodes using about 60 GB, OOM kills when moving to 32 GB nodes, OpenMP codes without thread affinity, serial first-touch NUMA problems, a mostly sequential bioinformatics workflow in one allocation, and an application that overloaded Lustre metadata servers.",
+  "instances": [
+    {
+      "instance_id": "resources-remora-i01",
+      "practice": "Running a small-memory job on large-memory (1 TB) nodes",
+      "quote": "One of the researchers running OpenMX at TACC was making use of the large memory nodes to run a relatively small memory footprint job, which used only about 60GB out of the available 1TB of memory per node.",
+      "locator": "3.1 Example of Memory Usage",
+      "element": "B",
+      "consequences": [
+        "F3",
+        "F5"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "Stampede large-memory nodes, which the source says are in high demand; the user was contacted by staff and asked to move to regular nodes (32 GB per node). The text states the demand and the freed capacity ('freeing a significant portion of the large memory nodes for other users'), not a measured queue effect.",
+      "benign_cases": "not stated",
+      "remedy": "Run on regular nodes with at most 4 MPI tasks per node, as determined by a few short test runs.",
+      "magnitude": "About 60 GB used out of 1 TB per node (about 6 percent)."
+    },
+    {
+      "instance_id": "resources-remora-i02",
+      "practice": "Running too many memory-heavy MPI tasks per node on regular nodes so the out-of-memory killer ends the job",
+      "quote": "the virtual memory footprint of the code was too large to be run on the number of nodes it had been assigned, since the Out Of Memory killer was invoked when memory usage per node went over 30.5 GB/node.",
+      "locator": "3.1 Example of Memory Usage",
+      "element": "B",
+      "consequences": [
+        "F1"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "OpenMX MPI+OpenMP job moved from large-memory nodes to regular nodes (32 GB per node); the master node memory profile is in Fig. 4. The job ran on the number of nodes it had been assigned with the default task count per node.",
+      "benign_cases": "The job worked on regular nodes once at most 4 MPI tasks were started per node.",
+      "remedy": "Limit tasks per node to 4 (use more nodes or fewer tasks per node).",
+      "magnitude": "OOM kill at memory usage above 30.5 GB per node on 32 GB nodes; analysis done in a few hours with REMORA."
+    },
+    {
+      "instance_id": "resources-remora-i03",
+      "practice": "Relying on coarse-grained site accounting (10-minute polling) to learn the memory use of a job that crashes within minutes",
+      "quote": "the automated data monitoring system was only able to report a 4GB memory usage due to its coarse polling time (10 minutes, while the application crashed in 7)",
+      "locator": "3.1 Example of Memory Usage",
+      "element": "B",
+      "consequences": [
+        "F1"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "problem-report",
+      "stance": "warns-against",
+      "conditions": "The site monitoring system reported 4 GB while the job actually exceeded 30.5 GB per node before the OOM kill; one-second user-side sampling revealed the real peak. The consequence (misdiagnosed memory need) is implied.",
+      "benign_cases": "not stated",
+      "remedy": "Sample memory with a user-side monitor at 1-second intervals for a test run (REMORA).",
+      "magnitude": "4 GB reported versus above 30.5 GB per node actual."
+    },
+    {
+      "instance_id": "resources-remora-i04",
+      "practice": "Sizing the memory request by resident memory when the OOM killer acts on virtual memory",
+      "quote": "this is a very important value as the OOM (out of memory) killer will use it to kill the application if needed.",
+      "locator": "2.3 Statistics Collected, Memory",
+      "element": "B",
+      "consequences": [
+        "F1"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Stated for the virtual memory value (and its maximum) of the application on the compute nodes. The source lists resident memory separately as the physical memory used.",
+      "benign_cases": "not stated",
+      "remedy": "Monitor both virtual and resident memory over time.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "resources-remora-i05",
+      "practice": "Writing files to /dev/shm without counting them against the job's memory",
+      "quote": "applications have access to shared memory by means of /dev/shm. Any file that is put there counts towards the memory used by the",
+      "locator": "2.3 Statistics Collected, Memory",
+      "element": "I",
+      "consequences": [
+        "F1"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Stated as part of the memory statistics REMORA collects; the text does not describe a job failing because of it.",
+      "benign_cases": "not stated",
+      "remedy": "Account for /dev/shm usage when sizing memory.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "resources-remora-i06",
+      "practice": "Running an Intel-compiled OpenMP code with OMP_NUM_THREADS set but no thread affinity (KMP_AFFINITY unset)",
+      "quote": "Typically, in Stampede, it means that the user has not specified any anity when the code is compiled with Intel compilers (KMP AFFINITY).",
+      "locator": "3.4.1 Parallelization (OpenMP applications)",
+      "element": "E",
+      "consequences": [
+        "F2",
+        "F6"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "A common user complaint: the code does not perform as expected or does not use all cores in a node even with the correct OMP_NUM_THREADS. When affinity is not set, CPU utilization is highly variable as threads move between cores (Fig. 9); not pinning processes can leave threads floating. The reproducibility remark says setting the affinity in the environment keeps control with the user.",
+      "benign_cases": "not stated",
+      "remedy": "Set the affinity (compact in the example), which gives homogeneous and more efficient CPU utilization (Fig. 10); described as a small, easy change.",
+      "magnitude": "not stated (figure only)"
+    },
+    {
+      "instance_id": "resources-remora-i07",
+      "practice": "Allocating one full-size allocation for a multi-step workflow whose components are mostly sequential",
+      "quote": "It can be seen how for the first half of the execution only one core is used for most of that time.",
+      "locator": "3.5 Applications Workflow",
+      "element": "B",
+      "consequences": [
+        "F3"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Bioinformatics workflow in which most components are sequential or only slightly parallel, with only one component having high requirements (for example memory); different applications are assigned to different CPUs because the user does not specify pinning; memory use varies strongly across steps (Figs. 14, 15). The source describes the pattern but draws no conclusion on the allocation size.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated (figure only)"
+    },
+    {
+      "instance_id": "resources-remora-i08",
+      "practice": "Running parallel jobs that open and close a file inside a loop to read single elements, producing bursts of metadata requests on a shared Lustre file system",
+      "quote": "can lead to overloads of the metadata servers in a distributed file system",
+      "locator": "3.6 High I/O",
+      "element": "I",
+      "consequences": [
+        "F4",
+        "F2"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "Found when system logs showed excessive metadata-server traffic from one user; wrapped in REMORA, a single job showed bursty I/O reaching 9500 requests per second. A single run would not affect the file system, but multiple jobs ran simultaneously and impacted it. The cause was application I/O code, not a script option.",
+      "benign_cases": "A serial implementation on a workstation's local disk might not run into problems.",
+      "remedy": "Change the application I/O pattern; after the change the I/O load fell 15-fold and execution time by 22 percent.",
+      "magnitude": "9500 requests per second at peak before the fix; 15X reduction in I/O load and 22 percent shorter execution time after the fix."
+    },
+    {
+      "instance_id": "resources-remora-i09",
+      "practice": "Leaving the memory and file-system usage of jobs unmeasured, so that crashes and I/O problems are debugged by trial and error",
+      "quote": "approximately 18% of over 5000 support questions at TACC involved memory or file system utilization issues",
+      "locator": "1 Introduction",
+      "element": "B",
+      "consequences": [
+        "F1",
+        "F4"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Support tickets at TACC between 1 July 2014 and 1 July 2015. The source says that without monitoring tools trial and error is the only option for users whose jobs are killed for excessive memory.",
+      "benign_cases": "not stated",
+      "remedy": "Use a user-side resource monitor (REMORA) added to the submission script.",
+      "magnitude": "About 18 percent of more than 5000 support questions (memory or file system utilization issues)."
+    },
+    {
+      "instance_id": "resources-remora-i10",
+      "practice": "Wrapping every job command in a background-sampling monitor from the submission script",
+      "quote": "REMORA's runtime overhead remains well below 10% of the original application runtime for pure CPU execution.",
+      "locator": "2.1 Profiling Overhead",
+      "element": "J",
+      "consequences": [
+        "F2"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Worst case with all cores of a node used, Lattice Boltzmann Method code, polling periods of 1, 5, 10 and 20 seconds, up to about 35 nodes; also below 10 percent in symmetric Xeon Phi execution; runtime overhead depends only weakly on job scale. Setup overhead (ssh tree launch, checks) increases strongly with node count because of the flat ssh tree. The authors say REMORA is not designed to run with every job.",
+      "benign_cases": "BASIC mode (memory and CPU only) avoids the file-system load check, the main contributor to overhead; recommended when the application is known not to stress the distributed file system.",
+      "remedy": "Use BASIC mode, a longer REMORA_PERIOD, or enable monitoring only for diagnostic runs.",
+      "magnitude": "Runtime overhead below 10 percent; setup overhead increases strongly with the number of nodes (in seconds, figure only)."
+    }
+  ],
+  "tools_or_rules": [
+    "REMORA (REsource MOnitoring for Remote Applications): prepended to the job's launch command; collects CPU, memory (virtual, resident, shared, free), NUMA hits and misses, Lustre statistics via a user-invocable xltop variant, and InfiniBand data; FULL and BASIC modes; REMORA_PERIOD default 10 s.",
+    "xltop: Lustre monitor from TACC, modified to report only the I/O statistics of the analyzed job.",
+    "peak_memusage: referenced tool that reports how much memory jobs use, judged insufficient by the authors."
+  ],
+  "figure_dependent_claims": [
+    "Figs. 1 to 3: setup overhead versus node count and runtime overhead versus node count and polling period.",
+    "Fig. 4: memory profile of the failed OpenMX run on the master node.",
+    "Figs. 9 and 10: CPU utilization with and without thread affinity.",
+    "Figs. 11 to 13: NUMA statistics for serial versus parallel initialization (an application-code issue).",
+    "Figs. 14 and 15: CPU and memory over time for the bioinformatics workflow.",
+    "Fig. 16: I/O load before and after the code change."
+  ],
+  "snowball_leads": [],
+  "notes": "Case studies are anecdotes from one center (TACC Stampede, 2014-2015); no population-level prevalence other than the 18 percent support-ticket share. The text extraction replaces the double-f ligature with a special arrow glyph in some words and drops the fi ligature in others (for example 'anity'). The NUMA first-touch case (3.4.2) is application-code and is not carded. The i06 consequence F6 follows the paper's remark that setting affinity in the environment keeps control with the user and improves reproducibility. TACC Stats (Evans et al. 2014) is cited as a system-wide collection tool and appears to be a separate candidate in the review set."
+}

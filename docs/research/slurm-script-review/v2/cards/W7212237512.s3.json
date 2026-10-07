@@ -1,0 +1,54 @@
+{
+  "source_id": "W7212237512",
+  "title": "Collaboration within RSE group at Princeton: development of slurmise for resource usage estimation",
+  "year": 2026,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W7212237512.md",
+  "lines_read": 27,
+  "total_lines": 27,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: a short US-RSE community abstract mainly about RSE collaboration, but it describes a tool (slurmise) that prevents mis-sized Slurm job requests by predicting resource needs, with an anecdote on queue time and utilization."
+  },
+  "tier": "C",
+  "summary": "A short US-RSE submission from Princeton Research Computing about how a research software engineering group collaborated (a week-long sprint, then biweekly standups and pair programming) to build slurmise, a Python library and CLI that predicts runtime and memory for HPC jobs from records of earlier jobs (polynomial fit, k-nearest neighbors; Snakemake and CLI integration). The motivating case was thousands of RNA folding jobs whose resource use grows roughly quadratically with sequence length. The abstract reports, anecdotally, that correctly sized jobs all succeeded, queued less and improved utilization. No data are given.",
+  "instances": [
+    {
+      "instance_id": "W7212237512-i01",
+      "practice": "Sizing requests for thousands of input-size-dependent jobs by manual profiling instead of a model of resource use against input size",
+      "quote": "By recording and modeling the relationship between sequence length and resources, it became possible to submit correctly-sized jobs that spent less time in queue and improved cluster utilization efficiency.",
+      "locator": "Abstract, second paragraph",
+      "element": "B",
+      "consequences": ["F5", "F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "recommends",
+      "conditions": "Perfectly parallelizable workload (free energy of folding for thousands of RNAs) where runtime and memory scale roughly quadratically with sequence length, which varies several fold; the profiling was largely manual before slurmise.",
+      "benign_cases": "not stated",
+      "remedy": "Record historical job resource usage and fit a model (polynomial fitting, k-nearest neighbors) to predict requirements before submission; slurmise integrates with CLI, Python APIs and Snakemake.",
+      "magnitude": "not stated (the abstract only says the researcher's jobs all succeeded and queue times were shortened)"
+    },
+    {
+      "instance_id": "W7212237512-i02",
+      "practice": "Submitting jobs with wasted or misconfigured resource allocations",
+      "quote": "Wasted or misconfigured cluster allocations are a common friction point in research computing",
+      "locator": "Connection to Mission, Goals, & Interests of US-RSE Community",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "General statement by the authors about shared HPC infrastructure; no data or definition of misconfiguration.",
+      "benign_cases": "not stated",
+      "remedy": "Tools that lower the barrier to correct sizing, such as slurmise.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "slurmise: Python library and CLI that parses and records job resource usage and estimates runtime and memory requirements for new jobs; models include polynomial fitting and k-nearest neighbors; integrates with Snakemake."
+  ],
+  "figure_dependent_claims": [],
+  "snowball_leads": [],
+  "notes": "Two-page community abstract (US-RSE 2026), with the main topic being RSE collaboration, not job-script practice. All practice claims are anecdotal and unquantified; the stance 'recommends' refers to the inverse practice (model-based sizing). A deep reviewer may want to look at the slurmise repository and any papers describing its evaluation for accuracy and queue-time effects; none are given in this text."
+}

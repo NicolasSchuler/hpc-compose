@@ -9,11 +9,13 @@
 
 ## Passage records
 
-| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed |
-| --- | --- | --- | --- |
-| Parallel I/O on home storage; Filesystem | Home NFS is unsuitable for demanding job I/O and can affect others | Use the designated HPC user filesystem | Need filesystem identity and I/O workload |
-| Temporary storage lifetime; Filesystem | Local temporary storage offers a scratch option but is removed after the job | Stage durable output before completion | Performance and data lifetime must be considered together |
-| Account-dependent limits; policies table | Resource limits depend on allocation affiliation | Administrative eligibility differs from resource efficiency | Keep these limits outside performance-defect counts |
+**Synthesis use.** Storage performance and lifetime advice; administrative resource limits remain background outside performance-defect counts.
+
+| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed | Document | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| Parallel I/O on home storage; Filesystem | Home NFS is unsuitable for demanding job I/O and can affect others | Use the designated HPC user filesystem | Need filesystem identity and I/O workload | Ibex policies | Storage and staging | Advice |
+| Temporary storage lifetime; Filesystem | Local temporary storage offers a scratch option but is removed after the job | Stage durable output before completion | Performance and data lifetime must be considered together | Ibex policies | Storage and staging | Advice |
+| Account-dependent limits; policies table | Resource limits depend on allocation affiliation | Administrative eligibility differs from resource efficiency | Keep these limits outside performance-defect counts | Ibex policies | Not assigned | Background: administrative eligibility, outside performance-defect coding |
 
 ## Appraisal and use
 

@@ -1,0 +1,121 @@
+{
+  "source_id": "W3211018226",
+  "title": "Influence of Job Runtime Prediction on Scheduling Quality",
+  "year": 2021,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W3211018226.md",
+  "lines_read": 235,
+  "total_lines": 235,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {"decision": "include", "criterion": "I1", "reason": "Reports how users set requested walltimes on a production system and measures, by simulation, what replacing overestimated walltimes with actual runtimes would change in queue metrics."},
+  "tier": "B",
+  "summary": "JSCC RAS simulation study using the SUPPZ job management system and one week of Broadwell-partition statistics (MVS-10P OP). The user-requested walltime of every job is replaced by its actual runtime (100% prediction accuracy) and queue metrics are compared with and without the original estimates. Utilization barely changes, but average wait time, average queue length and bounded slowdown improve, by roughly 8 to 26 percent depending on whether operational information (dynamic user priorities) is simulated. The paper states that user walltimes are usually heavily overestimated because the system kills jobs at expiry. Related work on runtime prediction and underestimation warnings is surveyed.",
+  "instances": [
+    {
+      "instance_id": "W3211018226-i01",
+      "practice": "Requested walltime far above the actual runtime",
+      "quote": "The MVS-10P OP [5] supercomputer statistics show that the required walltime is exceeded for 95% of jobs, provided that more than 60% of jobs exceed the required walltime twice and more (the median value is 2.3 times).",
+      "locator": "1. Introduction",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "MVS-10P OP at JSCC RAS; the wording is ambiguous (it should mean the required walltime exceeds the actual runtime), as the abstract says walltime is significantly overestimated by the user. The same pattern is said to occur at other scientific centres [7-9].",
+      "benign_cases": "not stated",
+      "remedy": "Predict walltime from history and replace or correct the user request (scheduler-side approaches).",
+      "magnitude": "95% of jobs overestimated; more than 60% of jobs by a factor of 2 or more; median factor 2.3"
+    },
+    {
+      "instance_id": "W3211018226-i02",
+      "practice": "Padding the requested walltime because the job is killed when it expires",
+      "quote": "The users exceed walltime of their jobs because JMS usually kills jobs when allocated walltime expires.",
+      "locator": "1. Introduction",
+      "element": "C",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "reports-occurrence",
+      "conditions": "The job management system kills jobs when the allocated walltime expires; the paper's wording uses 'exceed' for 'overestimate'.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3211018226-i03",
+      "practice": "Overestimated walltime requests degrade queue metrics",
+      "quote": "Such optimization makes average queue wait time decrease noticeably and reduces the average queue length and bounded slowdown.",
+      "locator": "5. Conclusion; Tables 1 and 2",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Simulation with the SUPPZ virtual-node simulator on one week (27 Mar to 3 Apr 2019) of the Broadwell partition; user walltime replaced by actual runtime; results differ with and without operational information (dynamic user priorities). The effect is attributed to excluding sudden schedule changes caused by unexpected job stops. The authors say the simulation itself distorts results somewhat, so conclusions come from comparing the two simulated runs.",
+      "benign_cases": "not stated",
+      "remedy": "Accurate walltime prediction or request.",
+      "magnitude": "With operational information: average wait 15:02 to 11:09 (hh:mm), bounded slowdown 208.1 to 167.1, queue length 17.0 to 13.5. Without it: wait 6:57 to 6:16, slowdown 185.3 to 169.9, queue length 7.1 to 6.5 (about 8 to 10 percent). Real system for reference: wait 14:30, slowdown 228.0, queue length 19.1."
+    },
+    {
+      "instance_id": "W3211018226-i04",
+      "practice": "Overestimated walltime requests reduce cluster utilization",
+      "quote": "Tables 1 and 2 indicate that job runtime prediction practically does not make effect on the super- ... computer resource utilization.",
+      "locator": "5. Conclusion",
+      "element": "C",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Same simulation as above; the extracted text is garbled around this sentence.",
+      "benign_cases": "Overestimation did not materially change utilization in the simulated week; only waiting time, queue length and slowdown changed.",
+      "remedy": "not stated",
+      "magnitude": "Utilization 85.7% (real), 87.4% to 87.7% with operational information, 85.8% to 85.8% without"
+    },
+    {
+      "instance_id": "W3211018226-i05",
+      "practice": "Overestimated walltime requests limit backfilling opportunities",
+      "quote": "better accuracy improves backfilling opportunities but the effect is not dramatic, wait time can be slightly reduced with better estimates.",
+      "locator": "2. Related Work",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Cited work of Klusacek and Soysal [18] using a simple walltime predictor in the Alea simulator; the authors of this paper say its results correspond well to [18].",
+      "benign_cases": "Effect of better estimates is not dramatic.",
+      "remedy": "not stated",
+      "magnitude": "wait time slightly reduced (no number stated)"
+    },
+    {
+      "instance_id": "W3211018226-i06",
+      "practice": "Requested walltime shorter than the job's needs (underestimate)",
+      "quote": "the authors predict a possible runtime underestimation with a probability up to 80% and warn the user about this. Such warning allows to avoid unexpected job kills and loss of computing results when the allocated time expires.",
+      "locator": "2. Related Work",
+      "element": "C",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "Cited work [7] of Guo et al.: machine-learning prediction on TSUBAME 2.5 data.",
+      "benign_cases": "not stated",
+      "remedy": "Warn the user at submission when the ML model predicts the requested time is too short.",
+      "magnitude": "prediction of underestimation with a probability up to 80%"
+    }
+  ],
+  "tools_or_rules": [
+    "SUPPZ: job management system at JSCC RAS with a simulator using virtual supercomputing nodes",
+    "Soft walltimes (PBS Pro, cited from Klusacek and Chlumsky [9]): scheduler uses a refined estimate while the job is killed only at the user-ordered walltime",
+    "Guo et al. [7]: ML-based warning to users when the requested runtime is likely too short"
+  ],
+  "figure_dependent_claims": [
+    "Utilization, average wait, slowdown and queue-length dynamics over simulation days 1-7 (Figs. 3-6) and metric steady state at days 5-6",
+    "Simulation adequacy with and without operational information (Fig. 2)"
+  ],
+  "snowball_leads": [
+    "Guo et al. 2018, Machine learning predictions for underestimation of job runtime on HPC system",
+    "Klusacek and Soysal 2020, Walltime prediction and its impact on job scheduling performance and predictability",
+    "Klusacek and Chlumsky 2019, Evaluating the impact of soft walltimes on job scheduling performance",
+    "Tanash et al. 2019, Improving HPC system performance by predicting job resources via supervised machine learning",
+    "Savin et al. 2020, Jobs runtime forecast for JSCC RAS supercomputers using machine learning methods"
+  ],
+  "notes": "Close to the E1 boundary (scheduler-side simulation), included because it quantifies what overestimated user requests cost and cites prevalence. Single partition, one-week simulation on a Russian JMS (SUPPZ), not Slurm. The Table 1 improvement column is garbled in the extracted text; the numbers recorded here come from the table body. The ambiguous sentence about 'required walltime is exceeded' should be checked against the original figure of required versus actual walltime in Savin et al. 2020."
+}

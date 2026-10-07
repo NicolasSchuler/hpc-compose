@@ -10,11 +10,13 @@
 
 ## Passage records
 
-| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed |
-| --- | --- | --- | --- |
-| Hidden nested threading; Common Thread Misuse Patterns / Implicit Threading | MPI ranks can each activate library threads and oversubscribe assigned CPUs; illustrative example and operator explanation | Check actual library/backend behavior, including implicit NumPy threading; use explicit limits when appropriate | Rank count alone does not reveal runnable threads |
-| Conflicting thread controls; Key Environment Variables / Best Practice | MKL's setting overrides the general OpenMP setting for its routines; prescription | Tuning can justify threaded MKL; hybrid jobs should match CPU allocation and intended OpenMP threads | Requires resolved environment, libraries and workload intent |
-| Programs ignoring standard controls; Uncommon Thread Misuse Cases | Some software derives concurrency from host CPU information instead of environment/cgroup limits; operator observation | Application-specific flags may be necessary | Detecting a variable assignment is not proof of effective thread control |
+**Synthesis use.** Operator warnings and mechanisms for hidden or conflicting CPU concurrency, with exceptions for deliberate tuning and application-specific controls; no measured incidence or slowdown.
+
+| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed | Document | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| Hidden nested threading; Common Thread Misuse Patterns / Implicit Threading | MPI ranks can each activate library threads and oversubscribe assigned CPUs; illustrative example and operator explanation | Check actual library/backend behavior, including implicit NumPy threading; use explicit limits when appropriate | Rank count alone does not reveal runnable threads | Thread Usage Best Practices | Effective concurrency | Advice; Support |
+| Conflicting thread controls; Key Environment Variables / Best Practice | MKL's setting overrides the general OpenMP setting for its routines; prescription | Tuning can justify threaded MKL; hybrid jobs should match CPU allocation and intended OpenMP threads | Requires resolved environment, libraries and workload intent | Thread Usage Best Practices | Effective concurrency | Advice; Qualification |
+| Programs ignoring standard controls; Uncommon Thread Misuse Cases | Some software derives concurrency from host CPU information instead of environment/cgroup limits; operator observation | Application-specific flags may be necessary | Detecting a variable assignment is not proof of effective thread control | Thread Usage Best Practices | Effective concurrency | Advice; Qualification |
 
 The eight-rank example illustrates possible oversubscription; it is not a sampled incidence or a measured slowdown. The recommendation to set library threads to one has an explicit tuning exception. The article's arithmetic should be interpreted with the site's CPU/core semantics and actual concurrent execution, not applied blindly to every threaded process.
 

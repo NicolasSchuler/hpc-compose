@@ -1,6 +1,6 @@
 # ICPE systematic review game plan
 
-**Prepared:** 2026-10-03. **Status:** methods preparation; the Slurm review has not been executed.
+**Prepared:** 2026-10-03. **Status:** methodological reference. The [Slurm evidence review](../research/slurm-script-review/report.md) now records the AI-executed readings, synthesis and remaining human-validation boundary; its [protocol](../research/slurm-script-review/protocol.md) records the actual procedure and amendments.
 
 This document turns the review-methods literature into a working procedure for the catalog in the [ICPE publication plan](icpe-2027-job-script-antipatterns.md). It provides templates for evaluating methodological resources, appraising the eventual evidence, recording full-document readings, using AI assistance, and presenting the review. The publication plan remains the research direction; this companion supplies the review method.
 

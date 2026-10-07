@@ -23,13 +23,15 @@ Inaccuracy is absolute estimate error divided by the requested or estimated dura
 
 ## Extracted evidence
 
-| Claim/practice | Exact locator | Source-supported finding | Conditions, exceptions, uncertainty | Evidence kind |
-| --- | --- | --- | --- | --- |
-| A termination limit is not the same as an expected runtime | §1–2, pp. 254–255 | Survey asks separately for a best estimate while preserving the original limit | The experiment removes penalty from the answer, not from actual scheduling | Design and conceptual distinction |
-| Incentives and a nonbinding answer produce limited average improvement | §3, p. 256, Fig. 1 | Authors report mean inaccuracy moving from 61% to 57%; 51 responses tighten estimates and 56 retain them | Selected responses, no randomized no-prize comparison, no uncertainty; not a general user prevalence result | Paired survey observation |
-| Limit-reaching records can be censored observations | §3, p. 256 | Twenty near-limit records are discarded because successful completion cannot be distinguished from killing | A runtime/request ratio near one is not proof of an accurate successful estimate | Measurement limitation |
-| Confidence is neither proof of accuracy nor proof of ignorance | §4, pp. 259–261, Figs. 5–8 | High confidence is common; highest-confidence responses are more accurate on average in both groups | Small categories, repeated users and no calibration validation | Survey association |
-| Scheduler benefit was not measured here | §5–7, pp. 260–262 | Scheduling effects are discussed from prior work and deferred to future evaluation | Do not turn survey accuracy into measured speedup | Scope statement |
+**Synthesis use.** The survey distinguishes nonbinding estimates from termination limits and supplies selected paired responses with confidence information. Its censored outcomes, unreconciled screening and unchanged production scheduling qualify the behavioral observations; it does not establish general user incapacity or scheduling gains, and the later dialogue paper reuses this experiment. These assignments recode the existing extraction; human validation remains pending.
+
+| Claim/practice | Exact locator | Source-supported finding | Conditions, exceptions, uncertainty | Evidence kind | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| A termination limit is not the same as an expected runtime | §1–2, pp. 254–255 | Survey asks separately for a best estimate while preserving the original limit | The experiment removes penalty from the answer, not from actual scheduling | Design and conceptual distinction | Time requests | Method; Qualification — nonbinding elicitation preserves the real termination policy |
+| Incentives and a nonbinding answer produce limited average improvement | §3, p. 256, Fig. 1 | Authors report mean inaccuracy moving from 61% to 57%; 51 responses tighten estimates and 56 retain them | Selected responses, no randomized no-prize comparison, no uncertainty; not a general user prevalence result | Paired survey observation | Time requests | Support; Qualification — selected paired responses do not isolate incentive effects or user prevalence |
+| Limit-reaching records can be censored observations | §3, p. 256 | Twenty near-limit records are discarded because successful completion cannot be distinguished from killing | A runtime/request ratio near one is not proof of an accurate successful estimate | Measurement limitation | Time requests | Method; Qualification — ambiguous completion limits runtime/request accuracy interpretation |
+| Confidence is neither proof of accuracy nor proof of ignorance | §4, pp. 259–261, Figs. 5–8 | High confidence is common; highest-confidence responses are more accurate on average in both groups | Small categories, repeated users and no calibration validation | Survey association | Time requests | Method; Qualification — small-group confidence associations lack calibration validation |
+| Scheduler benefit was not measured here | §5–7, pp. 260–262 | Scheduling effects are discussed from prior work and deferred to future evaluation | Do not turn survey accuracy into measured speedup | Scope statement | Time requests | Qualification — survey accuracy is not a measured scheduling intervention |
 
 ## Appraisal
 

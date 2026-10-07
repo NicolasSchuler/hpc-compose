@@ -1,0 +1,30 @@
+{"rid": "W2885592611", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "ML failure prediction from node power and scheduler history; no job-script practice findings."}
+{"rid": "W4405617063", "decision": "eligible", "criterion": "I1", "predicted_tier": "B", "reason": "Real workload trace analysing accuracy and overestimation of user-provided walltime requests, with per-user error statistics."}
+{"rid": "W7204112868", "decision": "eligible", "criterion": "I1", "predicted_tier": "B", "reason": "Talk on how request shape, size and time limit in submission scripts affect Slurm queueing, with sbatch --test-only demo."}
+{"rid": "W3201959960", "decision": "exclude", "criterion": "E1", "predicted_tier": "X", "reason": "Workflow partitioning strategy evaluated by simulation; scheduling heuristic with no user-practice evidence."}
+{"rid": "W4381890996", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Scheduler-log failure statistics and ML prediction; no script-practice keywords or findings."}
+{"rid": "W1603445711", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "1995 iPSC/860 workload characterisation (job sizes, submission rates); no script practice."}
+{"rid": "W2096428326", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Grid and cloud parameter-sweep middleware (P-GRADE, 3G Bridge); no Slurm script practice."}
+{"rid": "W7165158046", "decision": "unsure", "criterion": "I1", "predicted_tier": "B", "reason": "Slurm training slides with --mem/--time sizing tips, reportseff efficiency, arrays, srun-in-sbatch; depth unclear."}
+{"rid": "W3108993846", "decision": "exclude", "criterion": "E1", "predicted_tier": "X", "reason": "PBS scheduler plug-in for priority and thread mapping on Xeon Phi; scheduler design."}
+{"rid": "W4394784972", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Submit-time failure prediction with ML and NLP; only passing mention of misconfigured scripts."}
+{"rid": "W7161263946", "decision": "eligible", "criterion": "I1", "predicted_tier": "A", "reason": "Names Nextflow-on-Slurm anti-patterns: over-provisioned memory, runaway submissions, polling, no job arrays, with best practices."}
+{"rid": "W7212237512", "decision": "unsure", "criterion": "I1", "predicted_tier": "C", "reason": "Tool predicting resource needs for right-sized requests; anecdotal queue and success benefit; mostly RSE collaboration."}
+{"rid": "W7161266006", "decision": "exclude", "criterion": "E5", "predicted_tier": "X", "reason": "Identical duplicate of W7161263946 (same text, different record)."}
+{"rid": "W3102381427", "decision": "unsure", "criterion": "I1", "predicted_tier": "B", "reason": "Walltime predictor; reports overestimated user estimates and simulated wait/backfill impact; may be mostly E1."}
+{"rid": "W4400798882", "decision": "unsure", "criterion": "I1", "predicted_tier": "C", "reason": "Tool for users to monitor utilisation and guide resource requests; under-requested/over-requested wasted resources."}
+{"rid": "W7214768134", "decision": "eligible", "criterion": "I1", "predicted_tier": "A", "reason": "Ten practices for Slurm submission: job arrays, walltime signals, request sizing, partition routing; measured array effects."}
+{"rid": "W2891004815", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Job submission think-time and quota behaviour analysis; no script-level practice."}
+{"rid": "W4407506861", "decision": "eligible", "criterion": "I1", "predicted_tier": "B", "reason": "Measured MPI rank/OpenMP thread configuration and NUMA placement effects on WRF; up to ~804x slowdown."}
+{"rid": "W4415336898", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Tool paper for Slurm DAG dependency workflows versus Nextflow/Airflow; no practice-level finding."}
+{"rid": "W3211018226", "decision": "eligible", "criterion": "I1", "predicted_tier": "B", "reason": "Reports 95% of jobs exceed requested walltime, median 2.3x overestimate; simulates queue consequences of overestimation."}
+{"rid": "W7156638546", "decision": "eligible", "criterion": "I1", "predicted_tier": "B", "reason": "Jobanalyzer report: user job underutilising GPUs (about 50%) fixed to 97-100%; mice and cpuhog job categories."}
+{"rid": "W7214801152", "decision": "exclude", "criterion": "E5", "predicted_tier": "X", "reason": "Identical duplicate of W7214768134 (same text, different record)."}
+{"rid": "W2110611018", "decision": "eligible", "criterion": "I1", "predicted_tier": "B", "reason": "Production workload: over half of jobs use under 20% of requested runtime; memory use about 50% of request."}
+{"rid": "W7164841251", "decision": "exclude", "criterion": "E5", "predicted_tier": "X", "reason": "Identical duplicate of W7156638546 (same text, different record)."}
+{"rid": "W7212085729", "decision": "unsure", "criterion": "I1", "predicted_tier": "C", "reason": "GUI generating #SBATCH scripts with input validation; claims common errors in time format, account, QoS; no data."}
+{"rid": "W4298261137", "decision": "eligible", "criterion": "I1", "predicted_tier": "B", "reason": "Site best practice guide: job command files, node allocation waste, MPI/OpenMP affinity pinning; LoadLeveler, transferable."}
+{"rid": "W4415459468", "decision": "exclude", "criterion": "E3", "predicted_tier": "X", "reason": "Book chapter on Slurm architecture and slurm.conf administration; sysadmin-oriented."}
+{"rid": "W7156715266", "decision": "unsure", "criterion": "I1", "predicted_tier": "C", "reason": "Monitoring deliverable defining mice and vampire job classes for misuse reports; practice content unclear."}
+{"rid": "W2884808554", "decision": "eligible", "criterion": "I1", "predicted_tier": "B", "reason": "Job state statistics with user feedback: low COMPLETED share, TIMEOUT with checkpointing, oversized limits, manual cancel."}
+{"rid": "W2964301053", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Overview of Lomonosov-2 monitoring subsystems; no practice-level finding."}

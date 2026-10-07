@@ -1,0 +1,89 @@
+{
+  "source_id": "W1740386504",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 66,
+  "total_lines": 66,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "A two-page abstract with production data from 24,997 Ranger jobs. It reports how common node under-population by wayness (MPI processes per node) is, jobs flagged as wasting both CPU and memory, and NUMA memory-access imbalance linked to the user-chosen memory policy, with two explicit detection thresholds. Short but substantive (data and rules), so it passes I2. Not E5: its Ranger case studies do not appear in the later TACC Stats papers in the corpus, which report Stampede and Lonestar data.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "tool-paper",
+    "credibility_concerns": [
+      "Two-page extended abstract. The year is inferred from the January–February 2012 data period. The methods take a few sentences, and the 'bad job' rules are not validated.",
+      "Both thresholds are ad hoc. The source says 'The choice of 0.9 as the threshold for \"bad\" is arbitrary', and CoV > 1 and 1 GB/s are not justified. Causes were not established; the authors were still contacting job owners.",
+      "Flagged jobs come from few users: 29 of 47 from three users, and 82% of 68 from one user. The counts therefore reflect a few workloads, not a population rate.",
+      "The wayness stripes and the distributions of jobs in the CPU/memory and bandwidth/imbalance planes appear only in Figures 1 and 2. No counts are given for under-populated jobs.",
+      "The source does not name the batch system or say how per-job wayness and memory policy were obtained. Small jobs (under one node-hour) and non-production queues are excluded.",
+      "Two-column extraction places Section 2 inside Section 3.1, and figure captions are interleaved with the text."
+    ],
+    "applicability_to_current_slurm": "medium: reviewer note, not stated in the source: Ranger allocated whole 16-core nodes and expressed processes per node as 'wayness'. This maps to Slurm --ntasks-per-node (plus --cpus-per-task for threaded jobs) on whole-node or --exclusive allocations, and the memory policy maps to numactl or srun --mem-bind in the job script. The four-socket Opteron nodes and 2012 data limit numeric transfer."
+  },
+  "instance_review": [
+    {
+      "instance_id": "W1740386504-i01",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "inferred",
+        "conditions": "Ranger has 16 cores and 32 GB per node, and 'a user can control a job's process affinity by specifying the \"wayness\", i.e. the number of MPI processes to be launched on each node'. The stripes at idle fractions 0.5 to 0.9375 correspond to 8-, 4-, 2- and 1-way jobs. The source describes them as jobs that 'only need partial CPU resources' and does not call them wasteful. Dataset: 24,997 production jobs from 5 January to 10 February 2012, excluding jobs under one node-hour and non-production queues. 9.7% of aggregated CPU time was idle (all causes), and 78% of jobs had at most 10% idle time. Detection caveat from the source: a job with a low idle fraction may still be inefficient because of memory bottlenecks or unused vector instructions. Transferability to Slurm (reviewer note; the source does not name the batch system): wayness corresponds to --ntasks-per-node on whole-node allocations.",
+        "benign_cases": "A user 'could have valid reasons to use only a fraction of available CPU cycles, e.g. the application is memory hungry but computationally light'. Many non-16-way jobs use almost all cores, probably through multithreading (see i03).",
+        "magnitude": "not stated (counts per wayness appear only in Figure 1)"
+      },
+      "reason": "Quote verbatim; element D, observational evidence and reports-occurrence fit. consequence_basis changed to inferred: the source says the stripe jobs need only partial CPU resources and accepts valid reasons, and it names waste only for the upper-right jobs with idle CPU and unused memory. S3 listed the caveat about busy but inefficient jobs as a benign case; it is a detection caveat and moves to conditions. Slurm transfer added."
+    },
+    {
+      "instance_id": "W1740386504-i02",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "The derived metric 'CPU idle fraction × unused memory fraction' exceeds 0.9. The source calls the threshold arbitrary and plans to try others. Jobs under one node-hour and non-production queues are excluded. Element B is the reviewer's attribution; the source does not say what in the request or script caused the waste, and owners were still being contacted. Transferability to Slurm (reviewer note): the per-node metric assumes whole-node allocations, so it applies to --exclusive or full-node jobs. Jobs on shared nodes would need idle and memory fractions per allocation."
+      },
+      "reason": "Quote verbatim and F3 is stated ('most wasteful of CPU resource'); the numbers are faithful. Added that the cause and the request element are not established, and Slurm transfer."
+    },
+    {
+      "instance_id": "W1740386504-i03",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "inferred",
+        "conditions": "The cause ('probably due to their multithread-ness') is the authors' conjecture. The consequence code marks the absence of waste and is inferred. Transferability to Slurm (reviewer note): this corresponds to hybrid MPI-plus-threads jobs with --ntasks-per-node below the core count and --cpus-per-task covering the remaining cores."
+      },
+      "reason": "Quote verbatim, and the counterexample and its hedge are faithful. Only Slurm transfer was added."
+    },
+    {
+      "instance_id": "W1740386504-i04",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "Imbalance is the coefficient of variation (StdDev/Mean) of memory bandwidth across the four CPUs of a node. Flagged jobs are 16-way, with a memory access rate above 1 GB/s and a CoV above 1. They have a thin shape: 1–2 nodes and very long run times. The source does not say which memory policy the flagged jobs used and does not show that their imbalance comes from that setting; causes were not analysed and owners were being contacted. Transferability to Slurm (reviewer note): the memory policy is set in the job script with numactl or through srun --mem-bind. Ranger's four-socket NUMA layout differs from current nodes."
+      },
+      "reason": "Quote verbatim; F2 is stated through 'an optimal setting should result in ... better performance', and the numbers are faithful. Added that the link between the flagged jobs and their memory-policy choice is implied but not shown, and Slurm transfer."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "W1740386504-o01",
+      "practice": "Incorrect process affinity or CPU binding in jobs",
+      "quote": "With detailed system-wide monitoring and user collaboration, they were able to improve CPU usage (e.g. correct process affinity/CPU binding) and troubleshoot thorny issues (e.g. memory leak.)",
+      "locator": "1. Introduction (citing Del Vento et al. [4])",
+      "element": "E",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Cited from Del Vento et al. (SC11) on proprietary IBM POWER/AIX systems, presented as tackling 'inefficient HPC resource utilization'. Not measured in this paper, and no numbers are given. The corrections came from system-wide monitoring combined with collaboration with users. Transferability to Slurm (reviewer note): binding is set in the job script through srun --cpu-bind or --distribution, or through OpenMP affinity variables.",
+      "benign_cases": "not stated",
+      "remedy": "Correct the process affinity or CPU binding, found through system-wide monitoring and collaboration with users (cited).",
+      "magnitude": "not stated"
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 1,
+    "rejected_instances": 0,
+    "modified_instances": 4,
+    "comment": "S3 was largely faithful, but it marked waste as stated for wayness jobs the source calls legitimately partial, filed a detection caveat as a benign case, gave no Slurm transferability for this non-Slurm system, and missed the cited affinity/binding correction."
+  }
+}

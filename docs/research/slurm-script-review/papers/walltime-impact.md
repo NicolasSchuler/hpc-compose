@@ -24,13 +24,15 @@ Outcomes are mean, 95th-percentile and maximum waiting time and average slowdown
 
 ## Extracted evidence
 
-| Claim/practice | Exact locator | Source-supported finding | Conditions, exceptions, uncertainty | Evidence kind |
-| --- | --- | --- | --- | --- |
-| Defaults can produce coarse requests | §4, p. 13; §2, pp. 5–6, Fig. 1 | Many requests use defaults of 5, 50, 200 or 400 hours; requests and realized durations differ substantially | Old single-site traces; early termination may include failure | Observation and author explanation |
-| Benefits depend on priority policy and load | §4.2–4.3, pp. 14–18, Figs. 6–8 | More accurate requests benefit short-job-favoring policies more than FCFS backfilling; improvements vary across months and metrics | Controlled simulated requests, not a deployable prediction intervention | Simulation |
-| Safety margins need not remove every scheduling benefit | §4.1 and Fig. 7, pp. 14–17 | The assumed factor-two requests retain much of the perfect-information benefit in these configurations | No basis for recommending a universal factor-two margin | Simulation |
-| Mean improvement does not imply every job benefits | §3 and Figs. 3–5; §4, Figs. 7–9 | Reservation/priority choices trade average and tail behavior against maximum waits; largest jobs can differ | Preserve runtime subgroups and fairness outcomes | Simulation |
-| Test runs have a cost and an unverified accuracy premise | §5, pp. 19–23, Figs. 10–11 | Under assumed improved accuracy, selected test runs retain much scheduling benefit despite added work/waiting | User selection and prediction quality are assumed, not measured; some conditions regress | Simulation and stated assumptions |
+**Synthesis use.** The historical traces and simulations support policy-dependent consequences of time requests while retaining defaults, safety margins and fairness tradeoffs. Oracle-derived accuracy and assumed test-run predictions make these conditional scheduling comparisons and evaluation lessons, not realized gains from a validated predictor or a portable shortening rule. These assignments recode the existing extraction; human validation remains pending.
+
+| Claim/practice | Exact locator | Source-supported finding | Conditions, exceptions, uncertainty | Evidence kind | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| Defaults can produce coarse requests | §4, p. 13; §2, pp. 5–6, Fig. 1 | Many requests use defaults of 5, 50, 200 or 400 hours; requests and realized durations differ substantially | Old single-site traces; early termination may include failure | Observation and author explanation | Time requests; Effective submission semantics (valid resolution context) | Support; Qualification — historical request/default observations do not separate every early failure |
+| Benefits depend on priority policy and load | §4.2–4.3, pp. 14–18, Figs. 6–8 | More accurate requests benefit short-job-favoring policies more than FCFS backfilling; improvements vary across months and metrics | Controlled simulated requests, not a deployable prediction intervention | Simulation | Time requests | Support; Qualification — simulated gains vary with policy and load under assumed improved accuracy |
+| Safety margins need not remove every scheduling benefit | §4.1 and Fig. 7, pp. 14–17 | The assumed factor-two requests retain much of the perfect-information benefit in these configurations | No basis for recommending a universal factor-two margin | Simulation | Time requests | Qualification — conditional margin results do not establish a universally safe factor |
+| Mean improvement does not imply every job benefits | §3 and Figs. 3–5; §4, Figs. 7–9 | Reservation/priority choices trade average and tail behavior against maximum waits; largest jobs can differ | Preserve runtime subgroups and fairness outcomes | Simulation | Time requests | Qualification — mean, tail and subgroup outcomes retain fairness tradeoffs |
+| Test runs have a cost and an unverified accuracy premise | §5, pp. 19–23, Figs. 10–11 | Under assumed improved accuracy, selected test runs retain much scheduling benefit despite added work/waiting | User selection and prediction quality are assumed, not measured; some conditions regress | Simulation and stated assumptions | Time requests | Method; Qualification — simulated profiling costs and assumed accuracy do not validate a predictor |
 
 ## Appraisal
 

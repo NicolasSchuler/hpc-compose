@@ -10,14 +10,16 @@
 
 ## Passage records
 
-| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed |
-| --- | --- | --- | --- |
-| Heavy login-node computation; opening citizenship advice | Heavy work disrupts other users; operator prescription | Distinguish lightweight setup/testing from production work | Execution location and workload scale are needed |
-| Requested versus used resources; opening advice | Match requests to measured use; operator prescription | Defaults differ among partitions; missing flags may intentionally use defaults | Requires runtime/accounting evidence |
-| Repeated submissions; opening and Batch Jobs | Use arrays for many similar jobs; submission limits enforced | Suitability depends on workload/task similarity | No universal safe submission rate is supplied |
-| Stranded interactive allocations; Interactive Jobs | Stop interactive jobs when no longer needed, including with tmux | Persistent sessions may be intentional | Runtime state and user intent are needed |
-| Ignored resource directives; Batch Jobs / No Space After SBATCH | Directives after commands, or with a space between `#` and `SBATCH`, are ignored; syntax explanation | Command-line options override script options; defaults still apply | Script syntax is observable, resulting allocation needs submission context |
-| Queue-time estimation; Estimating Job Launch Time | `sbatch --test-only` gives an estimated start for a resource request | This page presents estimation, not performance validation | It cannot certify efficient application execution |
+**Synthesis use.** Operational warnings about execution location, request sizing, submissions, allocation release and ignored directives, plus a qualified prior-tool comparison.
+
+| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed | Document | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| Heavy login-node computation; opening citizenship advice | Heavy work disrupts other users; operator prescription | Distinguish lightweight setup/testing from production work | Execution location and workload scale are needed | Job Scheduling | Preparation and runtime environment (preparation location and repetition) | Advice |
+| Requested versus used resources; opening advice | Match requests to measured use; operator prescription | Defaults differ among partitions; missing flags may intentionally use defaults | Requires runtime/accounting evidence | Job Scheduling | Capacity and scaling; Effective submission semantics (valid resolution context) | Advice: Capacity and scaling; Qualification: Effective submission semantics (valid resolution context) |
+| Repeated submissions; opening and Batch Jobs | Use arrays for many similar jobs; submission limits enforced | Suitability depends on workload/task similarity | No universal safe submission rate is supplied | Job Scheduling | Task granularity and scheduler load | Advice; Qualification |
+| Stranded interactive allocations; Interactive Jobs | Stop interactive jobs when no longer needed, including with tmux | Persistent sessions may be intentional | Runtime state and user intent are needed | Job Scheduling | Steps and lifecycle | Advice; Qualification |
+| Ignored resource directives; Batch Jobs / No Space After SBATCH | Directives after commands, or with a space between `#` and `SBATCH`, are ignored; syntax explanation | Command-line options override script options; defaults still apply | Script syntax is observable, resulting allocation needs submission context | Job Scheduling | Effective submission semantics (interpretation fault); Effective submission semantics (valid resolution context) | Advice: Effective submission semantics (interpretation fault); Qualification: Effective submission semantics (valid resolution context) |
+| Queue-time estimation; Estimating Job Launch Time | `sbatch --test-only` gives an estimated start for a resource request | This page presents estimation, not performance validation | It cannot certify efficient application execution | Job Scheduling | Time requests | Method; Qualification |
 
 ## Appraisal and use
 

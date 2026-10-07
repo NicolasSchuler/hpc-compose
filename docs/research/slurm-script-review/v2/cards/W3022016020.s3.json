@@ -1,0 +1,167 @@
+{
+  "source_id": "W3022016020",
+  "title": "Scaling and Parallelization of Big Data Analysis on HPC and Cloud Systems",
+  "year": 2019,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W3022016020.md",
+  "lines_read": 221,
+  "total_lines": 221,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Describes and measures a job-structure practice (monolithic threaded or MPI job versus data-and-computation-segmented array job) with concrete SGE job scripts, and states consequences for starvation, checkpointing and run time; the practice transfers to Slurm arrays."
+  },
+  "tier": "B",
+  "summary": "FDA/CDRH paper that scales a SAS analysis (37.3 million discharge records, 291 analysis types) by splitting data into M segments and analyses into K segments and running M x K independent tasks as a Son of Grid Engine array job, instead of multi-threading, MPI or SAS Grid. Method: technique description with example SGE array scripts (Tables 4-7), a speedup definition (total run time over longest task run time) and timings for 10 to 291 tasks on a production cluster. Main finding: a more than 10-day, more than 1 TB RAM single-node run finished in under an hour; arrays also give per-task rerun and let the core request exceed the cluster size. Single application, SGE rather than Slurm.",
+  "instances": [
+    {
+      "instance_id": "W3022016020-i01",
+      "practice": "Running one monolithic MPI (or MPI plus threads) job that needs all requested cores at once instead of independent array tasks",
+      "quote": "requires all requested cores to be available simultaneously for the job to start which may lead to job starvation",
+      "locator": "2.1 Current Big Data Analysis Application Architecture and its Deficiencies; Table 2",
+      "element": "G",
+      "consequences": [
+        "F5"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Starvation occurs when a large amount of requested resources cannot be allocated at once, whereas other jobs with small resource requests can occupy the system resources for prohibitively long time (as stated for MPI).",
+      "benign_cases": "not stated",
+      "remedy": "Segment data and computation and submit M x K independent tasks as an array job; the scheduler starts tasks as resources become available, so the requested core total can even exceed the number of cores in the system.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3022016020-i02",
+      "practice": "Running a long multi-analysis workload as one sequential job on one node instead of splitting it into array tasks",
+      "quote": "Without any parallelization applied, this part consumed more than 10 days of computations and more than a terabyte of RAM on input data of 20.5 GB in size using a powerful computing node with 40 cores and 2 TB of RAM.",
+      "locator": "2.1; 2.5 Speedup (Table 8)",
+      "element": "G",
+      "consequences": [
+        "F2"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "One SAS application (291 analysis types, one data segment, each analysis under one hour), run on the largest available node (40 cores, 2 TB RAM); POSIX threads confined to the cores of one node (40 in this case).",
+      "benign_cases": "not stated",
+      "remedy": "Array job of M x K tasks, one analysis type per task (K = N = 291 here), partial results combined afterwards.",
+      "magnitude": "more than 10 days on one node (more than 1 TB RAM) versus less than one hour as 291 array tasks; tabulated speedup 246x at 291 tasks (total run time divided by longest task run time)"
+    },
+    {
+      "instance_id": "W3022016020-i03",
+      "practice": "Running long threaded or MPI jobs with no checkpointing, so a late failure costs the whole run",
+      "quote": "No checkpointing by default. Failures during long job runs can mean serious schedule setbacks, a risk that can negatively affect research design and dilute research objectives.",
+      "locator": "2.1; Table 2 (multi-threading + MPI row)",
+      "element": "C",
+      "consequences": [
+        "F1"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Stated as a disadvantage of combined multi-threading and MPI jobs; applies to long job runs.",
+      "benign_cases": "not stated",
+      "remedy": "Array tasks as natural checkpoint units (see W3022016020-i04).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3022016020-i04",
+      "practice": "Submitting the work as one job without independently restartable tasks, so any failure forces a full rerun",
+      "quote": "The array job mechanism provides natural checkpointing: if any tasks fail then only those tasks need to be rerun to recover failed partial results.",
+      "locator": "2.6 Result Analysis and Checkpointing",
+      "element": "C",
+      "consequences": [
+        "F1",
+        "F3"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "recommends",
+      "conditions": "Requires uniformly named partial result files per task so missing ones can be listed (sdiff of expected versus produced names) and a failed-ID list fed back as the array range.",
+      "benign_cases": "not stated",
+      "remedy": "List missing result files, write the failed task IDs to a file, and resubmit with -t 1-<count> mapping SGE_TASK_ID to the failed IDs via awk.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3022016020-i05",
+      "practice": "Putting scratch/work directories of the analysis on disk-backed or network storage instead of node-local RAM disk",
+      "quote": "for temporary data under “/dev/shm” which is RAMDISK ... This significantly improves SAS interpreter performance.",
+      "locator": "2.2 (note below Table 5)",
+      "element": "I",
+      "consequences": [
+        "F2"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "Per-task directories (DIR_LOCAL, DIR_SAS) created under /dev/shm named by job and task ID and deleted with rm -rf at the end of each task; the RAM-disk size limit and memory accounting are not discussed.",
+      "benign_cases": "not stated",
+      "remedy": "Create per-task temporary directories under /dev/shm and remove them at task end (shown in Table 5).",
+      "magnitude": "not stated (no measurement isolating the RAM-disk effect)"
+    },
+    {
+      "instance_id": "W3022016020-i06",
+      "practice": "Having many concurrent tasks read their input from centralised network storage on diskless nodes",
+      "quote": "production environment where scaling inconsistencies occur from ... varying levels of network congestion during storage input/output.",
+      "locator": "2.5 Speedup Using Data and Computation Segmentation Technique (Table 8)",
+      "element": "I",
+      "consequences": [
+        "F2"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Production environment; the standard CDRH compute node is diskless with 10 Gb/second network access to centralised storage; total run time in Table 8 is non-monotonic in the number of tasks (for example 291 tasks 873,123 s total, 3,551 s longest task).",
+      "benign_cases": "not stated",
+      "remedy": "not stated (segmentation shrinks each task's data so it fits in node memory, see W3022016020-i07)",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3022016020-i07",
+      "practice": "Processing a task's whole data set when it does not fit in node memory instead of segmenting so each task's subset fits",
+      "quote": "The data and computation segmentation enables reduction of the data subset processed by each job task to a size that fits into the memory of the computing nodes where computations are performed. The resulting reduction in disk I/O produces excellent results, enabling drops in run times from periods such as 10 days to an hour.",
+      "locator": "4 Conclusions",
+      "element": "I",
+      "consequences": [
+        "F2"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "measures-effect",
+      "conditions": "Single application at one site; the effect of reduced disk I/O is not separated from the effect of parallelism.",
+      "benign_cases": "not stated",
+      "remedy": "Split input into data segments so that each array task handles one segment.",
+      "magnitude": "run time from 10 days to an hour; abstract also states more than 1 TB RAM on one node versus no node needing more than 50 GB"
+    },
+    {
+      "instance_id": "W3022016020-i08",
+      "practice": "Splitting a job into more array tasks than the cluster can run concurrently and expecting linear speedup",
+      "quote": "Practical speed up S achieved by the data and computation segmentation technique is limited by the available resources of the HPC.",
+      "locator": "2.5 Speedup Using Data and Computation Segmentation Technique",
+      "element": "G",
+      "consequences": [
+        "F2"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "counterexample",
+      "conditions": "Speedup is O(T) when C = T x q CPUs is at most the available CPUs A, and O(A/q) when C exceeds A (T tasks, q CPUs per task).",
+      "benign_cases": "not stated (more tasks than available CPUs are still queued and run as resources free up)",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "Array-job segmentation scripts for SGE (Tables 5-6): derive a unique (data segment, computation segment) pair from SGE_TASK_ID by modulo and integer division.",
+    "Missing-result check (Section 2.6): ls of expected versus produced result names compared with sdiff to find failed task IDs, then rerun only those IDs."
+  ],
+  "figure_dependent_claims": [
+    "Linear speedup fit (y = 0.6932x + 7.8915, R2 = 0.9639) is in Figure 3 only; the underlying values are in Table 8.",
+    "Architecture of the segmented application (Figures 1 and 2)."
+  ],
+  "snowball_leads": [
+    "Mikailov et al. 2017, bioinformatics array-job scaling on HPC (BMC Bioinformatics 18, Suppl 14:501; full title garbled in the text extraction)"
+  ],
+  "notes": "Scheduler is Son of Grid Engine, not Slurm; the script constructs (array range, h_vmem, h_rt, task ID variables) map to Slurm --array, --mem, --time. The year is not printed in the supplied text and was taken from the DOI (ICACCE 2019). Text extraction interleaves two columns and tables, and Table 8 is used for both the timing table and the file-concatenation script. The 'speedup' is total task run time divided by the longest task run time, not a comparison against a measured one-node run; the 10-day sequential figure is stated separately. Rows in Table 8 are non-monotonic (for example 200 cores 915,456 s total versus 210 cores 449,506 s). The script in Table 5 requests h_vmem=50G and one slot per task; the abstract says no task needed more than 50 GB."
+}

@@ -1,0 +1,23 @@
+{
+  "source_id": "W4410541633",
+  "title": "Evaluating the Impact of Task Aggregation in Workflows with Shared Resource Environments: use case for the MONARCH application (EGUsphere preprint)",
+  "year": 2025,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W4410541633.md",
+  "lines_read": 223,
+  "total_lines": 223,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "exclude",
+    "criterion": "E5",
+    "reason": "Earlier EGUsphere preprint (discussion started 20 May 2025) of the Geoscientific Model Development paper W4417028392, which is the included version."
+  },
+  "tier": "X",
+  "summary": "Preprint of the Slurm-simulator study of Autosubmit wrappers that aggregate consecutive MONARCH workflow tasks (96 CPUs, 1800 s, seven chunks) into one job. It reports a maximum 7 % queue-time reduction relative to workflow runtime, a fair-share to queue-time correlation of -0.87 in static LUMI-shaped workloads, and independence of queue time from requested CPUs and runtime. Its job-script content is fully covered by the published version, so no separate instances are recorded.",
+  "instances": [],
+  "tools_or_rules": [
+    "Autosubmit wrappers: vertical and horizontal aggregation of workflow tasks into one Slurm job."
+  ],
+  "figure_dependent_claims": [],
+  "snowball_leads": [],
+  "notes": "Excluded as E5; use W4417028392. Differences a deep reviewer should know: the preprint's introduction says wrapping reduces queue time by an average of 7 % of workflow runtime, but its discussion says 7 % is the maximum (the published version gives an average of 1 %, maximum 7 %); the preprint explicitly recommends aggregating tasks when fair share is below 0.4 (the published version drops this threshold); it quotes Abhinit et al. 2022 on queuing and startup overhead of many small jobs and on pilot-job aggregation, which the published version omits."
+}

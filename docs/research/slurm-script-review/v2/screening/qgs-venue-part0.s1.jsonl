@@ -1,0 +1,386 @@
+{"rid": "W4386585104", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585189", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284958736", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3183461090", "decision": "uncertain", "criterion": "I1", "reason": "ML prediction of job memory and time from sacct; may relate to request sizing"}
+{"rid": "W3186737188", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284975144", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2965470929", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2966544679", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3186473950", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2964624355", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3044453719", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2966467067", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284976390", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585066", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386588524", "decision": "exclude", "criterion": "E3", "reason": "Site administration or software stack, no implication for user scripts"}
+{"rid": "W3044494049", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2966458662", "decision": "uncertain", "criterion": "I1", "reason": "Utilization analytics for users planning jobs; unclear if request practice is measured"}
+{"rid": "W3020727334", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2966851149", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3044099482", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284961902", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284972491", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3044006558", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2965032732", "decision": "exclude", "criterion": "E3", "reason": "Site administration or software stack, no implication for user scripts"}
+{"rid": "W3185218611", "decision": "include", "criterion": "I1", "reason": "User I/O practice guideline; heavy job I/O overwhelms shared Lustre"}
+{"rid": "W3185543477", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284970215", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3044620919", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284973239", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585083", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585198", "decision": "exclude", "criterion": "E3", "reason": "Site administration or software stack, no implication for user scripts"}
+{"rid": "W2966197994", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2964951631", "decision": "exclude", "criterion": "E3", "reason": "Site administration or software stack, no implication for user scripts"}
+{"rid": "W4284961148", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2965966235", "decision": "exclude", "criterion": "E3", "reason": "Site administration or software stack, no implication for user scripts"}
+{"rid": "W3045433286", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3043848644", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3045150517", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2966412802", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3044104031", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3045334822", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3186309308", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4386585089", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2966596346", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284973846", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585119", "decision": "exclude", "criterion": "E3", "reason": "Site administration or software stack, no implication for user scripts"}
+{"rid": "W2966683155", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3045364953", "decision": "exclude", "criterion": "E3", "reason": "Site administration or software stack, no implication for user scripts"}
+{"rid": "W3185413804", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284972424", "decision": "uncertain", "criterion": "I1", "reason": "Multi-year HPC usage pattern changes; unclear whether job requests analysed"}
+{"rid": "W4284976645", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585070", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585182", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2952485402", "decision": "uncertain", "criterion": "I1", "reason": "Runtime estimation for gateway jobs; relates to walltime request, abstract ambiguous"}
+{"rid": "W2965365744", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284959541", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284968532", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585105", "decision": "uncertain", "criterion": "I1", "reason": "Runtime prediction motivated by erroneous user estimates; practice evidence unclear"}
+{"rid": "W4386587444", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3044713319", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3186129271", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585084", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585113", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386588632", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2965161321", "decision": "exclude", "criterion": "E3", "reason": "Site administration or software stack, no implication for user scripts"}
+{"rid": "W3044650154", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3186573385", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2964842086", "decision": "exclude", "criterion": "E3", "reason": "Site administration or software stack, no implication for user scripts"}
+{"rid": "W2966015592", "decision": "exclude", "criterion": "E3", "reason": "Site administration or software stack, no implication for user scripts"}
+{"rid": "W2969736000", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3044981930", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585142", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2966819041", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3045195396", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284970803", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2965034420", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3044455202", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2964585524", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2966179442", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3044973855", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3185336267", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284966410", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2964361593", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2965605316", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2966198197", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3044738203", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3184171343", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3186909344", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284958353", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284965747", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284973349", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585085", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2965349101", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2966725903", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3184126531", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3184957780", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284958601", "decision": "exclude", "criterion": "E3", "reason": "Site administration or software stack, no implication for user scripts"}
+{"rid": "W4284962087", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4284967104", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284972237", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585081", "decision": "uncertain", "criterion": "I1", "reason": "Predicts DNN training time to right-size allocations versus whole-node default"}
+{"rid": "W4386585099", "decision": "uncertain", "criterion": "I1", "reason": "User-facing monitoring of allocated CPU/GPU use; idle GPU detection"}
+{"rid": "W4386585110", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585135", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585146", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386588473", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2965696276", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3006584487", "decision": "uncertain", "criterion": "I1", "reason": "Data staging practice with SquashFS to avoid Lustre metadata load"}
+{"rid": "W3160924271", "decision": "exclude", "criterion": "E3", "reason": "Site administration or software stack, no implication for user scripts"}
+{"rid": "W3186730937", "decision": "include", "criterion": "I1", "reason": "Best practice for container I/O workloads that stress shared filesystem"}
+{"rid": "W2964496218", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2964747762", "decision": "exclude", "criterion": "E3", "reason": "Site administration or software stack, no implication for user scripts"}
+{"rid": "W2965071313", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2965345161", "decision": "exclude", "criterion": "E3", "reason": "Site administration or software stack, no implication for user scripts"}
+{"rid": "W2965764265", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2966551702", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3044149854", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3044699158", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3045085723", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3184689168", "decision": "uncertain", "criterion": "I1", "reason": "Walltime corrective scheduling in production; actual versus simulated user walltime effects"}
+{"rid": "W4284968361", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284975662", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2964721449", "decision": "exclude", "criterion": "E3", "reason": "Site administration or software stack, no implication for user scripts"}
+{"rid": "W2965063991", "decision": "exclude", "criterion": "E3", "reason": "Site administration or software stack, no implication for user scripts"}
+{"rid": "W2965253104", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2965554839", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2965798303", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2965857272", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2966056161", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2966417414", "decision": "exclude", "criterion": "E3", "reason": "Site administration or software stack, no implication for user scripts"}
+{"rid": "W2966847307", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3043937959", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3044290272", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3044519154", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3044824000", "decision": "exclude", "criterion": "E3", "reason": "Site administration or software stack, no implication for user scripts"}
+{"rid": "W3045391789", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3184089521", "decision": "include", "criterion": "I1", "reason": "Guidelines for bundling jobs, job arrays and multi-task launch by users"}
+{"rid": "W4281259641", "decision": "exclude", "criterion": "E3", "reason": "GPU accounting policy at site level, no user script practice"}
+{"rid": "W4284962486", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284965917", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284970220", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284973733", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284975074", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284975502", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4284977543", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585075", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585088", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585094", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585098", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585107", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386585178", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386587426", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386587516", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386588151", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386588792", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4386588940", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2146176543", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2148132761", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2141662114", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W1972234887", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2136834900", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2148109481", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2169904482", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or brokering design, no evidence on user submission practice"}
+{"rid": "W2169449347", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4256222429", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4238826819", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4243412784", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2135983912", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or brokering design, no evidence on user submission practice"}
+{"rid": "W2144471398", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W1598336441", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4235597383", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2103568561", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2111604076", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2148775223", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3152000407", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3140467006", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3142969383", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2163198250", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2029390018", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4254638342", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4256588782", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2128601932", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or brokering design, no evidence on user submission practice"}
+{"rid": "W2104283600", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2053352232", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2096080920", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3141239549", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2072252718", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2169745993", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3142790024", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2098180475", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2170088834", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2149673055", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3147626894", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2545333150", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4239537162", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2162126826", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2017020825", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W1586414899", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2050203172", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2118697699", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2117183326", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2110652915", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4214585270", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or brokering design, no evidence on user submission practice"}
+{"rid": "W2165393788", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3142903613", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2076634177", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2911766251", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2133361919", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3150259945", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or brokering design, no evidence on user submission practice"}
+{"rid": "W4205706095", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3142945824", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4244007989", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4241661005", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2115341359", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4237625857", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3141915942", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2021095804", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W1540426453", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4251493476", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3142831054", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4242228013", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2135382555", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2140182904", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4236374512", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4250621668", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3146144556", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2169135424", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2080627787", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2096332943", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2112468181", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2136055303", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4249628806", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4206036064", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4233552180", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4237195014", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2118857689", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2167092769", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4232032108", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2126826034", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2112334475", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4249228779", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3147883864", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4238151018", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2046412811", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3148820833", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4238938416", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4239500246", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3139813284", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2108165746", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4244835960", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3145289361", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3102635321", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4253553204", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3145072153", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4236362031", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2150757340", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or brokering design, no evidence on user submission practice"}
+{"rid": "W4233754146", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3142754835", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4233911320", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4249516020", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or brokering design, no evidence on user submission practice"}
+{"rid": "W1554473932", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2088127974", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4235412421", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4241516438", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4244742088", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4250759164", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4252389836", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4253189224", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4255325237", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2743322459", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2127112348", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2148896444", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W1915230874", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4386228183", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4210764362", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W1573873110", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4401341251", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W1613667426", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2780884712", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3206762998", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2901743767", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2908799171", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2962937953", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4313316612", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3022379043", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2964186186", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W1483830253", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W1482400819", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3106064763", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2891846492", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2582114110", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2460947863", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3214280620", "decision": "uncertain", "criterion": "I1", "reason": "Review of performance monitoring systems for efficient use; practice link unclear"}
+{"rid": "W4281487028", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3208801852", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2247809179", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4210797959", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4390957977", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2511381515", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2577458767", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3017374977", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2907815954", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2241939386", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3005049034", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W1485080290", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2625556847", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2624210982", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2954744747", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2243954912", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2582923911", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3114870800", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2555754312", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4281487738", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4392055190", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4399398212", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4410390285", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4410390394", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W7124741899", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3113698843", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3117739027", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3045253138", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3213194041", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2242016705", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3127412073", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2963852750", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4380248583", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2538038616", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W3116759281", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2781761748", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2911846033", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2547803396", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2906535930", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3044019695", "decision": "uncertain", "criterion": "I1", "reason": "I/O-aware workflow structure in climate; ambiguous link to user job practice"}
+{"rid": "W4249668372", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4313316586", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4386228148", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2755363764", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3036100350", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3173911546", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4380249067", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4392055243", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4401341117", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2559549727", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3101558012", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2565855378", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2905593081", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2948522868", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2963988330", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3128597105", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3200999538", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4249044137", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4380248932", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W1747262543", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2562918462", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2754983862", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W2887404429", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2908863353", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2918175152", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W2969374543", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3004344993", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W3210711540", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4210294139", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4312930928", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4313316617", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4386228156", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W4390957969", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4392055368", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4399398209", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4403776824", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4403777142", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4407139613", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4407139676", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4407139724", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4410390416", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W4414929224", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W7116629427", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W7116630030", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W7116630875", "decision": "exclude", "criterion": "E4", "reason": "General HPC topic or system description, no practice-level finding"}
+{"rid": "W7124698944", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W7124741476", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W7155894041", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W7156184517", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W7171765933", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W7171803051", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W7171841820", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}
+{"rid": "W7214203445", "decision": "exclude", "criterion": "E2", "reason": "Application or hardware performance, no link to job configuration"}

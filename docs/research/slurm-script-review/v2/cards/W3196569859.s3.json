@@ -1,0 +1,147 @@
+{
+  "source_id": "W3196569859",
+  "title": "User-level failure detection and auto-recovery of parallel programs in HPC systems",
+  "year": 2021,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W3196569859.md",
+  "lines_read": 233,
+  "total_lines": 233,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "It describes a user-level practice of polling job state and resubmitting failed batch jobs, with stated mechanisms about login-node load and unbounded resubmission, although the core contribution is a fault-tolerance tool."
+  },
+  "tier": "C",
+  "summary": "Proposes ARL (automatic re-launcher), a user-level tool that runs as an independent active-standby pair of batch jobs, periodically queries the scheduler (submit, cancel, query), detects crash, partial process termination and stall, and resubmits failed jobs up to a threshold. Evaluated on Tianhe-2 with NPB, HPL, HPCG, SMG2000 and HPCC on 4-128 nodes with injected failures; detection latency is 19-38 s with a 1-minute checking interval, about 0.04 messages/s overhead and 0-10% runtime variation. Practice-level evidence is limited to motivation and design rationale: no login-node monitors, cap resubmissions, and scheduler state alone cannot reveal stalls.",
+  "instances": [
+    {
+      "instance_id": "W3196569859-i01",
+      "practice": "Running a background job-state monitor or daemon on the login node",
+      "quote": "unprivileged users are not permitted to launch background daemons (supervisors) on login nodes for program state checking, because the extra loads may deteriorate the operability of the HPC system.",
+      "locator": "1 Introduction",
+      "element": "G",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Unprivileged users on systems where login-node daemons are prohibited; the same point is made in Section 2.2 as excessive load on the login node.",
+      "benign_cases": "not stated",
+      "remedy": "Submit the checker as an independent job placed on a compute node by the batch system.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3196569859-i02",
+      "practice": "Discovering failed or hung jobs only through manual status queries",
+      "quote": "unable to discover program failures in time not only wastes computation resources, but also delays the progress of scientific research.",
+      "locator": "2.2 Motivation",
+      "element": "F",
+      "consequences": [
+        "F3"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "warns-against",
+      "conditions": "Long-running large-scale jobs where failures can occur at any time and on any node; the user must invoke query commands manually to see whether the job runs normally.",
+      "benign_cases": "not stated",
+      "remedy": "Automated periodic state checking with automatic cancellation and resubmission of failed jobs (the ARL tool).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3196569859-i03",
+      "practice": "Automatically resubmitting failed jobs without a limit on the number of resubmissions",
+      "quote": "To prevent infinite resubmission, we set a threshold for resubmission in case of wasting resources when the execution failure is caused by program bugs.",
+      "locator": "3.2 Checking execution state and resubmitting failed jobs",
+      "element": "F",
+      "consequences": [
+        "F3"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "recommends",
+      "conditions": "Failures caused by program bugs repeat on every resubmission; the threshold is determined empirically in the current tool, and users are notified once it is exceeded.",
+      "benign_cases": "not stated",
+      "remedy": "Cap the number of resubmissions and notify the user of a probable program bug when the cap is reached.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3196569859-i04",
+      "practice": "Recovering from failures by resubmitting the whole job instead of restarting from a checkpoint",
+      "quote": "Failed job resubmission has the advantage of better ... but it may cause unnecessary computing waste.",
+      "locator": "5.4 Performance overhead",
+      "element": "C",
+      "consequences": [
+        "F3"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Recovery method chosen by the user; the paper does not quantify the waste.",
+      "benign_cases": "Resubmission is considered meaningful for transient faults, fatal malfunctions and software errors that vanish or are excluded by the batch system; it is easier to adopt than checkpointing.",
+      "remedy": "Combine failure detection with checkpoint/restart when the production environment provides it.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3196569859-i05",
+      "practice": "Resubmitting a failed job unchanged after a node or system fault",
+      "quote": "it is meaningful to resubmit the failed jobs in the following three cases",
+      "locator": "2.1 Analysis of program failure and job resubmission",
+      "element": "F",
+      "consequences": [
+        "F1"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "counterexample",
+      "conditions": "The batch system (Torque PBS, Slurm, PBS Pro) runs a health check that removes crashed nodes from the available list; the three cases are transient faults, fatal malfunctions and software errors that vanish spontaneously or are excluded by the batch system; program bugs are assumed rare because they were removed before production runs.",
+      "benign_cases": "Resubmission to healthy nodes is effective for hardware faults and transient errors.",
+      "remedy": "Resubmit automatically, with a cap, so a persistent program bug is reported to the user.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3196569859-i06",
+      "practice": "Treating a job that the scheduler still lists as running as healthy, so stalled jobs go undetected",
+      "quote": "it is not enough for the unprivileged users to determine whether such failure occurred based on the state information queried from the job",
+      "locator": "5.2 Effectiveness",
+      "element": "F",
+      "consequences": [
+        "F1",
+        "F3"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Program stall (for example deadlock or an endless loop); the tool confirms a stall by comparing a user-set execution-time threshold with the elapsed time.",
+      "benign_cases": "not stated",
+      "remedy": "Compare the elapsed time with a pre-defined threshold (set empirically by the user) and cancel and resubmit the job when it is exceeded.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3196569859-i07",
+      "practice": "Choosing a job-state polling interval that is too long or too short",
+      "quote": "Large time interval leads to a significant delay of ... however small time interval causes considerable communication overhead.",
+      "locator": "5.2 Effectiveness",
+      "element": "G",
+      "consequences": [
+        "F2",
+        "F4"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "measured",
+      "stance": "recommends",
+      "conditions": "The tool's own checking interval on Tianhe-2; a 1-minute interval is used in all experiments, chosen by empirical study; detection latency depends mostly on the interval and not on program type or scale.",
+      "benign_cases": "not stated",
+      "remedy": "A 1-minute checking interval balanced timeliness and overhead for ARL.",
+      "magnitude": "At a 1-minute interval: detection-to-resubmission latency 19.4-38.1 s, about 0.04 messages/s and under 200 bytes/s of added traffic, 0-10% runtime variation."
+    }
+  ],
+  "tools_or_rules": [
+    "ARL (automatic re-launcher): a user-level checker submitted as a batch job that queries scheduler state and a completion record every minute, cancels and resubmits crashed, partially terminated or stalled jobs, and uses an active-standby pair for robustness."
+  ],
+  "figure_dependent_claims": [
+    "Runtime overhead of ARL on each benchmark (0-10%) and across 4-128 nodes is shown in Fig. 5 and Fig. 6."
+  ],
+  "snowball_leads": [],
+  "notes": "Primarily a tool paper; the script-level claims above are motivation or design rationale, not measured prevalence or effect of the practices. Experiments use injected failures on benchmarks, and the checker is application-level code (the user links ARL_Init/ARL_Finalize), so it is not a job-script rule. The check for whether a job finished relies on modifying application source or linking the ARL library. The PDF extraction is partly garbled in Section 4 and 5.4."
+}

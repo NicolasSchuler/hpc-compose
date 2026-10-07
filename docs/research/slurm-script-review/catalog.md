@@ -12,6 +12,41 @@ For a later script corpus, separate **candidate symptom**, **context-supported p
 
 The information categories are script syntax, resolved values and control/data flow, effective submission/site configuration, workload intent, and runtime evidence. They form dependencies rather than a simple ranking: a runtime trace can still be ambiguous without intent or site policy.
 
+### Passage assignments and synthesis roles
+
+The two rightmost columns of each extraction table record **Family assignment** and **Evidence role**. The descriptive claim label, original source locator and extraction path identify one proposition; assigning several families does not create several independent observations. Preserve the original evidence kind and conditions alongside these assignments. When different families have different roles, identify that distinction in the role cell. A family assignment identifies the subject of a proposition, not a confirmed defect.
+
+| Evidence role | Meaning and permitted use |
+| --- | --- |
+| Support | A conditional mechanism, observation or comparison supports a family. Its original evidence kind determines whether this is measured, explanatory or illustrative; the label alone does not establish a script fault or benefit. |
+| Advice | The source gives an explicit warning or performance/execution prescription. Only this role can generate a W in the center matrix, for the family actually addressed by the advice. |
+| Qualification | An exception, contrary result, tradeoff or evidential limitation restricts an inference. It does not generate a positive warning count on its own. |
+| Method | A measurement, analysis, validation or study-design contribution. Transfer from another artifact is not evidence of Slurm occurrence or performance harm. |
+| Background | Architectural or operational context without a claim of an adverse practice. Valid defaults and ordinary configuration resolution can belong here. |
+| Unresolved | The available extraction does not support an adjudicated assignment or interpretation. State what is missing; do not convert uncertainty into a positive or negative observation. |
+
+Multiple roles are allowed. Use **Not assigned** when a proposition contributes a general method or background without a defensible family-specific connection; give the reason in its role or source-level synthesis-use statement. The **Synthesis use** paragraph in every included paper records its contribution even when it supplies only methods, qualifications or background. The passage tables are the coding authority; older free-text category summaries in candidate indexes are navigation aids, not additional evidence items.
+
+This coding pass maps the propositions already present in the AI extractions. It does not establish that those extractions contain every relevant passage in the primary sources. Independent human eligibility, interpretation and full-source omission checks remain pending.
+
+### Boundaries between the nine domains
+
+These are overlapping diagnostic domains, not a mutually exclusive classification of scripts or a list of universally harmful settings. Use the following questions to decide each passage's assignment.
+
+| Family assignment | Inclusion boundary and contrast |
+| --- | --- |
+| Effective concurrency | Does simultaneously runnable CPU demand conflict with effectively assigned CPU capacity? Sequential launches do not add; one-core confinement can also receive a placement code. |
+| Placement and visibility | Where do ranks, threads and memory run, and which devices can they access? Distinguish mapping from the quantity or usefulness of allocated resources. |
+| Capacity and scaling | Is the quantity of resources justified by useful work, workload scaling or legitimate capacity needs? Idle CPUs and low activity alone do not establish an excessive request. |
+| Time requests | How is a duration used as a termination limit, prediction or scheduling input? Preserve these roles instead of treating every difference from elapsed time as inaccuracy. |
+| Task granularity and scheduler load | Is control work large relative to useful task work, or does aggregate traffic burden shared scheduling services? Distinguish per-task overhead from shared-controller pressure. |
+| Steps and lifecycle | Do dependencies, readiness, resource partitioning, completion and cleanup implement the intended temporal behavior? A valid concurrent smaller step is a qualification, not underuse. |
+| Storage and staging | Does storage behavior fit access pattern, scale, mutability and data lifetime? Startup may also involve environment preparation; retain combined interventions. |
+| Preparation and runtime environment | Identify **preparation location and repetition**, **runtime compatibility**, or **runtime policy tuning** as a subcode. A compatible stack can still have workload-dependent tuning tradeoffs. |
+| Effective submission semantics | Identify an **interpretation fault**, **valid resolution context**, or **resolution mechanism**. Ordinary overrides, defaults and request transformations supply context to other families; their existence alone is not a fault. |
+
+Write subcodes in parentheses after the full family name. For example, `Preparation and runtime environment (runtime compatibility)` distinguishes an incompatible PMI plugin from repeated compilation. `Effective submission semantics (valid resolution context)` describes a deliberate command-line override without calling it a problem. A directive beyond Slurm's scanning boundary is an interpretation observation; its allocation consequence can remain unresolved.
+
 ## Effective concurrency exceeds, or cannot use, the assigned CPU capacity
 
 **Definition and inclusion.** Concurrent ranks, explicit threads, implicit library threads and child processes jointly require a different CPU allocation from the one effectively assigned to their step. Include nested threading, launcher-induced single-core confinement and application-specific thread controls. Count simultaneous runnable work, not every launch statement in a file.
@@ -38,6 +73,8 @@ The recovered [process-placement and oversubscription study](papers/placement-ov
 
 The recovered [memory-hierarchy mapping experiment](papers/placement-memory-hierarchy-mapping.md) adds a concrete qualification: its KNL STREAM bandwidth gains combine process/thread mapping with HBM-first memory allocation, and depend on hardware mode and working-set size. They cannot be attributed to binding alone or converted directly into whole-application speedup. It extends the earlier mpibind design paper rather than independently replicating it.
 
+The [BFS affinity experiment](papers/placement-bfs-affinity.md) separates a fixed-team spreading comparison from a sweep of total thread counts; the latter can favor multiple hardware contexts per core. [Multicore process placement](papers/placement-multicore-placement.md) uses measured communication profiles and retains unfavorable mappings and greater short-run variability. The [CP2K Xeon Phi report](papers/placement-cp2k-xeon-phi.md) changes application code, libraries, layout and scientific workload together, so its gains cannot be isolated as affinity effects. The [OpenMP affinity design chapter](papers/placement-openmp-affinity-design.md) clarifies historical nested-place semantics but evaluates neither application speedup nor current runtime defaults.
+
 **Mechanism, remedy and tradeoff.** Locality, contention and communication paths explain why mappings matter, but their relative importance varies. A new mapping, explicit binding or removal of binding can be a remedy. The catalog does not prescribe “bind everything” or “use all cores.”
 
 **Detection and future harm test.** Record node topology, configured plugins, step masks, actual process/thread placement, visible-to-physical GPU mapping and workload decomposition. Compare feasible alternative mappings in randomized or interleaved runs at fixed work and resources. Report distributions and outliers; repeated timesteps inside one run are not independent jobs.
@@ -58,6 +95,8 @@ The original [Jobstats tool paper](papers/resources-jobstats.md) establishes exi
 
 [REMORA](papers/resources-remora.md) gives a more concrete configuration case: finer monitoring exposed memory growth in a short failing OpenMX run, and reducing MPI tasks per node enabled that workload to run on regular-memory nodes. The suitable density was workload-specific; no matched runtime, queue or resource-hour saving was reported. [Keeneland](papers/resources-keeneland-gpu.md) reinforces the need to retain development intent and collection failure as alternatives to a faulty GPU request.
 
+[Trailing-task execution](papers/workflows-trailing-tasks.md) provides a measured tradeoff: cancelling an idle allocation tail and reacquiring fewer resources lowers consumed CPU-hours in one validation, but queue waiting more than doubles completion time. Its simulations also find that longest-first ordering can remove the benefit of chopping. The [in-situ ensemble study](papers/workflows-insitu-ensemble-assessment.md) separately shows apparent efficiency improving when interference slows analyses, and a denser placement failing from memory exhaustion. These cases require task/runtime knowledge and user objectives; they do not justify automatic cancellation or right-sizing from occupancy alone.
+
 **Mechanism, remedy and tradeoff.** Excess allocation can consume capacity without proportionate throughput; too little memory can kill work. Right-sizing, splitting phases or suitable sharing are candidate remedies, with interference, queue and reliability costs. Lower elapsed time, lower resource-time, higher throughput and lower energy are separate objectives.
 
 **Detection and future harm test.** Join requested, allocated, enforced, measured and billed resources, preserving each unit. Require representative runtime histories and scaling or capacity evidence; separate failed, cancelled and completed jobs. Measure useful work, elapsed time, resource-time, peak memory and system throughput. Never treat CPU busy-time efficiency as measured parallel speedup efficiency.
@@ -75,6 +114,8 @@ The recovered [Grid Engine failure-prediction paper](papers/resources-job-failur
 **Safe and borderline cases.** A generous hard limit may protect against legitimate variability or allow checkpointing. Runtime equal to the limit can mean termination rather than accurate prediction. Shorter limits can route to another queue, exclude a successful completion, or repeatedly restart work. A missing literal time flag can be supplied at submission or by policy.
 
 The recovered [User–Scheduler Dialogue](papers/walltime-user-dialogue.md) repeats the earlier runtime survey and adds an exploratory time/cost-preference survey. Selected users express flat or deadline-like preferences, so a faster response need not have the same value for every job. The utility curves are hypothetical and selectively constructed; they motivate recording workload intent without providing a population rate or a measured scheduler benefit.
+
+[Runtime-estimate modeling](papers/walltime-modeling.md) identifies site-specific rounded modes and temporal user sessions that a simple accuracy ratio or marginal distribution loses. [System-generated predictions](papers/walltime-predictions.md) separates adaptive scheduling predictions from unchanged user kill limits. Its reported average performance gains combine prediction, correction and policy changes; reservation analyses use a different predictor and retain late-start tradeoffs. Neither supplies a safe rule for replacing a script's hard limit with recent mean runtime. The shared historical trace families are recorded in [study families](study-families.md).
 
 **Mechanism, remedy and tradeoff.** Scheduler reservation opportunities and kill behavior depend on time values. History-based estimates, separate soft limits or checkpointed chains may help under specified policies. Their tradeoff includes failed work and requeue cost; an omniscient runtime baseline is not an achieved predictor.
 
@@ -122,6 +163,8 @@ The [NERSC Job Script Generator](papers/batch-shao-2022-job-script-generator.md)
 
 [Podman on Perlmutter](papers/batch-stephey-2022-podman.md) supplies both a shared-configuration-file failure at scale and a negative metadata-startup result: the preferred container mode changes across applications and concurrency. Its Python import measurements and first/second executions require separate interpretation from full setup-to-result time. Containerization or local staging is therefore a testable remedy under stated conditions, not an automatic improvement.
 
+[Data diffusion](papers/workflows-data-diffusion.md) measures substantial shared-filesystem overhead for a small-task wrapper's directory/symlink/cleanup operations, with little relative overhead for large tasks. Its cache benefits depend on immutable reused inputs, and warm-cache timings exclude prepopulation. Compression costs more computation on one processor while reducing saturated shared-storage traffic at scale. This supports measuring task size, reuse and cold preparation before prescribing staging or compression; dynamic provisioning benefits are outside that paper's evaluation.
+
 In a selected [REMORA I/O case](papers/resources-remora.md), the authors report 15-fold lower I/O load and 22% shorter execution after developer code changes. The unspecified change and limited before/after controls prevent attributing that effect to a generic script rewrite. This is evidence that a diagnosed access pattern can matter, with the repair located in application code in that case.
 
 **Mechanism, remedy and tradeoff.** Fewer metadata operations, broadcasting, images or local caching can reduce shared pressure. They introduce transfer, preparation, capacity and persistence costs. Do not generalize warm-image startup results to cold retrieval and conversion.
@@ -132,7 +175,9 @@ In a selected [REMORA I/O case](papers/resources-remora.md), the authors report 
 
 ## Preparation and runtime dependencies are inappropriate for the execution environment
 
-**Definition and inclusion.** Preparation consumes a scarce allocation unnecessarily, heavy work is misplaced on shared access nodes, or application/library/runtime choices are incompatible with the target resources. Include effective MPI/GPU/network dependencies and environment initialization that differs between setup and execution.
+**Definition and inclusion.** Preparation consumes a scarce allocation unnecessarily, heavy work is misplaced on shared access nodes, application/library/runtime choices are incompatible with the target resources, or runtime policies have workload-dependent costs. Include effective MPI/GPU/network dependencies, environment initialization that differs between setup and execution, and specific tuning choices with their tradeoffs.
+
+Keep preparation location and repetition, runtime compatibility, and runtime policy tuning as separate subcodes. Huge-page, power and communication-policy settings can change performance without making dependencies incompatible. The [NERSC huge-page qualification](centers/nersc.md#passage-records) and [CSCS power/page-policy advice](centers/cscs.md#passage-records) belong to runtime policy tuning; they do not justify a blanket missing-setting warning.
 
 **Evidence.** [Full-stack HPC testing](papers/batch-elahi-2024-full-stack-testing.md) reports defects and workaround behavior across scheduler, platform and application layers. [XALT](papers/batch-agrawal-2014-xalt.md) distinguishes link-time from runtime dependencies and documents interception gaps. [Sarus Suite](papers/batch-madonna-2026-sarus-suite.md) resolves host capabilities through site configuration; [OLCF](centers/olcf.md) describes stack-specific transport and initialization conditions.
 
@@ -148,6 +193,8 @@ In a selected [REMORA I/O case](papers/resources-remora.md), the authors report 
 
 **Definition and inclusion.** A literal directive is ignored, overridden or transformed, or its units/meaning differ from the effective allocation and enforcement. Include directive placement, submission overrides, site defaults/plugins, memory-induced CPU changes and different meanings at allocation versus step scope.
 
+This domain includes both faults and the context required to interpret every other family. Use the interpretation-fault subcode only for an evidenced ignored, conflicting or misinterpreted setting. Deliberate overrides and valid defaults receive valid-resolution-context coding; specified precedence or plugin behavior can receive resolution-mechanism coding. The original source and evidence role determine whether a passage supports a warning, supplies a benign case, or merely explains semantics.
+
 **Evidence.** [Slurm architecture, §§2, 4, 11](papers/batch-jette-2023-slurm-architecture.md) documents submission plugins that inspect or rewrite requests. [Command Lines vs. Requested Resources](papers/batch-fulton-2024-command-lines-requested-resources.md) qualifies apparent mismatches with defaults and execution context. [Full-stack testing](papers/batch-elahi-2024-full-stack-testing.md) separates request, reported memory and billing behavior. [Yale](centers/yale.md), [DelftBlue](centers/delft.md), [JUSUF](centers/jsc.md) and [Pawsey](centers/pawsey.md) provide concrete local semantics and version qualifications.
 
 **Safe and borderline cases.** Omitted flags can be valid defaults; additional command-line arguments can override a file. A custom GPU option can name devices rather than MPI ranks. An exclusive step and an exclusive allocation are not identical. A request accepted by the scheduler can still execute inefficiently; a warning or pending status need not mean failure.
@@ -160,7 +207,7 @@ In a selected [REMORA I/O case](papers/resources-remora.md), the authors report 
 
 ## Methods that support evaluating the catalog
 
-The five recovered Docker papers contribute analysis and study-design methods, not additional observations of Slurm problems. Their specific storage and image-layer semantics must not be copied into ordinary scratch-file rules.
+Configuration-analysis papers contribute analysis and study-design methods, not additional observations of Slurm problems. Docker storage/image-layer semantics and declarative configuration-management guarantees need their own transfer justification before becoming batch-script rules.
 
 | Design requirement | Source and consequence |
 | --- | --- |
@@ -168,6 +215,12 @@ The five recovered Docker papers contribute analysis and study-design methods, n
 | Preserve the denominator of every occurrence claim | [Docker smell occurrence](papers/methods-docker-smell-occurrence.md) distinguishes projects and warning instances. Warnings per instruction is not the fraction of unique instructions affected when one instruction can trigger several warnings. |
 | Resolve state and include negatives in detector validation | [Temporary-file mechanism study](papers/methods-temporary-file-study.md) and [dynamic/static detection](papers/methods-temporary-file-detection.md) model path identity, working directory, variable state and storage lifetime. They reuse the same corpus and positive-only test, which cannot establish general precision or independent replication. |
 | Separate a change's rationale from its correctness and measured benefit | [Docker refactoring](papers/methods-docker-refactoring.md) mines real changes and cross-file relationships. Opposing remedies can be justified by context; the paper measures neither semantic preservation nor before/after performance. A Slurm study needs those endpoints separately. |
+| Test interrupted preparation and state interactions | [Reliable convergence](papers/methods-convergence.md) tests partial execution and interactions between configuration actions. Repetition of a successful complete run can miss a restart fault. Its preservation theorem is sufficient under its formal model; finite state observations do not establish all-state correctness or a static guarantee for shell scripts. |
+| Distinguish explicit declarations from effective defaults and delegated work | [GitHub Actions compliance](papers/methods-gha-compliance.md) retains justifiability and applicable-rule denominators, but uses static declarations. Missing a timeout declaration is not an unbounded execution when the platform supplies a default; missing a visible test step need not mean a build tool or called workflow runs no tests. No runtime-waste estimate transfers to Slurm. |
+| Verify repairs beyond immediate warning removal | [Fixing Dockerfile smells](papers/methods-fixing-docker-smells.md) separates disappearance, functionality-preserving repair, intent and developer response. Context can justify declining a patch, and one accepted version-pinning patch later failed when its dependency became unavailable. Acceptance and immediate buildability are separate from durable correctness and measured performance. |
+| Sample executions with an appropriate failure denominator | [GitHub Actions failures](papers/methods-gha-failures.md) classifies selected failed logs and triangulates with practitioner reports. A failed test can enforce its intended quality gate; the distribution within failures does not estimate failure incidence, component reliability or resource waste across all executions. |
+| Define rule boundaries and distinguish agreement from accuracy | The [GLITCH extension](papers/methods-glitch-demo-companion.md) adds adapters and rules, but its directional warning overlap is not precision or recall. Reused corpora and repeated security results remain dependent on the earlier report. |
+| Separate catalog construction, checker evaluation and execution failures | The [IaC taxonomy-to-checker study](papers/methods-security-taxonomy.md) supplies a concrete construction procedure. Its positive-only oracle, confounded curation comparison and non-executable rules cannot establish representative accuracy or a causal benefit of human curation. |
 
 ## Overlap, confidence and sensitivity decisions
 
@@ -191,4 +244,4 @@ These are narrative robustness checks of the conclusions, not recalculated meta-
 
 The nine families were formed during this execution from the extracted evidence; they were not fixed in advance. “Low utilization” was retained as an observation rather than normalized to “waste.” “Inaccurate walltime” was separated into limit/prediction roles. Concurrent smaller steps and intentional unused cores were added as negative cases. Runtime environment and effective submission semantics were kept distinct because provenance and request rewriting require different evidence.
 
-These refinements guided synthesis but were not followed by independent blind recoding of every passage. A later human pass must challenge omitted warnings, test family overlap, adjudicate ambiguous mappings and record any recoding rationale. The catalog is ready to support that work, not to stand in for it.
+The subsequent adversarial review retained the nine domains, identified an OLCF concurrency omission in the center matrix, and prompted explicit assignments and synthesis roles for the existing extraction rows. Environment subcodes and the distinction between interpretation faults and valid resolution context make the boundaries inspectable. This is AI recoding of the extracted propositions, not independent blind recoding of the original sources. A later human pass must challenge omitted warnings, test family overlap, adjudicate ambiguous mappings and record any recoding rationale. The catalog is ready to support that work, not to stand in for it.

@@ -1,0 +1,98 @@
+{
+  "source_id": "resources-tacc-system-monitoring",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 240,
+  "total_lines": 240,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "IPDPS Workshops tool paper whose TACC Stats flags detect job-level practices: nodes reserved but left idle, which the authors attribute to 'a misconfiguration of a job submission script', with Stampede prevalence; largemem-queue jobs that use little memory; and MPI run over GigE instead of Infiniband. It also gives production-job evidence that Lustre I/O is linked to poor CPU utilisation, with job-level remedies (staging to local disk at job start, stripe settings).",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "tool-paper",
+    "credibility_concerns": [
+      "Flag thresholds (idle, largemem 'little memory', GigE, metadata rate, sudden performance change) are never given, so the 'over 2% of jobs' idle-node prevalence cannot be reproduced or compared.",
+      "The idle definition is inconsistent: the text defines it as the smallest over the largest per-node CPU Usage, but Table I lists idle (and catastrophe) as 'Ratio of maximum to minimum CPU'. It measures work imbalance across nodes, so it is not limited to entirely idle nodes.",
+      "Inconsistent numbers in the WRF case: the text says the jobs generated 'almost more than twice the number of metadata requests' of other WRF jobs, while the reported averages (563,905 versus 3,870 MetaDataRate) differ about 145-fold. MetaDataRate is a maximum-type metric that is then averaged across jobs.",
+      "The WRF case is one user (105 jobs). The lower CPU usage (67% versus 80%) 'suggests' a penalty, but causation is not isolated.",
+      "The 'principal predictor' claim rests on three correlation coefficients (-0.11, -0.20, -0.19) from an ongoing study, with no model comparison or controls reported.",
+      "MemUsage is a snapshot that 'may miss memory usage spikes', which weakens the memory-based flags and the 3%-above-20-GB figure.",
+      "Attributing idle nodes to script misconfiguration or misunderstood parallel behaviour is asserted for the flag class as a whole, not verified job by job.",
+      "Fig. 4 and Fig. 5 content is only available through the captions."
+    ],
+    "applicability_to_current_slurm": "medium: the data come from Stampede in late 2015, with whole-node allocation and a dedicated largemem queue, and thresholds and prevalence are site- and era-specific. The flagged practices (allocated nodes left idle, large-memory partition misuse, metadata-heavy Lustre I/O, MPI over the management Ethernet) still map to current Slurm partitions and to monitoring such as TACC Stats and XDMoD/SUPReMM."
+  },
+  "instance_review": [
+    {
+      "instance_id": "resources-tacc-system-monitoring-i01",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim (apart from apostrophe normalisation). The source attributes idle nodes to job-submission-script misconfiguration and states the waste ('a definite waste of resources'), so F3 is stated. The prevalence ('dozens of jobs ... daily', 'over 2% of jobs') is faithful. The Table I versus text inconsistency in the idle definition is recorded in the appraisal."
+    },
+    {
+      "instance_id": "resources-tacc-system-monitoring-i02",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "The largemem queue is composed of expensive 1 TB nodes and is 'a scarce resource for job scheduling'; TACC Stats flags jobs 'running in the largemem queue but using little memory'. The stated delay falls on other users' jobs that do require the extra memory, not on the flagged job. The source gives neither the 'little memory' threshold nor the metric behind the flag. It notes that MemUsage is a snapshot that 'may miss memory usage spikes' and can now be checked against per-process procfs high-water marks."
+      },
+      "reason": "Quote verbatim, and F5 is stated. The conditions lost two points: the queue delay falls on other users, and memory-based flagging rests on a snapshot metric that can miss spikes. This is the only benign-side qualifier the source offers for low-memory readings."
+    },
+    {
+      "instance_id": "resources-tacc-system-monitoring-i03",
+      "verdict": "reject",
+      "corrections": {},
+      "reason": "The 3%-above-20-GB result is a system-level characterisation used to 'inform user education priorities and future system acquisition decisions'. The text describes no memory request by users (standard nodes come with 32 GB), so coding it as 'requesting nodes or queues with more memory than needed' invents a user-controlled practice. The F3 code was entirely inferred. Large-memory misuse is already covered by i02."
+    },
+    {
+      "instance_id": "resources-tacc-system-monitoring-i04",
+      "verdict": "reject",
+      "corrections": {},
+      "reason": "The construct is in the user's application source code ('A quick inspection of the user's code found a loop ...'), not in a job script or its submission configuration, so it is E2-type at instance level, consistent with other S4 rejections of non-script constructs. The job-level remedies that the source attaches to heavy Lustre request rates (staging to local disk at job start, stripe settings) are kept in i05."
+    },
+    {
+      "instance_id": "resources-tacc-system-monitoring-i05",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Request-intensive I/O against shared Lustre from production jobs instead of fewer, more performant access patterns (avoiding redundant file operations, moving files to local disk at the start of the job, collective I/O)",
+        "conditions": "110,438 production jobs (run in production queues, completed successfully, ran longer than one hour) on Stampede in the last quarter of 2015. Evidence is correlation coefficients only, from an ongoing study; the paper neither characterises their strength nor isolates causation. The authors note that it is 'not obvious that large request rates to Lustre servers are necessary' for these applications, and the conclusion calls Lustre I/O 'the most important factor contributing to sub-optimal job performance on Stampede'."
+      },
+      "reason": "Quote verbatim, and F2 is stated (time not in user space is time not computing). S3's conditions presented 'The correlations are weak' as the source's statement; that is a reviewer gloss and is removed. The practice is reframed around the access pattern and the job-level alternatives the source names, because 'high request rates and bandwidth' alone is an outcome, not a practice."
+    },
+    {
+      "instance_id": "resources-tacc-system-monitoring-i06",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim. F2 is stated ('more performant Infiniband fabric'), and the tool-rule evidence type fits the GigEBW flag. The threshold is correctly recorded as not given."
+    },
+    {
+      "instance_id": "resources-tacc-system-monitoring-i07",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "The source lists sudden performance increases among flags for jobs 'that misuse resources or are performing less than optimally' and interprets the pattern as 'a job that consists of a compilation step before it runs'. It states no harm, threshold or prevalence for compile-in-job; F3 is inferred from the flag framing."
+      },
+      "reason": "Quote verbatim, and the inferred basis is correct. The basis for keeping the instance is the paper's framing of the flags as identifying jobs that misuse resources or perform sub-optimally. S3 said the source does not call the practice harmful at all, which understates that framing."
+    },
+    {
+      "instance_id": "resources-tacc-system-monitoring-i08",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim. F4 ('overwhelm the managing servers') and F2 ('severely impact performance') are stated. The card correctly marks it as a future-work mechanism with no measurement, and the remedy correctly says this is not a user-side fix."
+    },
+    {
+      "instance_id": "resources-tacc-system-monitoring-i09",
+      "verdict": "reject",
+      "corrections": {},
+      "reason": "Choosing compiler vectorisation flags is an application build decision, not a job-script or submission-configuration practice (E2-type at instance level). The S3 card itself notes it is 'Build-level rather than job-script practice', and its F2 code was entirely inferred."
+    }
+  ],
+  "added_instances": [],
+  "s3_quality": {
+    "missed_instances": 0,
+    "rejected_instances": 3,
+    "modified_instances": 3,
+    "comment": "Quotes and numbers were faithful and the detection rules were well captured, but S3 included three non-script constructs (system memory sizing, application-code file loop, compiler vectorisation), presented its own 'weak correlation' judgement as the source's, and lost the other-users and snapshot qualifiers on the largemem flag."
+  }
+}

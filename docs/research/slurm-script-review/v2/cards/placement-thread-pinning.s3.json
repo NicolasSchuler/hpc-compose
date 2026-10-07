@@ -1,0 +1,102 @@
+{
+  "source_id": "placement-thread-pinning",
+  "title": "Performance evaluation and analysis of thread pinning strategies on multi-core platforms: Case study of SPEC OMP applications on intel architectures",
+  "year": 2011,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/placement-thread-pinning.md",
+  "lines_read": 230,
+  "total_lines": 230,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: measures the effect of fixing OpenMP thread affinity (including simple icc compact and scatter settings) versus OS free placement, a launch and environment setting that transfers to job scripts, although the paper never mentions batch systems."
+  },
+  "tier": "B",
+  "summary": "HPCS 2011 empirical study of nine thread pinning strategies (random, icc compact, icc scatter, and six profile-guided graph-partitioning strategies) against the default OS thread placement for the SPEC OMP2001 benchmarks. Runs were repeated 35 times on three dedicated Intel machines: an 8-core Core2 workstation, an 8-core Nehalem server and a 96-core ccNUMA machine. On the ccNUMA machine every pinning strategy beats OS placement, with mean speedups of about 1.4 to 1.57 at 96 threads. On the 8-core machines pinning gives marginal mean speedup or slowdown but much lower variance. Simple compact or scatter pinning matches the profile-guided strategies.",
+  "instances": [
+    {
+      "instance_id": "placement-thread-pinning-i01",
+      "practice": "Leaving OpenMP threads unpinned (OS free placement) on a ccNUMA node",
+      "quote": "we observe speedups for all thread affinity strategies (no slowdown)",
+      "locator": "4. Experimental Results and Analysis, points 2 and 3; Tables 2 and 3",
+      "element": "E",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "96-core IBM System X3950 M2 ccNUMA machine, SPEC OMP2001 ref input, 16 and 96 threads, dedicated machine, 35 repetitions per setting. The source explains that the Linux scheduler prefers work balancing over NUMA latency and so places threads on free cores even when that causes remote memory accesses. Speedups are larger at 96 threads than at 16.",
+      "benign_cases": "not stated",
+      "remedy": "Fix thread affinity; the simple icc compact and scatter strategies are enough.",
+      "magnitude": "overall mean speedup over OS placement 1.42 to 1.57 at 96 threads (icc compact 1.557, icc scatter 1.426); about 1.02 to 1.21 at 16 threads (Table 2, random 1.053, icc scatter 1.159)"
+    },
+    {
+      "instance_id": "placement-thread-pinning-i02",
+      "practice": "Pinning threads on a small 8-core UMA machine in the expectation of a mean speedup",
+      "quote": "letting the OS decide about thread placement is not a poor",
+      "locator": "4. Experimental Results and Analysis, point 1; Table 1",
+      "element": "E",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Core2 (8 cores, shared L2 per core pair) and Nehalem (8 cores, shared L3) machines, 4, 6 and 8 threads, train input. Fixing affinity gave marginal speedups and slowdowns in mean and median execution time.",
+      "benign_cases": "On the 8-core machines, OS placement is acceptable when only mean or median runtime matters (performance stability aside).",
+      "remedy": "not stated",
+      "magnitude": "overall mean speedup between 0.952 (icc compact and LP compact on Core2, a slowdown) and 1.032 (LPGP on Nehalem)"
+    },
+    {
+      "instance_id": "placement-thread-pinning-i03",
+      "practice": "Leaving OpenMP threads unpinned when run-to-run performance stability matters",
+      "quote": "However, the performance variation is high (up to 82.24 for the Core2 machine).",
+      "locator": "4. Experimental Results and Analysis, point 1; Table 1 caption",
+      "element": "E",
+      "consequences": ["F6"],
+      "consequence_basis": "inferred",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "The OS may choose a different placement on every run and migrate threads; with fixed affinity variation is greatly reduced but not eliminated, and the random pinning strategy does not reduce it. The source expresses variation as variance of execution times (units not stated). The consequence is stated as run-to-run performance variation, which is coded here as a reproducibility loss.",
+      "benign_cases": "not stated",
+      "remedy": "Fix a thread affinity (any strategy except random) to stabilize performance.",
+      "magnitude": "maximum observed variance of execution time 82.24 with OS placement on Core2 versus at most about 0.06 to 0.25 for the non-random pinning strategies (Table 1, units not stated)"
+    },
+    {
+      "instance_id": "placement-thread-pinning-i04",
+      "practice": "Investing in application-specific profile-guided thread placement where simple compact or scatter pinning suffices",
+      "quote": "we demonstrated that application independent strategies (icc scatter and compact) provide equivalent performance gains compared to profile guided (application dependent) methods",
+      "locator": "6. Conclusion and Future Work",
+      "element": "E",
+      "consequences": ["F2"],
+      "consequence_basis": "inferred",
+      "evidence_type": "measured",
+      "stance": "recommends",
+      "conditions": "Profile-guided strategies use Pin memory tracing and graph partitioning on cache-line sharing; compared on the same three machines with SPEC OMP2001. The source expects profile-guided methods could do better if they account for program phases and thread migration, which was not tested.",
+      "benign_cases": "not stated",
+      "remedy": "Use the cheap icc compact or scatter pinning.",
+      "magnitude": "at 96 threads on the ccNUMA machine mean speedups 1.557 (icc compact), 1.426 (icc scatter) versus 1.565 (LPGP) and 1.566 (GPLP)"
+    },
+    {
+      "instance_id": "placement-thread-pinning-i05",
+      "practice": "Using one static thread pinning for the whole run of an application with distinct execution phases",
+      "quote": "Since any parallel application code may have different phases, it would be only by luck that the same thread placement gives the optimum for all phases.",
+      "locator": "4. Experimental Results and Analysis, point 4",
+      "element": "E",
+      "consequences": ["F2"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "counterexample",
+      "conditions": "Argument offered to explain why fixed-affinity strategies do not differ much; fixed affinity forbids thread migration during the run. Not tested directly; per-parallel-region pinning with migration is listed as future work.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "No checker. The icc compact and scatter affinity settings and the Intel Pin tool (memory tracing for profile-guided affinity graphs) are used; autopin (Klug 2008) is cited as related work."
+  ],
+  "figure_dependent_claims": [],
+  "snowball_leads": [
+    "Mazouz 2011, Analysing the Variability of OpenMP Programs Performances on Multicore Architectures",
+    "Terboven 2008, Data and thread affinity in OpenMP programs"
+  ],
+  "notes": "Not a batch-scheduler study: single-user dedicated machines, a single shared-memory node, no Slurm options or environment variables are named (only the icc compact and scatter strategies, which correspond to affinity environment settings). Transfer to OMP_PROC_BIND, KMP_AFFINITY or srun --cpu-bind is by the reviewer. Intel Core2, Nehalem and Dunnington hardware from about 2009, Linux 2.6. The Table 2 text extraction is garbled (row labels and values interleaved); the mean-speedup values were read in row order. Variance units are not given."
+}

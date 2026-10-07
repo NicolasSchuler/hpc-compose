@@ -1,0 +1,134 @@
+{
+  "source_id": "W4387446178",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 264,
+  "total_lines": 264,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "ISPDC 2023 workload study of 347,615 Slurm jobs (sacct/sreport) from one university cluster. It measures how users set time limits and choose QoS categories (time limits generally equal to the QoS maximum, over 90% of jobs using under 15% of the limit) and what these choices cost in wait time and backfilling. It also proposes a per-working-directory rule that flags over-long QoS choices. These are user-controlled submission settings, so I1 applies.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "field-study",
+    "credibility_concerns": [
+      "Single university cluster (sciCORE, Basel), two months, 158 users. All statistics are job-weighted, and three working directories alone contribute about 20,600 of the 347,615 jobs, so a few heavy submitters can dominate the percentages.",
+      "The QoS comparison (Table IV) is correlational. Per-QoS wait times and backfilled shares are not controlled for job size, user mix or demand, and the trend is non-monotonic: 1week has a higher backfilled share (39.61%) than 1day (23.31%), and 2weeks has a shorter median wait (2:07:01) than 1day and 1week.",
+      "The headline 'over 90% of jobs use less than 15% of their requested time limit' and the clustering of limits at QoS maxima rest on Figure 3 and Table V. Table V does not say whether time limit accuracy is a mean or a median, and it includes FAILED jobs (5.46% of jobs, accuracy 2.14%) that end early for reasons other than over-estimation.",
+      "Over 70% of wait time is attributed to QoS limits and up to 15% to account limits (Table III). These are administrator settings, so the wait-time benefit of choosing shorter QoS categories depends on this site's configuration, in which shorter categories carry larger resource limits (Table I).",
+      "The proposed remedy (job efficiency reports by email) is not implemented or evaluated. The two-column extraction interleaves tables and text, so several passages are garbled."
+    ],
+    "applicability_to_current_slurm": "high for time-limit over-estimation and the QoS-maximum default (2023 Slurm accounting data); medium for the QoS-choice wait-time effect, which depends on this site's QoS design in which shorter-limit QoS categories carry larger per-QoS and per-account resource limits."
+  },
+  "instance_review": [
+    {
+      "instance_id": "W4387446178-i01",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "Single university Slurm cluster, February and March 2023. Time limit accuracy is execution time over requested time limit. User-provided limits tend to match the maximum limits of the QoS categories, with some clustering at limits that do not match QoS maxima (for example 2 hours) (Figure 3, described in text). The limits of TIMEOUT jobs almost always match the maximum possible time limit of their QoS category (Figure 4, text), so the QoS maximum did not prevent their timeouts. Over 80% of jobs execute in less than 1 hour. The consequences are stated for inaccurate resource requests in general: inefficient scheduling, longer waits, lower backfilling quality, and wasted resources and energy.",
+        "benign_cases": "For wait time alone, the source says fine-grained estimation of time limits is not necessarily required, because users already benefit from choosing the right QoS category (see i07). The QoS steps are coarse (30 minutes, then 6 hours), so jobs of about 1 hour cannot pick a closer category; the source says this 'might make it difficult for users to choose an appropriate QoS' and asks administrators to adjust the QoS limits or add a category (Finding 6)."
+      },
+      "reason": "The quote is verbatim (Finding 5) and the magnitudes match Table V. The S3 benign case 'not stated' missed two counterexamples in the source: fine-grained estimates are not needed for wait time once the QoS fits (Finding 5), and the coarse 30min/6hours QoS steps make a close choice hard for sub-hour jobs (Finding 6). Added the observation that TIMEOUT jobs' limits almost always equal the QoS maximum."
+    },
+    {
+      "instance_id": "W4387446178-i02",
+      "verdict": "modify",
+      "corrections": {
+        "stance": "measures-effect",
+        "conditions": "Single Slurm cluster, February and March 2023. This is an observational comparison across QoS categories (Table IV), not controlled for job size, user or demand. The source's stated mechanism is the site configuration: QoS categories with lower time limits have higher per-QoS and per-account resource limits (Table I), and over 70% of wait time is attributed to QoS limits (MaxCpuPerAccount 34.55%, QOSGrpMemLimit 22.37%, MaxMemoryPerAccount 16.45%), up to 15% to account limits. The trend holds only 'in general': the 2weeks category (0.04% of jobs) has a shorter median wait (2:07:01) than 1day and 1week, and 1week has a higher backfilled share (39.61%) than 1day (23.31%). The source cautions that mass migration to short-limit QoS categories may oversaturate them (see i08)."
+      },
+      "reason": "The quote is verbatim and F5 is stated. S3 called the higher resource limits of short QoS categories a confound, but the source gives them as the mechanism; the uncontrolled differences in job mix are the actual confound. The non-monotonic backfilled share (1week above 1day) was missing. Table IV quantifies an effect of the choice, so the stance is measures-effect rather than reports-occurrence."
+    },
+    {
+      "instance_id": "W4387446178-i03",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Requesting a longer time limit, or a longer-limit QoS category, than the job needs, which lowers the chance of being backfilled",
+        "stance": "measures-effect",
+        "conditions": "Table IV reports the backfilled share per QoS category only. It does not stratify by time limit accuracy, so the 'more accurate' part of the claim rests on cited work (Feitelson et al.: backfilling quality depends on the accuracy of user-provided limits). The backfilled share is non-monotonic across categories (30min 82.34%, 6hours 52.13%, 1day 23.31%, 1week 39.61%, 2weeks 31.75%), and categories differ in other ways too. The source adds that a lower time limit can also make resources available earlier to other jobs waiting in the queue."
+      },
+      "reason": "The quote is verbatim and F5 is stated. The S3 practice was phrased as a consequence rather than a practice. The conditions did not say that Table IV contains no accuracy stratification, and they omitted the non-monotonic 1week value. The source presents the table as evidence of an effect, so the stance is measures-effect."
+    },
+    {
+      "instance_id": "W4387446178-i04",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "stated"
+      },
+      "reason": "The quote is verbatim (Finding 7). The Table VI numbers, the selection criterion (thousands of jobs per directory) and the stated assumption that users keep using the same directories for similar workloads are all faithful. F5 is stated ('potentially lowering the median wait times')."
+    },
+    {
+      "instance_id": "W4387446178-i05",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "stated"
+      },
+      "reason": "Both fragments are verbatim, and the ellipsis only bridges a table-cell break. F3 is stated ('reduce the wasted time of jobs that encounter an error'). The conditions correctly mark this as an assertion with no measured share of error-caused timeouts, and keep the Figure 2 direction (TIMEOUT jobs consume relatively high CPU time)."
+    },
+    {
+      "instance_id": "W4387446178-i06",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Over-estimating the time limit (and other resource requests) to avoid termination and loss of progress",
+        "consequences": ["F1"],
+        "consequence_basis": "stated",
+        "conditions": "The source explains why users over-estimate but does not endorse it. The next sentence states that inaccurate resource requests lead to inefficient scheduling, longer waits, lower backfilling quality and wasted resources and energy. The risk being avoided is the one stated for under-estimation: jobs that do not complete by their requested time limit are terminated by the scheduler (see o01). Cited related work (Bailey Lee et al.) found that requests improve when users get incentives such as a grace period before jobs are killed at the time limit.",
+        "benign_cases": "Over-estimation protects the job from termination and from loss of progress or results. The source gives no safe margin.",
+        "remedy": "Grace period before killing at the time limit (cited related work); more accurate estimates through job efficiency reports.",
+        "magnitude": "not stated"
+      },
+      "reason": "The quote is verbatim, but the S3 practice described under-estimation while coding a counterexample stance, which would read as 'under-estimating is fine'. The quote concerns the motivation to over-estimate, so the practice is reframed as over-estimation with the counterexample stance. The under-estimation warning and the TIMEOUT magnitude move to the new instance o01."
+    },
+    {
+      "instance_id": "W4387446178-i07",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Requesting a coarse time limit (for example the QoS category maximum) instead of a fine-grained estimate, when the chosen QoS category fits the job",
+        "conditions": "The authors infer this from per-QoS Tables IV and VI on one cluster where wait time is dominated by QoS limits. There is no within-QoS analysis of whether finer limits change wait time. The claim concerns wait time only. The same discussion says that shorter and more accurate limits raise the probability of backfilling (i03) and that low limits reduce the time wasted by jobs that hit an error (i05)."
+      },
+      "reason": "The quote is verbatim and the counterexample stance is right. The S3 practice wording ('spending effort', 'already captures most of the benefit') is not in the source. The conditions lost the restriction to wait time and the tension with the backfilling and wasted-time arguments in the same Discussion section."
+    },
+    {
+      "instance_id": "W4387446178-i08",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "stated"
+      },
+      "reason": "The quote is verbatim (IV.D). It is correctly coded as an unevaluated caveat on the shorter-QoS recommendation, with the rebound effect on wait times (F5) stated and an operator-side remedy."
+    },
+    {
+      "instance_id": "W4387446178-i09",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "stated"
+      },
+      "reason": "Both fragments are verbatim and come from the garbled two-column introduction. The conditions correctly mark the claim as attributed to cited workload analyses and covering resource requests in general, while this paper's own data concern time limits and QoS."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "W4387446178-o01",
+      "practice": "Under-estimating the time limit (or other resource requests) so that the job does not complete before the limit",
+      "quote": "Underestimating job resource requests leads to jobs that ... do not complete by their requested time limit on the allocated resources, and to their termination by job schedulers.",
+      "locator": "I Introduction",
+      "element": "C",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "A general statement about resource requests, naming the time limit as the failure path. The paper's own data: TIMEOUT jobs are 3.12% of jobs with a time limit accuracy of 100.15% (slightly above 100% because termination takes a few seconds), and their limits almost always match the maximum of their QoS category (Figure 4, text). The source does not separate genuine under-estimation from jobs that hit an error and run into the limit (see i05).",
+      "benign_cases": "not stated",
+      "remedy": "More accurate estimates through job efficiency reports. Cited related work found that incentives such as a grace period before jobs are killed improve requests.",
+      "magnitude": "TIMEOUT jobs are 3.12% of jobs. On average they consume more CPU time than COMPLETED jobs (Figure 2, direction only)."
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 1,
+    "rejected_instances": 0,
+    "modified_instances": 5,
+    "comment": "S3's quotes were verbatim and its magnitudes accurate. However, it gave i06 an incoherent practice/stance pair (under-estimation coded as a counterexample), misread the stated QoS resource-limit mechanism as a confound, invented 'captures most of the benefit' in i07, and missed the QoS-granularity and fine-grained-estimate counterexamples as benign cases of i01 as well as the explicit under-estimation warning."
+  }
+}

@@ -1,0 +1,175 @@
+{
+  "source_id": "W2965115227",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 176,
+  "total_lines": 176,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "PEARC 2019 paper that implements and evaluates submission-time rules for user-controlled request errors (core counts versus node size, memory above node memory, missing or over-limit runtime and memory, missing PE, invalid names, queue/PE/project mismatches) with six months of production logs from two Texas Tech Univa Grid Engine clusters. The request classes and the verifier approach transfer to Slurm, where job_submit and cli_filter plugins are the counterparts.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "tool-paper",
+    "credibility_concerns": [
+      "There is no pre-JSV baseline. The paper reports what the JSV corrected and rejected, not how often faulty jobs occurred or how long they waited before deployment, so the 'substantial reduction' of faulty jobs is asserted, not measured.",
+      "The numbers are inconsistent. The abstract says 28.6% were corrected, while the body gives 128,318 of 442,061 Quanah submissions (29.0%). The body sentence '1,441 (0.3%) remaining jobs were accepted' must mean rejected.",
+      "The 81 Quanah and 110 Hrothgar never-schedulable jobs aggregate several rules. Per-rule counts are in Tables 5 and 6, which are garbled in the extracted text, as is much of Section 3.3.",
+      "The user-learning claim (fewer corrections and rejections from October to December) rests on monthly percentages that appear only in Figs. 2 and 3. It is confounded by the academic calendar and the January influx of new users, which the authors note themselves.",
+      "The figure of 10 minutes of administrator work per faulty job is an unsourced estimate.",
+      "The study covers one site with two UGE clusters, and the faulty-job categories depend on local policy (whole-node MPI PEs, project-specific runtime limits)."
+    ],
+    "applicability_to_current_slurm": "medium: the classes of request that conflict with site policy transfer to Slurm, as does the verifier approach (job_submit or cli_filter plugins). These classes are core counts versus node size, memory above node memory, over-limit or missing runtime and memory, and inconsistent partition-like combinations. However, Slurm rejects many impossible requests at submission, so the UGE-specific 'qw forever' outcome transfers only for limit violations that a site lets pend. The PE, soft-runtime and reservation rules have no direct Slurm counterpart."
+  },
+  "instance_review": [
+    {
+      "instance_id": "W2965115227-i01",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "Site policy: administrators may require MPI jobs to consume all x cores of each allocated node (Quanah mpi PE: multiple of 36; Hrothgar west: multiple of 12; ivy: multiple of 20). UGE accepts any core count, leaves the job in 'qw' forever and does not tell the user the cause. Per the source, UGE has no feature other than a JSV to catch this. Transferability to Slurm (reviewer note, not stated by the source): Slurm has no PE. Under whole-node or exclusive partition policies, a core count that is not a multiple of the node size typically still receives whole nodes, and the surplus cores sit idle rather than the job pending. A site rule that requires whole-node multiples would have to be enforced in a job_submit or cli_filter plugin. The 'request inconsistent with site allocation policy' class transfers; the never-scheduled outcome is UGE-specific.",
+        "magnitude": "About 10 minutes of administrator work per never-schedulable faulty job (the source's average). On Quanah, about 81 of 1,441 rejected jobs (5.6%) were deterministic never-schedulable jobs, aggregated over the slot-count and memory-out-of-bound rules (Table 5 cases 3 and 5). On Hrothgar, about 110 of 275 rejected jobs (40%) were such jobs, aggregated over the queue-PE, queue-project and slot-count rules (Table 6 cases 2, 5 and 6). Per-rule counts appear only in the garbled tables."
+      },
+      "reason": "The quote is verbatim and supports the practice. F5 and the never-runs failure (the source speaks of determining 'the cause of job failure') are both supported. The magnitude implied that the 81 Quanah jobs were MPI-multiple violations alone; the source's 5.6% aggregates the slot-count and memory cases. A Slurm transferability note was added."
+    },
+    {
+      "instance_id": "W2965115227-i02",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F1", "F5"],
+        "conditions": "The Quanah sm PE allows 1-36 cores with slots guaranteed on one node; Hrothgar sm allows 1-12. The quote also covers the mpi multiple-of-36 rule (see i01). Per the Table 5/6 discussion, the slot-count check is one of the cases (3 on Quanah, 6 on Hrothgar) that UGE cannot catch itself, and such jobs would stay in 'qw' forever. Transferability to Slurm (reviewer note, not stated by the source): sbatch normally rejects at submission a request for more CPUs on one node than any node in the partition has ('Requested node configuration is not available'). The indefinite-wait outcome therefore largely does not transfer, but the sizing error does.",
+        "magnitude": "Included in the Quanah aggregate of about 81 never-schedulable jobs (slot-count plus memory rules) and the Hrothgar aggregate of about 110 (slot-count, queue-PE and queue-project rules). Per-rule counts appear only in the garbled Tables 5 and 6."
+      },
+      "reason": "The quote is verbatim; the markdown emphasis on 'rejects' is normalised. The job never running is a stated failure (consistent with i01), so F1 was added. The magnitude pointed to i01's mis-attributed aggregate. A transferability note was added."
+    },
+    {
+      "instance_id": "W2965115227-i03",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F1", "F5"],
+        "conditions": "Quanah nodes have 192 GB, so sm jobs above 192 GB and mpi jobs above the total memory of all to-be-assigned nodes are rejected. On Hrothgar, memory per node is 24 GB (west) and 64 GB (ivy). Table 4 lists maximum memory sizes of 24, 64 and 48 GB for the west, ivy and serial queues. The worked example allows at most 48 GB for a west job with 24 cores on two nodes. For Quanah, the source says that without a JSV 'those jobs will stay in qw state forever since UGE does not see any problem with those jobs and the scheduler would never find enough resources'. Memory out of bound is not among the Hrothgar rejection reasons listed for Table 6. Transferability to Slurm (reviewer note, not stated by the source): --mem is a per-node request, and a value above every node's configured memory in the partition is normally rejected at submission. The indefinite-wait outcome therefore largely does not transfer, and the 'total memory of all assigned nodes' framing has no direct Slurm equivalent.",
+        "magnitude": "Part of the Quanah aggregate of about 81 never-schedulable jobs (5.6% of 1,441 rejections), shared with the slot-count rule; not reported separately."
+      },
+      "reason": "The quote is verbatim. The card presented the Table 4 'Max Memory size' values as per-node memory and did not note that the Hrothgar rejection list omits this rule. F1 was added for consistency with i01. A transferability note was added."
+    },
+    {
+      "instance_id": "W2965115227-i04",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F5"],
+        "consequence_basis": "stated",
+        "conditions": "Quanah project 'quanah': jobs without a runtime get the default of 48 h; jobs without h_vmem get 5.3 GB, 'the amount of memory per CPU core per node'. Section 3.1.2 says that project-specific defaults are something UGE's own configuration cannot express. The source does not say what happens to jobs that keep the defaults, or what would happen without the JSV. The only consequence it names is the abstract's hedged, collective statement that the corrected and rejected submissions 'may otherwise lead to long or infinite waiting time in the job queue'. Transferability to Slurm (reviewer note, not stated by the source): Slurm fills an omitted --time and --mem from partition defaults (DefaultTime, DefMemPerCPU or DefMemPerNode), and job_submit or cli_filter plugins can set project-specific defaults as the JSV does. The practice transfers directly.",
+        "magnitude": "128,318 of 442,061 Quanah submissions (29%; the abstract says 28.6%) were corrected, mostly by default memory and runtime. The per-rule split appears only in the garbled Table 5."
+      },
+      "reason": "The quote is verbatim. The source does name a consequence for corrected submissions, the abstract's hedged 'long or infinite waiting time' (F5). S3 instead coded an inferred F1 that the text does not support. The hedge and its collective scope are now explicit, and a transferability note was added."
+    },
+    {
+      "instance_id": "W2965115227-i05",
+      "verdict": "modify",
+      "corrections": {
+        "evidence_type": "tool-rule",
+        "stance": "warns-against",
+        "conditions": "Quanah policy says all MPI applications must define the 'mpi' PE. When the PE is missing, the Quanah JSV silently assigns 'sm' with one core, and the analysis reports that in some cases users leave the PE undefined. On Hrothgar, each queue allows only one PE. 'Undefined PE' is a Hrothgar rejection reason that UGE would also catch, but with a non-informative message. The source does not state what happens to an MPI program that runs under the default one-core 'sm' assignment. Transferability to Slurm (reviewer note, not stated by the source): Slurm has no PE. The analogous omission is leaving out --nodes, --ntasks or --cpus-per-task, which by default yields a single task with one CPU, so a parallel program is confined to one core or fails. The practice transfers in that form."
+      },
+      "reason": "The quote is verbatim. It describes a JSV rule, so the evidence is tool-rule, not observational. Occurrence is mentioned only in the garbled Section 3.3 text and Table 6. The inferred F1 is kept. A transferability note was added."
+    },
+    {
+      "instance_id": "W2965115227-i06",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F1", "F5"],
+        "conditions": "On Hrothgar, each queue (west, ivy, serial) defines exactly one PE (west, ivy, sm). The source states that in this and the related cases 'submitted jobs could be stuck in qw mode forever'; UGE cannot recognise cases 2, 5 and 6 of Table 6. Transferability to Slurm (reviewer note, not stated by the source): Slurm has no queue-PE pairing. The closest counterparts are partition, account and QOS combinations, which are typically checked at submission when accounting enforcement is on. Requests that exceed partition or QOS limits may still be accepted and pend indefinitely unless the site sets EnforcePartLimits or the QOS DenyOnLimit flag."
+      },
+      "reason": "The quote is verbatim and supports the practice and the stated never-scheduled outcome. F1 was added for consistency with i01, and a transferability note was added."
+    },
+    {
+      "instance_id": "W2965115227-i07",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F1", "F5"],
+        "conditions": "Hrothgar policy ties queues to projects, and the JSV supports only the 'hrothgar' project. The stuck-in-'qw' consequence is stated for the group of cases that UGE cannot detect (Table 6 cases 2, 5 and 6). Transferability to Slurm (reviewer note, not stated by the source): the counterpart is an account not permitted on the requested partition. Slurm typically rejects this at submission when association enforcement or partition AllowAccounts is configured, so the source's indefinite-wait outcome is UGE-specific."
+      },
+      "reason": "The quote is verbatim. F1 was added for consistency with i01, and a transferability note was added."
+    },
+    {
+      "instance_id": "W2965115227-i08",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F5"],
+        "consequence_basis": "stated",
+        "conditions": "Quanah project 'quanah' (max 48 h; xlquanah max 120 h; hep unlimited): the JSV caps h_rt and s_rt at 48 h. The source does not state what happens to an over-limit request without the JSV. The only consequence it names is the abstract's hedged, collective 'may otherwise lead to long or infinite waiting time'. The source also does not discuss that a silently capped job needing more than 48 h would end at the cap (reviewer inference). Transferability to Slurm (reviewer note, not stated by the source): depending on the site's EnforcePartLimits setting, a --time above the partition MaxTime is either rejected at submission or left pending with reason PartitionTimeLimit. job_submit or cli_filter plugins can cap it as the JSV does. The practice transfers directly."
+      },
+      "reason": "The quote is verbatim. As in i04, the source's named consequence for corrected submissions is the abstract's hedged waiting-time clause (F5), not an inferred F1. A transferability note was added."
+    },
+    {
+      "instance_id": "W2965115227-i09",
+      "verdict": "accept",
+      "corrections": {
+        "conditions": "Listed among details that remain outside UGE's configuration settings. The source states that the soft runtime 'must not exceed' the hard runtime, and the JSV sets s_rt = h_rt if s_rt exceeds h_rt. The soft and hard limits are UGE-specific, and no consequence is stated. Transferability to Slurm (reviewer note, not stated by the source): Slurm has no soft/hard runtime pair. The nearest options are --time-min alongside --time, and --signal for a warning before the limit, so transferability is low."
+      },
+      "reason": "The quote is verbatim and the inferred F1 is marked correctly. Only a transferability note was added."
+    },
+    {
+      "instance_id": "W2965115227-i10",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "For non-existing project or PE names and a malformed runtime (Quanah cases 1, 2 and 4), the source says 'UGE will prevent the job from being scheduled even without the JSV'. UGE's output, however, is not informative enough to make users aware of their faults, so the JSV mainly improves the message and trains users. Transferability to Slurm (reviewer note, not stated by the source): Slurm accepts several --time formats (minutes, MM:SS, HH:MM:SS, D-HH:MM:SS and others), and sbatch rejects unparseable values at submission with an error. The site-specific HHH:MM:SS rule therefore transfers little."
+      },
+      "reason": "The quote is verbatim. The source states that UGE itself prevents such jobs from being scheduled, so the F1 consequence is stated, not inferred. A transferability note was added."
+    },
+    {
+      "instance_id": "W2965115227-i11",
+      "verdict": "accept",
+      "corrections": {
+        "conditions": "This is a Quanah JSV rule. The source does not explain why large jobs need reservation mode (starvation avoidance is the usual rationale but is not stated here). Transferability to Slurm (reviewer note, not stated by the source): Slurm's backfill scheduler plans start times for high-priority pending jobs without a per-job user flag, so the practice has no direct Slurm counterpart and transferability is low."
+      },
+      "reason": "The quote is verbatim, and the inferred F5 is marked with the missing rationale noted. Only a transferability note was added."
+    },
+    {
+      "instance_id": "W2965115227-i12",
+      "verdict": "modify",
+      "corrections": {
+        "element": "G",
+        "consequences": ["F1"],
+        "consequence_basis": "stated",
+        "conditions": "This was observed after many new users joined in January, at the start of the academic semester; the JSVs on both clusters 'started correcting and rejecting more job submission for new users'. Separately, from October to December the source observed more accepted submissions and a steady decrease in corrections and rejections, which it attributes to users learning from the JSV messages. The monthly data appear only in Figs. 2 and 3. Transferability to Slurm (reviewer note, not stated by the source): the counterpart is launching a large sbatch loop or array without first checking the errors or warnings from one submission. It transfers directly.",
+        "remedy": "Implied by the source but not stated as advice: read the verifier's output messages before submitting more jobs."
+      },
+      "reason": "The quote is verbatim; apostrophe normalisation applies. S3 added a condition the source does not state: that the October-December decrease was 'for existing users who read the messages'. Mass submission without checking feedback is a workflow-structure practice (G) rather than script hygiene. The rejected and corrected submissions are the stated consequence, so this is F1 stated, not an inferred F7."
+    },
+    {
+      "instance_id": "W2965115227-i13",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F5"],
+        "conditions": "Univa Grid Engine at Texas Tech HPCC, 9/10/2018 to 2/10/2019. On Quanah, corrections were mostly default memory and runtime; the Hrothgar JSV does not correct, it only rejects. The 'may otherwise lead to long or infinite waiting time' clause is hedged and applies collectively. The reduction in administrator effort (about 10 minutes per never-schedulable job, Section 2.2) is stated as a benefit but has no consequence code. Transferability to Slurm (reviewer note, not stated by the source): Slurm sites can implement the same correct/reject/accept logic in job_submit (server-side) or cli_filter (client-side) plugins. Because Slurm itself rejects many impossible requests at submission, the share of never-schedulable jobs would differ."
+      },
+      "reason": "The quote is verbatim; the checker normalises the paragraph break after 'corrected'. F7 was unsupported, since administrator workload is not script robustness or maintainability. The waiting-time consequence is stated with a hedge. A transferability note was added."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "W2965115227-o01",
+      "practice": "Specifying a non-existent project, queue or parallel environment name in the submission, or leaving the project undefined",
+      "quote": "1) Non-Existing Project Name: the requested project name does is not a valid name, or the project name is undefined; 2) Non-Existing PE: the requested PE is not valid;",
+      "locator": "3.3 Analysis of JSVs (Quanah Table 5 reasons 1 and 2; Hrothgar Table 6 reasons 1, 3, 4 and 7)",
+      "element": "A",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "Both JSVs record these as rejection reasons. Quanah: non-existing or undefined project name, non-existing PE. Hrothgar: non-existing queue name, project not defined, undefined PE, non-existing PE. The source states that UGE itself prevents such jobs from being scheduled even without the JSV, but that UGE's output is not informative enough to make users aware of their faults. The JSV's contribution is the explanatory message. Transferability to Slurm (reviewer note, not stated by the source): sbatch normally rejects invalid partition, account or QOS names at submission with an error. The practice transfers, but the outcome is an immediate, explained rejection.",
+      "benign_cases": "not stated",
+      "remedy": "A JSV rejection with a descriptive message that names the fault",
+      "magnitude": "Not reported per reason (Tables 5 and 6 are garbled). By subtraction (reviewer arithmetic, assuming the listed reasons are exhaustive), about 1,360 of the 1,441 Quanah rejections fell under reasons UGE also catches. That figure combines these name errors with the runtime-format rule (i10). On Hrothgar the corresponding figure is about 165 of 275."
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 1,
+    "rejected_instances": 0,
+    "modified_instances": 11,
+    "comment": "S3's quotes were verbatim and its rule coverage was good. However, it attributed the Quanah aggregate of 81 never-schedulable jobs to the MPI-multiple rule alone and left the never-runs failure uncoded in four of the five never-schedulable instances. It coded inferred F1 or F7 where the abstract's hedged waiting-time consequence applies, added an unsourced condition about 'users who read the messages', and missed the invalid-name rejection rules that UGE also catches."
+  }
+}

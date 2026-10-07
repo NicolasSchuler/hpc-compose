@@ -1,0 +1,26 @@
+{
+  "source_id": "W2510593569",
+  "title": "User behavior and usage patterns for a highly accessed science gateway",
+  "year": 2016,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W2510593569.md",
+  "lines_read": 380,
+  "total_lines": 380,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "exclude",
+    "criterion": "E4",
+    "reason": "Usage and user-turnover study of the CIPRES web science gateway whose job failures are application and input-file errors on gateway-generated jobs, with no user-controlled job-script or submission-configuration practice identified."
+  },
+  "tier": "X",
+  "summary": "XSEDE16 paper on the CIPRES Science Gateway for phylogenetics. It analyzes user registration, attrition, data retention and job outcomes for 2015 and 2016. Users submit through a web interface, not job scripts. The job-outcome analysis (two weeks of jobs for BEAST, BEAST2, Migrate-N, MrBayes and RAxML) finds success rates of 56 to 74% except MrBayes (27%), with failures from user input-file errors, timeouts at the 168 h limit, and crashes (69% of BEAST2 crashes were out-of-memory). The authors attribute the failures mainly to the codes and input formats, and recommend gateway-side input validation and log monitoring.",
+  "instances": [],
+  "tools_or_rules": [
+    "Gateway log parsing with regular expressions for key diagnostic phrases to score job success, user input error, crash, timeout and system error.",
+    "Planned script to monitor SUs per job per code to find misconfigured jobs."
+  ],
+  "figure_dependent_claims": [],
+  "snowball_leads": [
+    "Miller et al. 2010, Creating the CIPRES Science Gateway for inference of large phylogenetic trees"
+  ],
+  "notes": "Borderline claims a deep reviewer might want but which concern gateway-generated jobs rather than user scripts: timeouts (MrBayes 25%, Migrate-N 21% of jobs) typically reflect runs that reached the 168 h gateway limit and 'can be continued using the MrBayes restart interface', while Migrate-N has no restart function; BEAST2 crashes were 69% out-of-memory; 'misconfigured jobs ... can be quite wasteful' (no data). Table 6 job-outcome fractions are reported per code. The walltime in this setting is set by the gateway, not by users."
+}

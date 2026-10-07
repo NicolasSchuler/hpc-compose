@@ -1,0 +1,151 @@
+{
+  "source_id": "W2965083441",
+  "title": "Flexible Partitioning of Scientific Workflows Using the JX Workflow Language",
+  "year": 2019,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W2965083441.md",
+  "lines_read": 175,
+  "total_lines": 175,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Measures how the granularity of workflow partitioning into batch jobs (one job per task versus grouped tasks) changes runtime, data transfer and master-node load on Slurm (Comet, Stampede2) and HTCondor sites, a user-controlled job-structure practice."
+  },
+  "tier": "B",
+  "summary": "PEARC 2019 paper introducing JX, a JSON-based workflow language for Makeflow, and using it on the Lifemapper biodiversity workflow (838-taxa dataset) to compare a fine-grained partitioning (every task submitted as its own batch job, the normal mode of workflow managers) with a coarse-grained one (several taxa grouped into one batch job running a sub-workflow). On HTCondor (Notre Dame), Slurm Stampede2 and Slurm Comet, the coarse configuration was faster (171 to 8.7 min on Stampede2, 86 to 9.8 min at Notre Dame, 162 to 116 min on Comet) and reduced data transfer and master utilization. The authors also list advantages of fine granularity and costs of coarse granularity (longer queueing, node-failure sensitivity). No analysis of Slurm directives.",
+  "instances": [
+    {
+      "instance_id": "W2965083441-i01",
+      "practice": "Submitting every logical workflow task as its own batch job (fine-grained partitioning) instead of grouping related tasks into one job",
+      "quote": "Across all sites, the Coarse-Grained configuration showed better performance",
+      "locator": "6 Evaluation, Figure 6 (Lifemapper Runtime Differences)",
+      "element": "G",
+      "consequences": [
+        "F2",
+        "F3"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Lifemapper Saxifragales dataset (838 taxa, three data layers) run with Makeflow on three sites: Comet (Slurm), Notre Dame (HTCondor), Stampede2 (Slurm). The fine-grained configuration is the normal mode of operation of production workflow managers such as Makeflow, Pegasus and Swift. The authors state the results are not a comprehensive performance analysis and that there is no single partitioning rule for every workload. On Comet the gain is smaller, which the authors attribute to variations in system utilization and queue scheduling.",
+      "benign_cases": "Fine-grained partitioning is the conservative default and has advantages (see counterexample instance i05); the authors state different applications and infrastructures might benefit from other strategies.",
+      "remedy": "Group related tasks into partitions, each submitted as one batch job that runs a sub-workflow using only the resources of its node; expressed as JX templates with a partitioning parameter.",
+      "magnitude": "Workflow runtime fine-grained versus coarse-grained: Comet 162 min vs 116 min; Notre Dame 86 min vs 9.8 min; Stampede2 171 min vs 8.7 min (more than tenfold at Notre Dame and Stampede2)."
+    },
+    {
+      "instance_id": "W2965083441-i02",
+      "practice": "Fine-grained one-job-per-task submission forces input and intermediate data to be transferred in and out for every job",
+      "quote": "In the Fine-Grained case, however, each task is handled independently, so all input data and intermediate files must be transferred to and from the master.",
+      "locator": "6 Evaluation, discussion of Figure 5",
+      "element": "I",
+      "consequences": [
+        "F2",
+        "F3"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Data transfer was measured on HTCondor, where workers do not share a file system. The source states the other sites assume a shared file system, which hides this process of data transfer from the user. In the coarse case many tasks run at once on the same node, sharing input data and only transferring finished outputs back to the master.",
+      "benign_cases": "On shared-file-system sites (Slurm Comet and Stampede2) the transfer is hidden from the user.",
+      "remedy": "Coarser partitions so that tasks on one node share input data and keep intermediate files local.",
+      "magnitude": "Not stated numerically in the text; Figure 5 is described as showing far greater data transfer in the fine-grained configuration."
+    },
+    {
+      "instance_id": "W2965083441-i03",
+      "practice": "Driving tens of thousands of finely partitioned tasks from a single workflow master on a remote allocation",
+      "quote": "Larger queries were causing resource exhaustion on the master node, while making poor use of the available compute nodes.",
+      "locator": "4 Lifemapper",
+      "element": "G",
+      "consequences": [
+        "F2",
+        "F3"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "Operators of the Lifemapper project moved a portion of the computation to an XSEDE resource allocation; larger queries can produce tens of thousands of tasks; the original generator script wrote finely partitioned Makefiles.",
+      "benign_cases": "The same fine-grained structure worked on the project's local compute resources.",
+      "remedy": "The administrators restructured the workflow into multiple coarser partitions and observed markedly improved performance.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2965083441-i04",
+      "practice": "One large finely partitioned workflow with no grouping makes failing pieces hard to isolate and recover",
+      "quote": "With one large, finely partitioned workflow, it was difficult for the administrators to identify failing pieces of the workflow.",
+      "locator": "4 Lifemapper",
+      "element": "G",
+      "consequences": [
+        "F7"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "Some tasks in Lifemapper's pipeline fail due to mismatched input data or intermittent query problems; the source states that simply retrying the failed tasks only wastes execution time and removing failing pieces required manual intervention.",
+      "benign_cases": "not stated",
+      "remedy": "Coarser partitions, so a failing partition can be removed and retried as a whole.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2965083441-i05",
+      "practice": "Choosing coarse job granularity when concurrency and cheap failure recovery matter (fine-grained as the safe default)",
+      "quote": "it maximizes the concurrency of jobs submitted to the target batch system, and it minimizes the cost of failure, should a single job fail and roll back to the beginning.",
+      "locator": "5 Lifemapper in JX",
+      "element": "G",
+      "consequences": [
+        "F2",
+        "F3"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "counterexample",
+      "conditions": "The source says most production workflow systems take the conservative approach of fine-grained partitioning, assuming it is better to ensure forward progress rather than seeking better performance via coarser jobs that may fail to run at all. In Lifemapper, the amount of lost work per failure was smaller in the fine-grained configuration, but researchers preferred to waste somewhat more computational resources so that most sub-workflows could finish quickly and return results.",
+      "benign_cases": "Fine-grained partitioning is advantageous for maximizing job concurrency and minimizing the cost of a single failed job.",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2965083441-i06",
+      "practice": "Packing too many workflow tasks into one large batch job (coarse partitions need more resources and wait longer in the queue)",
+      "quote": "As workflow partitions become more coarse, the jobs they generate require more resources, which reduces the set of execution nodes available to satisfy the job, which increases queuing time to run the job.",
+      "locator": "2 Workflow Partitioning",
+      "element": "G",
+      "consequences": [
+        "F5"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "General statement about the interaction of partitioning, job placement and scheduling; the paper does not measure queueing time. The authors state they do not seek an optimal partitioning and that the choice depends on the application and execution site.",
+      "benign_cases": "not stated",
+      "remedy": "Choose a partitioning appropriate to the site and application; run the application on the site and measure to estimate the best partitioning parameters (stated in the conclusions).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2965083441-i07",
+      "practice": "Putting the entire workflow into a single batch job (one maximal partition)",
+      "quote": "Of course, the single job would be very large, highly concurrent, and very sensitive to node failures.",
+      "locator": "5 Lifemapper in JX",
+      "element": "G",
+      "consequences": [
+        "F1"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Discussion of the limiting case of one partition containing the whole workflow, which gives the minimum data transfer and minimum job concurrency; not evaluated experimentally.",
+      "benign_cases": "May be a viable strategy for a workflow with large amounts of internal data transfer if it were assigned to a single large multi-core machine that is expected to be available for the entire workflow.",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "JX (JSON eXtended): workflow description language with templates and list comprehensions used to generate Makeflow workflows and re-partition them by parameter; not a checker.",
+    "Makeflow: workflow manager that turns each task into a batch job; hierarchical invocation allows a partition to run as a sub-workflow inside one job."
+  ],
+  "figure_dependent_claims": [
+    "Magnitude of data transferred by fine-grained versus coarse-grained configuration on HTCondor (Figure 5, extracted text is garbled).",
+    "Per-site environment details (Figure 4) and partitioning structures (Figures 1-3) are only shown in figures."
+  ],
+  "snowball_leads": [],
+  "notes": "Workflow-structure study rather than a Slurm-directive study. It is not clear from the text whether on the Slurm sites (Comet, Stampede2) each task was a separate Slurm job or a Work Queue worker task inside a pool; the paper says each partition becomes a discrete batch job in the target execution system, and that shared file systems hide data transfer on those sites. The two Slurm sites show very different gains (Stampede2 about 20x, Comet about 1.4x), and the authors attribute the Comet result to queue scheduling and utilization variations without measuring them. Single case study (Lifemapper), single dataset, no repetitions reported. Related to the G element (arrays, sbatch loops) of the catalog."
+}

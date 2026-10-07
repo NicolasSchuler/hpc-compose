@@ -1,0 +1,133 @@
+{
+  "source_id": "W4405873171",
+  "title": "How Can HPC System Holder Help Users to Reduce Time to Result",
+  "year": 2024,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W4405873171.md",
+  "lines_read": 165,
+  "total_lines": 165,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {"decision": "include", "criterion": "I1", "reason": "Reports how a user's time-limit and node requests relate to actual runtime and queue wait on Lomonosov-2, and names classes of badly configured jobs (wrong partition, poor network locality) that a center can detect."},
+  "tier": "B",
+  "summary": "Nikitenko, Voevodin and Paokin (Moscow State University) propose a user-and-admin notification approach for Lomonosov-2: queue wait-time estimation (Random Forest on binned queue features, accuracy 0.75 on the Pascal queue and 0.61 on Compute), analysis of series of similar runs, and a unified cloud and HPC request system. The practice-relevant parts are an example of one user whose 24 h jobs mostly ran far shorter than requested, with longer waits for 24 h than 4 h limits, and a job series whose network-intensive runs landed on distant nodes. It also lists job classes flagged as bad. Evidence is one user and one example, not a population.",
+  "instances": [
+    {
+      "instance_id": "W4405873171-i01",
+      "practice": "Requesting a much longer time limit than the application needs",
+      "quote": "These methods allow to understand, for example, if user asks much more time for application to run, making required resource overestimation, which leads to increased queue wait time because of resource manager algorithms",
+      "locator": "3 Proposed Approach Principles",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Scheduler assumes each job consumes its full time limit; conservative backfilling (enabled on Lomonosov-2) starts low-priority jobs only if they do not delay higher-priority jobs.",
+      "benign_cases": "not stated",
+      "remedy": "Show users the overestimation using wait-time estimation and series analysis; the paper proposes notifying users.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4405873171-i02",
+      "practice": "Requesting a 24 h time limit instead of a shorter one for jobs that need less",
+      "quote": "As it can be seen in the table, jobs with a 4-hour time limit waited to be run much less than jobs with a 24-hour time limit.",
+      "locator": "5.3 Cluster Vs Cluster Analysis (Table 2)",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "One user's jobs in the Compute partition in 2022, without failures; the source states that the more time limit a job requests, the less likely it is to be backfilled and run earlier. The 4 h rows cover only 5 jobs in total, and node ranges differ between the groups.",
+      "benign_cases": "not stated",
+      "remedy": "Request a shorter time limit that fits the job.",
+      "magnitude": "Table 2 mean wait of 4.44 and 9.76 for 4 h jobs versus 23.8 to 33.89 for 24 h jobs in the 3 to 50 node groups (units not stated)."
+    },
+    {
+      "instance_id": "W4405873171-i03",
+      "practice": "Reusing a few fixed time limits (24 h) for jobs of many sizes that run much shorter",
+      "quote": "Noticeable overestimation can be seen in the category of jobs, which requested 24 h and from 26 to 50 nodes: 56% of jobs consumed 10 times less time than it is expected.",
+      "locator": "5.3 Cluster Vs Cluster Analysis (Table 2)",
+      "element": "C",
+      "consequences": ["F5", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "One specific user in 2022 who used only 3 distinct time limits but 24 distinct node counts; failed jobs excluded. The column header reads share of launches where the time limit exceeded the used time by 2, 4 or 10 times.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "56 percent (36 jobs) in the 24 h, 26 to 50 node group ran 10 times shorter than requested; other 24 h node groups 20 to 45 percent."
+    },
+    {
+      "instance_id": "W4405873171-i04",
+      "practice": "Not constraining node placement for network-intensive multi-node jobs, so nodes end up far apart",
+      "quote": "Some jobs labeled with red square dots use internode network intensively, but nodes are located too far apart. The average run time for such jobs occurred to be high, and it is possible that the user should directly define the list of nodes when he queues such jobs.",
+      "locator": "5.3 Job vs Cluster Analysis (Fig. 2)",
+      "element": "E",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Run time of COMPLETED 34-node jobs in the Compute partition in 2022, 18 matching jobs; the authors say it is possible, not shown, that an explicit node list helps.",
+      "benign_cases": "not stated",
+      "remedy": "Define the node list directly when queueing such jobs.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4405873171-i05",
+      "practice": "Queueing jobs in the wrong partition",
+      "quote": "The system monitoring data is then processed to detect possibly “bad” jobs (one-node jobs, bad network locality jobs, jobs queued in wrong partition, etc.).",
+      "locator": "5.2 Set of Key Characteristics",
+      "element": "A",
+      "consequences": ["F3", "F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "Detection from system monitoring data; no thresholds or counts are given. The conclusion mentions changing the compute partition to an appropriate one as a way to reduce time to result.",
+      "benign_cases": "not stated",
+      "remedy": "Change the compute partition to the appropriate one.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4405873171-i06",
+      "practice": "Running single-node jobs on a partition meant for multi-node HPC jobs",
+      "quote": "The system monitoring data is then processed to detect possibly “bad” jobs (one-node jobs, bad network locality jobs, jobs queued in wrong partition, etc.).",
+      "locator": "5.2 Set of Key Characteristics",
+      "element": "A",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "One-node jobs are listed as a bad-job class with no rule or reasoning given; the paper's notion of classic HPC application assumes high concurrency and notable node interaction.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4405873171-i07",
+      "practice": "Running regular computing applications on powerful supercomputer partitions",
+      "quote": "Regular computing applications, which do not really need extra powerful machines to be run, and moving such applications to free and/or least ... computing resources is a reasonable choice.",
+      "locator": "4 Approach Basis",
+      "element": "A",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "Class defined by resource utilization relative to neighboring applications; applications that need special environments may fit virtual machines on the cloud side instead.",
+      "benign_cases": "not stated",
+      "remedy": "Move such applications to free or least expensive resources.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "Lomonosov-2 monitoring pipeline: classifies jobs by utilization and flags 'bad' jobs (one-node jobs, bad network locality jobs, jobs queued in wrong partition); no rule thresholds given.",
+    "Queue wait-time estimation: Random Forest on queue-state features with equal-frequency binning; Slurm squeue --test-only mentioned as the scheduler's expected-start-time estimate.",
+    "Octoshell HPC center management system supplying a priori user and project data."
+  ],
+  "figure_dependent_claims": [
+    "Fig. 2: run time of COMPLETED 34-node jobs in 2022, with the red-square jobs having distant nodes.",
+    "Fig. 1: general scheme of the approach."
+  ],
+  "snowball_leads": [
+    "Shvets 2019, HPC Software for Massive Analysis of the Parallel Efficiency of Applications",
+    "Nikitenko 2018, Deep analysis of job state statistics on Lomonosov-2 supercomputer"
+  ],
+  "notes": "Position-style paper; the practice evidence is one user (Table 2) and one 34-node example (Fig. 2). Waiting-time comparisons between 4 h and 24 h jobs are confounded by node count and tiny samples. The queue wait-time classifier and cloud integration sections do not concern script practices. Table 2 wait units are not stated."
+}

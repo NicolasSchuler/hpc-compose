@@ -1,0 +1,457 @@
+{
+ "AP-B01": {
+  "name": "No explicit memory request (site default applies), or a memory option where the site's convention forbids it",
+  "symptom": "No --mem, --mem-per-cpu or --mem-per-gpu among the #SBATCH lines or submission options, or memory given only on srun steps, so the allocation receives the site's default memory; inversely, --mem or --mem-per-cpu on sbatch at sites or queues whose documentation says to leave memory options off (RRZE and RWTH clusters, IT4I whole-node and fractional queues, ISSP ohtaka).",
+  "description": "When the script does not request memory, Slurm or the queue applies the site default (a fixed amount per job or per core, or a small interactive default) as both the scheduled amount and the enforced limit, so a job that needs more is killed. Memory requested only on job steps does not raise the job's allocation, and when many CPUs are requested under a large per-CPU default the implied total can exceed node memory. Conversely, some sites allocate memory with whole nodes or fixed node fractions, or simply document that users should not request memory with --mem; setting a memory option there goes against the site's allocation scheme or policy.",
+  "conditions": "Omission is harmful on clusters that enforce memory limits with cgroups (DelftBlue) and for partial-node or shared-node jobs (ASC, CALMIP partial-node jobs, Rockfish shared partition, MSU-HPC shared nodes for serial jobs). Site defaults differ: DefMemPerCPU on LiDO3, a per-core default on Spartan and SDumont sequana_cpu, a per-job default on one cluster's fast partition, a single-CPU interactive default at PCSS, --mem capped at cores times MaxMemPerCore on TRUBA, a default share on NOAA RDHPCS, and defaults on the Alliance general-purpose clusters. A default memory per CPU larger than RealMemory/CPUTot makes many-CPU requests unsatisfiable. On Pawsey Setonix with vendor Slurm 22.02/22.05 the automatic memory calculation was not consistently enforced at submission, and Pawsey recommends always specifying memory. Step-only memory matters when the cluster default differs from the per-step need. In pilot and grid systems, passing no memory parameter leaves the queue default in charge. Opposite site rules: the HPC-Wiki says not to use --mem on RRZE and RWTH clusters (no reason given); IT4I cpu_ queues allocate whole nodes and gpu_ queues node fractions with matching memory, and only qfat takes --mem; ISSP ohtaka allocates dedicated nodes and puts --mem-per-cpu on srun, not sbatch.",
+  "benign_cases": "Omission: whole-node clusters that allocate all node memory to the job (Trillium); historically, uniform single-core payloads with modest memory needs were served well enough by a fixed default requirement (ATLAS). Explicit option on a forbidding site: on IT4I qfat --mem is the way to request memory; on ohtaka --mem-per-cpu is correct on srun in a bulk job, and #SBATCH --mem-per-cpu is needed for MPI_COMM_SPAWN jobs although the site's general rule forbids it on sbatch.",
+  "mechanism": "Without a memory option, Slurm (or the queue) applies the configured default memory per CPU or per node as both allocation and enforced limit; the default suits a small typical job, and a job exceeding it is cancelled. On whole-node or fractional queues, memory comes with the node or node fraction by site rule; the members do not describe how a job with an explicit memory option then fails, and RRZE/RWTH give no reason.",
+  "best_practice": "Request memory explicitly in the #SBATCH header with --mem or --mem-per-cpu, sized from previous jobs (sacct) for the highest-demand process, except where the site's documented queue convention says to leave memory options off sbatch.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3",
+   "F8"
+  ],
+  "detectability_tier": "T1",
+  "detectability_rationale": "The absence (or presence) of a memory option is visible in the script text; whether the default suffices needs the site default (T3) and the job's usage (T4), and the site-forbids variant needs the site's documented memory and queue rules (T3).",
+  "notes": "Conflict: the general advice to always request memory explicitly is contradicted by site rules against memory options on sbatch (RRZE/RWTH, I2511; IT4I; ohtaka, I1499), and on ohtaka an MPI_COMM_SPAWN case needs --mem-per-cpu on sbatch after all (I1500). The site-forbids variants are weak and site-specific (single center pages). The hpclint rule (I2448) looks only for --mem, so jobs using --mem-per-cpu would be false positives. I1665 concerns relying on default resource values in general and I1880 also covers the default single CPU; overlaps AP-A10 (core directives left to site defaults)."
+ },
+ "AP-B03": {
+  "name": "GPU work without an explicit GPU request, or a GPU request without a count",
+  "symptom": "The job targets a GPU partition, a GPU node feature (--constraint) or an exclusive node, or runs GPU or IPU code (e.g. mentions nvidia-smi or GPU frameworks), but has no --gres=gpu, --gpus* (or --ipus) option; or --gres=gpu or --gres=gpu:<type> without a count where several GPUs are expected.",
+  "description": "On Slurm, GPUs and other accelerators are generic resources that are allocated only when requested explicitly. A job that only selects a GPU partition or a GPU node feature, or simply runs GPU code, sees no GPU ('No GPU is visible on a GPU node'), is rejected by a submission filter, or fails to schedule on clusters where every job must request a GPU; a feature constraint selects nodes but allocates nothing. Where devices are not constrained by cgroups, the job instead sees every GPU on the node. --gres=gpu with no count, or with only a type, does not give several or all GPUs.",
+  "conditions": "Any Slurm cluster with GRES. JURECA gpus and vis partitions (a submission filter denies the job); RPI CCI and DCS and Clemson Palmetto 2, where every job must request a GPU; PARAM Utkarsh, SDumont sequana_gpu queues, PCSS Eagle tesla partition and LiDO3 GPU nodes; ALCF Graphcore POD64 IPUs. Nodes without a cgroup device constraint, where all devices stay visible; exclusive allocations without a GPU request, whose steps do not see the GPUs as expected. slurm-lint infers GPU jobs from the text 'gpu' or 'nvidia-smi'.",
+  "benign_cases": "not stated",
+  "mechanism": "Devices are allocated only through --gres or a --gpus option: without one the job is given no GPU access, site rules reject GPU-cluster jobs without it, and constraints filter nodes but allocate nothing. Where devices are not constrained, nothing restricts which GPUs the job uses. An omitted count does not mean 'all GPUs'.",
+  "best_practice": "Request accelerators explicitly and with an explicit count at submission (--gres=gpu:<n>, --gpus, --gpus-per-node or --gpus-per-task; --ipus on ALCF Graphcore) and per srun step where steps need them, keeping feature constraints only for node selection.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3",
+   "F4",
+   "F8"
+  ],
+  "detectability_tier": "T1",
+  "detectability_rationale": "A text heuristic (GPU tools or frameworks mentioned, no GPU option) and a countless --gres work on the script alone; recognizing that a partition or feature denotes GPU nodes or that a cluster requires a GPU request needs the site description (T3), and a missing request on GPU code the script does not name needs knowledge of the program.",
+  "notes": "Stage-1 tiers differed (T1 text heuristic in B1, T2 in B2, T3 site knowledge in A and E). All B1 consequences are inferred; I2146 and I2162 are derived from Slurm documentation (prov D). I2956's remedy is on the administrator side (TaskProlog, cgroup device constraint). I0117 does not state the rationale of the JURECA filter rule."
+ },
+ "AP-B04": {
+  "name": "Resource option scope or unit misread (per node, per job, per CPU, per socket, per GPU)",
+  "symptom": "--gres=gpu:N with --nodes greater than one where N is meant as the job total; --mem read as total job memory or as gigabytes; --mem in a multi-task job where memory per task is intended, or --mem-per-cpu in a threaded job whose --cpus-per-task is later changed; --cores-per-socket set to the cores per node; --gres=mps:N treated as N percent of a GPU, or an MPS or shard count above one GPU's configured count in the expectation that it is spread over several GPUs.",
+  "description": "Slurm resource options apply at different scopes: --mem is per node in MiB, --mem-per-cpu scales with the allocated CPUs, --gres counts per node while --gpus counts per job, --cores-per-socket is per socket, and an MPS or shard count is relative to the configured count of a single GPU. Misreading the scope gives allocations that are too large, too small or cannot be satisfied: a multi-node job gets N GPUs on every node, one node's memory is spread over all tasks on the node, changing --cpus-per-task silently changes the total memory, and an MPS or shard request larger than one GPU supplies is not spread across GPUs.",
+  "conditions": "Multi-node GPU jobs (CSC Roihu, Slurm documentation, Stack Overflow); nodes with fewer cores per socket than the requested --cores-per-socket, which fails with 'Socket, core and/or thread specification can not be satisfied'; multi-task jobs at Clemson Palmetto 2 (Slurm has no --mem-per-task flag); threaded jobs at CSC, where total memory is per-core memory times --cpus-per-task; the site-configured MPS Count; MPS and shard requests are drawn from one GPU by default, which the administrator flag OPT_MULTIPLE_SHARING_GRES_PJ can change.",
+  "benign_cases": "For single-task jobs --mem is the recommended option.",
+  "mechanism": "Per-node options multiply with the node count, per-CPU memory multiplies with the allocated CPUs, per-socket options must fit one socket, MPS shares depend on the configured Count, and sharing GRES per job is drawn from one GPU unless the administrator allows multiple, so the effective allocation depends on the node, task and CPU layout.",
+  "best_practice": "Check each option's scope before scaling a job: use --gpus for a job-wide GPU total and --gres=gpu or --gpus-per-node for GPUs per node, --mem-per-cpu with an explicit unit for per-task memory in multi-task jobs and --mem for thread-based jobs, --sockets-per-node with --cores-per-socket or --ntasks-per-node for cores per node, and MPS or shard counts computed from and kept within one GPU's configured count.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3",
+   "F5"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "Per-node or per-CPU values next to the resolved node, task and CPU counts show in the script's resolved values; cores per socket and MPS or shard counts need the node shape or the site's GRES configuration (T3), and the total the user meant needs intent (T5).",
+  "notes": "Stage-1 tiers differed (T2 for the GPU and memory variants, T3 for the B1 umbrella and the MPS/shard variant). I2151, I2158 and I2185 (B1) and the single MPS/shard instance (B2) are derived from Slurm documentation (prov D); I2859 is a single Stack Overflow problem report. Overlaps element A (submission semantics); I2185 also covers the MiB unit of --mem (AP-B05)."
+ },
+ "AP-B05": {
+  "name": "Memory value without a unit suffix",
+  "symptom": "--mem or --mem-per-cpu given as a bare number with no K, M, G or T suffix (e.g. --mem=4).",
+  "description": "Slurm reads an unsuffixed memory value in its default unit, megabytes. A user who means gigabytes, or assumes any other unit, requests a very different amount than intended, and the job fails.",
+  "conditions": "All Slurm sites, since the default unit is megabytes (Slurm documentation; Clemson Palmetto 2 advice). It matters where Slurm enforces memory limits, which requires an enforcement mechanism to be configured.",
+  "benign_cases": "not stated",
+  "mechanism": "Slurm applies its default unit (megabytes) to unsuffixed memory values, so a bare number meant as gigabytes is read as megabytes.",
+  "best_practice": "Always attach a unit suffix (K, M, G or T) to memory values, e.g. --mem=4G.",
+  "consequences": [
+   "F1"
+  ],
+  "detectability_tier": "T1",
+  "detectability_rationale": "A bare numeric memory value is visible in the directive text.",
+  "notes": "Small evidence base: two B1 members and a single derived (prov D) B2 instance from Slurm documentation. I2185 (AP-B04) also covers the MiB unit of --mem."
+ },
+ "AP-B06": {
+  "name": "--mem=0 (all node memory) not matched to whole-node use",
+  "symptom": "#SBATCH --mem=0 without --exclusive, or on a multi-node allocation in a heterogeneous cluster; inversely, --exclusive (or all cores of a node) without --mem=0 or an explicit full-node --mem.",
+  "description": "--mem=0 allocates all memory of each allocated node. Users settle on it as a default because it guarantees the job will not run out of memory, but on shared nodes it takes memory that other jobs could use, and on heterogeneous clusters it takes all memory of nodes of different sizes. Conversely, --exclusive gives the job sole use of the node but not all of its memory, so users who assume that an exclusive or all-cores job includes all node memory run with only the default or requested amount.",
+  "conditions": "--mem=0 as a default: shared (non-exclusive) nodes where memory is scheduled as a consumable resource; heterogeneous clusters with several nodes allocated; the CSCS Clariden Slurm configuration, where the site recommends an explicit value instead. For job steps, zero instead grants all memory of the job. Whole-node request without all memory: the partition's OverSubscribe setting takes precedence over the job's --exclusive; at Texas A&M the advice applies when the job will be the only job on the node.",
+  "benign_cases": "Whole-node (--exclusive) jobs, where --mem=0 is the documented way to request all node memory; --mem=0 is reported as generally fine on CSCS systems other than Clariden.",
+  "mechanism": "--mem=0 requests all memory on each node, leaving none for co-located jobs, and on heterogeneous nodes the amount taken differs per node. Memory is allocated separately from exclusivity and CPUs: --exclusive controls sharing, not the memory amount.",
+  "best_practice": "Request the memory the job needs with --mem or --mem-per-cpu, and use --mem=0 (or the node's full available memory) only together with whole-node use such as --exclusive (on Clariden GH200 nodes, give an explicit value).",
+  "consequences": [
+   "F1",
+   "F3",
+   "F5"
+  ],
+  "detectability_tier": "T1",
+  "detectability_rationale": "The literal --mem=0 and --exclusive, and the absence of either, are visible in the script text; whether the nodes are shared or heterogeneous, and the all-cores variant, need the partition configuration and node core count (T3).",
+  "notes": "I1143 reports the practice and its motivation (reuse of a settled parameter set). I1418's F1 consequence is inferred and site-specific; I2273 and I2984 are derived or inferred from Slurm semantics; I2231 and I2274 are derived (prov D) near-duplicates. The B2 coder noted that I1386 (filed under AP-B11) also applies here."
+ },
+ "AP-B07": {
+  "name": "Memory and CPU counts sized independently where the site couples them",
+  "symptom": "--mem-per-cpu above the site's MaxMemPerCPU or above node memory divided by cores; --mem above the core count times the per-core memory on a core-coupled shared partition; a memory-heavy job on a shared partition that requests few cores; many --cpus-per-task with no memory option under a per-CPU default; --mem-per-cpu computed from the per-task need when CPUs are allocated by whole core, socket or node.",
+  "description": "Many sites tie memory to the CPU count through per-CPU defaults and caps or a per-core memory share on shared partitions, so requesting memory without regard to the CPU count changes the allocation unexpectedly. Above MaxMemPerCPU Slurm raises the CPU count to cover the memory, and when memory per CPU exceeds the node's per-core share the job takes, and is charged for, more cores than it asked for, or leaves cores unusable for others. Memory per CPU multiplies over all CPUs allocated at core or socket granularity, a per-CPU default times many CPUs can exceed node memory so the request cannot be satisfied, and on shared partitions memory beyond the cores' share is not available or is out of proportion to the cores and wasted.",
+  "conditions": "MaxMemPerCPU configured by the administrator; allocation granularity coarser than one CPU, e.g. whole cores with two hardware threads, where --threads-per-core or --hint=nomultithread changes which threads count; PDC Dardel's shared partition, where memory and cores are tied and the larger need decides the allocation; CINES Adastra shared mode; a request for many CPUs per task without a memory option on nodes with limited RealMemory; grid sites that provision a fixed memory per job slot (ATLAS).",
+  "benign_cases": "not stated",
+  "mechanism": "Slurm derives memory from the CPU count, and the CPU count from memory, when memory is requested or capped per CPU; on core-coupled partitions memory is only available in proportion to cores, so a high memory-to-core ratio consumes more cores than the job computes on.",
+  "best_practice": "Size cores and memory together, expecting the larger of the two to set the allocation and the charge: choose the core count that covers the memory need on core-coupled partitions, keep --mem-per-cpu within MaxMemPerCPU and matched to the CPUs actually allocated, and give an explicit memory request when asking for many CPUs.",
+  "consequences": [
+   "F1",
+   "F3"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "Needs site settings (DefMemPerCPU, MaxMemPerCPU, the node's memory-per-core ratio, allocation granularity, node memory) to resolve the effective allocation.",
+  "notes": "I2275 also notes the task count can rise when -n is not given. I1281 states the problem without a remedy; I2872 is a single problem report. I0180 comes from ATLAS grid sites; its transfer to Slurm is a reviewer note in the source record. The practice may be legitimate when the memory is really needed; the members only describe the cost. I1433 (AP-B22) notes that on memory partitions memory is requested via cores."
+ },
+ "AP-B09": {
+  "name": "Memory request below the job's peak use",
+  "symptom": "Not visible in the script text: the job ends OUT_OF_MEMORY or is killed by the OOM killer or a cgroup limit (exit code 137 or 'Killed' in its log), and accounting (sacct MaxRSS, seff) shows peak memory reaching the requested --mem or --mem-per-cpu.",
+  "description": "The job requests less memory than it needs at its peak, so where the request is enforced as a limit the job is killed, often after substantial compute time has been used, and has to be resubmitted with more memory. Several research sources make the same claim for under-sized requests in general (memory, CPU count, time), and some job populations report memory-related failures as their most frequent failure type. On nodes shared with other users' jobs, exceeding memory can also affect or make fail the co-located jobs.",
+  "conditions": "Harmful where requests are enforced as limits: cgroup-based Slurm, HTCondor, LSF, PBS Pro, Grid Engine, container isolation (Mesos), ROMEO's per-server --mem, and PDC Dardel even when the job lands on a larger-memory node; without an enforcement mechanism, over-use leads to swapping or interference instead. Hard limits kill jobs that exceed the request for a sustained period, and payload memory needs can grow over time. Time to failure is spread over the run, so a failed attempt wastes the resources used until then; memory-bound and long-running jobs are named as especially affected. An OOM on ASC nodes can leave the node in CG state that only an administrator can clear. Gaussian and VASP users accounted for many OOM terminations on Chama. On shared nodes the overrun can hit other users' jobs, although many centres have guardrails. LLM-generated scripts under-requested memory when the need was a property of the payload rather than stated in the task.",
+  "benign_cases": "LSF can be configured to grant more memory at run time while the host still has free memory; under a cgroup soft limit, brief overshoot of the request is tolerated. OOMs alone are not clear evidence that more memory would help, since the root cause can be run-away memory demand or imbalance.",
+  "mechanism": "Schedulers consider only the resources requested in the submission, not what the code needs, and the memory request acts as an enforced limit: exceeding it triggers an out-of-memory kill by the resource manager. The failed attempt wastes everything used up to the failure, whereas an over-request wastes only the excess, so under-allocation is the costlier error. The failure is invisible in the text of the script.",
+  "best_practice": "Request at least the measured peak memory of the job (from seff or sacct after a test run, or a conservative upper prediction), and raise --mem or --mem-per-cpu after an out-of-memory failure.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3",
+   "F4",
+   "F5"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "Needs the job's outcome (OUT_OF_MEMORY state, exit code 137) or its measured peak from accounting or monitoring; the script alone cannot show whether the request covers the peak.",
+  "notes": "Includes generic under-request claims from W sources (I1008, I2642, I2644, I2648, I0910, I0912) that also cover CPUs and time; the time part and I3077 overlap element C (AP-C02). I0874 does not separate a too-small request from a site-imposed absolute limit. I2491: mem_requested was not yet available to the classifier. I0071's F2 is inferred. I0789, I0851 and I1011 are failure-population statistics that do not tie failures to a specific request value (I1011 is an association between low memory per CPU and failure). I1896 warns about both directions (too high lowers priority at ROMEO, too low is killed). I1172 comes from an LLM script-generation benchmark."
+ },
+ "AP-B10": {
+  "name": "Memory or time request set at the expected usage with no margin",
+  "symptom": "--mem (or --mem-per-cpu) equal to or barely above the expected or measured peak, or --time equal to or barely above the observed or predicted runtime of earlier runs; efficiency reports show the job running close to its memory allocation.",
+  "description": "A request that matches a point estimate of peak memory or runtime leaves no room for run-to-run variation from system load, shared resources or inputs. The job sits against its limit and part of the time exceeds it, so it is killed at the memory limit or at the time limit. This differs from an under-request in that the request matches the estimate; sources give adding a margin as distinct advice. In a genome-assembly benchmark, a tight memory allocation near the application's minimum produced the highest runtime variance.",
+  "conditions": "Memory enforced as a limit (Slurm notes requests are not strictly enforced unless an enforcement mechanism is configured); the time limit is a hard kill. Runtimes fluctuate with system load (MSU-HPC; shared-memory nodes) and with task content (Monte Carlo campaigns whose task runtime varies with particle type and energy). Point predictions used as the limit (Theta, Kraken) and a mean-plus-small-multiple-of-standard-deviation rule (CTC) were measured. NextDenovo on a shared cluster at the smallest tested memory, where thrashing and swapping are asserted, not measured. Assumes an estimate from a test job exists; CSC gives the advice for jobs that cannot use full nodes. reportseff flags jobs whose memory use is close to the request, and NeSI training gives a headroom rule of thumb. Sources suggest a proportionally larger time margin for short runs than for long ones. A benchmark of LLM-generated scripts reports a job whose memory request sat at its peak as a borderline case between sandbox and scheduler verdicts.",
+  "benign_cases": "Where billing follows the time actually used, a time margin costs the project nothing extra (ASC).",
+  "mechanism": "Usage varies between runs, so a request at the expected or median value is exceeded part of the time, and the limit is enforced: memory use near the limit can cross it and the job is killed, and the time limit kills any run slower than the point estimate. slurmstepd needs memory beyond the application footprint, and near an application's minimum memory it may thrash or swap (asserted).",
+  "best_practice": "Add an explicit margin above the measured peak memory and the expected runtime (or add the spread of observed usage to the median), proportionally larger for short runs, rather than requesting an exact fit.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3",
+   "F6"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "Needs the measured peak memory or runtime history of comparable runs to see that the request sits at the expected usage without margin.",
+  "notes": "Merged across elements: the time margin comes from element C (C-no-time-margin), which the C coder kept apart from the underestimated-time-limit entry (AP-C02) because sources give it as distinct advice; the reviewer may merge differently. Complements AP-B11, whose counterexamples (I0390, I0916) and I1341's safety-buffer remark also support a margin. I0328's consequence is inferred. I0248 comes from a Mesos resource optimizer. I0082, I0927 and I2629 concern prediction rules rather than user-chosen values. I0330 also cautions against requests far above the elapsed time; I3165 (padding justified under load variation) is a counterexample to AP-C01 but supports this entry."
+ },
+ "AP-B11": {
+  "name": "Memory request far above the job's peak use",
+  "symptom": "--mem or --mem-per-cpu much larger than the job's recorded peak; accounting shows peak memory as a small fraction of the request (low memory efficiency in seff, jobstats or reportseff), often recurring across a user's jobs.",
+  "description": "Users inflate memory requests to make sure the job does not run out of memory. The scheduler reserves the declared memory for the whole run, so it sits unused while other jobs cannot use it: fewer jobs fit per node, cores sit idle, and pending jobs, the user's own included, wait longer. A large per-node memory request also narrows the set of eligible nodes. Production logs and simulations report systematic memory over-estimation by users.",
+  "conditions": "Harmful where memory is a schedulable resource held for the job's lifetime, on shared nodes or memory pools (LSF, PBS Pro, HTCondor, Slurm); long-running jobs hold the oversized reservation longest. On partitions or policies with several node memory sizes, a large --mem restricts the eligible nodes (PDC main; a policy reserving nodes for large-memory jobs, stated only as a possibility). The harm is aggregate when many users over-state. On the O2K, processor requests were used well but memory requests were not. Evidence comes from LSF simulations, O2K and PBS Pro logs, simulations of request accuracy, and Slurm-site tools (jobstats, reportseff, NeSI training).",
+  "benign_cases": "The job really needs the memory: some jobs exhaust full node memory, needing the memory is a valid reason to reserve it, and jobs with phase-dependent or sporadic memory justify sizing to the peak. A modest over-request that succeeds wastes less than a slight under-request that fails and is retried, and a safety buffer is needed because Slurm kills jobs that reach the request. A single user's over-estimate costs little on a large system. A full-node job using all CPUs leaves memory nobody else could use; the Princeton rule ignores, and Job Defense Shield can optionally exempt, jobs that allocate most of a node's cores. Low mean memory utilization does not prove over-provisioning when peaks are high or when memory bandwidth per process is the constraint. Extra memory occasionally shortened run time in a memory-intensive assembly phase.",
+  "mechanism": "The requested memory is reserved for the job until it ends, whether or not it is used, so the scheduler cannot place other jobs in it; fewer jobs fit per node and fewer nodes satisfy a large per-node request. Users err upward because resource managers kill jobs that exceed the request.",
+  "best_practice": "Size --mem or --mem-per-cpu from the measured peak of comparable previous runs (sacct MaxRSS, seff, jobstats) plus a modest safety margin before releasing many jobs.",
+  "consequences": [
+   "F3",
+   "F5"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "Needs the job's measured peak memory from accounting or monitoring to compare with the request.",
+  "notes": "Counterexamples in both halves argue for a modest margin rather than a tight fit (see AP-B10). I1174 comes from LLM repair tasks in which a model rewrote a memory directive (weak fit). I0085's queue consequence is inferred. I0637 comes from a system-level Perlmutter utilization study (whole-node allocation); its use as a benign case is a reviewer judgement. I1896 (too high a --mem lowers priority at ROMEO) is filed under AP-B09. The B2 coder noted that I1386 also applies to the --mem=0-by-default entry (AP-B06)."
+ },
+ "AP-B12": {
+  "name": "Memory request sized from a misleading memory measurement",
+  "symptom": "Not visible in the script: the requested value was derived from virtual memory size, summed classic RSS of a multi-process job, a reading that includes page cache, a mid-run snapshot, coarse-sampled sacct MaxRSS or seff, site monitoring with a long polling interval, the MaxRSS of a job killed OUT_OF_MEMORY, or input file size; or the job's limit is set on address space (ulimit) rather than on resident memory.",
+  "description": "Users and tools size memory requests from whatever number is at hand, but several common readings misstate the job's real peak. Classic RSS counts shared pages of multicore jobs several times, and virtual memory is address space rather than RAM (in one study it exceeded RAM plus swap for all measured jobs), so sizing from them over-requests; composite readings include page cache. Accounting tools and mid-run snapshots sample at intervals and miss short or later peaks, and sizing from the MaxRSS of a job that died out of memory is reported as a problem in practice, so the request ends up too small and the job fails again. Input file size does not predict assembler memory. Enforcing the limit on address space rather than resident memory can stop jobs whose resident use would fit (inferred).",
+  "conditions": "Multicore jobs sharing memory copy-on-write (ATLAS multicore jobs measured with an smaps-based monitor); grid sites translating a virtual-memory request differently per batch system; batch systems that still use ulimit instead of cgroups (most ATLAS sites at the time); LLload memory values that include cache; spikes between accounting polls, e.g. data-structure reallocation; sacct's sampling interval, and seff, which reports on completed jobs from sampled Slurm data; a case where site monitoring with long polling reported a small fraction of the memory a job exceeded before its OOM kill; de Bruijn graph assemblers whose memory scales with distinct k-mers; Clemson jobperf snapshots. Conflict on virtual memory: the ATLAS sources call it the wrong sizing basis, while TACC REMORA documentation states that the OOM killer acts on virtual memory and recommends monitoring both virtual and resident memory.",
+  "benign_cases": "Batch systems with cgroups can set soft and hard limits on resident memory and let the kernel decide.",
+  "mechanism": "The measured number differs from the peak physical memory that the limit enforces: shared pages are counted repeatedly, virtual address space counts reservations that are never resident, cache is included, or peaks between sampling points are missed.",
+  "best_practice": "Size memory from the job's true resident peak: measure per task with cgroup RSS or smaps PSS for multi-process jobs, sample at fine granularity during a test run (a user-side monitor such as REMORA, or top/htop on the compute node) or read the peak after the job has finished rather than from a mid-run snapshot, watch virtual memory as well where the OOM policy acts on it, and then add headroom.",
+  "consequences": [
+   "F1",
+   "F3",
+   "F6"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "With accounting data a detector can compare the request with an earlier coarse-sampled or OOM-truncated peak, but how the user derived the value is in general recorded neither in the script nor in accounting and needs asking or re-measuring (B1 rated T5); the address-space-limit variant needs the site's memory metric (B2 rated T3).",
+  "notes": "Conflict: I0181 (ATLAS) says virtual memory is the wrong basis, while I2718 (TACC REMORA) says the OOM killer acts on virtual memory and recommends monitoring both. B1's remedy reads the peak from sacct after the job, whereas B2 warns that sacct MaxRSS is coarse-sampled and recommends fine-grained sampling. I0170 concerns grid pilot submissions (vmem semantics) and transfers weakly to Slurm; I0918 concerns a tool-side regression model; I0172 (unassigned) states the cgroup versus classic RSS mechanism behind I0181. Consequences for I0181, I0717 and I1344 are inferred. For I2990 the coded record does not say why an OOM job's MaxRSS misleads; check the thread. The virtual-memory members come from one ATLAS family, and I0173 is partly batch-system configuration."
+ },
+ "AP-B13": {
+  "name": "Too many memory-heavy tasks per node for the node's memory",
+  "symptom": "Tasks or ranks per node (explicit --ntasks-per-node, high ppn or NPPN, or default packing of one task per core) times memory per task above the node's usable memory; out-of-memory exits, heavy paging, a job that stalls until its walltime after memory exhaustion, or a job that crashes at large problem sizes but works at small ones.",
+  "description": "Placing a process on every core multiplies per-process memory (duplicated data, halos, MPI buffers) until the node's physical memory is exhausted, typically because each task needs more than its per-core share or jobs are packed onto nodes without measuring per-job memory. The job then fails with an out-of-memory exit, or it thrashes or stalls until the walltime limit, so a timeout can hide the real cause. Reported cases include a hybrid MPI job moved from large-memory to regular nodes without reducing tasks per node, memory-intensive CP2K runs with missing results, and crashes on HPE Cray EX that only fewer processes per node avoided; a production study names incorrect geometry of multi-process jobs as a cause of out-of-memory failures.",
+  "conditions": "Diskless compute nodes without swap (LLNL LC); whole-node and exclusive nodes, where the node's memory is the limit; memory-intensive codes (CP2K hybrid Hartree-Fock on HECToR) and domain-decomposition codes that duplicate data per rank; OpenMX MPI+OpenMP moved to regular nodes; Conte, where memory requests are optional; shared nodes with a fair-use memory threshold and many worker processes; KNL vCores too small for STAR jobs that Haswell vCores could hold; NOAA RDHPCS MSU; VSC ASC, where out-of-memory jobs could keep running without progress until the walltime; NOAA Hercules large-domain runs that failed with --ntasks-per-node on large-memory nodes (mechanism not stated); HPE Cray EX with an affected libfabric. One system showed OOM failures starting below nominal node capacity. LLSC recommends a lower NPPN, and VSC fewer ranks per node after out-of-memory failures.",
+  "benign_cases": "One MPI task per core on full nodes is fine when the per-core memory share suffices; the OpenMX job ran once fewer MPI tasks per node were started. In a shared-node environment on Conte the share of high-page-fault jobs fell as ppn increased, because interference from co-located jobs decreased.",
+  "mechanism": "Per-node memory demand grows with the number of processes per node (per-rank buffers, tables and halos), while node memory is finite and on diskless nodes no swap backs it; threads within a rank share memory instead. A job that exceeds node memory is killed, or it pages heavily (thrashes) and runs into its walltime.",
+  "best_practice": "Measure memory per task first, then choose tasks per node so that their total fits the node's usable memory: start fewer --ntasks-per-node and use the spare cores for OpenMP threads or leave them idle, or spread the job over more nodes (with --exclusive to avoid node sharing when memory is tight).",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3",
+   "F8"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "Needs measured per-task memory (runtime or accounting data) and the node's usable memory (site description) to compare with tasks per node.",
+  "notes": "I1722 (NOAA Hercules) gives no mechanism and is placed here because of its context (large domains on large-memory nodes); confirm. I0157 defines thrashing by page-fault thresholds and treats the timeout as a symptom. I2099's F3 is inferred. I0380 and I0397 are observational and give no user-side fix. I3043 concerns worker processes under a site memory quota (F8). I1139's root cause was a libfabric memory leak; fewer ranks per node was only a stopgap there."
+ },
+ "AP-B14": {
+  "name": "Per-node request larger than the target nodes provide",
+  "symptom": "--cpus-per-task, --ntasks-per-node, or --ntasks-per-node times --cpus-per-task above the node's usable CPUs, or a single-node shared-memory job asking for more cores than a node has; --mem at or above the node type's nominal physical memory, or --mem-per-cpu times CPUs per node (with --exclusive) or times tasks above node memory minus the operating-system reservation; more GPUs per node, or more memory per GPU, than any node in the target partition offers; a memory GRES that does not belong to the partition.",
+  "description": "A per-node request that no node in the partition can satisfy is rejected at submission ('Requested node configuration is not available', 'Invalid generic resource (gres) specification'), cannot be scheduled and waits in the queue, or is restricted to fewer, larger nodes and waits longer. Typical causes are using nominal rather than available node memory, ignoring memory or cores the site reserves for the operating system, counting hardware threads as cores where Slurm allocates cores, multiplying a per-CPU memory value by all CPUs of an exclusive node, and asking for more GPUs, or more tasks times CPUs per task, than a node has. Submit-time checkers compare per-node task geometry with node sizes from a cluster description.",
+  "conditions": "Depends on the node types and their usable cores, threads, memory and GPUs. Quanah and Hrothgar node memory, checked by a JSV, and the Quanah sm PE limited to the cores of one node; SDumont expansion nodes; JURECA memXXX GRES tied to partitions, added by a submit filter when missing; MSU ARC clusters; ENEA CRESCO7/XCRESCO; LiDO3 and VSC ASC, where the operating system holds part of node memory; Alliance general-purpose clusters, where nominal node memory exceeds what can be requested and Slurm reads G as a binary prefix; LUMI-G low-noise mode, which reserves a core for the OS and disables the first core of each L3 region; TRUBA, whose documentation states that tasks per node times CPUs per task must stay at or below the cores per node; Slurm configured to allocate cores rather than threads; --exclusive combined with --mem-per-cpu (Slurm documentation); HTCondor matching. Checkers: the Quanah JSV, the JURECA submit filter, and hpclint and the easchmann linter with a cluster YAML (hpclint also checks a per-partition cpus_per_task_max).",
+  "benign_cases": "not stated",
+  "mechanism": "The scheduler matches per-node requests against node configurations, and a task's CPUs (and a shared-memory job's cores) must come from one node, so if no node matches, the job is rejected or never starts. Memory and cores held by the operating system cannot be allocated by Slurm.",
+  "best_practice": "Check the target partition's usable node shapes (scontrol show nodes or site documentation) and keep per-node requests within them: CPUs per task and tasks per node times CPUs per task within the usable cores, memory below the available (not nominal) node memory and requested per node (--mem, or --mem=0) rather than per CPU with --exclusive, and only the GPUs and GRES the partition's nodes have.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F5",
+   "F8"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "Needs the partition's node configurations (usable cores, threads, memory, GPUs, GRES) to compare with the resolved per-node request.",
+  "notes": "Submit-time checkers (JSV, hpclint, JURECA submit filter, easchmann linter) implement this rule. I2057 also mentions relying on the per-core default memory (see AP-B01). I0399 is stated for HTCondor, not Slurm. The D checker members describe no consequence beyond the checkers' labels (the easchmann linter calls it oversubscription)."
+ },
+ "AP-B15": {
+  "name": "Whole node or --exclusive for a job that needs only part of a node",
+  "symptom": "#SBATCH --exclusive (or --exclusive=1), all cores of a node, or a full-node or dedicated partition for a serial, single-GPU, debug or otherwise small job (for example one task with one CPU, or many small bulk-synchronous parameter-sweep or Monte Carlo jobs) where a shared partition or node sharing is available.",
+  "description": "--exclusive or a full-node request reserves an entire node (all cores, GPUs and memory) for a job that uses a small part of it; --exclusive makes non-obvious changes that are equivalent to requesting all resources on the node. The rest of the node is unavailable to others and is charged to the user, and many such small jobs give poor utilization. On sites where the requested cores, memory and GPUs are already exclusive to the job, --exclusive adds nothing. Variants include --exclusive on queues that otherwise share nodes, small jobs on dedicated-node partitions, and full-node requests as the default for GPU jobs.",
+  "conditions": "Sites offering shared partitions or node sharing: DelftBlue, CSCS Alps (Santis and xfer partitions), LUMI small/small-g, ENEA (--shared), PDC Dardel shared partition, Rockfish shared partition, SDumont shared CPU and GPU queues, TU Dortmund LiDO3, CINES Adastra GENOA nodes, and CSC GPU partitions (--exclusive to get disaggregated storage is billed as a full node); PC2, where requested resources are always exclusive; MIT LLSC (many bulk-synchronous jobs; under its whole-node policy debug and Jupyter jobs got whole nodes until shared partitions were added); RPI CCI. OSC research groups request full nodes for GPU jobs by default. slurm-lint flags --exclusive with ntasks=1 and cpus-per-task=1. Opposite advice: CINES also advises full nodes in exclusive mode to avoid sharing and reserves shared mode for debugging, non-scaling code and short computations, and performance- or memory-sensitive jobs can suffer on shared nodes (AP-E29).",
+  "benign_cases": "A full node is legitimate when genuinely needed (--exclusive --mem=0), or wanted so that other jobs cannot use cores or memory the job has not allocated. Applications that scale beyond one node are better served by whole-node requests (the Alliance reserves nodes for them). --exclusive is needed for short benchmark runs that set CPU and GPU affinity and for profiling with node-level metrics (AP-E32), and helps programs with heavy inter-task data transfer. LLSC says exclusive execution 'works for some situations' without specifying them. Node sharing can hurt OpenMP jobs on shared processors and may cause memory competition, although on Rush this did not appear to be a problem.",
+  "mechanism": "An exclusive or full-node allocation reserves and bills all node resources for the run time regardless of how much of them the job uses, whereas a shared-node job is charged only for the requested cores.",
+  "best_practice": "Omit --exclusive and request only the cores, GPUs and memory the job needs on a shared partition, reserving exclusivity, in its narrowest form (e.g. --exclusive=user on RPI CCI), for jobs that use the whole node or need it for measurements, and packing many small tasks onto whole nodes within one job (LLSC triples mode).",
+  "consequences": [
+   "F1",
+   "F3",
+   "F5"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "--exclusive next to resolved single-task, single-CPU counts shows in the script's resolved values; judging 'small' against node size and whether sharing is available needs the partition's sharing policy (T3), and confirming low use needs accounting (T4).",
+  "notes": "Conflict: CINES advises both shared mode for small jobs (I1279) and full nodes in exclusive mode to avoid sharing (I1276, now in AP-E29), and A-unprotected-node-sharing (AP-E29) reports a measured benefit of exclusivity. I2697 and I0558 warn against node sharing (memory competition, OpenMP interference) and are filed as counterexamples qualifying the best practice. I0778's remedy was site-side (shared debug partitions). Stage-1 tiers differed (T2 in B1, T3 in B2, T4 in A)."
+ },
+ "AP-B16": {
+  "name": "Sub-node job on a whole-node allocation or partition",
+  "symptom": "On a by-node, node-exclusive or multi-node partition or system: a serial or few-core job, fewer tasks than cores per node, fewer GPUs used than the node has, or many jobs or array tasks that each request one or a few cores or a fraction of a GPU (e.g. a single serial program in a quarter-node allocation).",
+  "description": "Where the site allocates and bills whole nodes or fixed node fractions, a job that needs only part of a node, or uses fewer GPUs than the node holds, still holds and pays for the whole node, and the unused cores or GPUs cannot go to other jobs. Submitting many serial or few-core tasks as separate jobs or array tasks multiplies this: each occupies an entire node while most of its cores or GPU capacity sit idle. Users are surprised by high charges for serial jobs on exclusive nodes, and monitoring flags single-node jobs on multi-node partitions as bad jobs.",
+  "conditions": "Node-exclusive allocation or node-based accounting: LUMI standard (by-node) partitions, the Rockfish parallel partition, Stampede and Lonestar4 (full node by policy), Snellius (quarter-node granularity), JURECA, SuperMUC (where the serial job type was unavailable), ARCHER2, CINES Adastra (scarce shared nodes), Bluefire, Perlmutter GPU nodes that cannot be shared, and many large systems that discourage node sharing; LoadLeveler interactive POE jobs on a fat-node system. Partitions meant for multi-node work: on Princeton clusters single-node jobs land in the lowest-priority serial partition, and NERSC provides a shared-node serial queue to raise utilization density for single-core work. GPU clusters where one task cannot fill a GPU (RPI DCS/NPL). IT4I recommends HyperQueue over arrays for tasks that use only a few cores or accelerators.",
+  "benign_cases": "Large memory requirements justify using fewer cores per node, and memory-bound applications run better undersubscribed with fewer, scattered tasks, with billing for the full node anyway. Exclusive nodes keep running jobs from disturbing each other. Idle GPUs may still have their memory in use. The CPU-hours consumed by such jobs were small relative to the machine total (Stampede, Lonestar4). Job arrays are appropriate when each task uses one or more full nodes, and where nodes are shared only among one user's jobs (user-exclusive mode) many small single-task jobs carry little risk to others. Node sharing is acceptable for jobs that do not benefit from parallelism and whose performance is not critical (NERSC).",
+  "mechanism": "Allocation and accounting are per node or node fraction (allocated nodes times walltime times cores per node), not per used core, so each sub-node job holds an entire node and the cores or accelerators it does not use are charged and idle for its duration; serial or shared queues share nodes to raise utilization.",
+  "best_practice": "Send sub-node jobs to a shared (by-resource) partition, serial queue or shared QOS where the site offers one, and otherwise fill each node-sized allocation by running several independent tasks concurrently in one job (background srun steps with a final wait, or a launcher such as Launcher, Pylauncher, TAMULauncher, HyperQueue, GNU parallel or the LRZ tools), requesting all cores and GPUs of each node, adjusting the node count so nodes are full, and keeping small interactive runs on one node.",
+  "consequences": [
+   "F1",
+   "F3",
+   "F4",
+   "F5",
+   "F7"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "Needs the partition's allocation granularity, node-exclusive policy and cores or GPUs per node to compare with the cores and tasks the job requests or runs per node.",
+  "notes": "The difference from AP-B15 is whether a shared option exists. B2's multi-node variants (few cores per node, more nodes than used) overlap the D under-population entry (AP-D37); G's member overlaps AP-G31 where tasks are both short and small. I0540 is LoadLeveler-specific (medium transfer). I0635 attributes idle GPUs to a site policy (GPU nodes cannot be shared) and proposes only system-level sharing. I0121's waste consequence is inferred. I2891 states no consequence directly (F1 inferred by the coder) and only describes packing one-CPU jobs into one node; check."
+ },
+ "AP-B20": {
+  "name": "Resources requested far beyond what the job uses, across several resources",
+  "symptom": "Accounting or monitoring shows usage systematically far below the request across several resources at once (cores, memory, GPUs, nodes, time), often across a user's jobs ('massive requests for tiny actual usage'). Not visible in the script alone.",
+  "description": "Users over-request several resources at once: to avoid termination, 'just in case' or as a safety margin because their actual needs are unknown, in the belief that more resources make a job faster ('more is better'), or by keeping a default whole-node allocation, and they get no feedback when requests are excessive. The unused part is reserved and held from other jobs, consumes allocation or fair-share, lowers cluster throughput, and makes the job and others wait longer because larger requests have fewer backfill chances. Monitoring tools at many sites flag such jobs and report them to users, and some sites hold inefficiency against fair-share and future allocation requests. This is the parent of the per-resource over-request entries.",
+  "conditions": "Reported for Slurm and other HPC systems, Mesos/Aurora, clouds, campus clusters and datacenter traces (Google, Twitter Mesos); mostly harmful on shared-node clusters. The degree varies by user, application and partition, and it persists among experienced users. Fair-share or allocation accounting on CPU time or a single metric; fixed CPU-hour allocations; DNN training with default whole-node allocations at OSC; allocation-based accounting cannot show idle allocated resources without per-job monitoring; student allocations, where a hanging job was answered with more walltime and cores.",
+  "benign_cases": "On partitions with exclusive node access, job size within a node does not matter, and in job-exclusive or user-exclusive modes accuracy is needed only at node level. Allocating more than is used is described as not a performance issue in itself.",
+  "mechanism": "The scheduler reserves what is requested, not what is used, leaving stranded cores or memory; larger requests need more free resources, fit backfill windows less easily and lower fair-share priority; job statistics report allocated hours, not use.",
+  "best_practice": "Request what measured usage shows plus a modest margin, tuning requests in small steps from efficiency feedback (seff, jobstats, job reports) and making the job smaller in any dimension where the reports show allocated resources unused.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3",
+   "F4",
+   "F5"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "Needs accounting or monitoring data to compare usage with the request for each resource.",
+  "notes": "Umbrella entry kept as the parent of the per-resource entries (AP-B11 memory, AP-B21 idle cores, AP-B22 serial on many cores, AP-B23 extra cores or nodes, AP-B26 idle GPUs); the measurement practice is AP-B33. I0889, I1154, I2669, I0513, I0903 and I1079 also cover under-estimation. Several members cite prior work rather than their own data (I0246, I0533, I0907, I0909), and I0246 concerns datacenter traces. I0908's claim of large over-allocation is not backed by data in its paper. Time over-request (I0331, I1790, I1202) overlaps element C."
+ },
+ "AP-B21": {
+  "name": "Allocated CPU cores left idle (low CPU efficiency)",
+  "symptom": "Low CPU efficiency in accounting or monitoring: TotalCPU far below AllocCPUS times Elapsed (seff, reportseff, jobstats, LLload), a short-term load well below the allocated CPU count, or only part of a node's cores in use.",
+  "description": "Jobs request more CPU cores than they keep busy: the application may use fewer cores than requested, an interactive or test job may hold an allocation, or I/O waits and serial phases may dominate. The idle core-hours are charged and unavailable to others, and larger requests wait longer. Production data from several clusters show low average CPU efficiency, and monitoring tools and checkers alert users and administrators about it.",
+  "conditions": "Detected from accounting or monitoring against site rules: the MPCDF dashboard, reportseff colour thresholds, the HPC-Wiki rule for node-exclusive jobs, hpclint over a recent window, Princeton alerts and LLload load targets. Reported on a campus cluster, the ERAWAN Slurm cluster, MIT Supercloud (allocated and used resources differ widely) and in a Perun documentation example of a nearly idle full node. Core-hour accounting by elapsed time and node exclusivity (GRNET) and shared systems with charged usage. Common for interactive, development and repeated test jobs.",
+  "benign_cases": "Perfect efficiency is not expected and there is no set threshold. Hyperthreading changes how the metric reads: jobs run with --hint=nomultithread on NeSI, where Alloc counts logical CPUs, show a reduced raw CPU efficiency by construction. On the O2K, processor requests were mostly well used, unlike memory requests. Low hardware-counter utilization can reflect the nature of the problem rather than waste.",
+  "mechanism": "Allocated cores are reserved for the job whether used or not, and charging is by allocated cores and wall time, not by used cores; larger requests queue longer.",
+  "best_practice": "Check CPU efficiency after each run (seff, reportseff, jobstats) and then either lower --ntasks or --cpus-per-task to the cores the job keeps busy or raise the application's thread or process count so that the allocated CPUs are used.",
+  "consequences": [
+   "F1",
+   "F3",
+   "F5"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "Needs CPU usage from accounting or monitoring to compare with the allocated cores.",
+  "notes": "I0888 also covers too few cores. I2483 says to check the job script for allocation and placement errors, so some cases are binding problems (element E). I0661 covers both CPU and GPU utilization alerts. I2086 and I1936 are documentation examples. Overlaps AP-B22 and AP-B20."
+ },
+ "AP-B22": {
+  "name": "Several cores or nodes for a serial program",
+  "symptom": "--cpus-per-task, --ntasks or --nodes above one, or a whole node, for a program that runs a single thread; accounting shows one busy core (CPU efficiency close to one over the allocated core count).",
+  "description": "A non-parallel program gets several cores (or GPUs, or a high-memory node's cores), and all but one sit idle for the whole run while they are charged and lower the user's fair-share. Princeton's jobstats and Job Defense Shield flag it, and it is listed among the most common examples of inefficient cluster use. It also occurs when a library's parallel option does not split the work. One source notes that users could do it on purpose to get onto nodes reserved for parallel jobs.",
+  "conditions": "Detected from accounting (CPU efficiency against allocated cores; the jobstats alert, a Job Defense Shield ratio rule, a Jobanalyzer example of a multi-core, high-memory request for a one-core program). Princeton fair-share clusters; DelftBlue memory partition, where memory is requested via cores; SDumont serial jobs; a library parallel option that does not split the work (binary scikit-learn SGDClassifier fit). Deliberate exploitation of parallel-only nodes is described as possible, but no occurrence is reported.",
+  "benign_cases": "Workloads with coarse-grained task parallelism enabled through the application's worker parameter benefit from several cores. The jobstats note is a heuristic that only 'suggests' a serial code.",
+  "mechanism": "A serial program uses one core however many are allocated; the rest are reserved and charged but unused.",
+  "best_practice": "For code that cannot run in parallel request one task and one core (--nodes=1 --ntasks=1 --cpus-per-task=1) and only the memory it needs, and before adding cores confirm that the software and its libraries actually create workers for them.",
+  "consequences": [
+   "F3",
+   "F5",
+   "F8"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "Whether the program is serial shows in runtime data (one busy core relative to the allocated count); a script heuristic (no threading or launcher) is possible but unreliable.",
+  "notes": "I2409, I2426 and I2653 come from the Princeton family (Job Defense Shield, jobstats). I0087 has an F8 policy angle (gaming the scheduler). I1433 sits in tension with core-coupled memory (AP-B07): on memory partitions memory is sized via cores."
+ },
+ "AP-B23": {
+  "name": "Cores, threads or nodes beyond the application's efficient scaling",
+  "symptom": "--cpus-per-task, thread count, --ntasks, tasks per node or --nodes above the knee of the application's scaling curve or the point where a scaling test shows acceptable parallel efficiency; more nodes than the problem size or memory footprint needs (few cores per node spread across many nodes, low per-node memory or GPU-memory use); no scaling test behind the choice. Not visible without scaling data.",
+  "description": "Users raise core, thread, rank or node counts to finish faster, expecting proportional speedup, but serial sections, communication overhead, load imbalance or memory-bandwidth saturation cap the gain, and some applications fail or run best below a given core count. Beyond the scaling limit, or beyond what the memory footprint requires, extra resources add little or no speed or even slow the run, while they are charged (credits proportional to nodes or cores) and unavailable to others, and the larger request may wait longer. Studies of RAxML, WRF, LAMMPS, VASP, lattice QCD, memory-bandwidth-bound solvers and multithreaded codes show efficiency dropping as cores or nodes grow, small MPI jobs spread over several nodes can run slower, and NCAR found an ensemble member run at more tasks per node than the application scaled to.",
+  "conditions": "Multithreaded tools with nonlinear gain (BLAST); small problem sizes (MKL on Eos, MD systems whose scaling limit depends on atom count, RAxML medium alignments with few bootstrap replicates); RAxML Hybrid on Santos Dumont; memory-bandwidth-bound codes on SMP and NUMA nodes and on shared-chipset Intel nodes; communication overhead once more than one node is involved, with a scaling limit that depends on the network; WRF beyond a domain-specific node count; lattice QCD tasks on very many nodes; LAMMPS on Chama; VASP on Perlmutter GPU nodes with low GPU-memory use; load-imbalanced task farms; in situ analysis beside a simulation; an Amdahl demo; a Princeton scaling table for a multithreaded code; applications that fail or run best below a core count (GeneMark, Trinity inchworm at TAMU). Charging and policy: ACCESS credits proportional to nodes; Alliance whole-node scheduling, where inflating the core count to obtain whole nodes is discouraged; the energy cost of maximal node counts. Short jobs at NSC and PDC; DelftBlue shared nodes; users with little experience of parallel jobs. jobstats flags 'job fragmentation' (few cores per node across many nodes).",
+  "benign_cases": "Large inputs scale well (RAxML on a large dataset scaled linearly), CPU-bound parallel stages turn extra cores into lower time (NextDenovo read correction, a parallel Random Forest), and some hardware scaled well across a node's cores (AMD Barcelona; a benchmark scaling almost linearly). Extra cores or nodes are useful when time to solution is the goal: some applications reach nearly the same credit efficiency with a limited increase in nodes, so users can trade credits for faster results, and site incentives can favour large jobs (NERSC charge discount, Titan aging). Fewer cores are not always possible when a certain memory per core or node is needed, and packing serial processes onto a node with META-Farm, GNU Parallel or GLOST may use whole-node scheduling.",
+  "mechanism": "Speedup is limited by the serial fraction (Amdahl), by communication overhead that grows with node count while per-node work shrinks ('data spread too thin'), by load imbalance, or by a saturated memory bus when more cores of the same memory node are used, so execution time levels off or rises above a processor limit, while the larger request can lengthen the queue wait and nodes are allocated and charged whole.",
+  "best_practice": "Run a scaling test on the system and network in use (tuning on a single node first) and request the smallest core, thread or node count whose parallel efficiency or speedup stays acceptable, keeping small MPI jobs on one node, packing tasks onto as few nodes as the memory footprint allows, and using remaining cores for further independent instances or a job array instead of adding threads past the knee.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3",
+   "F5",
+   "F8"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "Needs scaling measurements, or per-node utilization and memory use, of the application at several counts; the script shows only the requested counts.",
+  "notes": "B2's node-count entry merged scaling-limit and memory-headroom variants, which the reviewer may split; its fragmentation part overlaps AP-D37 (under-populated nodes). I0310 is internally inconsistent in its source. I0862 is a secondary report. I3189 is a design principle of a provisioning indicator, not tested as a practice. I1437 adds a policy (F8) aspect. I0975 (fewer cores slowed a CPU-bound stage) has stance measures-effect and is filed as a counterexample. I1883's queue-time argument overlaps AP-B25. I0859 measures energy rather than time (F3 via energy). I1058 warns against generalizing its specific limit. The I0659 fragmentation rule gives no threshold or stated consequence. D's evidence base is small and heterogeneous."
+ },
+ "AP-B25": {
+  "name": "Job size chosen for run time without weighing queue wait",
+  "symptom": "Wide node or core (and time) requests on a busy cluster chosen to minimize a single run's wall time, or a fixed size chosen without regard to currently free resources, where a smaller request would finish sooner overall; capability-scale jobs cancelled while still queued. Not visible in the script alone.",
+  "description": "Users pick core or node counts to minimize execution time, or never revisit them. Larger requests need more resources free at once and are harder to backfill, so they tend to wait longer, and on a busy cluster the total turnaround can grow, especially in many-run studies. Field data show large jobs waiting longer and capability-scale jobs being cancelled before they start. For moldable jobs, a fixed node count that ignores the scheduler's current availability gives worse turnaround than picking among candidate sizes.",
+  "conditions": "Busy clusters where queue time dominates (NERSC systems, Theta and Polaris, Stanage, Mira); a prod-capability queue with fixed partition sizes; Lomonosov-2 with first-come-first-served priority and conservative backfilling; a Maui backfill window shown by showbf; capability and dedicated queues (explanation hedged); moldable jobs; ensembles on Chama, including node counts not re-evaluated after a node memory upgrade; CPU-only jobs requesting whole nodes versus GPU jobs requesting few cores on MIT Supercloud; toy demo scripts compared with sbatch --test-only. The gain from adaptive sizing falls with load and for small jobs.",
+  "benign_cases": "Small, short jobs already pass quickly under backfilling. In short static simulations larger CPU or runtime requests did not raise queue time, and smaller core counts can wait longer when their wall time is longer. More cores shorten the wall time, so the choice is a balance; smaller jobs exploit less parallelism, and for single runs the time to solution may matter most. At high load the user's fixed request is close to the best achievable choice. Higher-priority queues give shorter waits for similar core counts.",
+  "mechanism": "Wider jobs need more resources free at once and are harder to fit during scheduling and backfilling, and a request larger than the current backfill window cannot start immediately; short, narrow jobs find free resources more easily.",
+  "best_practice": "Choose the job size by expected turnaround (queue wait plus run time) rather than run time alone: inspect free resources, the queue and the backfill window before choosing (e.g. sinfo, showbf), fit the request into the backfill window where possible, prefer medium-sized jobs for many-run studies, and retest smaller node counts when memory headroom exists.",
+  "consequences": [
+   "F2",
+   "F3",
+   "F5"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "Needs queue and node state or wait-time history plus the job's runtime at candidate sizes; the right trade-off also depends on the user's objective.",
+  "notes": "Conflict: queue effects are hedged or conditional in several sources, and I0832 and I2685 contradict a simple size-to-wait relation; at high load a fixed request is near the best choice. I1026 also involves the time limit (element C). I0429 reports users requesting fewer nodes with longer walltime to avoid waits, an adaptation in line with the best practice; the reviewer may move it to supporting context. I0737, I2684 and I0884 are observational evidence that wider jobs wait longer, not reports of a mistake. I0014 is an argument about evaluation metrics."
+ },
+ "AP-B26": {
+  "name": "Allocated GPUs left idle, or GPUs requested for CPU-only work",
+  "symptom": "GPU utilization at or near zero (or below a site threshold) for long windows or the whole job, often while the CPUs are busy, low GPU power draw, or unused GPUs in a multi-GPU or whole-node allocation; a GPU request or GPU partition for a program without GPU support. Seen in monitoring (jobstats, sonalyze, nvidia-smi samples), not in the script.",
+  "description": "Many GPU jobs hold GPUs they do not use: the software is not GPU-enabled or runs CPU-only, debug or exploratory runs hold full GPU allocations, long interactive sessions sit idle, or the job uses fewer GPUs than an exclusive node provides. The scarce, expensive GPUs sit idle and queued GPU jobs cannot use them. Sites report large amounts of idle GPU time and respond with warnings, alerts and automatic cancellation, and operators flag CPU-only jobs on GPU nodes so that workloads can be relocated and premium hardware freed.",
+  "conditions": "Batch jobs, where idleness cannot be recovered after the start. Thresholds, grace windows and enforcement are site-specific (Berzelius power draw per GPU, NYU Torch cancel and warn thresholds, ASU windowed average, Princeton zero utilization over a window, GPU-Watch, node-local enforcement on a shared Slurm GPU cluster). Exclusive multi-GPU nodes on JUWELS Booster and Perlmutter; MIG slices judged by memory use only; IU clusters, where many GPU-requesting jobs never used them; also reported for NAIC, MIT SuperCloud and ML-platform traces. CPU-only work on GPU nodes: Rockfish GPU partitions, 'ML nodes' with A100 GPUs, planned Jobanalyzer alerts, the Lomonosov-2 primary-analysis rule, and TASC report drill-down by partition and GPU load.",
+  "benign_cases": "Exemptions: jobs in their first hour, interactive jobs within limits and short interactive sessions, reservations, MIG node jobs and whitelisted projects (Berzelius, Princeton). Temporary GPU-idle phases (data loading, compilation, initialization) shorter than the grace window are not idle allocations. High GPU memory use despite low utilization, and inference services holding GPU memory with near-zero SM utilization. JAX and AlphaFold workloads on Della. Low-utilization GPU codes that are still faster than their CPU versions. Most GPU allocations are well used on Perlmutter and for VASP.",
+  "mechanism": "The GPU stays allocated to the job for its whole duration whether or not kernels run, so a GPU node is occupied by work that only uses its CPUs, and idleness is visible only in per-job GPU metrics.",
+  "best_practice": "Check in a short test that the code is GPU-enabled and actually uses the GPU before requesting one, request only the GPUs the code uses, run CPU-only work on CPU partitions without a GPU request, and monitor GPU utilization during and after runs (nvidia-smi, nvtop, jobstats, jobgraph), using small GPU slices (MIG) for interactive and debugging work and running several small tasks concurrently in one job.",
+  "consequences": [
+   "F1",
+   "F3",
+   "F5",
+   "F8"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "Needs per-job GPU utilization or power data from monitoring; a script heuristic (GPU request but no GPU code) needs knowledge of the program.",
+  "notes": "I0721's association contradicts an earlier PAI study. Raising the cancellation threshold caused user pushback at Princeton (I2666). I0662, I2655 and I0902 also cover idle CPUs or resources in general. The debug-run explanation in I0719 is the authors' interpretation. I0718 draws partly on non-Slurm ML platforms (PAI, Philly). I0282 (large-memory-node entry) also covers GPU nodes used by applications without GPU support. Consequences for I1520 and I2391 are inferred. The A members (Lomonosov-2, TASC) state no remedy; for them the CPU-partition best practice is derived as the direct inverse of the anti-pattern."
+ },
+ "AP-B27": {
+  "name": "Whole or high-end GPU for work that cannot saturate it",
+  "symptom": "A full or high-end GPU (e.g. A100, H100) for a job with low GPU utilization, small GPU-memory use and few CPU cores where MIG slices or smaller GPUs are offered; a generic GPU request without type where needs are specific; one lightweight task, ensemble member, inference or small ML run per GPU or per GPU job although each uses only part of the GPU; mean GPU utilization below a site threshold.",
+  "description": "Jobs with small working sets, short kernels or low utilization use a small share of a GPU's compute, memory bandwidth and memory but still occupy a whole high-end card, because GPUs are allocated as whole units; the compute or memory they do not stress is stranded and wastes allocation time. Small workloads launched one per GPU waste the device in the same way. Sites with MIG partitions or mixed GPU types flag such jobs and ask users to request a smaller slice or card, and site guides recommend running several low-utilization tasks concurrently on a GPU to raise aggregate throughput; coarse GPU requests also hide which hardware the job really needs.",
+  "conditions": "Sites offering MIG or several GPU sizes (Princeton, Johns Hopkins, RPI DCS with two GPU memory sizes); allocation granularity at FASRC; MIT Supercloud, which does not co-locate jobs on a GPU; Perlmutter peak GPU memory; heterogeneous clusters from V100 to B200, where a faster GPU is not necessarily the right one, e.g. for FP64 work; CINES Adastra small GPU jobs. Applications with modest GPU memory and compute use (small CNN training such as LeNet/MNIST or ResNet-18/ImageNet, small GROMACS systems, low-utilization AlphaFold or inference); whole-node scheduling at LLSC (triples mode); GPUs cannot be oversubscribed unless MPS is configured (NYU Torch enables MPS through a --comment option); QMCPACK on Aurora gained from two ranks per GPU tile; Berzelius and LUMI guides on packing. Monitoring rules: Princeton per-job and per-user utilization thresholds, IU nvml utilization (share of time the GPU was active).",
+  "benign_cases": "Workloads that need NVLink, which MIG disables, should keep full GPUs; jobs with zero utilization are handled by the idle-GPU rules (AP-B26). A MIG slice, or sharing a GPU, lowers single-job or per-task speed, which is acceptable when utilization matters more but not when single-simulation speed or a whole GPU's memory is needed. Workloads that already keep the GPU busy gain little from sharing, and oversubscription helps only when per-job GPU load and memory are low ('judicious oversubscription'); one rank per tile suits large kernels, and the gain from two ranks per tile was smaller at small node counts. Some jobs are bottlenecked by SM utilization at some point even when the average is low, some applications simply do not need much GPU memory, and low GPU utilization may still be faster than running CPU-only.",
+  "mechanism": "GPUs are usually allocated as whole units regardless of the share used, so a job that stresses only compute or only memory, or a single process whose few or small concurrent kernels do not fill the device, leaves the rest unused; co-locating tasks, or several streams or ranks, fills it.",
+  "best_practice": "Check per-job GPU utilization and memory use (jobstats, NVML or ROCm SMI summaries) and request the smallest GPU that fits, such as a MIG slice or a smaller card, stating the GPU type when the job depends on memory capacity or precision, or share an underutilized GPU among several tasks or runs (MPS, several ranks per GPU or tile, GROMACS -multidir, xargs -P) sized from the measured load.",
+  "consequences": [
+   "F2",
+   "F3",
+   "F5"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "Needs GPU utilization and GPU-memory use from monitoring, plus the site's GPU types, MIG offering and MPS configuration (T3).",
+  "notes": "B-gpu-low-utilization contributes monitoring rules without a script-level fix. I1289's intended practice is unclear (no remedy); check the source. I1077 frames the remedy as richer hardware descriptions for scheduling agents. Several B1 consequences are inferred. I2626 (a slice instead of a whole GPU costs throughput) has stance warns-against and is filed as a counterexample. I1076's remedies (finer allocation, MIG, co-location) are described as open problems. The packing side is the counterpart of too many processes per GPU (AP-E25) and overlaps element G (one job per small run)."
+ },
+ "AP-B30": {
+  "name": "More GPUs than the application scales to",
+  "symptom": "--gpus or --gres=gpu above one for a code whose single-GPU utilization or multi-GPU scaling has not been measured, or a GPU (or GPU die) count beyond the knee of the scaling curve; multi-node GPU jobs with lower utilization.",
+  "description": "Jobs request more GPUs or GPU dies than the code or problem size can use efficiently, sometimes for a code that does not yet use one GPU well. Per-device throughput drops, idle GPU time multiplies, and queue time grows with the request. A GROMACS exercise found limited gains from two GPUs with a separate PME rank.",
+  "conditions": "GPU codes in general; small simulation systems (aquaporin); the Princeton scaling table; Megatron-LM on JURECA MI250 (data parallelism over more GCDs); GROMACS STMV with one particle-particle and one PME rank; IU multi-node GPU jobs.",
+  "benign_cases": "Data parallelism over the two dies of an MI250 helped a ResNet50 benchmark; domain decomposition over more ranks is the intended route to scale GROMACS beyond two GPUs; in a GH200 node comparison, tokens per energy per device was similar or slightly better on the multi-accelerator node.",
+  "mechanism": "Communication overhead between devices outweighs the parallel work when there is not enough of it (limited problem size, too little PME work), reducing per-device efficiency.",
+  "best_practice": "Measure and improve single-GPU utilization first, then run a GPU scaling sweep and request the GPU count at the knee of the curve.",
+  "consequences": [
+   "F2",
+   "F3",
+   "F5"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "Needs GPU utilization or scaling measurements at several GPU counts.",
+  "notes": "I1524 and I1890 have inferred consequences. Several GPUs for code without any multi-GPU support is the separate entry AP-B29."
+ },
+ "AP-B31": {
+  "name": "More CPU cores or CPU memory per GPU than the node's per-GPU share",
+  "symptom": "CPU cores per GPU (tasks times --cpus-per-task, or --cpus-per-gpu, divided by GPUs) above the node's cores-per-GPU ratio or a site limit; --mem or --mem-per-gpu above the node's memory-to-GPU ratio; a full node's cores for a GPU job; host CPUs idle in GPU jobs.",
+  "description": "GPU jobs request more CPU cores or CPU memory per GPU than they use or than the node provides per GPU. The excess leaves the node's remaining GPUs free but unschedulable, because the cores or memory those GPUs would need are taken; novice users commonly request so many cores that only one GPU job fits on a node. Per-core charging also makes the job cost more, and extra CPU cores do not speed up GPU training whose CPUs mainly load data, so host CPUs often sit nearly idle.",
+  "conditions": "Nodes with a fixed cores-to-GPU ratio (Princeton, Berzelius); per-card ratios enforced by a Lua job_submit plugin; site ratios in a Job Defense Shield example configuration (with a per-GPU memory soft target) and a slurm-lint cap on CPUs per GPU; OSC per-core charging and DNN training with one GPU; MIT LLSC two-GPU nodes; GROMACS fully GPU-resident runs on LUMI-G; Perlmutter and JUWELS GPU nodes.",
+  "benign_cases": "CPU-heavy preprocessing justifies more CPUs, and CPU memory must still hold the dataset, so cores cannot be cut below the memory need. Low host-CPU use is expected when the CPUs only feed the GPUs, and fully GPU-resident GROMACS is often the faster mode. Jobs with high CPU efficiency can be exempted (Princeton).",
+  "mechanism": "CPUs and memory claimed by one GPU job beyond the node's per-GPU share are unavailable to jobs that would use the node's other GPUs, which are left without cores or memory to be allocated.",
+  "best_practice": "Keep CPU cores and memory per GPU within the node's per-GPU share and at what data loading and memory require (for example request --gpus and let Slurm allocate proportional cores and memory, or set --mem-per-gpu), and tune the core count of GPU jobs.",
+  "consequences": [
+   "F2",
+   "F3",
+   "F5"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "Needs the node's cores, memory and GPUs to compute per-GPU shares; idle host CPUs and the actual need require usage data (T4).",
+  "notes": "I1757 and I2468 also cover too few cores per GPU (AP-B32). On whole-node exclusive GPU systems (Perlmutter, JUWELS) host CPUs come with the node, so I0634, I2702 and I1016 are observations more than user choices; I1016 is a cited finding."
+ },
+ "AP-B32": {
+  "name": "Too few CPU cores per GPU, or no CPU request for a GPU job",
+  "symptom": "A GPU job with a single CPU core or fewer CPUs per GPU than the site recommends; --gres=gpu, --gpus or a MIG profile with no --cpus-per-task or --cpus-per-gpu, and for MIG slices no --mem.",
+  "description": "Deep-learning codes such as TensorFlow and PyTorch need CPU threads to feed the GPU; with too few cores the GPU is held back by the CPU. GPU jobs that leave the CPU request, and for MIG slices also the memory request, to defaults get resources that are not sized for the GPU workload. slurm-lint flags both cases: GPU jobs without a CPU request (performance), and MIG jobs without CPU and memory sized for the smaller slice (high severity).",
+  "conditions": "GPU-enabled deep-learning codes; slurm-lint rules enabled by default, with the CPUs-per-GPU threshold hard-coded as a site recommendation and the MIG rule firing when --gres contains 'mig'.",
+  "benign_cases": "not stated",
+  "mechanism": "The code needs CPU threads to keep the GPU supplied, so a single core becomes the bottleneck, and defaults are not matched to the GPU or slice; the linter warns of degraded performance and, for MIG, wasted CPU and memory.",
+  "best_practice": "Specify --cpus-per-task or --cpus-per-gpu (or --ntasks with --cpus-per-task) for GPU jobs, and --mem for MIG slices, with enough CPU cores per GPU to keep the GPU busy.",
+  "consequences": [
+   "F2",
+   "F3"
+  ],
+  "detectability_tier": "T1",
+  "detectability_rationale": "GPU options without CPU or memory options, and the CPU-per-GPU ratio, are computable from the directives; the right threshold is site- and code-specific (T3).",
+  "notes": "Thin evidence: the automated-check members come from one tool (slurm-lint), effectively a single family, plus one center page (I1892). The opposite direction is AP-B31, where I1757 and I2468 also cover too few cores per GPU."
+ },
+ "AP-B33": {
+  "name": "Requests or layouts guessed instead of derived from measurement",
+  "symptom": "Mostly not visible in the script: cores, memory and time set from experience, defaults, rules of thumb or guesses and not traceable to a test job, profiling run or the accounting of previous runs (no sacct or seff check between submissions, efficiency reports ignored); layout values (tasks per node, threads per rank, concurrent tasks per job, oversubscription factor) fixed without test runs and not checked with monitoring; a large multi-GPU job launched without a smaller-scale test.",
+  "description": "Users choose resources by hand or from defaults instead of measuring a representative test or earlier job, and fix rank-by-thread splits and concurrency levels without benchmarking alternatives or checking a running job's worker count, binding and load. The requests then miss in both directions, padded (waste, longer queue) or too small (failures), and changes in the workload, such as new hyperparameters, are not reflected in the request. Wrong tasks or threads per node can hide behind plausible scaling plots (NCAR), and better layouts are found only by trying alternatives (TACC). In workflows, checking efficiency on the driver job hides the per-task usage.",
+  "conditions": "Shared HPC clusters. EDA jobs under LSF sized by team leads from past experience; nf-core default process tiers on fair-share Slurm; Nextflow per-task jobs are separate submissions, not children of the driver job; DNN batch-size changes push the request to other node types; documentation that gives no guidance; NeSI, where the Slurm profiler must be enabled per job; TACC support tickets resolved by trial and error. Layouts: hybrid MPI/OpenMP on full nodes (CSC); high-throughput workflows where the best number of tasks per node is specific to the workflow and node type and small inefficiencies multiply at scale; xargs -P concurrency on Berzelius; large jobs may need a while before all worker threads run. Measurement tools named: sacct MaxRSS, seff, reportseff, jobstats, report-mem (works only if the job completes), #SBATCH --profile task, Nextflow reports, PBS resused and qstat -f, ATLAS scout jobs, REMORA, per-job utilization profiles, and placement monitoring (ZeroSum).",
+  "benign_cases": "Many users do run short development jobs to determine requirements before mature runs. A rule of thumb can be a starting point, although some programs need much less and others much more memory or parallelism. Default launch settings may be near-optimal for general cases (ZeroSum).",
+  "mechanism": "Without a measurement the request cannot reflect the job's actual needs: hand-set requests ignore the user, task and processor-count patterns that predict usage, the best layout depends on the application, problem and node type, and errors in either direction (including a wrong worker count or binding) go unnoticed until failure or waste, leaving users whose jobs are killed with trial and error.",
+  "best_practice": "Run a short test job (or a few scout jobs) on representative input with a generous limit, read peak memory, CPU use, time and placement from accounting and monitoring (sacct, seff, jobstats, profiling), benchmark a few candidate layouts, and set the production request from these measurements, re-checking after each run and after workload changes and adjusting in small steps.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3",
+   "F4",
+   "F5"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "Needs the accounting history of comparable jobs, or runtime monitoring and benchmark data, to see whether requests and layouts track measured usage; whether a measurement informed the choice otherwise requires asking the user (T5).",
+  "notes": "Process anti-pattern (how the request is derived) rather than a visible construct; it overlaps the outcome entries (AP-B09, AP-B11, AP-B20, AP-B34), and the reviewer should decide whether it stays in the catalog (D flagged the same). I0534 is the counterexample (users run development jobs first). Several B1 consequences are inferred (I0134, I0136, I0333, I0650, I0970, I2030, I2477, I2857). I2723's F4 concerns file-system usage (element I). I0722 (scale-up without a small-scale test) could become its own entry."
+ },
+ "AP-B34": {
+  "name": "Resource needs discovered by failing and resubmitting",
+  "symptom": "Repeated OOM or timeout failures followed by resubmission; consecutive submissions of the same job with an unchanged memory request after an OUT_OF_MEMORY end state, or a jump straight to the largest memory or node; default requests kept until a job fails; workflow retry policies that double memory after each failure.",
+  "description": "Users submit with default or guessed requests and adjust them only after a failure, or rely on workflow retries that escalate memory after an out-of-memory failure. Each failed attempt wastes its elapsed run and its queue time, and under-estimates add up to more resource use over repeated executions. After an OOM failure, users also often resubmit with the same memory request, which fails again, or jump straight to the largest allocation seen, which over-allocates.",
+  "conditions": "OSC beginners (users are more careful with expensive providers); Galaxy and MGnify retry policies; job-failure resubmission; Chama jobs terminated for running out of memory; human sessions repeated the request more often than agents after OUT_OF_MEMORY; a replay of an IceProd/HTCondor log with an assumed time to failure, for abstract tasks with many jobs. Sources disagree on escalation: one side treats retry escalation (such as doubling memory) as a costly substitute for estimation, while the log replay found that multiplying the allocation by a fixed factor on each failure wasted less than jumping to the maximum and recommends it after an OOM.",
+  "benign_cases": "A stepped escalation strategy may produce fewer failures when initial allocations are far below the true peak (stated as a potential advantage).",
+  "mechanism": "A failed attempt consumes its allocation without producing results, and the job must queue again; repeating the request repeats the failure, and jumping to the maximum over-allocates on every retry.",
+  "best_practice": "Estimate the first request from measured or predicted needs (test runs, per-job profiles, predictors) so that few retries are needed, and when an out-of-memory failure still occurs, raise the memory request by a calibrated factor before resubmitting rather than repeating it unchanged or jumping to the maximum.",
+  "consequences": [
+   "F1",
+   "F3",
+   "F5"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "Needs the job's failure and resubmission history (previous end states and requests) from accounting.",
+  "notes": "Conflict: B2 warns against retry escalation as a substitute for estimation (Galaxy/MGnify doubling), while I0392 and I1065 (B1) recommend a calibrated multiplicative increase after an OOM and warn only against unchanged resubmission or a jump to the maximum. I1065's consequence is inferred, and the source uses it to show agent learning, not to analyse the practice. Overlaps AP-B33 and element G (retry structure)."
+ }
+}

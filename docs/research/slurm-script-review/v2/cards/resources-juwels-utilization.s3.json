@@ -1,0 +1,92 @@
+{
+  "source_id": "resources-juwels-utilization",
+  "title": "Analyzing HPC Monitoring Data With a View Towards Efficient Resource Utilization",
+  "year": 2024,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/resources-juwels-utilization.md",
+  "lines_read": 325,
+  "total_lines": 325,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: a system-level utilization study for co-scheduling, but it measures idle and under-used allocations on exclusive-node Slurm jobs and attributes part of the idle GPU time to job configuration."
+  },
+  "tier": "B",
+  "summary": "SBAC-PAD 2024 study of JUWELS (Cluster CPU nodes and Booster A100 GPU nodes, Slurm 22.05.9, no node sharing) using LLview monitoring data for all non-development jobs that ended in November 2023 or January 2024. It reports CDFs of job duration, size, DDR4, CPU, GPU, power and interconnect utilization, weighted by node-hours or GPU-hours, to find headroom for co-scheduling. Relevant to job scripts: over half of node-hours use under 50% of node memory, CPU use clusters at one thread per core with SMT unused, and about 8-15% of Booster GPU-hours show no kernel activity, which the authors hypothesise comes from full-node allocations where jobs do not use all four GPUs. The focus is scheduling policy, not user scripts.",
+  "instances": [
+    {
+      "instance_id": "resources-juwels-utilization-i01",
+      "practice": "Allocating a full 4-GPU node while the job is configured to use fewer than all four GPUs",
+      "quote": "We also hypothesize that some fully idle GPUs likely result from allocating full nodes, even though a given job may not be configured to use all 4 GPUs.",
+      "locator": "III.C GPU Utilization",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "JUWELS Booster (four A100 per node, node sharing not used so jobs have exclusive access to all node resources). The cause is a hypothesis; idle GPUs are identified from NVML data, and the authors also relate the higher November idle share to a set of CPU-heavy jobs.",
+      "benign_cases": "not stated",
+      "remedy": "Co-schedule several such jobs on one node (a scheduling-side change); no user-side script remedy is stated.",
+      "magnitude": "About 8% of GPU-hours record no kernels at all (Li et al. on Perlmutter: about 15%); the discussion cites 8-15% of fully idle GPU compute hours."
+    },
+    {
+      "instance_id": "resources-juwels-utilization-i02",
+      "practice": "Running on exclusively allocated full nodes whose peak host-memory use stays below half of node memory",
+      "quote": "A majority of node-hours on both modules (~55 % on the Cluster and ~75 % on the Booster, averaged over both datasets) are accounted for by jobs that never consume more than 50 % of the DDR4 available to them.",
+      "locator": "III.A Main Memory on the CPU",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Memory is not a user-requested quantity here, because nodes are exclusive. Utilization is normalised to the maximum observed value (90.84 GiB on the Cluster, 492.69 GiB on the Booster), not the nominal capacity, and includes OS and GPFS usage. Memory bandwidth was not measured.",
+      "benign_cases": "The remaining node-hours (about a quarter on the Booster in November) belong to a distinct class of jobs that use most or all of the DDR4, including jobs that hit out-of-memory errors.",
+      "remedy": "not stated",
+      "magnitude": "About 55% (Cluster) and about 75% (Booster) of node-hours come from jobs with peak DDR4 use of at most 50%; for both modules over 50% of the plot area lies below the maximum-utilization curves."
+    },
+    {
+      "instance_id": "resources-juwels-utilization-i03",
+      "practice": "Fixing a job-level allocation above the job's peak resource demand instead of matching peak demand",
+      "quote": "it is clear that the bulk of theoretically possible improvements come from optimizing static allocations to better reflect peak demands",
+      "locator": "III.A Main Memory on the CPU",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "measures-effect",
+      "conditions": "Derived from the area under the CDF of per-job maximum utilization (idle resource-hours a perfect static allocation would reclaim) versus the area between the maximum and average CDFs (extra gain from a perfect dynamic allocation). Shown for memory and CPU; requires predicting each job's peak utilization, which the authors call non-trivial.",
+      "benign_cases": "not stated",
+      "remedy": "Size static allocations to the job's peak utilization; dynamic matching to the time profile would add only marginal gains.",
+      "magnitude": "Area under the maximum CDF is significantly larger than the area between maximum and average; areas differ by at most 3% between the November and January datasets."
+    },
+    {
+      "instance_id": "resources-juwels-utilization-i04",
+      "practice": "Using only physical cores (one thread per core, SMT/hyperthreads unused) on a full-node allocation",
+      "quote": "in reality one would assume that codes running only on the physical cores are doing so because they are already bound by memory bandwidth, and so co-scheduling other jobs would almost certainly lead to contention",
+      "locator": "III.B CPU Compute",
+      "element": "D",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "counterexample",
+      "conditions": "JUWELS Cluster nodes (48 physical, 96 logical cores). The authors infer, without verifying, that jobs near 50% utilization are memory-bandwidth bound; jobs near 25% might be memory bound where fewer cores balance compute against memory bandwidth or improve cache reuse.",
+      "benign_cases": "Running one thread per core is called a sensible operating point; the sharp CDF corners on the Cluster are described as about as close to optimal as one could realistically hope for.",
+      "remedy": "not stated",
+      "magnitude": "About 68% of Cluster node-hours sit at the one-thread-per-core step near 50% utilization; only about 12% of CPU and about 3% of GPU node-hours reach significantly above 50%."
+    }
+  ],
+  "tools_or_rules": [
+    "LLview: JSC reporting and visualization tool that maps Prometheus, NVML and IBMS monitoring data to Slurm job data and shows per-job utilization reports to users and operators.",
+    "NVML GPU utilization: percent of time in a sample period during which one or more kernels executed, an optimistic measure that the authors say limits its use for judging efficiency."
+  ],
+  "figure_dependent_claims": [
+    "Shapes of the CDFs for memory, CPU, GPU, power and interconnect utilization (Figs. 4-9); only the annotated summary values are in the text.",
+    "Kink at six hours in the Booster job-duration CDF and the grouping of node-hours near the 24 h limit (Fig. 2)."
+  ],
+  "snowball_leads": [
+    "Li 2023, Analyzing resource utilization in an HPC system: A case study of NERSC's Perlmutter",
+    "Turner 2017, A survey of application memory usage on a national supercomputer: An analysis of memory requirements on ARCHER",
+    "Peng 2021, A holistic view of memory utilization on HPC systems: Current and future trends"
+  ],
+  "notes": "Authors state the aim is co-scheduling and node-sharing potential, so the job-script link is indirect. Nodes are exclusive on both modules, so memory and CPU under-use are not user request sizing, and users cannot tune them. GPU idle attribution is an untested hypothesis. The NVML metric counts any kernel as in use, so true GPU under-use is higher than reported. One-minute sampling and no memory-bandwidth data. The 8% GPU idle share compares with about 15% for Perlmutter (Li et al.); the dataset also excludes development queues. The reference list in the text file is garbled."
+}

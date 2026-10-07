@@ -584,20 +584,24 @@
     "year": 2020,
     "doi_or_arxiv": null,
     "url": "https://hpc.dmi.unibas.ch/wp-content/uploads/sites/87/2020/10/2020_thomas_jakobsche_ma_thesisfebruary2020.pdf",
-    "status": "partial",
+    "status": "full_read",
     "relevance_class": "Direct",
-    "relevance_reason": "Master thesis includes a Slurm job-script generator and performance analysis; substantive report candidate, evaluation scope unconfirmed.",
-    "record_path": "papers/batch-jakobsche-2020-pap-partial.md",
+    "relevance_reason": "Substantive institutional thesis contributes an original Slurm job-script generator and workflow associating scripts/configuration metadata with measured profiles; tool prior art and measurement-design support, not evaluated script-defect detection.",
+    "record_path": "papers/batch-jakobsche-2020-pap.md",
     "page_count": 94,
-    "reader": "review_batch_configuration (AI; human validation pending)",
-    "key_finding": "Screening only: accompanying Slurm script generator within a profiling/database portal; no evaluated script-checking method established by the screened passages.",
-    "limitation": "Only 19 nonconsecutive PDF pages screened; remaining main text, figures and full references unread. Not counted as full read or completed inclusion.",
-    "exclusion_or_access_reason": "Available but incomplete prior-art follow-up, not an access failure; parent authorized retaining if no uniquely close evaluated checker identified in screening.",
+    "reader": "remaining_batch (AI continuation reader; human validation pending)",
+    "key_finding": "PAP exposes dynamic Slurm resource/execution fields and editable generated output, and stores job scripts alongside application/version/problem/configuration and profiles. Figures 5.3 and 5.4 appear exchanged; the generator is actually visible in Figure 5.4 on PDF p.69.",
+    "limitation": "No controlled generator, checker, usability or performance evaluation; illustrative profile entries have unreported collection/repetition details. Compilation remains manual and scorep-score extraction loses process/thread system-tree information. Source code, portal operation and external artifacts unverified; human validation pending.",
+    "exclusion_or_access_reason": null,
     "local_source_path": "/private/tmp/icpe-slr-corpus/batch/jakobsche-2020-pap.pdf",
-    "screening_coverage": "PDF pp.1-9,54-55,68-69,85-90 read; Figure 5.3 on PDF p.68 visually inspected and appears to show profile extraction rather than its captioned generator. Remaining thesis unread.",
+    "screening_coverage": "Fresh complete continuation reading replaces historical partial receipt; all94 supplied PDF pages and visuals covered; prior19-page screening retained as history in the prior record and prior_screening_coverage.",
     "access_attempts": [],
-    "publication_status": "University of Basel master thesis, 14 February 2020",
-    "source_lane": "batch"
+    "publication_status": "University of Basel master thesis, 14 February 2020; no peer-reviewed venue established",
+    "source_lane": "batch",
+    "prior_screening_coverage": "PDF pp.1-9,54-55,68-69,85-90 read; Figure 5.3 on PDF p.68 visually inspected and appears to show profile extraction rather than its captioned generator. Remaining thesis unread.",
+    "exact_edition": "University of Basel master thesis dated 14 February 2020, 94-page institutional PDF with October 2020 PDF metadata and scanned academic-integrity declaration on final page.",
+    "reading_coverage": "All 94 PDF pages in sequential untruncated text chunks 1-12,13-24,25-34,35-46,47-58,59-70,71-84,85-94; all 39 reference entries; all 68 figures and 2 tables visually inspected across 60 rendered pages, plus higher-resolution generator inspection and visual reading of scanned German administrative declaration on PDF p.94. No research appendix.",
+    "human_validation": "pending"
   },
   {
     "id": "batch-townsend-nicholson-2020-education",
@@ -678,19 +682,35 @@
     "year": 2024,
     "doi_or_arxiv": "arXiv:2405.00030v1",
     "url": "https://arxiv.org/abs/2405.00030v1",
-    "status": "candidate",
-    "relevance_class": "Direct",
-    "relevance_reason": "Operational cluster guide; eligibility as a substantive scholarly technical report requires full-text screening, not presumed.",
-    "record_path": null,
+    "status": "excluded",
+    "relevance_class": null,
+    "relevance_reason": "Direct-topic candidate, but complete screening finds generic operational deployment/usage guidance and examples without qualifying concrete research evidence or an original job-configuration analysis method.",
+    "record_path": "papers/batch-majee-2024-deepops-excluded.md",
     "page_count": 32,
-    "reader": "review_batch_configuration (AI; human validation pending)",
-    "key_finding": null,
-    "limitation": "Metadata only; main paper unread; may be an operational guide rather than eligible research.",
-    "exclusion_or_access_reason": null,
-    "local_source_path": null,
-    "screening_coverage": "arXiv metadata and abstract only",
-    "access_attempts": [],
-    "source_lane": "batch"
+    "reader": "remaining_batch (AI continuation reader; human validation pending)",
+    "key_finding": "Slurm command tables, an example one-node GPU training script and setup/GPU-visibility screenshots provide tutorial guidance rather than evaluated defects, utilization effects or detection methods.",
+    "limitation": "No research sample, controlled comparison, measured training or resource-use result, repetitions or uncertainty; external linked software/papers were not independently read or executed. Human eligibility validation pending.",
+    "exclusion_or_access_reason": "Excluded after complete 32-page screening as a generic operational tutorial with no qualifying concrete research or original method contribution. Does not count toward eligible full reads; no main-text access block.",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/batch/majee-2024-deepops.pdf",
+    "screening_coverage": "Complete full-text screening of all32 supplied pages and all figures/tables; excluded on eligibility, not access or reading completeness.",
+    "access_attempts": [
+      {
+        "date": "2026-10-03",
+        "url": "https://arxiv.org/abs/2405.00030v1",
+        "outcome": "Version-specific primary metadata opened successfully through web tool."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://arxiv.org/pdf/2405.00030v1",
+        "outcome": "PDF downloaded successfully with curl; pdfinfo confirms32 pages and complete text/visual reading performed."
+      }
+    ],
+    "source_lane": "batch",
+    "prior_screening_coverage": "arXiv metadata and abstract only",
+    "exact_edition": "arXiv:2405.00030v1, version-specific PDF; arXiv/side-label date 29 February 2024, title-page date 2 May 2024; both preserved without inferring a separately reviewed edition.",
+    "reading_coverage": "All32 PDF pages in sequential untruncated chunks1-8,9-16,17-24,25-32; all8 chapters and final resources; all3 figures and5 tables visually inspected, plus sample job-script pages. No conventional bibliography or appendix; all inline reference/link descriptions read, external linked contents not read.",
+    "publication_status": "arXiv operational guide/preprint; no peer-reviewed venue reported",
+    "human_validation": "pending"
   },
   {
     "id": "batch-biggs-2024-hpc-support",
@@ -1026,22 +1046,23 @@
     "year": 2026,
     "doi_or_arxiv": "arXiv:2507.18062v2",
     "url": "https://arxiv.org/abs/2507.18062v2",
-    "status": "candidate",
+    "status": "full_read",
     "relevance_class": "Transferable analysis method",
     "relevance_reason": "Workflow structure, timeout configuration, and context-sensitive best-practice compliance offer a script-corpus analysis design.",
-    "record_path": null,
+    "record_path": "papers/methods-gha-compliance.md",
     "page_count": 41,
-    "reader": "/root/review_configuration_methods (AI)",
-    "key_finding": null,
-    "limitation": "Only abstract/edition metadata screened. Workflow settings and platform defaults differ from Slurm; no prevalence transfer.",
-    "exclusion_or_access_reason": "Full author text retrieved but not yet fully read; candidate only, not a missing-main-text access gap.",
-    "study_family": null,
-    "edition": "Preprint v2, 3 August 2026; originally submitted 24 July 2025",
+    "reader": "/root/remaining_methods (AI)",
+    "key_finding": "Static workflow analysis benefits from semantic intent, effective defaults and applicable-rule denominators; a 382-workflow compliance sample does not measure runtime waste or Slurm rates.",
+    "limitation": "Selected popular public repositories; dependent workflows and multiple testing; unresolved rule/table arithmetic and held-out classifier accuracy. Runtime effects and effective token policy unmeasured; artifacts unexamined. Human validation pending.",
+    "exclusion_or_access_reason": null,
+    "study_family": "arXiv v1/v2 are one report; RQ1-RQ3 share the 7,668-repository frame, and RQ2-RQ3 share 382 workflows. Exact overlap with other GitHub Actions studies unverified.",
+    "edition": "arXiv:2507.18062v2, 3 August 2026, 41 pages; primary arXiv metadata verified; v1 submitted 24 July 2025",
     "alternate_source_url": "https://arxiv.org/pdf/2507.18062v2",
     "human_validation": "pending",
     "search_cutoff": "2026-10-03",
     "local_source_path": "/private/tmp/icpe-slr-corpus/methods/gha-compliance.pdf",
-    "source_lane": "methods"
+    "source_lane": "methods",
+    "coverage": "All 41 PDF pages sequentially 1-9,10-18,19-26,27-34,35-41; all sections, 52 references, Tables 1-16 and Figures 1-7; no appendix. Per-page extraction corrected false form feeds; pp.10,11,12,14 visually inspected. Linked replication package not audited."
   },
   {
     "id": "methods-configv",
@@ -1906,22 +1927,23 @@
     "year": 2024,
     "doi_or_arxiv": "10.1007/s10664-024-10471-7",
     "url": "https://link.springer.com/article/10.1007/s10664-024-10471-7",
-    "status": "candidate",
+    "status": "full_read",
     "relevance_class": "Transferable analysis method",
     "relevance_reason": "Distinguishes disappearing warnings from intentional fixes and developer acceptance, important for validating a configuration-smell catalog.",
-    "record_path": null,
+    "record_path": "papers/methods-fixing-docker-smells.md",
     "page_count": 29,
-    "reader": "/root/review_configuration_methods (AI)",
-    "key_finding": null,
-    "limitation": "Discovery/screening only; full paper not read. Does not establish Slurm prevalence or effects.",
-    "exclusion_or_access_reason": "Full author-hosted text retrieved but not read; candidate only, not a missing-main-text access gap.",
-    "study_family": "Uses subset of Eng/Hindle World of Code Dockerfiles; 2022 arXiv proposal is same study family and not separate results",
-    "edition": "Empirical Software Engineering 29, article 108, 2024; prefer completed study over 2022 proposal",
+    "reader": "/root/remaining_methods (AI)",
+    "key_finding": "Only 336/1,000 warning-removing commits were judged functionality-preserving repairs; 83/143 proposed PRs were accepted or merged, with intent- and repair-specific exceptions including later package unavailability.",
+    "limitation": "Overlapping selected Docker history frame and hand-screened interventions; acceptance is not detector precision or operational benefit. Introduction says 157 PRs versus 143 in results; accepted-but-unmerged included in 83; further timing/table inconsistencies. Artifacts unexamined; human validation pending.",
+    "exclusion_or_access_reason": null,
+    "study_family": "Overlaps Eng/Hindle World of Code Dockerfile frame in methods-docker-over-time, refreshed March 2023; new analysis/intervention, not independent prevalence replication. 2022 proposal and 2024 completed report are one study family; exact overlap with other Docker corpora unverified.",
+    "edition": "29-page complete author manuscript, PDF created 27 June 2024, placeholder journal/acceptance fields; publisher identity and selected result passages verified as Empirical Software Engineering 29, article 108, published 6 July 2024; full publisher edition not read",
     "alternate_source_url": "https://sscalabrino.github.io/files/2024/EMSE2024FixingDockerfileSmells.pdf",
     "human_validation": "pending",
     "search_cutoff": "2026-10-03",
     "local_source_path": "/private/tmp/icpe-slr-corpus/methods/fixing-docker-smells.pdf",
-    "source_lane": "methods"
+    "source_lane": "methods",
+    "coverage": "All 29 PDF pages sequentially 1-7,8-14,15-21,22-29; pp.27-29 references/biographies reread after combined output obscured some entries. All 23 references, Tables 1-4 and Figures 1-12; no appendix. pp.8,11,12,16,18,19,20,23 visually inspected. Replication package and external PR discussions not independently audited."
   },
   {
     "id": "methods-gha-failures",
@@ -1938,22 +1960,23 @@
     "year": 2026,
     "doi_or_arxiv": "10.1145/3749371",
     "url": "https://doi.org/10.1145/3749371",
-    "status": "candidate",
+    "status": "full_read",
     "relevance_class": "Transferable analysis method",
     "relevance_reason": "Taxonomy based on failed workflow executions/logs plus developer validation offers an execution-backed counterpart to static configuration warnings.",
-    "record_path": null,
+    "record_path": "papers/methods-gha-failures.md",
     "page_count": 29,
-    "reader": "/root/review_configuration_methods (AI)",
-    "key_finding": null,
-    "limitation": "Screening only. Workflow failures include application/test failures; full reading must isolate configuration-linked causes and transferable validation methods.",
-    "exclusion_or_access_reason": "Full author text retrieved but not yet fully read; candidate only, not a missing-main-text access gap.",
-    "study_family": null,
-    "edition": "TOSEM 35(5), article 139, 2026; publisher lists 24 April 2026 publication",
+    "reader": "/root/remaining_methods (AI)",
+    "key_finding": "Execution-log annotation separates 315 project-related and 60 workflow-related cases among 375 sampled failures; log/survey triangulation supports taxonomy design without estimating overall failure incidence or avoidable resource waste.",
+    "limitation": "Popular active Java repositories, no-log failures excluded, run/job/rerun units and shared history unresolved; 151/7,657 survey responses and perceived frequencies use different denominators. Causes not systematically replayed; artifacts unexamined. ACM 403 prevents fresh final-issue verification; full accepted text read. Human validation pending.",
+    "exclusion_or_access_reason": null,
+    "study_family": "375-log taxonomy and 151-response survey are components of one report. Exact overlap with other GitHub Actions corpora and unread On the Reruns of GitHub Actions Workflows (2026) is unverified; shared authors/platform do not establish independence or duplication.",
+    "edition": "29-page author-hosted ACM accepted manuscript: cover plus 28 numbered article pages, accepted 6 July 2025, ACM download cover dated 23 December 2025, 2025 copyright and placeholder issue. DOI/title/authors verified in PDF and author list; canonical 2026 TOSEM 35(5), article 139 metadata retained but not freshly verified because publisher returned 403",
     "alternate_source_url": "https://jiangnanpro.github.io/assets/pdf/3749371.pdf",
     "human_validation": "pending",
     "search_cutoff": "2026-10-03",
     "local_source_path": "/private/tmp/icpe-slr-corpus/methods/gha-failures.pdf",
-    "source_lane": "methods"
+    "source_lane": "methods",
+    "coverage": "All 29 PDF pages sequentially 1-6,7-12,13-18,19-24,25-29; cover, all sections, 69 references, Tables 1-4 and Figures 1-6; no appendix. pp.9,12,15,18,19,20 visually inspected; Table 4/prose supply exact values for small Figure 6 labels. Replication package and individual run links not independently audited."
   },
   {
     "id": "methods-glitch-demo-companion",
@@ -1966,23 +1989,70 @@
       "Alexandra Mendes"
     ],
     "year": 2023,
-    "doi_or_arxiv": "10.1109/ASE56229.2023.00162; arXiv:2308.09458",
-    "url": "https://arxiv.org/abs/2308.09458",
-    "status": "excluded",
-    "relevance_class": null,
-    "relevance_reason": "Companion tool demonstration to the queued GLITCH empirical study.",
-    "record_path": null,
-    "page_count": null,
-    "reader": "/root/review_configuration_methods (AI)",
-    "key_finding": null,
-    "limitation": "Discovery/screening only; full paper not read. Does not establish Slurm prevalence or effects.",
-    "exclusion_or_access_reason": "Do not count separately in this bounded queue: abstract and author tool page identify companion demonstration; no distinct independent empirical study established. Can revisit if full paper adds a substantive new study.",
-    "study_family": "GLITCH",
-    "edition": null,
-    "alternate_source_url": null,
+    "doi_or_arxiv": "10.1109/ASE56229.2023.00162; arXiv:2308.09458v1",
+    "url": "https://arxiv.org/abs/2308.09458v1",
+    "status": "full_read",
+    "relevance_class": "Transferable analysis method",
+    "relevance_reason": "Substantive extension of the GLITCH adapter/visitor method plus a new design-smell warning-overlap experiment; qualifies as method transfer without requiring an independent underlying study.",
+    "record_path": "papers/methods-glitch-demo-companion.md",
+    "page_count": 4,
+    "reader": "/root/reassess_eligibility (AI)",
+    "key_finding": "Shared representation and configurable technology-specific visitors support expanded IaC analysis; warning overlap and boundary disagreements are useful evaluation lessons but do not constitute design-smell precision or recall.",
+    "limitation": "Reuses GLITCH 2022 corpora; detector-positive 80-Puppet/160-Chef subset; design-smell oracle and control/data-flow extensions remain future work. No Slurm occurrence or operational benefit measured.",
+    "exclusion_or_access_reason": "Initial abstract-screening exclusion superseded after complete primary-text reassessment. No main-text access gap; artifacts and publisher-edition equivalence remain unaudited.",
+    "study_family": "GLITCH: 2023 method extension and design-smell comparison reuse the 2022 corpus; repeated security-study results are not independent evidence.",
+    "edition": "arXiv:2308.09458v1, submitted 18 August 2023, 4 pages; author edition of ASE 2023 pp. 2042-2045.",
+    "alternate_source_url": "https://researchportal.ulisboa.pt/en/publications/polyglot-code-smell-detection-for-infrastructure-as-code-with-gli/",
     "human_validation": "pending",
     "search_cutoff": "2026-10-03",
-    "source_lane": "methods"
+    "source_lane": "methods",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/methods/glitch-demo-companion.pdf",
+    "coverage": {
+      "status": "complete_supplied_edition",
+      "sequential_page_ranges": [
+        "1-4"
+      ],
+      "text_truncation": false,
+      "references": "All 10 entries",
+      "appendices": "None present",
+      "tables": "Table I",
+      "figures": "Figures 1-4",
+      "visual_pages": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "unread_supplements": [
+        "Figshare 10.6084/m9.figshare.21407058.v1 replication package",
+        "implementation/wiki",
+        "demonstration video"
+      ],
+      "observations": [
+        "pp. 1-2: nested constructs, new Docker/Terraform adapters and technology-specific visitors",
+        "pp. 3-4: warning matching and enriched design-smell comparison",
+        "p. 4: design-smell oracle and control/data-flow support remain future work"
+      ]
+    },
+    "reassessment_rationale": "The original exclusion required a distinct independent empirical study, whereas the protocol admits substantive transferable analysis methods. Full text contains a new rule/adapter extension and incremental comparison. Retain one distinct report, preserve GLITCH dependence, and do not double-count repeated security results.",
+    "eligibility_decision": "include",
+    "screening_history": [
+      {
+        "date": "2026-10-03",
+        "stage": "initial_abstract_screening",
+        "status": "excluded",
+        "relevance_reason": "Companion tool demonstration to the queued GLITCH empirical study.",
+        "exclusion_or_access_reason": "Do not count separately in this bounded queue: abstract and author tool page identify companion demonstration; no distinct independent empirical study established. Can revisit if full paper adds a substantive new study.",
+        "limitation": "Discovery/screening only; full paper not read. Does not establish Slurm prevalence or effects."
+      },
+      {
+        "date": "2026-10-03",
+        "stage": "complete_primary_text_reassessment",
+        "status": "full_read",
+        "decision": "include",
+        "reason": "The original exclusion required a distinct independent empirical study, whereas the protocol admits substantive transferable analysis methods. Full text contains a new rule/adapter extension and incremental comparison. Retain one distinct report, preserve GLITCH dependence, and do not double-count repeated security results."
+      }
+    ]
   },
   {
     "id": "methods-security-taxonomy-only",
@@ -1995,23 +2065,75 @@
       "Tegawende F. Bissyande"
     ],
     "year": 2025,
-    "doi_or_arxiv": "arXiv:2509.18761",
-    "url": "https://arxiv.org/abs/2509.18761",
-    "status": "excluded",
-    "relevance_class": null,
-    "relevance_reason": "Security taxonomy and LLM-assisted discovery surfaced in search.",
-    "record_path": null,
-    "page_count": null,
-    "reader": "/root/review_configuration_methods (AI)",
-    "key_finding": null,
-    "limitation": "Discovery/screening only; full paper not read. Does not establish Slurm prevalence or effects.",
-    "exclusion_or_access_reason": "Initial abstract screening: no performance/job-configuration connection or additional necessary analysis-method transfer established beyond already queued IaC methods. Excluded from bounded methods queue; not fully read.",
-    "study_family": null,
-    "edition": null,
+    "doi_or_arxiv": "arXiv:2509.18761v1; 10.48550/arXiv.2509.18761",
+    "url": "https://arxiv.org/abs/2509.18761v1",
+    "status": "full_read",
+    "relevance_class": "Transferable analysis method",
+    "relevance_reason": "Concrete commit-pair-to-taxonomy-to-checker method transfers to script-catalog construction and evaluation design. Eligibility does not require novelty relative to queued IaC methods; security prevalence remains outside Slurm evidence.",
+    "record_path": "papers/methods-security-taxonomy.md",
+    "page_count": 20,
+    "reader": "/root/reassess_eligibility (AI)",
+    "key_finding": "Presents paired-change sampling, dual category derivation, human reconciliation and rule generation; interpretation requires preserving positive-case selection, inconsistent sample totals, tool/treatment confounding and non-executable rule failures.",
+    "limitation": "1,050 versus 1,094 snippets unresolved; 212 positive oracle cases; no naming-convention example; validation treatment changes with tool/language; precision includes compilation-failure cases; full artifacts/category catalog unaudited. No Slurm evidence.",
+    "exclusion_or_access_reason": "Initial abstract-screening exclusion superseded by full-text method-transfer assessment. Complete preprint read; no main-text access gap. Artifact and human claim validation remain pending.",
+    "study_family": "War et al. IaC taxonomy/linter study: common mined-change frame across taxonomy, history and rule questions; exact overlap with prior IaC project/blob datasets unverified.",
+    "edition": "arXiv:2509.18761v1, submitted 23 September 2025, 20 pages; preprint. PDF title adds scripts after code.",
     "alternate_source_url": null,
     "human_validation": "pending",
     "search_cutoff": "2026-10-03",
-    "source_lane": "methods"
+    "source_lane": "methods",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/methods/security-taxonomy.pdf",
+    "coverage": {
+      "status": "complete_supplied_edition",
+      "sequential_page_ranges": [
+        "1-4",
+        "5-8",
+        "9-12",
+        "13-15",
+        "16-20"
+      ],
+      "text_truncation": false,
+      "references": "All 43 entries",
+      "appendices": "None present",
+      "tables": "Tables 1-2",
+      "figures": "Figures 1-8",
+      "visual_pages": [
+        5,
+        9,
+        13,
+        14,
+        15
+      ],
+      "unread_supplements": [
+        "anonymous replication repository https://anonymous.4open.science/r/Taxonomy-of-smells-6E6F",
+        "complete 62-category list and intermediate decision logs outside the paper"
+      ],
+      "observations": [
+        "pp. 6-10: positive selection, paired-change category routes, validation groups and model setup",
+        "pp. 13-16: composition/count plots, 212-case precision table and Terrascan compilation explanation",
+        "pp. 17-18: nondeterminism, limited category validation, untested practitioner usefulness and external artifact boundary",
+        "pp. 19-20: all references read"
+      ]
+    },
+    "reassessment_rationale": "The earlier reason mixed an unestablished transfer connection with novelty relative to queued methods. Full text supplies a concrete transferable construction/evaluation procedure. Include for Method/Qualification only; substantial measurement concerns limit synthesis but are not an unstated exclusion rule.",
+    "eligibility_decision": "include",
+    "screening_history": [
+      {
+        "date": "2026-10-03",
+        "stage": "initial_abstract_screening",
+        "status": "excluded",
+        "relevance_reason": "Security taxonomy and LLM-assisted discovery surfaced in search.",
+        "exclusion_or_access_reason": "Initial abstract screening: no performance/job-configuration connection or additional necessary analysis-method transfer established beyond already queued IaC methods. Excluded from bounded methods queue; not fully read.",
+        "limitation": "Discovery/screening only; full paper not read. Does not establish Slurm prevalence or effects."
+      },
+      {
+        "date": "2026-10-03",
+        "stage": "complete_primary_text_reassessment",
+        "status": "full_read",
+        "decision": "include",
+        "reason": "The earlier reason mixed an unestablished transfer connection with novelty relative to queued methods. Full text supplies a concrete transferable construction/evaluation procedure. Include for Method/Qualification only; substantial measurement concerns limit synthesis but are not an unstated exclusion rule."
+      }
+    ]
   },
   {
     "id": "methods-hpc-performance-bugs-boundary",
@@ -2173,16 +2295,16 @@
     "source_lane": "methods"
   },
   {
-    "status": "candidate",
+    "status": "full_read",
     "relevance_class": "Transferable analysis method",
-    "record_path": null,
+    "record_path": "papers/methods-convergence.md",
     "page_count": 16,
-    "reader": "/root/review_configuration_methods (AI)",
-    "key_finding": null,
+    "reader": "/root/remaining_methods (AI)",
+    "key_finding": "Resource idempotence plus pairwise preservation suffices for convergence in a deterministic atomic-action model; partial-state testing finds restart/cleanup interactions that a successful whole rerun can miss.",
     "human_validation": "pending",
     "search_cutoff": "2026-10-03",
-    "study_family": null,
-    "edition": "OOPSLA 2016 proceedings pp. 328–343; author-hosted copy",
+    "study_family": "citac/Puppet convergence-testing family builds on Hummer et al. Testing Idempotence for Infrastructure as Code (2013); one prior Chef timezone example translated to Puppet. Exact corpus overlap with related Puppet analyses unverified; known example is not independent new evidence.",
+    "edition": "16-page institutional author-hosted OOPSLA 2016 proceedings copy, printed pp.328-343; title/authors/DOI/venue verified in PDF; DOI resolver browsing failed",
     "id": "methods-convergence",
     "title": "Asserting Reliable Convergence for Configuration Management Scripts",
     "authors": [
@@ -2194,11 +2316,12 @@
     "doi_or_arxiv": "10.1145/2983990.2984000",
     "url": "https://www.infosys.tuwien.ac.at/team/sd/papers/OOPSLA_2016_O_Hanappi.pdf",
     "relevance_reason": "Configuration convergence testing could inform preparation and restart behavior.",
-    "limitation": "Discovery only; exact report/version and applicability require full reading.",
-    "exclusion_or_access_reason": "Complete 16-page author-hosted PDF retrieved on 2026-10-03; only first page screened to verify identity. Candidate, not fully read, and not a missing-main-text access gap.",
+    "limitation": "101 manually selected Docker-compatible Puppet modules and 11 enriched known-bug configurations; finite state/observation coverage and no representative recall or prevalence oracle. Preservation is sufficient, not necessary; no measured Slurm savings. Artifacts unexamined; human validation pending.",
+    "exclusion_or_access_reason": null,
     "alternate_source_url": "https://doi.org/10.1145/2983990.2984000",
     "local_source_path": "/private/tmp/icpe-slr-corpus/methods/convergence.pdf",
-    "source_lane": "methods"
+    "source_lane": "methods",
+    "coverage": "All 16 PDF pages sequentially 1-4,5-8,9-12,13-16; main sections, 34 references, Appendix A.1-A.3, Tables 1-5, Figures 1-6 and Listings 1-3. p.12 visually inspected for Table 5 and Figures 5-6. Source/evaluation artifacts not audited."
   },
   {
     "status": "full_read",
@@ -2786,24 +2909,27 @@
     "authors": [
       "Mireya Paredes",
       "Graham Riley",
-      "Mikel Lujan"
+      "Mikel Luján"
     ],
     "year": 2016,
-    "doi_or_arxiv": "arXiv:1604.02844v1",
+    "doi_or_arxiv": "arXiv:1604.02844v1; published DOI 10.1145/2903150.2903180",
     "url": "https://arxiv.org/abs/1604.02844v1",
-    "status": "candidate",
+    "status": "full_read",
     "relevance_class": "Supporting HPC evidence",
-    "relevance_reason": "Explicit experiments on hyperthreading and thread affinity; extract only launch-configuration evidence if full text supports it.",
-    "record_path": null,
-    "page_count": null,
-    "reader": "/root/review_placement_threading",
-    "key_finding": null,
-    "limitation": "Screening only; no complete-paper evidence extracted. Eligibility and human validation pending.",
+    "relevance_reason": "Measured thread-count/core-sharing and OpenMP-affinity effects in native Xeon Phi BFS; separate SIMD/kernel optimization from launch-configuration evidence.",
+    "record_path": "papers/placement-bfs-affinity.md",
+    "page_count": 10,
+    "reader": "/root/remaining_placement (AI; human validation pending)",
+    "key_finding": "Spreading a fixed 48-thread team across more physical cores improves TEPS, while total throughput still scales to reported 236 threads on 59 cores using all four contexts/core. Occupying the OS-reserved 60th core coincides with a sharp drop.",
+    "limitation": "One accelerator and synthetic BFS graph family; fixed-team comparison changes physical-core coverage and sharing together. Full affinity-policy grid/raw timing unavailable; harmonic-mean explanation and thread-count list/result inconsistent. No Slurm/default/prevalence/checker evidence; human validation pending.",
     "exclusion_or_access_reason": null,
-    "local_source_path": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/placement-bfs-affinity.pdf",
     "human_validation": "pending",
-    "screening_only": true,
-    "source_lane": "placement"
+    "screening_only": false,
+    "source_lane": "placement",
+    "exact_edition": "arXiv v1 submitted 2016-04-11, 10 PDF pages; publisher edition not compared",
+    "reading_coverage": "Complete sequential untruncated PDF 1-2, 3-4, 5-6, 7-8, 9-10; references and all text covered; original pp. 7-9 visually checked",
+    "study_family": "2016 BFS vectorization; later same-author hybrid BFS discovered but unread, no independent-replication count"
   },
   {
     "id": "placement-openmp-affinity-design",
@@ -2815,21 +2941,24 @@
       "Dieter an Mey"
     ],
     "year": 2012,
-    "doi_or_arxiv": null,
-    "url": "https://link.springer.com/book/10.1007/978-3-642-30961-8",
-    "status": "candidate",
+    "doi_or_arxiv": "10.1007/978-3-642-30961-8_2",
+    "url": "https://link.springer.com/chapter/10.1007/978-3-642-30961-8_2",
+    "status": "full_read",
     "relevance_class": "Supporting HPC evidence",
-    "relevance_reason": "Publisher contents and author explanation identify standardized affinity controls and limitations of vendor-specific/static binding; chapter full text needed.",
-    "record_path": null,
-    "page_count": null,
-    "reader": "/root/review_placement_threading",
-    "key_finding": null,
-    "limitation": "Screening only; no complete-paper evidence extracted. Eligibility and human validation pending.",
-    "exclusion_or_access_reason": "Publisher proceedings contents accessible; individual chapter full text not yet attempted.",
-    "local_source_path": null,
+    "relevance_reason": "Historical affinity-model design explains hardware places, per-region/nested policies and per-MPI-process restrictions; supports information requirements rather than measured application-policy benefits.",
+    "record_path": "papers/placement-openmp-affinity-design.md",
+    "page_count": 14,
+    "reader": "/root/remaining_placement (AI; human validation pending)",
+    "key_finding": "Resource places, ordering and nested partitions determine thread placement; compact and spread serve different sharing/resource goals. Experimental IBM POWER runtime reports below 1% region-overhead impact without an application-performance evaluation.",
+    "limitation": "2012 proposal with historical grammar/policy names and unresolved capacity semantics, not current runtime defaults. Hardware/benchmark/repetition/raw overhead details absent; formal expressions contain inconsistencies. No Slurm study or evaluated checker; human validation pending.",
+    "exclusion_or_access_reason": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/openmp-affinity-author.pdf",
     "human_validation": "pending",
-    "screening_only": true,
-    "source_lane": "placement"
+    "screening_only": false,
+    "source_lane": "placement",
+    "exact_edition": "Official Springer publisher LNCS 7312 chapter, printed pp. 15-28; temporary basename says author but download is publisher edition",
+    "reading_coverage": "Complete sequential untruncated local publisher PDF 1-4, 5-8, 9-11, 12-14; 12 references/legal notices; all five original diagrams inspected",
+    "study_family": "OpenMP 2012 affinity-model proposal; related hwloc and earlier OpenMP papers, not replicated application timings"
   },
   {
     "id": "placement-cp2k-xeon-phi",
@@ -2840,20 +2969,23 @@
     ],
     "year": 2013,
     "doi_or_arxiv": null,
-    "url": "https://www.cp2k.org/docs",
-    "status": "candidate",
+    "url": "https://prace-ri.eu/wp-content/uploads/wp140.pdf",
+    "status": "full_read",
     "relevance_class": "Supporting HPC evidence",
-    "relevance_reason": "Pilot reference [18], PRACE technical report; assess thread/rank and affinity prescriptions separately from code changes.",
-    "record_path": null,
-    "page_count": null,
-    "reader": "/root/review_placement_threading",
-    "key_finding": null,
-    "limitation": "Screening only; no complete-paper evidence extracted. Eligibility and human validation pending.",
+    "relevance_reason": "MPI/OpenMP mixtures are measured under native-device memory limits and changing CP2K parallelism; concrete resource-feasibility evidence, with no affinity-policy comparison.",
+    "record_path": "papers/placement-cp2k-xeon-phi.md",
+    "page_count": 22,
+    "reader": "/root/remaining_placement (AI; human validation pending)",
+    "key_finding": "Memory replication constrains native MIC rank counts and threads expose additional contexts. Best reported native MIC changes 671 s at eight ranks × 16 threads to 451 s at 16 × 15 after code/library/layout changes, remaining slower than about 83 s host MPI-only.",
+    "limitation": "One lower-accuracy shortened Langasite benchmark; scientific input, code, library and launch mixture change. NativeMIC capacity differs from host; no isolated flag/binding effect, repetitions/uncertainty/raw grid absent. Final240-context narrative inconsistent; human validation pending.",
     "exclusion_or_access_reason": null,
-    "local_source_path": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/placement-cp2k-xeon-phi.pdf",
     "human_validation": "pending",
-    "screening_only": true,
-    "source_lane": "placement"
+    "screening_only": false,
+    "source_lane": "placement",
+    "exact_edition": "PRACE wp140 complete 22-page report; institutional publication 2013, PDF creation 2014-01-16",
+    "reading_coverage": "Complete sequential untruncated PDF 1-4, 5-8, 9-12, 13-16, 17-22; eight references, both complete inputs including coordinates; original pp. 3-5, 7-14 inspected",
+    "study_family": "CP2K/PRACE development family; cited by 2021 pilot, shares author/code history with 2014 Cray paper; wp152 different test case discovered unread"
   },
   {
     "id": "placement-efficient-mpi-placement",
@@ -2914,19 +3046,22 @@
     "year": 2014,
     "doi_or_arxiv": "10.1109/TPDS.2013.104; HAL:hal-00803548",
     "url": "https://www.francoistessier.info/documents/RR-8269.pdf",
-    "status": "candidate",
+    "status": "full_read",
     "relevance_class": "Supporting HPC evidence",
-    "relevance_reason": "Rank reordering and enforcement of topology-aware placement; 2013 report vs 2014 article is one paper family, not two counts. Compare overlap with 2010 TreeMatch work.",
-    "record_path": null,
-    "page_count": null,
-    "reader": "/root/review_placement_threading",
-    "key_finding": null,
-    "limitation": "Screening only; no complete-paper evidence extracted. Eligibility and human validation pending.",
+    "relevance_reason": "Implemented topology-aware rank/core mapping, launch-time binding and communicator reordering with workload-specific profiling requirements and conditional application results.",
+    "record_path": "papers/placement-multicore-placement.md",
+    "page_count": 37,
+    "reader": "/root/remaining_placement (AI; human validation pending)",
+    "key_finding": "TreeMatch yields workload/profile-dependent results: 256-rank ZEUS case 285.62 s versus 388.61 s round-robin, while NAS near ties/losses and increased short-run binding variability occur. Global and local reordering have different initial-placement limits.",
+    "limitation": "Linked TreeMatch family extending 2010 work, not independent universal replication. One cluster/few workloads, fixed aggregate communication/homogeneous-tree assumptions and no oversubscription. The 72-case assertion conflicts with listed factors implying 54; raw full case list unavailable; publisher edition/human validation pending.",
     "exclusion_or_access_reason": null,
-    "local_source_path": null,
+    "local_source_path": "/private/tmp/icpe-slr-corpus/placement/placement-multicore-placement.pdf",
     "human_validation": "pending",
-    "screening_only": true,
-    "source_lane": "placement"
+    "screening_only": false,
+    "source_lane": "placement",
+    "exact_edition": "Inria RR-8269 report 2013, HAL hal-00803548 submitted 2013-03-22; 37 PDF pages including covers/appendices; 2014 TPDS article same family, not compared",
+    "reading_coverage": "Complete sequential untruncated PDF 1-7, 8-12, 13-17, 18-22, 23-24, 25-27, 28-32, 33-37; all references, appendices/front matter covered; meaningful original tables/results/algorithms inspected",
+    "study_family": "2013 RR-8269/2014 TPDS one paper family; extends 2010 TreeMatch and 2009 MPI placement, shared authors/mechanisms/NAS family but different platforms"
   },
   {
     "id": "placement-mpipp",
@@ -4457,36 +4592,153 @@
     "title": "Modeling User Runtime Estimates",
     "authors": "Dan Tsafrir; Yoav Etsion; Dror G. Feitelson",
     "year": 2005,
-    "doi_or_arxiv": null,
+    "doi_or_arxiv": "10.1007/11605300_1",
     "url": "https://yoav.net.technion.ac.il/files/2016/05/Est05JSSPP.pdf",
-    "status": "candidate",
+    "status": "full_read",
     "relevance_class": "Direct",
-    "relevance_reason": "User-specified batch-job time limits, their accuracy and consequences; full-text eligibility pending for candidates.",
-    "record_path": null,
+    "relevance_reason": "Direct evidence about user-controlled batch runtime limits and their realistic simulation, including site maximums, outcome ambiguity and repeated requests.",
+    "record_path": "papers/walltime-modeling.md",
     "page_count": 34,
-    "reader": "parent Codex AI",
-    "key_finding": null,
-    "limitation": null,
+    "reader": "Codex AI continuation walltime reader",
+    "key_finding": "Popular rounded requests, site maximums and temporal user sessions affect walltime modeling; marginal distribution fit alone does not reproduce scheduling behavior.",
+    "limitation": "Four 1996–2003 historical trace families, additional cohort changes, fit/validation overlap, unresolved session dependence and mode-count inconsistencies; publisher edition and human validation pending.",
     "exclusion_or_access_reason": null,
-    "source_lane": "walltime"
+    "source_lane": "walltime",
+    "exact_edition": "34-page author manuscript Est05JSSPP.pdf, PDF creation metadata 2005-07-15; publisher chapter is 35 pages and unread",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/walltime/modeling-2005.pdf",
+    "retrieval_date": "2026-10-03",
+    "human_validation": "pending",
+    "study_family": "Same CTC/KTH/SDSC-SP2/Blue Horizon archive family as walltime-dynamics and walltime-predictions; different modeling subsets.",
+    "publication_identity_url": "https://link.springer.com/chapter/10.1007/11605300_1",
+    "full_reading_receipt": {
+      "consecutive_pdf_page_chunks": [
+        [
+          1,
+          6
+        ],
+        [
+          7,
+          12
+        ],
+        [
+          13,
+          18
+        ],
+        [
+          19,
+          24
+        ],
+        [
+          25,
+          30
+        ],
+        [
+          31,
+          34
+        ]
+      ],
+      "visual_pdf_pages": [
+        2,
+        5,
+        6,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        18,
+        20,
+        22,
+        26,
+        29,
+        31
+      ],
+      "figures_covered": 17,
+      "tables_covered": 6,
+      "references_covered": "1-29",
+      "appendix": "none in supplied edition",
+      "unread_boundaries": "Publisher edition comparison and linked artifacts not inspected or executed; no missing supplied main-text pages."
+    }
   },
   {
     "id": "walltime-predictions",
     "title": "Backfilling Using System-Generated Predictions Rather Than User Runtime Estimates",
     "authors": "Dan Tsafrir; Yoav Etsion; Dror G. Feitelson",
     "year": 2007,
-    "doi_or_arxiv": null,
+    "doi_or_arxiv": "10.1109/TPDS.2007.70606",
     "url": "https://yoav.net.technion.ac.il/files/2016/05/Pred07TPDS.pdf",
-    "status": "candidate",
+    "status": "full_read",
     "relevance_class": "Direct",
-    "relevance_reason": "User-specified batch-job time limits, their accuracy and consequences; full-text eligibility pending for candidates.",
-    "record_path": null,
+    "relevance_reason": "Directly analyzes user-requested runtime limits, their termination versus scheduling roles, history-based predictions and measured conditional scheduling consequences.",
+    "record_path": "papers/walltime-predictions.md",
     "page_count": 32,
-    "reader": "parent Codex AI",
-    "key_finding": null,
-    "limitation": null,
+    "reader": "Codex AI continuation walltime reader",
+    "key_finding": "Separating user kill limits from adaptive scheduling predictions improves simulated mean outcomes, while reservation delays and effects depend on predictor and policy.",
+    "limitation": "Same four historical trace families as dynamics; retrospective tuning on evaluation traces, different predictors for performance and reservation results, no modern Slurm deployment or independent uncertainty estimate; human validation pending.",
     "exclusion_or_access_reason": null,
-    "source_lane": "walltime"
+    "source_lane": "walltime",
+    "exact_edition": "32-page author manuscript Pred07TPDS.pdf, PDF creation metadata 2006-08-22; published TPDS 2007 article is 15 pages and unread",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/walltime/predictions-2007.pdf",
+    "retrieval_date": "2026-10-03",
+    "human_validation": "pending",
+    "study_family": "Same CTC/KTH/SDSC-SP2/Blue Horizon cleaned trace family and heel-and-toe lineage as walltime-dynamics; related model and earlier predictions reports are not additional independent evidence.",
+    "publication_identity_url": "https://cris.huji.ac.il/en/publications/backfilling-using-system-generated-predictions-rather-than-user-r/",
+    "full_reading_receipt": {
+      "consecutive_pdf_page_chunks": [
+        [
+          1,
+          6
+        ],
+        [
+          7,
+          12
+        ],
+        [
+          13,
+          18
+        ],
+        [
+          19,
+          24
+        ],
+        [
+          25,
+          30
+        ],
+        [
+          31,
+          32
+        ]
+      ],
+      "visual_pdf_pages": [
+        2,
+        4,
+        6,
+        7,
+        10,
+        11,
+        13,
+        14,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        23,
+        24,
+        26,
+        27
+      ],
+      "figures_covered": 11,
+      "tables_covered": 12,
+      "references_covered": "1-39",
+      "appendix": "none in supplied edition",
+      "unread_boundaries": "Publisher edition comparison and linked artifacts not inspected or executed; no missing supplied main-text pages."
+    }
   },
   {
     "id": "walltime-dynamics",
@@ -5010,19 +5262,24 @@
     "source_lane": "workflows"
   },
   {
-    "status": "candidate",
-    "reader": "/root/review_workflow_execution",
-    "record_path": null,
+    "status": "full_read",
+    "reader": "/root/remaining_workflows",
+    "record_path": "papers/workflows-job-management-task-bundling.md",
     "page_count": 8,
-    "key_finding": null,
-    "limitation": "Metadata/abstract screening only; complete text has not been read. Eligibility and effect claims remain provisional.",
-    "exclusion_or_access_reason": "Public arXiv full-text link present; full-text retrieval/reading not attempted in this batch. Not counted as read.",
+    "key_finding": "Task backfill can occupy freed resources, but trusted resource metadata, block geometry, site co-use policy and shared launcher pressure constrain it. Intentionally idle CPUs can protect bandwidth.",
+    "limitation": "Unmatched Titan task mixes; reused METAQ incident/history; mpi_jm not benchmarked here; no repetitions, raw logs or prevalence. Versioned arXiv and PDF metadata dates differ; publisher edition not compared.",
+    "exclusion_or_access_reason": null,
     "human_validation": "pending",
-    "screening_basis": "Primary-source metadata/abstract or first-page screening; no full-reading claim.",
+    "screening_basis": "Complete sequential main-text reading, references and visual figure/table inspection; exact receipt in paper record.",
     "access_attempts": [
       {
         "url": "https://arxiv.org/abs/1710.01986v1",
         "result": "Primary arXiv metadata/abstract opened; full text linked, not read."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://arxiv.org/pdf/1710.01986v1",
+        "result": "Complete 8-page versioned PDF retrieved and sequentially read; all figures inspected. Sandbox DNS failure resolved by authorized network escalation."
       }
     ],
     "id": "workflows-job-management-task-bundling",
@@ -5037,12 +5294,26 @@
     "doi_or_arxiv": "10.1051/epjconf/201817509007; arXiv:1710.01986v1",
     "url": "https://arxiv.org/abs/1710.01986v1",
     "relevance_class": "Direct",
-    "relevance_reason": "Discusses task bundling, idle-time backfill, and mpi_jm versus launcher-per-task configurations.",
-    "study_family": "METAQ/mpi_jm; likely overlapping CalLat/Titan evidence; independent contribution unresolved",
+    "relevance_reason": "Explicit user task-resource declarations, Slurm/run-command arrangements, task/block fit, allocation tails and CPU/GPU co-use policies; observational production evidence rather than a controlled speedup.",
+    "study_family": "METAQ/mpi_jm CalLat lattice-QCD family; repeated METAQ production examples/launcher incident, with later Sierra tests separately reported.",
     "queue_priority": 11,
-    "page_count_basis": "arXiv abstract-page declaration; PDF count not yet verified",
-    "access_state": "available_unread",
-    "source_lane": "workflows"
+    "page_count_basis": "PDF metadata verified against complete sequential reading.",
+    "access_state": "available_read",
+    "source_lane": "workflows",
+    "pdf_url": "https://arxiv.org/pdf/1710.01986v1",
+    "page_ranges_read": [
+      "1-4",
+      "5-8"
+    ],
+    "visual_pages": [
+      2,
+      3,
+      5
+    ],
+    "retrieval_date": "2026-10-03",
+    "supplementary_coverage": "No designated supplement/appendix identified; linked software, raw data and external reports not audited or run.",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/workflows/job-management-task-bundling.pdf",
+    "exact_edition": "arXiv:1710.01986v1 (2017 submission), associated with EPJ Web of Conferences 175,09007 (2018); PDF creation metadata March 2022; edition/date reconciliation unperformed."
   },
   {
     "status": "full_read",
@@ -5272,19 +5543,24 @@
     "source_lane": "workflows"
   },
   {
-    "status": "candidate",
-    "reader": "/root/review_workflow_execution",
-    "record_path": null,
-    "page_count": null,
-    "key_finding": null,
-    "limitation": "Metadata/abstract screening only; complete text has not been read. Eligibility and effect claims remain provisional.",
-    "exclusion_or_access_reason": "Public arXiv full-text link present; full-text retrieval/reading not attempted in this batch. Not counted as read.",
+    "status": "full_read",
+    "reader": "/root/remaining_workflows",
+    "record_path": "papers/workflows-swift-grid.md",
+    "page_count": 40,
+    "key_finding": "Pipelining and fine-task grouping improve selected historical workflow timings, but resource budgets/final-stage implementations differ. fMRI values repeat the existing SC07 Falkon record; occupied-task efficiency is not useful CPU work.",
+    "limitation": "Historical Grid/PBS/Condor environment; reused fMRI/Montage experiments; unequal available nodes; unmatched 244-versus-50-ligand campaigns; missing campaign uncertainty and unresolved 480-volume task-count inconsistency.",
+    "exclusion_or_access_reason": null,
     "human_validation": "pending",
-    "screening_basis": "Primary-source metadata/abstract or first-page screening; no full-reading claim.",
+    "screening_basis": "Complete sequential main-text reading, references and visual figure/table inspection; exact receipt in paper record.",
     "access_attempts": [
       {
         "url": "https://arxiv.org/abs/0808.3548v1",
         "result": "Primary arXiv metadata/abstract opened; full text linked, not read."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://arxiv.org/pdf/0808.3548v1",
+        "result": "Complete 40-page versioned chapter retrieved and sequentially read; all 18 figures and 2 tables visually inspected. Sandbox DNS failure resolved by authorized network escalation."
       }
     ],
     "id": "workflows-swift-grid",
@@ -5301,11 +5577,47 @@
     "doi_or_arxiv": "arXiv:0808.3548v1",
     "url": "https://arxiv.org/abs/0808.3548v1",
     "relevance_class": "Supporting HPC evidence",
-    "relevance_reason": "Fine-grained scientific tasks evaluated against batch-scheduler execution; must verify specific submission, allocation and data decisions.",
-    "study_family": "Falkon/Swift/Karajan; may reuse experiments of other Falkon reports",
+    "relevance_reason": "User provider selection, task clustering, pipelining and site allocation granularity evaluated in scientific workflows; concrete connection to user execution configuration.",
+    "study_family": "Swift/Karajan/Falkon; exact SC07 fMRI values repeated and Montage comparison reused. Molecular-dynamics run is incremental evidence, not independent implementation replication.",
     "queue_priority": 18,
-    "access_state": "available_unread",
-    "source_lane": "workflows"
+    "access_state": "available_read",
+    "source_lane": "workflows",
+    "pdf_url": "https://arxiv.org/pdf/0808.3548v1",
+    "page_ranges_read": [
+      "1-5",
+      "6-10",
+      "11-15",
+      "16-20",
+      "21-25",
+      "26-30",
+      "31-35",
+      "36-40"
+    ],
+    "visual_pages": [
+      9,
+      12,
+      13,
+      14,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      30,
+      31,
+      32,
+      33,
+      34
+    ],
+    "page_count_basis": "PDF metadata verified against complete sequential reading.",
+    "retrieval_date": "2026-10-03",
+    "supplementary_coverage": "No designated supplement/appendix identified; linked software, raw data and external reports not audited or run.",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/workflows/swift-grid.pdf",
+    "exact_edition": "arXiv:0808.3548v1, 40-page manuscript chapter in Grid Computing Research Progress (2008); publisher edition not compared."
   },
   {
     "status": "full_read",
@@ -5480,15 +5792,15 @@
     "source_lane": "workflows"
   },
   {
-    "status": "candidate",
-    "reader": "/root/review_workflow_execution",
-    "record_path": null,
+    "status": "full_read",
+    "reader": "/root/remaining_workflows",
+    "record_path": "papers/workflows-mpi-jm.md",
     "page_count": 8,
-    "key_finding": null,
-    "limitation": "Discovery/primary metadata screening only; full reading and final eligibility pending.",
-    "exclusion_or_access_reason": "Publisher PDF successfully retrieved but unread; no access request currently needed.",
+    "key_finding": "Sierra GPU linear solves preserve GPU throughput when co-run with CPU contractions over tested overlapping points; MPI spawn/disconnect support and task geometry limit feasibility. CPU throughput/resource savings are not reported.",
+    "limitation": "Preliminary application/backend tests, no repeat count or variability; GPU-only measurement with unequal plotted scale; large-launch workaround unspecified; arbitrary scaling is expectation, not result.",
+    "exclusion_or_access_reason": null,
     "human_validation": "pending",
-    "screening_basis": "Primary abstract or metadata screening only.",
+    "screening_basis": "Complete sequential main-text reading, references and visual figure/table inspection; exact receipt in paper record.",
     "access_attempts": [
       {
         "url": "https://doi.org/10.1007/978-3-030-02465-9_30",
@@ -5501,6 +5813,11 @@
       {
         "url": "https://link.springer.com/content/pdf/10.1007/978-3-030-02465-9_30.pdf",
         "result": "curl HTTP200, valid 8-page PDF at /private/tmp/icpe-slr-corpus/workflows/mpi-jm-reserve.pdf; unread."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://link.springer.com/content/pdf/10.1007/978-3-030-02465-9_30.pdf",
+        "result": "Existing downloaded publisher PDF reused, title/page count verified, all 8 pages sequentially read, both figures visually inspected; no new retrieval claimed."
       }
     ],
     "id": "workflows-mpi-jm",
@@ -5514,27 +5831,45 @@
     "year": 2018,
     "doi_or_arxiv": "10.1007/978-3-030-02465-9_30",
     "url": "https://link.springer.com/chapter/10.1007/978-3-030-02465-9_30",
-    "page_count_basis": "Downloaded PDF metadata only; no full reading.",
+    "page_count_basis": "PDF metadata verified against complete sequential reading.",
     "relevance_class": "Supporting HPC evidence",
-    "relevance_reason": "Publisher abstract explicitly connects per-task mpirun service-node pressure, allocation bundling and CPU/GPU co-execution.",
-    "study_family": "METAQ/mpi_jm; distinguish incremental content and reused examples from Job Management and Task Bundling before counting independently.",
-    "access_state": "available_unread",
-    "source_lane": "workflows"
+    "relevance_reason": "User resource/time/priority metadata, within-allocation block geometry, MPI launch capability and CPU/GPU co-execution; measured deployment is not identified as Slurm.",
+    "study_family": "METAQ/mpi_jm CalLat lineage; shared architecture/history with bundling report, distinct early Sierra co-execution experiment.",
+    "access_state": "available_read",
+    "source_lane": "workflows",
+    "pdf_url": "https://link.springer.com/content/pdf/10.1007/978-3-030-02465-9_30.pdf",
+    "page_ranges_read": [
+      "1-4",
+      "5-8"
+    ],
+    "visual_pages": [
+      4,
+      6
+    ],
+    "retrieval_date": "2026-10-03",
+    "supplementary_coverage": "No designated supplement/appendix identified; linked software, raw data and external reports not audited or run.",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/workflows/mpi-jm-reserve.pdf",
+    "exact_edition": "Complete publisher chapter, ISC High Performance 2018 International Workshops, LNCS 11203, printed pp. 432-439; PDF creation December 2018."
   },
   {
-    "status": "candidate",
-    "reader": "/root/review_workflow_execution",
-    "record_path": null,
-    "page_count": null,
-    "key_finding": null,
-    "limitation": "Discovery/primary metadata screening only; full reading and final eligibility pending.",
-    "exclusion_or_access_reason": "Primary institutional abstract inspected; main-text retrieval not attempted. Do not label inaccessible.",
+    "status": "full_read",
+    "reader": "/root/remaining_workflows",
+    "record_path": "papers/workflows-trailing-tasks.md",
+    "page_count": 10,
+    "key_finding": "Real DOCK6 tail chopping lowers allocation use from 1,251 to 1,179 CPU-hours and raises utilization from 83.7% to 89.0%, but completion time rises from 39.6 to 87.7 minutes; sorting can remove chopping benefit.",
+    "limitation": "Fixed runtimes and simplified queues/zero dispatch overhead in simulation; one empirical comparison without uncertainty; DOCK5 trace reused with unresolved934,710 versus 934,803 task-count difference.",
+    "exclusion_or_access_reason": null,
     "human_validation": "pending",
-    "screening_basis": "Primary abstract or metadata screening only.",
+    "screening_basis": "Complete sequential main-text reading, references and visual figure/table inspection; exact receipt in paper record.",
     "access_attempts": [
       {
         "url": "https://experts.illinois.edu/en/publications/scheduling-many-task-workloads-on-supercomputers-dealing-with-tra/",
         "result": "Institutional abstract and DOI available; no full paper read."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://datasys.cs.iit.edu/events/MTAGS10/paper10.pdf",
+        "result": "Official workshop program title link resolved to complete10-page PDF, retrieved and fully read. IEEE web page unavailable; complete main text available."
       }
     ],
     "id": "workflows-trailing-tasks",
@@ -5551,25 +5886,50 @@
     "url": "https://experts.illinois.edu/en/publications/scheduling-many-task-workloads-on-supercomputers-dealing-with-tra/",
     "publisher_url": "https://doi.org/10.1109/MTAGS.2010.5699433",
     "relevance_class": "Supporting HPC evidence",
-    "relevance_reason": "Institutional abstract explicitly links large-block allocation policy, task order and an allocation-downsizing threshold to utilization/time-to-solution tradeoffs.",
-    "study_family": "Swift/Falkon/Blue Gene/P; possible reused DOCK runtime traces, unresolved.",
-    "access_state": "not_attempted",
-    "source_lane": "workflows"
+    "relevance_reason": "Internal task order, allocation size and idle-fraction cancellation threshold affect user workflow resource cost and completion latency; not generic global scheduler optimization.",
+    "study_family": "Swift/Falkon/Blue Gene/P; reused 2008 DOCK5 runtimes, new DOCK6 validation and simulation settings.",
+    "access_state": "available_read",
+    "source_lane": "workflows",
+    "pdf_url": "https://datasys.cs.iit.edu/events/MTAGS10/paper10.pdf",
+    "page_ranges_read": [
+      "1-3",
+      "4-6",
+      "7-10"
+    ],
+    "visual_pages": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ],
+    "page_count_basis": "PDF metadata verified against complete sequential reading.",
+    "retrieval_date": "2026-10-03",
+    "supplementary_coverage": "No designated supplement/appendix identified; linked software, raw data and external reports not audited or run.",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/workflows/trailing-tasks.pdf",
+    "exact_edition": "Complete 10-page MTAGS 2010 proceedings manuscript linked by official workshop program; publisher edition not compared."
   },
   {
-    "status": "candidate",
-    "reader": "/root/review_workflow_execution",
-    "record_path": null,
-    "page_count": null,
-    "key_finding": null,
-    "limitation": "Discovery/primary metadata screening only; full reading and final eligibility pending.",
-    "exclusion_or_access_reason": "Public arXiv PDF linked; not retrieved/read in this batch.",
+    "status": "full_read",
+    "reader": "/root/remaining_workflows",
+    "record_path": "papers/workflows-data-diffusion.md",
+    "page_count": 9,
+    "key_finding": "Small-task GPFS wrapper metadata cost is large but amortizes for 100-MB tasks; cache benefit depends on reuse/cold start, and compression trades CPU cost for shared-I/O reduction at scale.",
+    "limitation": "Warm-cache setup excluded, locality subsets have different task counts, historical platform, sparse run uncertainty;896 configurations are not replicates. Dynamic acquisition/release effects explicitly not evaluated.",
+    "exclusion_or_access_reason": null,
     "human_validation": "pending",
-    "screening_basis": "Primary abstract or metadata screening only.",
+    "screening_basis": "Complete sequential main-text reading, references and visual figure/table inspection; exact receipt in paper record.",
     "access_attempts": [
       {
         "url": "https://arxiv.org/abs/0808.3546",
         "result": "Primary abstract, version and related publisher DOI inspected."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://arxiv.org/pdf/0808.3546v1",
+        "result": "Complete9-page versioned PDF retrieved and fully read. Truncated layout extraction for pp4-6 replaced by untruncated default text; all13 figures/2 tables visually inspected."
       }
     ],
     "id": "workflows-data-diffusion",
@@ -5584,25 +5944,49 @@
     "doi_or_arxiv": "10.1145/1383519.1383521; arXiv:0808.3546v1",
     "url": "https://arxiv.org/abs/0808.3546v1",
     "relevance_class": "Supporting HPC evidence",
-    "relevance_reason": "Primary abstract links dynamically acquired compute/storage, cached input placement and resource release to performance against alternate execution approaches; verify user-configurable settings in full text.",
-    "study_family": "Falkon data diffusion; shared framework/application family with Falkon and Swift reports.",
-    "access_state": "available_unread",
-    "source_lane": "workflows"
+    "relevance_reason": "Concrete task scratch-wrapper operations, input compression, node-local caching and data placement have measured resource/performance consequences. Dynamic provisioning effects are outside the evaluation.",
+    "study_family": "Falkon data diffusion extension; shared platform/GPFS characterization with SC07, incremental SDSS storage/locality experiments.",
+    "access_state": "available_read",
+    "source_lane": "workflows",
+    "pdf_url": "https://arxiv.org/pdf/0808.3546v1",
+    "page_ranges_read": [
+      "1-3",
+      "4-6",
+      "7-9"
+    ],
+    "visual_pages": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "page_count_basis": "PDF metadata verified against complete sequential reading.",
+    "retrieval_date": "2026-10-03",
+    "supplementary_coverage": "No designated supplement/appendix identified; linked software, raw data and external reports not audited or run.",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/workflows/data-diffusion.pdf",
+    "exact_edition": "arXiv:0808.3546v1 associated with DADC 2008; complete 9-page manuscript; publisher edition not compared."
   },
   {
-    "status": "candidate",
-    "reader": "/root/review_workflow_execution",
-    "record_path": null,
-    "page_count": null,
-    "key_finding": null,
-    "limitation": "Discovery/primary metadata screening only; full reading and final eligibility pending.",
-    "exclusion_or_access_reason": "Author manuscript link available; neither manuscript nor complete publisher text read.",
+    "status": "full_read",
+    "reader": "/root/remaining_workflows",
+    "record_path": "papers/workflows-insitu-ensemble-assessment.md",
+    "page_count": 18,
+    "key_finding": "More analysis cores can leave makespan unchanged; slowed memory-bound analyses can raise activity-based efficiency, while dense placement can exhaust memory. Composite indicators encode resource/placement preferences rather than prove optimality.",
+    "limitation": "One MD/eigenvalue workload; missing versions/exact scripts; manuscript DOI/production placeholders; publisher comparison blocked by 403; expanded 2021 lineage; across-member SD differs from trial uncertainty and 32-member slowdown explanation remains hypothesis.",
+    "exclusion_or_access_reason": null,
     "human_validation": "pending",
-    "screening_basis": "Primary abstract or metadata screening only.",
+    "screening_basis": "Complete sequential main-text reading, references and visual figure/table inspection; exact receipt in paper record.",
     "access_attempts": [
       {
         "url": "https://rafaelsilva.com/files/publications/do2022cpe.pdf",
         "result": "Author-hosted PDF found through primary search; retrieval/reading not attempted."
+      },
+      {
+        "date": "2026-10-03",
+        "url": "https://rafaelsilva.com/files/publications/do2022cpe.pdf",
+        "result": "Complete18-page author manuscript retrieved and read, including33 references; all11 figures/6 tables inspected. Wiley publisher page403; full author text available, final-edition equivalence unverified."
       }
     ],
     "id": "workflows-insitu-ensemble-assessment",
@@ -5620,9 +6004,35 @@
     "url": "https://onlinelibrary.wiley.com/doi/abs/10.1002/cpe.7111",
     "publication_note": "2022 author-list/online date; 2023 journal issue shown by publisher. One report, not two versions.",
     "relevance_class": "Supporting HPC evidence",
-    "relevance_reason": "Publisher excerpts specify simulation/analysis core allocations and co-location variants; utilization metrics can improve when interference slows useful work. Full reading required to assess experiments.",
-    "study_family": "Do/Pottier/Pegasus in-situ ensemble family; relation to 2021 Assessing Resource Provisioning and Allocation of Ensembles of In Situ Workflows and 2022 co-scheduling report unresolved.",
-    "access_state": "available_unread",
-    "source_lane": "workflows"
+    "relevance_reason": "Simulation/analysis core allocation, node placement, synchronous in-memory data flow and resource-use metrics evaluated on Cori; exact Slurm scripts/scheduler version not reported.",
+    "study_family": "Do/Pottier DIMES molecular in-situ ensemble family, explicitly expanded 2021 provisioning report and prior single-workflow models. Distinct experiment/application from existing 2022 Decaf genome paper.",
+    "access_state": "available_read",
+    "source_lane": "workflows",
+    "pdf_url": "https://rafaelsilva.com/files/publications/do2022cpe.pdf",
+    "page_ranges_read": [
+      "1-4",
+      "5-8",
+      "9-12",
+      "13-15",
+      "16-18"
+    ],
+    "visual_pages": [
+      3,
+      5,
+      6,
+      7,
+      8,
+      9,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "page_count_basis": "PDF metadata verified against complete sequential reading.",
+    "retrieval_date": "2026-10-03",
+    "supplementary_coverage": "No designated supplement/appendix identified; linked software, raw data and external reports not audited or run.",
+    "local_source_path": "/private/tmp/icpe-slr-corpus/workflows/insitu-ensemble-assessment.pdf",
+    "exact_edition": "Complete 18-page author special-issue manuscript created June 2022 with DOI/production placeholders; canonical CPE paper online 2022, journal issue 2023, DOI 10.1002/cpe.7111."
   }
 ]

@@ -1,0 +1,86 @@
+{
+  "source_id": "batch-telatin-2026-nbi-slurm",
+  "title": "NBI-Slurm: Simplified submission of Slurm jobs with energy saving mode",
+  "year": 2026,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/batch-telatin-2026-nbi-slurm.md",
+  "lines_read": 130,
+  "total_lines": 130,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: a short arXiv software paper for a Perl submission wrapper, kept as context because its wrappers encode a few script-level guards (memory sized from input data, threads synchronised with --cpus, automatic afterok chaining, --begin deferral)."
+  },
+  "tier": "C",
+  "summary": "Software paper (arXiv cs.DC, March/April 2026) describing NBI-Slurm, a Perl package and CLI suite that wraps sbatch to cut the cognitive overhead of Slurm: human-friendly resource units, job-array submission from file lists, TUI queue viewers, generated tool wrappers with JSON provenance, and an energy-aware 'eco mode' that injects --begin to defer flexible jobs to off-peak windows. There is no empirical evaluation. Practice-relevant content is limited to design statements: wrappers size the memory request from input database size to avoid OOM kills, synchronise the tool thread count with --cpus, and wire afterok dependencies automatically.",
+  "instances": [
+    {
+      "instance_id": "batch-telatin-2026-nbi-slurm-i01",
+      "practice": "Memory request not scaled to the size of the input database, so the job risks an out-of-memory kill",
+      "quote": "inflates the memory request accordingly (40% headroom plus a 100 GB fixed overhead), ensuring the job is unlikely to be killed by the out-of-memory handler",
+      "locator": "NBI::Slurm package > Wrappers (Kraken2 launcher)",
+      "element": "B",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "tool-rule",
+      "stance": "recommends",
+      "conditions": "Kraken2 wrapper: the database directory size is measured at submission time and the memory request is raised from it; not generalised beyond this wrapper.",
+      "benign_cases": "not stated",
+      "remedy": "Compute the memory request at submission time from the measured database folder size (40% headroom plus a fixed 100 GB overhead) instead of requiring the user to calculate it.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-telatin-2026-nbi-slurm-i02",
+      "practice": "Tool thread count set independently of the CPUs requested with --cpus-per-task",
+      "quote": "a threads parameter that is automatically synchro- nised from the --cpus SLURM flag",
+      "locator": "NBI::Slurm package > Wrappers (Kraken2 launcher)",
+      "element": "D",
+      "consequences": ["F2", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "tool-rule",
+      "stance": "recommends",
+      "conditions": "not stated",
+      "benign_cases": "not stated",
+      "remedy": "Derive the tool's thread parameter from the CPU request so the two cannot diverge (the wrapper does this automatically).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-telatin-2026-nbi-slurm-i03",
+      "practice": "Hand-writing #SBATCH directives with Slurm's native unit formats and repeating the same boilerplate in every submission script",
+      "quote": "Users must learn a verbose sbatch scripting syntax, understand resource unit conventions (memory in megabytes, time in D-HH:MM:SS format), manage job dependencies manually, and repeat boilerplate directives across every submission script.",
+      "locator": "Statement of Need",
+      "element": "A",
+      "consequences": ["F7"],
+      "consequence_basis": "inferred",
+      "evidence_type": "problem-report",
+      "stance": "warns-against",
+      "conditions": "not stated; the paper frames the burden as a learning curve for life-science users who have existing shell scripts or one-off analyses.",
+      "benign_cases": "Workflow managers (Snakemake, Nextflow) are named as an alternative at pipeline level but require rewriting the analysis in a domain-specific language.",
+      "remedy": "A wrapper (NBI::Opts) accepts human-friendly inputs such as '8GB' or '2h30m' and converts them to Slurm's formats.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-telatin-2026-nbi-slurm-i04",
+      "practice": "Chaining multi-step analyses by manually collecting job IDs and writing --dependency options",
+      "quote": "Multi- step analyses can be expressed as NBI::Pipeline objects that wire afterok SLURM dependencies between NBI::Job instances automatically.",
+      "locator": "NBI::Slurm package > Wrappers",
+      "element": "G",
+      "consequences": ["F7"],
+      "consequence_basis": "inferred",
+      "evidence_type": "tool-rule",
+      "stance": "recommends",
+      "conditions": "not stated",
+      "benign_cases": "not stated",
+      "remedy": "Generate afterok dependencies programmatically between job objects (NBI::Pipeline or $job->opts->dependencies).",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "NBI-Slurm (Perl package, CPAN NBI::Slurm): wrapper that generates sbatch scripts, with runjob, lsjobs, viewjobs, waitjobs, whojobs, session and nbilaunch commands",
+    "NBI::EcoScheduler: computes the next off-peak window from the job's expected duration and injects --begin (three-tier preference: completes inside an eco window; starts in a window and may overrun; starts in a window and partially overlaps peak hours)",
+    "NBI::Launcher::Kraken2: wrapper that scales the memory request from database folder size and ties its threads parameter to --cpus"
+  ],
+  "figure_dependent_claims": [],
+  "snowball_leads": [],
+  "notes": "Tool-description paper without evaluation; no measurements, prevalence data or benign-case analysis. The energy-aware 'eco mode' (default on; defers flexible jobs via --begin to weekday nights and weekend off-peak windows to cut grid carbon footprint) is a submission-configuration practice, but its stated motivation (energy or carbon cost) maps to none of the F1-F8 consequence codes, so no instance was extracted for it. The paper reports no job-script anti-pattern findings; the instances above are design statements, so the evidence strength is low. AI-assisted drafting is disclosed (Claude Code)."
+}

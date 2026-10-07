@@ -10,13 +10,15 @@
 
 ## Passage records
 
-| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed |
-| --- | --- | --- | --- |
-| Request size and useful scaling; Time to Solution | Measure scaling before choosing resources; explanation and schematic | Queue delay varies and is not estimated by the scaling tables | A queue-time claim needs separate evidence |
-| Parallelism must exist; Serial / Multithreaded Codes | Extra CPUs do not speed genuinely serial work; match allocation to execution model | Threaded libraries change what counts as serial | Requires application behavior, not filename inference |
-| Diminishing returns; Multithreaded / MPI / GPU tables | Illustrative tables show that larger allocations can provide little benefit or worsen runtime | Tables are examples without named workload or replication | They are not reusable measured effect sizes |
-| Hybrid allocation; Hybrid Multithreaded, Multinode | Coordinate tasks and CPUs per task with node resources | Full-node example; site core semantics matter | Combine resolved directives with topology and intent |
-| GPU provisioning; GPU Codes | Establish useful single-GPU behavior before scaling; CPU feeding work also matters | CPU requirements can remain important in GPU programs | GPU occupancy alone cannot determine an appropriate CPU request |
+**Synthesis use.** Resource-selection and measurement guidance; illustrative scaling tables and queue-time qualifications do not supply empirical effect sizes.
+
+| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed | Document | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| Request size and useful scaling; Time to Solution | Measure scaling before choosing resources; explanation and schematic | Queue delay varies and is not estimated by the scaling tables | A queue-time claim needs separate evidence | Scaling Analysis | Capacity and scaling | Advice; Method |
+| Parallelism must exist; Serial / Multithreaded Codes | Extra CPUs do not speed genuinely serial work; match allocation to execution model | Threaded libraries change what counts as serial | Requires application behavior, not filename inference | Scaling Analysis | Effective concurrency; Capacity and scaling | Advice; Qualification |
+| Diminishing returns; Multithreaded / MPI / GPU tables | Illustrative tables show that larger allocations can provide little benefit or worsen runtime | Tables are examples without named workload or replication | They are not reusable measured effect sizes | Scaling Analysis | Capacity and scaling | Qualification: illustrative scaling examples, not measured effect estimates |
+| Hybrid allocation; Hybrid Multithreaded, Multinode | Coordinate tasks and CPUs per task with node resources | Full-node example; site core semantics matter | Combine resolved directives with topology and intent | Scaling Analysis | Effective concurrency | Advice; Qualification |
+| GPU provisioning; GPU Codes | Establish useful single-GPU behavior before scaling; CPU feeding work also matters | CPU requirements can remain important in GPU programs | GPU occupancy alone cannot determine an appropriate CPU request | Scaling Analysis | Capacity and scaling | Advice; Qualification |
 
 ## Appraisal and use
 

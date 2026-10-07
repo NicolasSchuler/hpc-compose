@@ -1,0 +1,21 @@
+{
+  "source_id": "W4400798882",
+  "title": "LLload: Simplifying Real-Time Job Monitoring for HPC Users",
+  "year": 2024,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W4400798882.md",
+  "lines_read": 130,
+  "total_lines": 130,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "exclude",
+    "criterion": "E5",
+    "reason": "The supplied full text is line-for-line identical to W4400342264 (the same LLload paper, arXiv 2407.01481), so this record is a duplicate of an included report."
+  },
+  "tier": "X",
+  "summary": "Duplicate record of the PEARC 2024 paper 'LLload: Simplifying Real-Time Job Monitoring for HPC Users' (MIT Lincoln Laboratory Supercomputing Center), which describes a command that collects CPU, memory and GPU load for a user's active Slurm jobs and the training guidance for sizing requests around it. The practice-level claims (over-requesting, memory under-request, CPU load target of 50-150 % of node CPUs) are recorded once, in the card for W4400342264, and are not repeated here.",
+  "instances": [],
+  "tools_or_rules": [],
+  "figure_dependent_claims": [],
+  "snowball_leads": [],
+  "notes": "Identical text to W4400342264; keep one record in the analysed set. If the dedup keeps this record instead, copy the six instances from the W4400342264 card (quotes verified against the same text)."
+}

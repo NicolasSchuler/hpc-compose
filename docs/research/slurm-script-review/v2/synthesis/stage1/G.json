@@ -1,0 +1,1420 @@
+{
+  "element": "G",
+  "antipatterns": [
+    {
+      "key": "G-individual-jobs-instead-of-array",
+      "name": "Many similar jobs submitted one by one instead of as a job array",
+      "symptom": "A submission script calls sbatch inside a loop over inputs or parameters, or generates one near-identical job script per input; accounting shows many jobs with the same script and resources from one user.",
+      "description": "Many independent, near-identical jobs that differ only in their input (a parameter sweep, one data file per job) are submitted as separate jobs, often by a shell loop around sbatch or by generating one script per case. Each submission is a separate request to the controller and a separate scheduler record, and the user ends up maintaining many scripts. A job array expresses the same work as one submission.",
+      "conditions": "Applies to large numbers of jobs that share the same resource request and executable (same node count, roughly equal runtimes, same time limit). Sites name submission rate limits (YCRC), shared-controller request rates (ASU Phoenix with Nextflow) and array size limits (MaxArraySize; LiDO3 1024). Workflow engines that submit one sbatch per task (Nextflow native executor) show the same pattern.",
+      "benign_cases": "Arrays require all tasks to share the same initial options (size, time limit), so jobs needing different options fall outside the array solution (I0967). On a single-user development cluster, arrays did not consistently shorten walltime even though they cut submissions (I1036).",
+      "mechanism": "Members state that array tasks need far less Slurm-internal effort than individually submitted jobs, that arrays amortize submission and polling while keeping elements independently schedulable, and that high request rates from many separate submissions can delay scheduling and responses for other users. Many separate scripts also cost maintainability.",
+      "best_practice": "Submit many similar jobs as one job array (sbatch --array) and select each task's input with SLURM_ARRAY_TASK_ID; for workflow engines enable array submission (e.g. Nextflow array directive).",
+      "consequences": [
+        "F4",
+        "F7",
+        "F5",
+        "F1",
+        "F2",
+        "F3"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "A detector needs the submission driver's control flow (sbatch inside a loop, or many generated scripts) rather than a single job script; accounting data can reveal it afterwards.",
+      "member_instances": [
+        "I0933",
+        "I0934",
+        "I0967",
+        "I1035",
+        "I1102",
+        "I1509",
+        "I1670",
+        "I1863",
+        "I2039",
+        "I2118",
+        "I2119",
+        "I2174",
+        "I2503",
+        "I3021",
+        "I3074",
+        "I3075",
+        "I3214",
+        "I3215"
+      ],
+      "counterexample_instances": [
+        "I1036"
+      ],
+      "notes": "Strong multi-stream support (site docs, Slurm docs, Q&A, training, literature with measured RPC demand). Overlaps with G-burst-submission (pacing) and G-short-tasks-as-separate-jobs (arrays of very short tasks are still criticized there); I3074 (10,000 few-second jobs) is assigned here because its stated remedy is an array."
+    },
+    {
+      "key": "G-burst-submission",
+      "name": "Hundreds to thousands of jobs submitted in a burst",
+      "symptom": "A script submits many jobs within seconds (sbatch in a loop with no delay or rate-limit handling); accounting shows many submissions from one user with near-identical submit times.",
+      "description": "A user or workflow script releases a very large number of jobs or Slurm commands at the same moment instead of pacing them or folding them into an array or one allocation. Members report controller overload, blocked or failing commands, more job failures and longer waits associated with such bursts, and site policies that discourage or require approval for them.",
+      "conditions": "Thresholds are site-specific: CSCS says Slurm handles only a limited number of simultaneous jobs and commands; Clemson enforces a refilling request bucket so commands block when it is empty; Alliance warns about thousands of jobs in a short time; PARAM Utkarsh requires prior approval. One field study (W3015723467) associates simultaneous submissions from one user with more failures and longer waits; Moab/Torque bugs at Blue Waters made large queued-job counts slow the scheduler; under Fairshare a large initial wave lengthens waits; Hamilton8 deprioritises users after many submissions.",
+      "benign_cases": "In the field study, small simultaneous batches were associated with short waits, and the few very large simultaneous submissions it observed all ran successfully (I0345, I0344).",
+      "mechanism": "Enough RPCs from sbatch or other client commands arriving at once can degrade slurmctld, possibly to denial of service (Slurm docs); rate limiting then blocks or fails commands; large numbers of eligible jobs lengthen scheduler iterations. The failure association in the field study is observational and not explained by a mechanism.",
+      "best_practice": "Submit many similar jobs as one array or pack them into one allocation; if separate submissions are unavoidable, pace them (e.g. sleep at least a second between sbatch calls, submit in blocks) and handle rate-limit errors in the submission script.",
+      "consequences": [
+        "F4",
+        "F5",
+        "F1",
+        "F8",
+        "F3",
+        "F7"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Needs the control flow of the submission script (sbatch in a loop with no delay); whether a burst is harmful depends on site thresholds (T3) or observed submit times (T4).",
+      "member_instances": [
+        "I0007",
+        "I0150",
+        "I0192",
+        "I0344",
+        "I0345",
+        "I0349",
+        "I0350",
+        "I0803",
+        "I1242",
+        "I1325",
+        "I1392",
+        "I1459",
+        "I2208",
+        "I3216",
+        "I3248",
+        "I3253",
+        "I3255"
+      ],
+      "counterexample_instances": [],
+      "notes": "Some members are weak: I0007 and I3253 only report submission inter-arrival patterns without stating harm (F4 inferred); I0350's claim that batch submission makes failures harder to locate is unsupported by data. Overlaps with G-individual-jobs-instead-of-array (same loop, different emphasis: pacing versus arrays)."
+    },
+    {
+      "key": "G-short-tasks-as-separate-jobs",
+      "name": "Many short or small tasks each submitted as its own batch job",
+      "symptom": "Many jobs (or array tasks) from one user or workflow run only seconds to a few minutes each; a workflow engine submits every task as a separate scheduler job.",
+      "description": "Work made of many short or small independent tasks is submitted with one scheduler job per task (by hand, loop, array or workflow engine) instead of packing the tasks into fewer, longer jobs. Each job pays scheduling, queueing, start-up and teardown overhead that is large relative to its useful work, and the volume of jobs loads the scheduler. Members state that job arrays alone do not remove the problem when the tasks are very short.",
+      "conditions": "Sites give soft thresholds: NSC and PDC ask that jobs run longer than about 10 minutes; CSC recommends packing when there are more than about 20 single-node tasks shorter than about 30 minutes; VSC/ASC uses 1-minute jobs as the 'don't' example. NSC runs a node health check between jobs; per-job accounting costs were stated for TeraGrid; Adastra applies fairshare over a sliding week; on Mira a surge of tiny jobs raised backfill-queue waits; on Blue Gene HTC-scale job counts strained a scheduler and machine not built for them. Workflow evidence covers Pegasus/Montage, Makeflow/Lifemapper, Nextflow, Balsam and UQ campaigns.",
+      "benign_cases": "A single or occasional short test job is fine (NSC, PDC). Tasks longer than about 30 minutes can stay as plain jobs or arrays (CSC); tasks close to the maximum walltime should not be packed (I2947); clustering gains shrink for longer tasks (I3226) and per-job dispatch scaled when work per job was large (I0753). Fine-grained submission maximises concurrency and minimises the cost of one failed job (I0255). With idle reserved nodes, per-task Slurm jobs scaled moderately (I3171). IT4I calls many small jobs an effective way to run embarrassingly parallel work when submitted as arrays or HyperQueue (I1512). A nested scheduler under a small worker ceiling was slower (I3217). Whether many small jobs are acceptable depends on site policy (I2949).",
+      "mechanism": "Per-job overhead (scheduling, start/stop, node health check, environment initialisation, accounting) and per-job queue wait are paid for every task, so for short tasks the overhead dominates useful work; the number of jobs loads the scheduler and its logs; each additional sbatch call adds a chance of platform failure (I0755).",
+      "best_practice": "Pack short tasks into fewer, longer jobs: loop over inputs or run sequential steps inside one job, or run a task farm inside one allocation (HyperQueue, GNU parallel/xargs, META-Farm, GLOST, TAMULauncher, pilot jobs, workflow-engine task grouping) so that each job runs for at least several minutes.",
+      "consequences": [
+        "F4",
+        "F5",
+        "F2",
+        "F3",
+        "F1",
+        "F7",
+        "F8"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Task duration is only known from accounting or workflow logs (elapsed time per job), although a short --time request can hint at it.",
+      "member_instances": [
+        "I0208",
+        "I0209",
+        "I0210",
+        "I0251",
+        "I0253",
+        "I0254",
+        "I0695",
+        "I0752",
+        "I0755",
+        "I0767",
+        "I1286",
+        "I1372",
+        "I1374",
+        "I1375",
+        "I1381",
+        "I1389",
+        "I1468",
+        "I1470",
+        "I1538",
+        "I1771",
+        "I1773",
+        "I1867",
+        "I1870",
+        "I1978",
+        "I2095",
+        "I2096",
+        "I2198",
+        "I2435",
+        "I2488",
+        "I2489",
+        "I2946",
+        "I2948",
+        "I3153",
+        "I3170",
+        "I3204",
+        "I3221",
+        "I3223",
+        "I3233",
+        "I3249",
+        "I3264"
+      ],
+      "counterexample_instances": [
+        "I0255",
+        "I0753",
+        "I1376",
+        "I1512",
+        "I1776",
+        "I1868",
+        "I2947",
+        "I2949",
+        "I3171",
+        "I3217",
+        "I3226"
+      ],
+      "notes": "Largest and most multivocal group (site docs, Slurm docs, Q&A, checker documentation, training wiki, measured workflow studies). Tension with G-monolithic-independent-work, which argues for splitting coarse jobs; the right granularity depends on task length and site. I0254 (fine-grained workflows hard to recover) and I3204 (site discounts for large jobs) give different reasons for the same remedy; reviewer may consider whether I3204 belongs to a separate incentive-driven entry."
+    },
+    {
+      "key": "G-subnode-tasks-as-whole-node-jobs",
+      "name": "Sub-node tasks submitted as separate jobs on systems that allocate whole nodes",
+      "symptom": "Many jobs or array tasks each request one or a few cores (or a fraction of a GPU) on a partition or system where nodes are allocated exclusively.",
+      "description": "Serial or few-core tasks that cannot fill a node are submitted as separate jobs or array tasks where nodes are allocated and accounted as whole units. Each job then occupies an entire node while most of its cores or GPU capacity sit idle. Packing several such tasks into one node-sized allocation uses the node fully.",
+      "conditions": "Systems with node-exclusive allocation or node-based accounting (SuperMUC, where the serial job type was unavailable; many large systems that discourage node sharing); scarce shared nodes (CINES Adastra); GPU clusters where one task cannot fill a GPU (RPI DCS/NPL); IT4I recommends HyperQueue over arrays for tasks using only a few cores or accelerators.",
+      "benign_cases": "Job arrays are appropriate when each task uses one or more full nodes (I1511, I1971). Where nodes are shared only among one user's jobs (user-exclusive mode), many small single-task jobs carry little risk to others (I1156).",
+      "mechanism": "With whole-node allocation each sub-node job holds an entire node, so the cores or accelerators it does not use are wasted for the duration of the job.",
+      "best_practice": "Pack sub-node tasks into one node-sized allocation: background srun --exclusive (or plain) steps with a final wait, a launcher (Launcher, Pylauncher, TAMULauncher, HyperQueue, GNU parallel, LRZ tools), or one job with --nodes=1 and several tasks; use a shared QOS where the site offers one.",
+      "consequences": [
+        "F3",
+        "F4",
+        "F5",
+        "F1",
+        "F7"
+      ],
+      "detectability_tier": "T3",
+      "detectability_rationale": "Requires the site description (whether nodes are allocated exclusively, node core and GPU counts) to compare with the per-job request.",
+      "member_instances": [
+        "I0446",
+        "I0582",
+        "I1277",
+        "I1510",
+        "I1707",
+        "I1928",
+        "I2891"
+      ],
+      "counterexample_instances": [
+        "I1156",
+        "I1511",
+        "I1971"
+      ],
+      "notes": "I2891 states no consequence directly (F1 inferred by the coder) and only describes packing 24 one-CPU jobs into one node; reviewer should check. Overlaps with G-short-tasks-as-separate-jobs where tasks are both short and small."
+    },
+    {
+      "key": "G-exceeding-job-count-limits",
+      "name": "More jobs submitted than per-user or per-project job-count limits allow",
+      "symptom": "The number of pending plus running jobs (counting every array task and heterogeneous component) exceeds the site's per-user, per-project or per-partition limit; jobs are rejected at submission or sit pending with limit reasons (e.g. AssocMaxSubmitJobLimit, AssociationJobLimit).",
+      "description": "Users submit more separate jobs, array tasks or job steps than the site's submit, running or eligible-job limits allow, often without realising that each array element or heterogeneous component counts as a job. Excess submissions are rejected or stay pending, throttling the user's workflow and lengthening waits. Members recommend bundling the work into fewer jobs or splitting submissions to stay within limits.",
+      "conditions": "Limits are administrator-set and site-specific: examples include 1000 jobs per user (Alliance Narval/Nibi/Rorqual), 100 per project (SDumont), 100 jobs per user (ROMEO), project submit limits and 400 running jobs (NOAA Hera/Ursa), 3000 pending plus running (Clemson), 50,000 concurrent jobs (PC2), LUMI submit limits, Moab eligible-job limits (NERSC Carver) and LoadLeveler NotQueued states. Workflow systems (Autosubmit horizontal wrappers, Pegasus clustering, many-task dispatch) cite caps on queued or active jobs per user.",
+      "benign_cases": "not stated",
+      "mechanism": "Each job, each array task and each heterogeneous-job component counts against limits such as MaxSubmitJobs and MaxJobs; beyond the submit limit Slurm rejects the job, beyond running or eligible limits jobs stay pending and the last ones wait much longer; no user action can move a NotQueued step forward.",
+      "best_practice": "Check the site's per-user and per-project job limits (counting array tasks and job components) and stay within them: bundle tasks into fewer jobs or an in-allocation task layer, split very large arrays into successive chunks, or ask support for a higher limit.",
+      "consequences": [
+        "F5",
+        "F1",
+        "F4",
+        "F8"
+      ],
+      "detectability_tier": "T3",
+      "detectability_rationale": "Requires the site's configured job-count limits and the user's current job count.",
+      "member_instances": [
+        "I0447",
+        "I0593",
+        "I0836",
+        "I0867",
+        "I1326",
+        "I1442",
+        "I1632",
+        "I1654",
+        "I1740",
+        "I1847",
+        "I1900",
+        "I2172",
+        "I2176",
+        "I2683",
+        "I2992",
+        "I3222",
+        "I3247"
+      ],
+      "counterexample_instances": [],
+      "notes": "Several members are site-limit statements (Clemson, PC2, ROMEO, SDumont) where the user mistake is implicit (exceeding the limit). I1847 also covers array size, which overlaps with G-array-exceeds-maxarraysize."
+    },
+    {
+      "key": "G-array-exceeds-maxarraysize",
+      "name": "Job array whose index range exceeds the site's maximum array size",
+      "symptom": "--array range with an upper index at or above the site's MaxArraySize (or above a site-specific cap), or one array task per input file for an input set larger than that limit.",
+      "description": "An array is created with one task per item (often one per input file) without checking the site's array size limit, so the index range exceeds MaxArraySize and the submission fails. Because the limit applies to index values, splitting the work into several arrays also requires remapping indices with an offset. Arrays may also be unavailable or restricted on some systems.",
+      "conditions": "MaxArraySize is administrator-set; the Slurm default is 1001 and administrators can raise it. Site caps include LiDO3 1024 and a temporary limit of 11 tasks on CINES Adastra; Grid Engine has its own default maximum. Arrays may not be supported or activated on all systems and normally require similar jobs (I0454).",
+      "benign_cases": "not stated",
+      "mechanism": "Slurm rejects arrays whose index values reach MaxArraySize; a one-task-per-file mapping exceeds the limit once the input set is large enough.",
+      "best_practice": "Keep array indices below the site's MaxArraySize: process several items per array task, or split the work into several arrays and add an offset to the task ID (e.g. ROWINDEX=$((SLURM_ARRAY_TASK_ID+2001))).",
+      "consequences": [
+        "F1",
+        "F7",
+        "F6"
+      ],
+      "detectability_tier": "T3",
+      "detectability_rationale": "The --array range is in the script text, but the limit is a site configuration value.",
+      "member_instances": [
+        "I0126",
+        "I0454",
+        "I1290",
+        "I2177",
+        "I2776",
+        "I3020",
+        "I3022"
+      ],
+      "counterexample_instances": [],
+      "notes": "I0454 mixes array-size limits with portability and similarity requirements of arrays. I1290 is a temporary site restriction."
+    },
+    {
+      "key": "G-unthrottled-large-array",
+      "name": "Large job array without a limit on concurrently running tasks",
+      "symptom": "#SBATCH --array=<start>-<end> covering many tasks with no %N suffix.",
+      "description": "A large job array is submitted without the %N throttle, so all tasks may start at once. When tasks share a limited resource (licences, filesystem I/O, queue capacity) this can exhaust it, congest the queue or cause task failures. Members recommend capping concurrent tasks with the % separator.",
+      "conditions": "Large arrays; tasks consuming limited licences (VSC/ASC); I/O load on shared filesystems and queue congestion (MSU); tasks may run in any order, potentially all at once (Spartan). slurm-lint flags more than 100 tasks without % (an arbitrary threshold).",
+      "benign_cases": "One training slide marks the throttle as optional (I0968).",
+      "mechanism": "Without a cap, array tasks become eligible together and can all start as resources free up, consuming shared resources and queue capacity simultaneously.",
+      "best_practice": "Append a concurrency limit to the array range (e.g. --array=1-500%100), sized to the shared resource or site guidance.",
+      "consequences": [
+        "F4",
+        "F1"
+      ],
+      "detectability_tier": "T1",
+      "detectability_rationale": "The array range and missing % suffix are visible in the directive text.",
+      "member_instances": [
+        "I0968",
+        "I1660",
+        "I2092",
+        "I2097",
+        "I2339"
+      ],
+      "counterexample_instances": [],
+      "notes": "No member reports a measured harm; evidence is advice and one tool rule."
+    },
+    {
+      "key": "G-array-index-unused",
+      "name": "Job array whose task index is unused or not mapped onto the inputs",
+      "symptom": "Script with --array but no reference to SLURM_ARRAY_TASK_ID (or SLURM_ARRAY_JOB_ID / SLURM_ARRAY_TASK_COUNT), or an array body that loops over all inputs; array range differing from the number of inputs.",
+      "description": "A job array is declared but the script never uses the task index to select its input, so every task does the same work, or each task loops over all inputs. A related error is an array range that does not match the number of inputs, so some task IDs have nothing valid to process.",
+      "conditions": "Applies whenever --array is set; the range must equal the number of inputs when one task processes one input (I2845).",
+      "benign_cases": "not stated",
+      "mechanism": "Without the index every task repeats identical work (duplicate computation and outputs); with a body that loops over all files the array multiplies the whole workload.",
+      "best_practice": "Use SLURM_ARRAY_TASK_ID to select each task's input (e.g. FILE=${FILES[$SLURM_ARRAY_TASK_ID]} with --array=0-99) and set the array range to the number of inputs.",
+      "consequences": [
+        "F3",
+        "F1",
+        "F2"
+      ],
+      "detectability_tier": "T1",
+      "detectability_rationale": "Presence of --array and absence of the array index variables are visible in the script text; range-versus-input checks need resolved values (T2).",
+      "member_instances": [
+        "I2460",
+        "I2844",
+        "I2845",
+        "I1662"
+      ],
+      "counterexample_instances": [],
+      "notes": "I1662 states no consequence and no remedy (F1 inferred)."
+    },
+    {
+      "key": "G-array-output-without-task-index",
+      "name": "Array task outputs named or ordered by job ID instead of array indices",
+      "symptom": "--output/--error pattern in an array job without %a (and %A), e.g. %x_%j.out, or per-task files and ordering based on SLURM_JOB_ID.",
+      "description": "Array tasks name their logs or results by the job ID (%j, SLURM_JOB_ID) instead of the array job ID and task index. Logs can collide, and job IDs do not follow the array index, so ordering or matching outputs by job ID is wrong.",
+      "conditions": "Applies when --array is set. Slurm docs state that the first array task is normally a placeholder that runs last, so the lowest SLURM_JOB_ID can have the highest SLURM_ARRAY_TASK_ID; ordering is also not guaranteed when tasks are requeued or modified before they start.",
+      "benign_cases": "not stated",
+      "mechanism": "Job IDs are assigned independently of the array index, so names or orderings derived from them do not correspond to tasks; patterns without the task index can make tasks write to the same file (per slurm-lint).",
+      "best_practice": "Name array outputs with %A_%a (e.g. %x_%A_%a.out) and use SLURM_ARRAY_TASK_ID for the index and SLURM_ARRAY_JOB_ID for the array.",
+      "consequences": [
+        "F1"
+      ],
+      "detectability_tier": "T1",
+      "detectability_rationale": "The output pattern and use of SLURM_JOB_ID are visible in the directives and script text.",
+      "member_instances": [
+        "I2321",
+        "I2178"
+      ],
+      "counterexample_instances": [],
+      "notes": "Reviewer should check I2321's overwrite claim: with %j in the pattern each task gets a distinct file, but it is not index-addressable (I2178)."
+    },
+    {
+      "key": "G-malformed-array-spec",
+      "name": "Malformed --array specification",
+      "symptom": "#SBATCH --array value that does not match the accepted range syntax (e.g. 1-100, 1-100:2, 1-100%4).",
+      "description": "The --array value is syntactically invalid, so the array is not created as intended. A static checker validates the specification against the accepted forms and suggests valid examples.",
+      "conditions": "Static check of the directive; the tool accepts ranges, steps and % throttles.",
+      "benign_cases": "not stated",
+      "mechanism": "An invalid array specification is rejected or misread at submission (consequence inferred by the coder).",
+      "best_practice": "Write --array as a valid range, list, step or throttled range (e.g. 1-100, 1-100:2, 1-100%4).",
+      "consequences": [
+        "F1"
+      ],
+      "detectability_tier": "T1",
+      "detectability_rationale": "Syntax is checkable from the directive text.",
+      "member_instances": [
+        "I2459"
+      ],
+      "counterexample_instances": [],
+      "notes": "Single tool rule; consequence inferred."
+    },
+    {
+      "key": "G-malformed-dependency-spec",
+      "name": "--dependency option with an invalid type or malformed job ID list",
+      "symptom": "#SBATCH --dependency value not of the form <type>:<jobid>[,<jobid>...] with a recognised type.",
+      "description": "The dependency specification uses an unknown type or a malformed job ID list, so the intended ordering is not established. A static checker validates it with a regular expression over the directive.",
+      "conditions": "slurm-lint accepts afterok, afterany, singleton, afternotok and aftercorr followed by job IDs.",
+      "benign_cases": "not stated",
+      "mechanism": "An invalid dependency is rejected or misinterpreted at submission (consequence inferred by the coder).",
+      "best_practice": "Write dependencies as <type>:<jobid>[,<jobid>...] with a valid Slurm dependency type.",
+      "consequences": [
+        "F1"
+      ],
+      "detectability_tier": "T1",
+      "detectability_rationale": "Syntax is checkable from the directive text.",
+      "member_instances": [
+        "I2378"
+      ],
+      "counterexample_instances": [],
+      "notes": "Single tool rule; consequence inferred. Reviewer should check the tool's accepted type list against current Slurm dependency types."
+    },
+    {
+      "key": "G-heterogeneous-job-array",
+      "name": "Job array of heterogeneous jobs",
+      "symptom": "A script that combines --array with heterogeneous job components.",
+      "description": "Slurm documents that job arrays of heterogeneous jobs are not supported. Combining the two features in one submission therefore does not work.",
+      "conditions": "not stated",
+      "benign_cases": "not stated",
+      "mechanism": "The combination is unsupported by Slurm (consequence inferred by the coder).",
+      "best_practice": "Do not combine job arrays with heterogeneous jobs; the member gives no alternative.",
+      "consequences": [
+        "F1"
+      ],
+      "detectability_tier": "T1",
+      "detectability_rationale": "Both features are visible in the directives.",
+      "member_instances": [
+        "I2168"
+      ],
+      "counterexample_instances": [],
+      "notes": "Single official-semantics statement with no remedy. Heterogeneous jobs are outside hpc-compose's scope; keep for catalog completeness."
+    },
+    {
+      "key": "G-afterok-orphans-on-failure",
+      "name": "afterok dependency with no handling of a failing predecessor",
+      "symptom": "--dependency=afterok:<id> (or aftercorr between arrays) with no afternotok/afterany branch, cleanup or cancellation path; dependent jobs pending with reason DependencyNeverSatisfied.",
+      "description": "A dependent job is chained with afterok (or aftercorr) to a predecessor that can fail, without any handling for that failure. When the predecessor (or any task of a predecessor array) fails, the dependent job can never start and stays in the queue. The same happens in self-resubmitting scripts that submit their afterok successor before doing the work.",
+      "conditions": "Predecessor exits non-zero (ARCHER2, Alliance); afterok on an array requires all tasks to succeed (Slurm docs); aftercorr pairs tasks so a crashed first-array task blocks its partner; self-resubmitting scripts that submit the successor first (ARCHER2).",
+      "benign_cases": "afterany is satisfied by any exit code, so unconditional follow-up jobs do not have this problem (I1218).",
+      "mechanism": "afterok is only satisfied by successful completion; on failure the dependency can never be satisfied and the dependent job remains pending with DependencyNeverSatisfied.",
+      "best_practice": "Choose the dependency type that matches the intended condition (afterany for unconditional post-processing, afternotok for cleanup), cancel jobs left with DependencyNeverSatisfied, and in self-resubmitting scripts submit the successor at the end, after the work has succeeded.",
+      "consequences": [
+        "F1"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Needs the dependency structure of the submission chain and whether failure paths (afternotok, cancellation, requeue logic) exist.",
+      "member_instances": [
+        "I1218",
+        "I1472",
+        "I2175",
+        "I2841",
+        "I1220"
+      ],
+      "counterexample_instances": [],
+      "notes": "I2841's remedy (requeue the crashed task, cancel remaining second-array jobs, or use a workflow system) is from one Q&A answer."
+    },
+    {
+      "key": "G-dependency-on-requeued-predecessor",
+      "name": "Dependency chain that expects a requeued predecessor to release its dependents",
+      "symptom": "afterok/afternotok chain whose predecessor is cancelled and requeued (or requeued by the system); dependent jobs remain pending with DependencyNeverSatisfied.",
+      "description": "A pipeline relies on afterok or afternotok dependencies, and a predecessor is requeued (for example after cancellation). The dependent job does not get released by the requeued run and stays pending, delaying or breaking the pipeline.",
+      "conditions": "By default the dependent job stays pending with reason DependencyNeverSatisfied unless --kill-on-invalid-dep or kill_invalid_depend applies (Slurm docs).",
+      "benign_cases": "not stated",
+      "mechanism": "The dependency was evaluated against the original run's outcome; the requeued run does not re-satisfy it, so the dependent job never becomes eligible.",
+      "best_practice": "After requeueing a predecessor, update the dependent job's dependency (scontrol update jobid=<dependent> dependency=after:<requeued id>), or use --kill-on-invalid-dep so orphaned dependents are removed instead of pending forever.",
+      "consequences": [
+        "F1",
+        "F5"
+      ],
+      "detectability_tier": "T3",
+      "detectability_rationale": "Whether a predecessor can be requeued depends on site requeue settings and runtime events, not on the script text alone.",
+      "member_instances": [
+        "I2242",
+        "I2288",
+        "I2866",
+        "I2867"
+      ],
+      "counterexample_instances": [],
+      "notes": "--kill-on-invalid-dep is named in a member condition, not as a recommendation; reviewer should confirm it as a best practice."
+    },
+    {
+      "key": "G-whole-array-dependency-for-paired-tasks",
+      "name": "Whole-array dependency where per-task pairing is intended",
+      "symptom": "Second job array submitted with --dependency=afterany:<first array id> (or afterok) when task i only needs task i of the first array.",
+      "description": "Two job arrays are linked with afterany or afterok on the whole first array although each task of the second array only depends on the matching task of the first. The second array then waits for the entire first array to finish.",
+      "conditions": "Two arrays of matching size with per-task correspondence; aftercorr is available from Slurm 16.05.",
+      "benign_cases": "not stated",
+      "mechanism": "A whole-array dependency is satisfied only when every task of the first array is done, so early-finishing pairs wait for the slowest task.",
+      "best_practice": "Use --dependency=aftercorr:<first array id> so each task starts when its corresponding predecessor task completes (and handle failed predecessor tasks, see G-afterok-orphans-on-failure).",
+      "consequences": [
+        "F5"
+      ],
+      "detectability_tier": "T5",
+      "detectability_rationale": "The dependency type is visible, but whether per-task pairing is intended needs user intent.",
+      "member_instances": [
+        "I2840"
+      ],
+      "counterexample_instances": [],
+      "notes": "Single Q&A source; consequence inferred."
+    },
+    {
+      "key": "G-stale-dependency-after-minjobage",
+      "name": "Dependent job submitted long after its predecessor finished",
+      "symptom": "sbatch --dependency=afterok/afternotok:<id> issued for a predecessor that completed long before, or with a stale job ID, so the submission is rejected.",
+      "description": "A submission chain adds a dependent job long after the prerequisite job has finished. Once the controller has purged the predecessor's record, the dependency refers to an unknown job and the dependent submission is rejected.",
+      "conditions": "MinJobAge is a slurm.conf setting chosen by administrators; applies to dependent job IDs on the same cluster.",
+      "benign_cases": "not stated",
+      "mechanism": "Slurm keeps completed job records only for MinJobAge; after that the dependency cannot be resolved and the dependent job is rejected.",
+      "best_practice": "Submit dependent jobs while the predecessor is still known to the controller (typically while it is pending or running) rather than long after it finished.",
+      "consequences": [
+        "F1"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Requires the timing of submissions relative to predecessor completion and the site's MinJobAge.",
+      "member_instances": [
+        "I2243",
+        "I2287"
+      ],
+      "counterexample_instances": [],
+      "notes": "Derived from Slurm documentation only (provenance D); no remedy stated by members, best practice is the inverse of the described practice."
+    },
+    {
+      "key": "G-fragile-job-id-capture",
+      "name": "Fragile capture of job IDs in submission chains",
+      "symptom": "Dependent submissions that use a hand-typed job ID, the full 'Submitted batch job N' string, $SLURM_JOBID outside a job, sbatch --parsable combined with --quiet, an unstripped ';cluster' suffix, or a second sbatch not guarded by success of the first.",
+      "description": "Scripts that chain jobs or feed job IDs to a workflow engine obtain the job ID in error-prone ways: typing it by hand, capturing the whole human-readable sbatch output, reading $SLURM_JOBID in a script that is not running inside a job, or never capturing the output at all. The dependent job then gets an invalid or empty dependency, or the workflow engine cannot track the job.",
+      "conditions": "Multi-cluster setups print jobid;cluster with --parsable; --quiet suppresses the output; very old Slurm versions may lack --parsable; wrappers such as Snakemake --cluster require the submit command to print only the job ID.",
+      "benign_cases": "not stated",
+      "mechanism": "Dependencies and status checks need the bare numeric job ID; the default sbatch output is a sentence, --quiet prints nothing, SLURM_JOBID is only defined inside a job, and an unchecked failed first submission leaves the dependent job without a valid predecessor.",
+      "best_practice": "Capture IDs with jid=$(sbatch --parsable ...) (without --quiet, stripping any ;cluster suffix), submit dependents only if the first sbatch succeeded (&&), and never hand-type IDs or rely on $SLURM_JOBID outside a job.",
+      "consequences": [
+        "F1"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Needs data flow from the sbatch output into later --dependency arguments or engine settings within the submission script.",
+      "member_instances": [
+        "I2253",
+        "I2755",
+        "I2756",
+        "I2781",
+        "I2888",
+        "I2889",
+        "I2902",
+        "I2903",
+        "I2953"
+      ],
+      "counterexample_instances": [],
+      "notes": "All evidence is Q&A and Slurm documentation; consequences F1 mostly inferred from problem reports."
+    },
+    {
+      "key": "G-ordering-without-dependency",
+      "name": "Dependent stages sequenced without scheduler dependencies",
+      "symptom": "A driver script runs consecutive sbatch calls (or reads a job's outputs right after sbatch) with no --dependency or --wait; multi-step job files without step dependencies; stage-2 submitted after manual checks; an array task chosen by index submits the next chunk.",
+      "description": "Workflows whose later stages need earlier results are sequenced by assuming that submitted jobs run in order, by checking manually, or by heuristics such as letting a fixed array task submit the next chunk. Because sbatch returns immediately and jobs and array tasks run in no guaranteed order, later stages can start before their inputs exist, and manual sequencing is laborious.",
+      "conditions": "Map-reduce style workflows where the reducer reads all mapper outputs; LoadLeveler multi-step job files; array chunks chained from the task whose ID is divisible by the chunk size.",
+      "benign_cases": "Steps may deliberately be independent (I0616). Letting a high-index task submit the next chunk 'has worked for all practical purposes in many situations' (I2993).",
+      "mechanism": "Submission order does not imply execution or completion order; without a declared dependency the scheduler may start a later stage before an earlier one has finished.",
+      "best_practice": "Declare ordering with --dependency (afterok, afterany or aftercorr as appropriate), block with sbatch --wait (-W) where a driver must wait, or use a workflow manager that submits stages with dependencies.",
+      "consequences": [
+        "F1",
+        "F7"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Needs control and data flow across the submitted scripts (one job reads files another writes) and the absence of dependency options.",
+      "member_instances": [
+        "I0129",
+        "I0616",
+        "I2202",
+        "I2924",
+        "I2925",
+        "I2993"
+      ],
+      "counterexample_instances": [],
+      "notes": "I2993's suggested alternative (a cron job monitoring the queue) conflicts with the polling guidance in G-tight-polling-loop."
+    },
+    {
+      "key": "G-shared-parameter-file-edited-between-submissions",
+      "name": "Submission loop that edits a shared parameter file between sbatch calls",
+      "symptom": "A loop rewrites a parameter or input file that the job script reads at run time, then calls sbatch, separated only by a fixed sleep.",
+      "description": "A submission loop modifies a shared parameter file and submits a job after each edit, assuming the job has read the file before the next edit. Jobs read the file when they start, which can be much later, so queued jobs pick up a later version and run with the wrong parameters.",
+      "conditions": "not stated",
+      "benign_cases": "not stated",
+      "mechanism": "The job reads its parameters at start time, not at submission; a fixed sleep does not guarantee that the previous job has started.",
+      "best_practice": "Do not mutate an input that queued jobs will read later; give each job its own parameters at submission (for example an argument or the array index). The member answer instead waits until the previous job is running (state R) before the next edit.",
+      "consequences": [
+        "F1",
+        "F6"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Needs data flow: the file written in the loop is the file read by the submitted script.",
+      "member_instances": [
+        "I2928",
+        "I2929"
+      ],
+      "counterexample_instances": [],
+      "notes": "Single Q&A thread. The stated remedy (poll squeue until R) conflicts with G-tight-polling-loop; the per-job-parameter alternative is the analyst's inverse of the practice and should be checked."
+    },
+    {
+      "key": "G-srun-dependency-for-step-ordering",
+      "name": "--dependency used on srun steps to order steps inside an allocation",
+      "symptom": "srun --dependency=... inside a batch script.",
+      "description": "A script tries to order job steps inside its allocation by passing --dependency to srun. Slurm documentation indicates the option is meant for job submission, so the steps are not ordered as intended.",
+      "conditions": "not stated",
+      "benign_cases": "not stated",
+      "mechanism": "Job dependencies apply to jobs, not to steps within an existing allocation (consequence inferred by the coder).",
+      "best_practice": "Order steps with shell control flow (sequential srun calls, or background steps with wait) and use --dependency on sbatch for jobs.",
+      "consequences": [
+        "F1"
+      ],
+      "detectability_tier": "T1",
+      "detectability_rationale": "The srun option is visible in the script text.",
+      "member_instances": [
+        "I2286"
+      ],
+      "counterexample_instances": [],
+      "notes": "Single Slurm documentation instance; consequence inferred."
+    },
+    {
+      "key": "G-tight-polling-loop",
+      "name": "Polling Slurm commands in a tight loop",
+      "symptom": "watch squeue (default 2 s), while/until loops calling squeue, sacct, sinfo, scontrol or site query tools with no or short sleeps, frequent cron/scrontab entries, or background polling scripts on login nodes.",
+      "description": "Users, scripts or agents repeatedly query the scheduler (squeue, sacct, sinfo, partition-stats) at short intervals to watch jobs or decide when to submit. Each query is a request to the controller, so frequent polling, especially by many users or long-lived scripts, adds load to the shared scheduler and can trigger rate limiting.",
+      "conditions": "Large shared machines; intervals below 60 s (ARCHER2, Clemson); NOAA forbids cron/scrontab entries more frequent than every 10 minutes and busy-wait loops without sleep; watch inside tmux persists after logout; coding agents polling for every queued job (FASRC).",
+      "benign_cases": "On a small cluster with low job turnover, frequent squeue polling is not a concern (I2976).",
+      "mechanism": "Each client command contacts slurmctld; tight loops multiply these requests, so polling volume rather than useful work drives controller load and can trigger rate limits.",
+      "best_practice": "Avoid polling: use --mail-type notifications or event-driven notification; if polling is essential, use long intervals (sites cite 60 s or more, e.g. squeue -i 30 or watch -n 120), stop when the job ends, and do not leave pollers running on login nodes.",
+      "consequences": [
+        "F4",
+        "F1",
+        "F3"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Needs the loop structure and the resolved sleep interval around the Slurm query command.",
+      "member_instances": [
+        "I0809",
+        "I1064",
+        "I1209",
+        "I1324",
+        "I1441",
+        "I1462",
+        "I1733",
+        "I1735",
+        "I1933",
+        "I2018",
+        "I2833",
+        "I2975",
+        "I3038"
+      ],
+      "counterexample_instances": [
+        "I2976"
+      ],
+      "notes": "I0809 presents a 2 s sinfo poller as part of a beneficial design; F4 is the coder's inference. I2833's remedy (a MailProg hook) is site-side."
+    },
+    {
+      "key": "G-in-job-scheduler-queries",
+      "name": "Slurm queries issued from inside every job",
+      "symptom": "squeue, scontrol or sbatch/srun status calls in the job script body (e.g. to learn the job's time limit or to monitor other jobs), executed by many concurrent jobs.",
+      "description": "Job scripts call scheduler query commands at run time, so the aggregate query rate scales with the number of running jobs. At scale this loads the controller, and with site rate limiting the jobs spend allocated compute time waiting for throttled responses.",
+      "conditions": "NERSC rate limiting counts the aggregate rate across a user's jobs (many jobs each querying once a minute add up); thousands of concurrent jobs (Q&A).",
+      "benign_cases": "not stated",
+      "mechanism": "Each in-job query is a controller request; many concurrent jobs multiply them, and rate limiting then delays the jobs themselves while their allocation sits idle.",
+      "best_practice": "Limit queries from jobs: obtain needed values without querying (e.g. sbatch --signal for an approaching time limit, or pass the limit via an environment variable), and use sacct rather than squeue for job information.",
+      "consequences": [
+        "F4",
+        "F3"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Query commands are visible in the script, but harm depends on their frequency (control flow) and on how many jobs run concurrently (T4).",
+      "member_instances": [
+        "I1685",
+        "I1686",
+        "I2917"
+      ],
+      "counterexample_instances": [],
+      "notes": "Two families only."
+    },
+    {
+      "key": "G-untuned-workflow-engine-rates",
+      "name": "Workflow engine left at aggressive submission and status-polling settings",
+      "symptom": "Workflow-engine executor settings with frequent status polling, high submission rates and unbounded in-flight jobs (e.g. snakemake -j 999 with default rates; Nextflow pollInterval, queueStatInterval and queueSize untuned).",
+      "description": "A workflow engine drives a shared Slurm controller with many in-flight jobs and frequent status checks because its submission and polling settings were not tuned for bulk runs. This loads the controller and can cause failures.",
+      "conditions": "Bulk submission on a shared Slurm controller; settings should be tuned for the site (ASU Phoenix and Sol differ in controller limits).",
+      "benign_cases": "not stated",
+      "mechanism": "The engine issues submission and status RPCs at rates set by its configuration, so default or high settings multiply controller traffic.",
+      "best_practice": "Tune engine rates for the site: lower submission and status-check rates (Snakemake --max-jobs-per-second, --max-status-checks-per-second, smaller -j), longer poll intervals (Nextflow pollInterval, queueStatInterval), a cap on in-flight jobs (queueSize) and batched cancellations.",
+      "consequences": [
+        "F4",
+        "F1"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Needs the resolved workflow-engine configuration values rather than job script text.",
+      "member_instances": [
+        "I1039",
+        "I2962",
+        "I2963"
+      ],
+      "counterexample_instances": [],
+      "notes": "Example values (e.g. pollInterval 30 s) come from one deployment study and are site-tuned."
+    },
+    {
+      "key": "G-fragile-completion-detection",
+      "name": "Job completion detected by status files, engine defaults or short-lived controller records",
+      "symptom": "Driver loops that wait for a marker file written after srun, scontrol show job queries for jobs that ended minutes ago, or workflow engines submitting via sbatch without a status-check command.",
+      "description": "Drivers and workflow engines decide that jobs have finished, or how they ended, from signals that do not reflect the scheduler's view: a marker file written by a script, scontrol records that disappear shortly after a job ends, or an engine's default detection. Jobs that Slurm cancels for time or resources, or array tasks that are still running, are then missed or misreported.",
+      "conditions": "Snakemake --cluster without --cluster-status misses jobs cancelled by Slurm for insufficient resources or time; LC Slurm keeps completed job records in memory for 5 minutes; an echo after srun in an array script only shows that one task reached that line.",
+      "benign_cases": "not stated",
+      "mechanism": "Marker files and engine defaults only observe what the job script itself reports, and controller records of completed jobs are purged after a short time, so failures or late completions are not visible to the driver.",
+      "best_practice": "Wait for completion with sbatch --wait or dependencies, and query terminal states from accounting (sacct), e.g. a --cluster-status script or engine profile based on sacct.",
+      "consequences": [
+        "F1",
+        "F4"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Needs the driver's control flow (what it waits on and which command it queries).",
+      "member_instances": [
+        "I1606",
+        "I2851",
+        "I2852",
+        "I2894",
+        "I2895"
+      ],
+      "counterexample_instances": [],
+      "notes": "Q&A and one site manual; no measured evidence."
+    },
+    {
+      "key": "G-unbounded-automatic-resubmission",
+      "name": "Automatic or self-resubmission without a bounded, positive stop condition",
+      "symptom": "A job script that calls sbatch on itself (e.g. sbatch --dependency=afterok:${SLURM_JOB_ID} ${BASH_SOURCE[0]}) unless a stop condition is detected, or an external controller or watchdog that resubmits jobs with no restart cap or failure check.",
+      "description": "Job chains that resubmit themselves, or controllers that restart jobs automatically, keep going when their stopping logic is wrong or negative, or when every run fails quickly. The result is a runaway stream of jobs that wastes allocation and loads the scheduler.",
+      "conditions": "Self-resubmitting job scripts (ARCHER2, Alliance); a control script that kept relaunching quickly crashing jobs (Lomonosov-2); a watchdog that cancels and resubmits a stalled workflow driver, where the cap matters during persistent cluster failures.",
+      "benign_cases": "not stated",
+      "mechanism": "Resubmission happens unless something stops it, so a wrong or missing stop test, or a persistent failure, produces unbounded new submissions.",
+      "best_practice": "Resubmit only on a positive test that work remains (and the run succeeded), cap the number of automatic restarts (e.g. MAX_RESTARTS), test the chain on a small, short example, and be ready to cancel pending successors.",
+      "consequences": [
+        "F4",
+        "F3",
+        "F1"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Needs the control flow around the sbatch call (guard condition, restart counter).",
+      "member_instances": [
+        "I0430",
+        "I1051",
+        "I1219",
+        "I1467"
+      ],
+      "counterexample_instances": [],
+      "notes": "Self-resubmission from compute nodes is forbidden at some sites (see G-submission-driver-run-as-job); reviewer should reconcile."
+    },
+    {
+      "key": "G-mass-submission-without-test",
+      "name": "Large array or scripted sweep submitted without a small validation run",
+      "symptom": "A large array or many generated jobs submitted at once by a user with no preceding small test run; many jobs failing within a short time.",
+      "description": "Users automate submission of many jobs (arrays, parameter sweeps) before checking that the job script works. If the script is wrong, every job fails or wastes its allocation, blocking resources for others and producing many quickly failing jobs.",
+      "conditions": "New users at the start of a semester submitting many jobs that submission verifiers corrected or rejected; NYU notes costs to the submitter and to others blocked from idle nodes; a job-classification rule flags jobs failing in rapid succession (chains or arrays).",
+      "benign_cases": "not stated",
+      "mechanism": "A defect in the script is replicated across every submitted job, so the whole batch fails or wastes resources instead of one test job.",
+      "best_practice": "Test the job script on one or a few small cases (and read submission-time messages) before submitting the full array or sweep.",
+      "consequences": [
+        "F1",
+        "F3",
+        "F4",
+        "F5",
+        "F7"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Needs submission history (whether a small test preceded the batch) or runtime failure patterns from accounting.",
+      "member_instances": [
+        "I0269",
+        "I1663",
+        "I1796",
+        "I2487"
+      ],
+      "counterexample_instances": [],
+      "notes": "I2487 covers chained jobs as well; I0269's remedy is implied rather than stated."
+    },
+    {
+      "key": "G-reactive-restart-chain",
+      "name": "Checkpoint/restart chain whose next segment only starts queueing when the previous one ends",
+      "symptom": "Long computations split into consecutive jobs where the next segment is submitted at the end of the current job script, or is held by --dependency on its predecessor.",
+      "description": "Work that exceeds the walltime limit is run as a chain of checkpoint/restart jobs in which each successor is submitted reactively at the end of its predecessor or waits behind a dependency. Because the successor accrues no queue-age priority until its predecessor finishes, each segment pays a fresh queue wait and the computation is interrupted between segments.",
+      "conditions": "Fixed walltime limits (TACC Longhorn 48 h, NERSC Perlmutter 12 h, Mira, Blue Waters); heavily loaded systems; Slurm multifactor priority where the age factor does not accrue while waiting on a dependency; Torque/Moab and Cobalt equivalents.",
+      "benign_cases": "Under light load jobs get nodes quickly and reactive submission costs little (I0675); independent jobs that can run in parallel do not need chaining (I0204).",
+      "mechanism": "Age-based priority only accrues once a job is submitted and eligible; a successor submitted at the end, or held by a dependency, starts accruing only when its predecessor ends, so its whole queue wait falls between segments.",
+      "best_practice": "Submit the successor before the predecessor ends so it accumulates priority (proactive submission, e.g. one expected queue wait before the predecessor's limit), resuming from the latest checkpoint; use site mechanisms such as reservations or dependency priority credit where offered.",
+      "consequences": [
+        "F5",
+        "F4"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "The chain structure (sbatch at the end of the script, dependency on the previous segment) is visible in control flow; its cost depends on queue load (T4).",
+      "member_instances": [
+        "I0147",
+        "I0204",
+        "I0638",
+        "I0639",
+        "I0640",
+        "I0675",
+        "I0676",
+        "I0677",
+        "I0678",
+        "I2504"
+      ],
+      "counterexample_instances": [],
+      "notes": "Remedies conflict: the HPC wiki (I2504) recommends --dependency instead of submitting from the end of the predecessor, while the Mirage family states that Slurm dependent jobs also accrue no age priority. Mirage instances (one family, simulation plus prevalence claim) dominate the evidence. Site mitigations (Blue Waters reservations, Cobalt dependency credit) are administrator-side."
+    },
+    {
+      "key": "G-premature-successor-overlap",
+      "name": "Successor of a checkpoint chain submitted so early that it overlaps the running predecessor",
+      "symptom": "A proactively submitted successor starts while its predecessor still holds its allocation, so both run at once.",
+      "description": "When the successor of a chained long run is submitted aggressively early and the queue is nearly empty, it starts while the predecessor is still running, double-allocating resources for the overlap period.",
+      "conditions": "Light load (reactive queue wait within two hours) with aggressive learned provisioners in trace-driven simulation of TACC GPU clusters.",
+      "benign_cases": "The successor resumes from the latest checkpoint once ready and the current job is released, so the source reports no redundant computation or wasted node hours; a few hours of overlap on 48-hour jobs is described as not a big problem (I0641).",
+      "mechanism": "Early submission plus short queue waits means the successor's start precedes the predecessor's end.",
+      "best_practice": "Calibrate early submission to current queue load (a less aggressive policy on lightly loaded machines) and release the predecessor as soon as the successor has resumed from the checkpoint.",
+      "consequences": [
+        "F3"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Overlap depends on queue load at run time.",
+      "member_instances": [
+        "I0642",
+        "I0679"
+      ],
+      "counterexample_instances": [
+        "I0641"
+      ],
+      "notes": "Single family (Mirage). The source itself does not call overlap waste (counterexample I0641); F3 is the coder's framing."
+    },
+    {
+      "key": "G-sequential-tasks-queued-separately",
+      "name": "Short sequential workflow tasks submitted as a chain of separately queued jobs",
+      "symptom": "A dependency chain (or level-by-level submission) of jobs whose individual runtimes are short and whose combined runtime would fit in one job's walltime.",
+      "description": "Workflows whose tasks must run one after another submit each task as its own job, so each waits in the queue after its predecessor finishes. Queue time accumulates along the chain and dominates time-to-solution on busy systems. Aggregating consecutive tasks into one job removes the intermediate waits.",
+      "conditions": "Busy, congested systems (Slurm simulator with MareNostrum 4 configuration; EC-Earth3 runs on several EuroHPC machines; shared TeraGrid PBS cluster); Slurm's age factor discounts time waiting for dependencies; under the Fair Tree algorithm an account's heavy users lower every member's priority, so each separately queued job suffers; the aggregated job must fit the walltime limit.",
+      "benign_cases": "On lightly loaded systems with queue times of seconds aggregation barely helps (I1029); with a high fair share separate submission costs little (I0831); a longer aggregated job has fewer backfill opportunities and sometimes waited longer than separate tasks (I0830); merging dependent levels made no clear difference for the smallest workflow (I3231 benign).",
+      "mechanism": "Dependent jobs do not accrue age priority while their predecessor runs, so each link waits anew; more jobs also means more exposure to group-influenced fair-share priority.",
+      "best_practice": "Aggregate consecutive dependent tasks into one job when their combined runtime fits the walltime limit (workflow-manager vertical wrappers, one job script with sequential steps, or one placeholder allocation for the whole workflow), keeping task-level checkpoints and dependencies.",
+      "consequences": [
+        "F5"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Requires task runtimes relative to the walltime limit and queue conditions in addition to the visible dependency chain.",
+      "member_instances": [
+        "I0829",
+        "I0835",
+        "I1028",
+        "I1031",
+        "I1595",
+        "I3224",
+        "I3231"
+      ],
+      "counterexample_instances": [
+        "I0830",
+        "I0831",
+        "I1029"
+      ],
+      "notes": "Measured evidence comes from two related Autosubmit studies (W4417028392, W7212294676) and Pegasus; counterexamples are from the same studies."
+    },
+    {
+      "key": "G-monolithic-independent-work",
+      "name": "Independent work run as one monolithic job instead of independent smaller jobs or array tasks",
+      "symptom": "One job that loops sequentially over independent parameters or data segments, or one large multi-core/MPI job running independent tasks that do not communicate.",
+      "description": "Embarrassingly parallel work (parameter sweeps, independent analyses, database segments, independent sources) is run as one big job: a sequential loop inside one allocation, or one large job that must obtain all its cores at once. The job waits longer for its resources, cannot start parts of the work as resources free up, and a sequential loop can run into the time limit. Splitting into independent smaller jobs or array tasks lets the scheduler run pieces as resources become available.",
+      "conditions": "Shared clusters where smaller requests fit available capacity and backfill (quiet periods at CDRH); clusters allowing node sharing for single-core runs; workflows packed into very large partitions or a single job; SAS, BLAST, QM, FWI and AI workloads in the members.",
+      "benign_cases": "When more array tasks are created than can run concurrently, speedup is bounded by available CPUs and the remaining tasks simply queue (I0358). A single large partition may suit workflows with large internal data transfer on one big machine (I0257). Very short tasks should instead be packed (see G-short-tasks-as-separate-jobs).",
+      "mechanism": "A monolithic request can only start when all requested resources are free at once (starvation behind smaller jobs); sequential loops serialise independent work and accumulate runtime toward the limit; very coarse granularity adds overhead (I0707).",
+      "best_practice": "Split independent work into right-sized independent jobs or array tasks (one parameter set or data segment per task), let the scheduler start them as resources free, and combine partial results afterwards.",
+      "consequences": [
+        "F5",
+        "F2",
+        "F1",
+        "F3",
+        "F7"
+      ],
+      "detectability_tier": "T5",
+      "detectability_rationale": "A sequential loop or large task count is visible in the script, but whether iterations are independent requires user intent.",
+      "member_instances": [
+        "I0200",
+        "I0201",
+        "I0256",
+        "I0257",
+        "I0351",
+        "I0352",
+        "I0512",
+        "I0702",
+        "I0707",
+        "I0886",
+        "I0931",
+        "I2825",
+        "I2826",
+        "I2860",
+        "I2896"
+      ],
+      "counterexample_instances": [
+        "I0358"
+      ],
+      "notes": "Tension with G-short-tasks-as-separate-jobs: granularity should balance per-job overhead against coarse-job waits. I0886 is a weak trend attribution; I0707 does not explain the stated I/O overhead."
+    },
+    {
+      "key": "G-mixed-stages-in-one-allocation",
+      "name": "Stages with different resource needs run inside one allocation sized for the largest stage",
+      "symptom": "A multi-node, GPU or exclusive-device job script that also runs long serial pre/post-processing or CPU-only steps before or after the parallel part.",
+      "description": "A job that needs many nodes, GPUs or an exclusive device for one stage also runs other stages (serial pre/post-processing, CPU-only metric computation, classical parts of hybrid jobs) inside the same allocation. The expensive resources sit idle during those stages, or block other users of an exclusive device. Members recommend separate right-sized jobs linked by dependencies.",
+      "conditions": "Serial pre/post-processing in large parallel jobs (CSC); GPU evaluation jobs followed by CPU-only metric computation; hybrid quantum-classical jobs needing exclusive access to one shared quantum device, which also requires checkpoint/restart to pass state between sub-jobs.",
+      "benign_cases": "One fixed allocation sized for all stages incurs a single queue wait and can be preferable when queue waits are long (I0510).",
+      "mechanism": "The allocation is sized for the most demanding stage, so its resources are held but unused while the other stages run.",
+      "best_practice": "Run each stage as its own right-sized job (e.g. serial steps on a small partition, CPU-only work as CPU jobs) chained with --dependency=afterok, passing state through files or checkpoints.",
+      "consequences": [
+        "F3",
+        "F5"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Needs utilisation over time (or stage durations) to see that resources idle during some stages.",
+      "member_instances": [
+        "I0693",
+        "I0820",
+        "I0821",
+        "I1371"
+      ],
+      "counterexample_instances": [
+        "I0510"
+      ],
+      "notes": "Splitting trades idle resources for extra queue waits (see I0510 and G-sequential-tasks-queued-separately)."
+    },
+    {
+      "key": "G-static-bundle-without-backfill",
+      "name": "Tasks bundled into one allocation with static assignment and no in-allocation backfilling",
+      "symptom": "A bundled job that starts all tasks at once or pre-assigns fixed blocks of tasks to workers, with no dynamic dispatch of new tasks to freed resources.",
+      "description": "Many tasks are run inside one large allocation, but they are started all together or assigned to workers statically (in blocks or fixed groups) on the assumption that they finish together. Task runtimes vary, so some workers or nodes finish early and stay idle until the slowest finish. Dynamic dispatch that backfills freed resources reduces this waste.",
+      "conditions": "Task runtimes vary with problem instance, on-node performance and placement (lattice QCD bundles on Titan); heterogeneous task types; block distribution of sorted inputs (LLMapReduce); eager task grouping in workflow managers; meta-schedulers (Dask, Ray) scaled by manually adding jobs. Backfilling relies on accurate per-task resource and runtime declarations.",
+      "benign_cases": "Bundling with a task manager is useful when many small tasks must run on leadership resources (I0234). Large allocations can pay off when sites incentivise large jobs and waste is controlled by backfilling (I3201). Dynamic manager/worker dispatch with sequential messaging and polling can itself leave workers waiting (I0497).",
+      "mechanism": "Static assignment fixes each worker's share before runtimes are known, so imbalance turns directly into idle allocated resources; inaccurate per-task estimates undermine backfilling.",
+      "best_practice": "Dispatch tasks dynamically inside the allocation (manager/worker self-scheduling or a task manager such as METAQ, mpi_jm or HyperQueue that backfills freed resources using declared per-task resources and runtimes); if assignment must be static, distribute cyclically rather than in blocks.",
+      "consequences": [
+        "F3",
+        "F2",
+        "F1"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Idle resources inside the allocation only show in runtime utilisation data.",
+      "member_instances": [
+        "I0231",
+        "I0492",
+        "I0493",
+        "I3192",
+        "I3193",
+        "I3194",
+        "I3195",
+        "I3252",
+        "I3254",
+        "I3263"
+      ],
+      "counterexample_instances": [
+        "I0234",
+        "I0497",
+        "I3201"
+      ],
+      "notes": "White literature only (three families). I3195 concerns accuracy of task-manager declarations rather than the job script itself."
+    },
+    {
+      "key": "G-long-tasks-dispatched-last",
+      "name": "Task list dispatched without putting the longest tasks first",
+      "symptom": "A task list fed to workers (GNU parallel command file, manager/worker queue) in arbitrary or chronological order with long tasks near the end.",
+      "description": "When many tasks of different lengths are run on a fixed set of workers, starting long tasks last leaves them running alone at the end while the other workers idle. Ordering tasks longest first shortens the tail.",
+      "conditions": "Only applicable when task runtimes are predictable (e.g. from file sizes); widely distributed task sizes.",
+      "benign_cases": "When runtimes cannot be estimated, ordering gives no benefit (I3244).",
+      "mechanism": "Long tasks started late determine the end of the run while other allocated workers have nothing left to do.",
+      "best_practice": "Sort the task list longest to shortest (e.g. by input size) before dispatching; put long-running lines first in GNU parallel command lists.",
+      "consequences": [
+        "F2",
+        "F3"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Requires task runtime estimates that the script text does not contain.",
+      "member_instances": [
+        "I0494",
+        "I2053",
+        "I3244"
+      ],
+      "counterexample_instances": [],
+      "notes": ""
+    },
+    {
+      "key": "G-allocation-held-through-task-tail",
+      "name": "Full bundled allocation held while only a tail of tasks (or no backlog) remains",
+      "symptom": "A pilot or bundled allocation that keeps all nodes until the last task finishes, or that is larger than the available task backlog can keep busy.",
+      "description": "A large allocation running many tasks keeps all its nodes until the last task completes, or is requested before enough work exists to fill it. Most of the allocation then idles during the tail or while waiting for tasks. Members recommend releasing idle resources, using several smaller pilots, or submitting per-task jobs just in time.",
+      "conditions": "Many-task runs inside a fixed Slurm or LSF allocation (idle time roughly one task's worth at the end); HTC pilot jobs whose backlog may not keep thousands of cores busy; Monte Carlo campaigns of many small independent jobs (LAGO).",
+      "benign_cases": "Submitting allocations before the work is defined can be useful to build queue priority on machines where large jobs start days after submission (I3211). With longest-first ordering, tail-chopping gave comparable or worse utilisation (I3246). Tail-chopping increased time to solution in the source, so it is a poor choice when time to solution is paramount (I3245 benign).",
+      "mechanism": "Allocated nodes without remaining tasks are still charged and unavailable to others until the whole allocation ends.",
+      "best_practice": "Size bundled or pilot allocations to the available backlog and release idle nodes when tasks run out (several smaller pilots, dynamic release as in TAMULauncher, or tail-chopping onto a smaller allocation); when runtimes are predictable, order tasks longest first instead.",
+      "consequences": [
+        "F3",
+        "F5"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Requires runtime utilisation of the allocation over time.",
+      "member_instances": [
+        "I0872",
+        "I1190",
+        "I1980",
+        "I3236",
+        "I3245"
+      ],
+      "counterexample_instances": [
+        "I3211",
+        "I3246"
+      ],
+      "notes": "I0872 recommends just-in-time per-task jobs, in tension with G-short-tasks-as-separate-jobs; I3236 is a mechanism statement only."
+    },
+    {
+      "key": "G-many-short-job-steps",
+      "name": "One short job step or dispatch per work item inside a job",
+      "symptom": "srun (or mpirun/mpprun) called inside a loop over work items so that a job creates very many short steps; workflow tools that create a step per task.",
+      "description": "Inside one allocation, every small work item is launched as its own job step (or dispatched individually through a task manager). Each step costs a launch and contacts the scheduler, so very many short steps load the controller, add per-invocation overhead and can make launches fail when the scheduler is busy.",
+      "conditions": "NSC asks that job steps average more than 10 minutes and last at least a minute; job steps are created by srun, mpprun, mpiexec.hydra, mpirun and jobsh; Intel MPI launching ranks via srun fails when the scheduler is overloaded; FireWorks creates many steps and extra files; Pegasus inside glidein overlays.",
+      "benign_cases": "not stated",
+      "mechanism": "Job steps are cheaper than jobs but still cost per srun invocation and require controller RPCs; many short steps multiply this overhead.",
+      "best_practice": "Make job steps few and long: process several items per srun step (or loop inside one step) and group fine-grained tasks to match the number of workers.",
+      "consequences": [
+        "F4",
+        "F2",
+        "F1"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "An srun inside a per-item loop is visible from control flow; step durations need accounting (T4).",
+      "member_instances": [
+        "I1382",
+        "I1772",
+        "I1774",
+        "I1869",
+        "I2257",
+        "I3230"
+      ],
+      "counterexample_instances": [],
+      "notes": ""
+    },
+    {
+      "key": "G-unthrottled-concurrent-srun-steps",
+      "name": "Unthrottled launch of very many simultaneous srun steps or launcher processes",
+      "symptom": "A loop that backgrounds thousands of srun calls (or task launches plus monitor processes) at once with no concurrency limit.",
+      "description": "To process many tasks on few nodes, a script starts all tasks at once as background srun steps or launcher processes. Too many concurrent sruns fail with errors such as 'Address already in use', and launching many run commands and monitors from shared service nodes stressed the nodes on which scheduler commands run.",
+      "conditions": "ISSP ohtaka (3000 single-core tasks on one node; contact the centre if errors appear below 2,500 concurrent sruns); Titan service nodes running a script-based backfiller, after which the user guide limited simultaneous processes per job.",
+      "benign_cases": "not stated",
+      "mechanism": "Each srun is a resource-intensive process with its own communication endpoints, so thousands at once exhaust ports or shared node resources.",
+      "best_practice": "Throttle concurrent launches: a loop that backgrounds a bounded number of srun steps and waits before starting more, ending with a final wait; run task managers on compute nodes rather than shared service nodes.",
+      "consequences": [
+        "F1",
+        "F3",
+        "F4"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Needs the loop structure and resolved iteration count to know how many concurrent steps are started.",
+      "member_instances": [
+        "I1501",
+        "I1502",
+        "I3196"
+      ],
+      "counterexample_instances": [],
+      "notes": "Borders element D (launch concurrency) and F (background steps and wait)."
+    },
+    {
+      "key": "G-application-restart-per-item",
+      "name": "Application, model or environment restarted for every work item",
+      "symptom": "Inside an array task or packed job, the program is invoked once per input file; separate jobs each reload the same model or re-initialise the same software environment.",
+      "description": "Work over many inputs launches the application anew for every item, so its start-up cost (process launch, model loading, environment initialisation, server start) is paid per item. When items are short, start-up dominates; starting once and feeding the program a list of items avoids the repetition.",
+      "conditions": "Many inputs per array task with short-running applications (LLMapReduce); evaluation jobs reloading a model per benchmark dataset; UQ tasks where every Slurm job re-initialises the software environment or every task starts a model server.",
+      "benign_cases": "Long-running items mask start-up costs; when each array task processes only one file the options converge (I0124, I3262 benign).",
+      "mechanism": "Each restart repeats start-up work that does not depend on the item, so total overhead scales with the number of items.",
+      "best_practice": "Start the application once per task or allocation and feed it the list of work items (one process looping over input/output pairs, batching datasets into one trial, persistent workers or servers reused across tasks).",
+      "consequences": [
+        "F2",
+        "F3"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Needs control flow to see the program invocation inside a per-item loop; repeated model loading across jobs needs workflow knowledge.",
+      "member_instances": [
+        "I0124",
+        "I0125",
+        "I0692",
+        "I3261",
+        "I3262"
+      ],
+      "counterexample_instances": [],
+      "notes": "Requires the application to accept multiple items (I0125). I3261 also relates to G-short-tasks-as-separate-jobs."
+    },
+    {
+      "key": "G-no-per-task-completion-tracking",
+      "name": "Batched work without per-task completion tracking, so a partial failure forces rerunning everything",
+      "symptom": "Bundled, array or engine-driven work with no per-task result files or exit codes checked, so a failure or walltime hit leads to resubmitting the whole job.",
+      "description": "Many tasks run in an array, a bundle or an opaque joblist without recording which ones completed. When some tasks fail or the job hits its time limit, the user reruns everything (or rebuilds the list by hand), redoing completed work. Tracking completion per task allows rerunning only the missing ones.",
+      "conditions": "Arrays of independent tasks writing uniquely named partial results (BLAST on SGE); arrays of many short commands hitting walltime (Texas A&M); workflow engines running a generated shell joblist as one invocation without per-task retry or exit codes.",
+      "benign_cases": "not stated",
+      "mechanism": "Without per-task status the unit of retry is the whole job, so completed tasks are recomputed.",
+      "best_practice": "Track completion per task (unique per-task outputs, per-task exit codes) and rerun only missing or failed tasks: resubmit only failed array indices, use a launcher that restarts from uncompleted commands, or let the workflow engine manage individual tasks for caching and resume.",
+      "consequences": [
+        "F3",
+        "F1",
+        "F7"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Needs data flow (unique outputs, skip logic) in the script or launcher configuration.",
+      "member_instances": [
+        "I0197",
+        "I1050",
+        "I1970"
+      ],
+      "counterexample_instances": [],
+      "notes": ""
+    },
+    {
+      "key": "G-ad-hoc-workflow-orchestration",
+      "name": "Multi-stage workflow orchestrated by hand or with ad hoc submit scripts",
+      "symptom": "Hand-written shell or Python drivers that call sbatch, track dependencies and failures, edit files between stages, or manual submission and checking of each task.",
+      "description": "Multi-stage or interdependent workflows are driven by ad hoc scripts or by hand: the user submits tasks, tracks dependencies and failures, and edits configuration files manually. This is error-prone, hard to maintain, loses provenance and reproducibility, and makes failure handling and selective retries difficult.",
+      "conditions": "Growing workflow complexity and dynamic execution (AI/HPC pipelines); Earth-system workflows with many chained tasks; LAGO campaigns distributed by wrapper scripts; one industrial project wrapping existing code in bash scripts calling sbatch.",
+      "benign_cases": "not stated",
+      "mechanism": "Ad hoc scripts must re-implement parallelism, dependency tracking, error handling and record keeping, which members state is non-trivial and rarely complete.",
+      "best_practice": "Use a workflow manager (e.g. Snakemake, Nextflow, CWL, WDL, Autosubmit, Pegasus, Parsl, FireWorks) that encodes dependencies and feedback loops, records configurations and provenance, handles failures and supports task-level aggregation and retries.",
+      "consequences": [
+        "F7",
+        "F6",
+        "F1",
+        "F2"
+      ],
+      "detectability_tier": "T5",
+      "detectability_rationale": "Whether a script is an adequate orchestrator depends on workflow complexity and intent.",
+      "member_instances": [
+        "I0758",
+        "I0875",
+        "I0939",
+        "I0940",
+        "I1032",
+        "I1034",
+        "I1113",
+        "I2787"
+      ],
+      "counterexample_instances": [],
+      "notes": "I0758 instead suggests a monolithic single-technology implementation (untested). Advice-heavy evidence."
+    },
+    {
+      "key": "G-redundant-multi-queue-submission",
+      "name": "Redundant submission of one job to several clusters or queues, cancelling the copies once one starts",
+      "symptom": "The same job submitted to several clusters, queues or node counts at once, followed by cancellations of the copies when one starts.",
+      "description": "To minimise its own wait, a user submits copies of the same job to several machines or queues and cancels the rest when one starts. Members model or argue that this can hurt users who do not do it, adds submission and cancellation load (notably through grid middleware) and degrades queue-wait predictions; administrators may detect it through many cancellations.",
+      "conditions": "Simulation studies of identical clusters with EASY/CBF scheduling; grid middleware throughput at peak submission rates; forms such as several queues on one platform or several node counts in one queue are expected to add more load but were not studied.",
+      "benign_cases": "It always benefits the submitting user and improves average stretch when all jobs use it, especially on heterogeneous clusters (I0040); at moderate redundancy the batch scheduler's queues barely grow (I0042).",
+      "mechanism": "Redundant copies occupy queue positions and reservations elsewhere, shift waits onto non-redundant users, generate submission and cancellation transactions, and create churn that makes start-time predictions over-estimate.",
+      "best_practice": "Submit each job once to the queue or machine that fits it; sites may discourage the practice (e.g. charging for submissions).",
+      "consequences": [
+        "F4",
+        "F5",
+        "F8"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Needs submission and cancellation records across queues or clusters.",
+      "member_instances": [
+        "I0015",
+        "I0041",
+        "I0043",
+        "I0044",
+        "I0045",
+        "I0050"
+      ],
+      "counterexample_instances": [
+        "I0040",
+        "I0042"
+      ],
+      "notes": "White literature from two families, mostly simulation; the main family is ambivalent (counterexamples from the same source). Reviewer should check relevance to Slurm, where a single job can list several partitions."
+    },
+    {
+      "key": "G-job-splitting-to-evade-limits",
+      "name": "Splitting work into many small jobs to circumvent usage limits or gain priority",
+      "symptom": "One user's many small, possibly overlapping jobs (or an array) that together act as one large job beyond policy limits, or work fragmented into tiny jobs to qualify for short-job priority.",
+      "description": "Users split work into many small jobs so that each stays under per-job limits or qualifies for favourable treatment, while together they act like one big job that policy would not allow. Checker tools classify this as a policy violation ('vampires'); the fragmentation also increases scheduler overhead.",
+      "conditions": "Jobanalyzer (NAIC) classes; CPU-only work spread over many jobs on a GPU system against a CPU-hog policy; a hypothetical case of agents submitting tiny checkpointed jobs if trial priority existed.",
+      "benign_cases": "not stated",
+      "mechanism": "Per-job limits do not see the aggregate, so many small jobs bypass them; the larger number of jobs adds scheduler overhead.",
+      "best_practice": "Request the resources the work actually needs within policy (or move CPU-only work to a CPU system) instead of fragmenting it to evade limits.",
+      "consequences": [
+        "F4",
+        "F8"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Requires aggregating several jobs per user from runtime or accounting data.",
+      "member_instances": [
+        "I0896",
+        "I0901",
+        "I1080",
+        "I2396"
+      ],
+      "counterexample_instances": [],
+      "notes": "Detection rules, limits and prevalence are not given by the tool sources; I1080 is hypothetical. Best practice is the inverse of the practice plus I2396's site remedy."
+    },
+    {
+      "key": "G-peak-time-large-submission",
+      "name": "Large submissions timed for peak load periods",
+      "symptom": "Large experiments or batches submitted during weekday afternoons or other peak periods.",
+      "description": "Users submit large experiments at times when the system is busiest, such as weekday afternoons or Mondays, where waits are longest. A site policy asks users to schedule large experiments for nights or weekends.",
+      "conditions": "Mira wait times higher for afternoon submissions and at the start of the week; PARAM Utkarsh acceptable-use policy.",
+      "benign_cases": "not stated",
+      "mechanism": "Jobs submitted into peak traffic compete with more queued work and wait longer; large experiments at peak add to the load others face.",
+      "best_practice": "Plan large experiments for off-peak periods such as nights or weekends.",
+      "consequences": [
+        "F4",
+        "F5"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Needs submission timestamps and system load history.",
+      "member_instances": [
+        "I0427",
+        "I1244"
+      ],
+      "counterexample_instances": [],
+      "notes": "Borderline scope: submission timing rather than script content. I0427 is framed as an implication for facilities."
+    },
+    {
+      "key": "G-interactive-jobs-for-production",
+      "name": "Interactive allocations used for regular production work",
+      "symptom": "Routine work run through interactive allocations (salloc/srun --pty) instead of batch scripts.",
+      "description": "Users run regular work in interactive jobs on the cluster. Because the start time of a job is not known in advance, the user must wait for the allocation, which a batch job avoids.",
+      "conditions": "PC2 guidance.",
+      "benign_cases": "not stated",
+      "mechanism": "The start time of an interactive job is not known beforehand, so the user waits for the allocation instead of letting the batch system run the work unattended.",
+      "best_practice": "Use batch jobs for regular work.",
+      "consequences": [
+        "F5"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Needs accounting data distinguishing interactive from batch allocations.",
+      "member_instances": [
+        "I1844"
+      ],
+      "counterexample_instances": [],
+      "notes": "Single site source; consequence inferred. Borderline scope (no job script)."
+    },
+    {
+      "key": "G-workflow-driver-on-login-cron",
+      "name": "Workflow drivers or work run from cron on login or service nodes",
+      "symptom": "crontab or scrontab entries on login/service nodes that run compute, large data management or a periodically polling workflow manager.",
+      "description": "Users run workflow managers or real work directly from cron on login or service nodes, where sites forbid or restrict cron or kill such processes. The work either violates policy or is killed without warning.",
+      "conditions": "Sites where cron on the frontend is not permitted; NOAA RDHPCS rules for cron/scrontab on service and login nodes (processes may be killed without warning).",
+      "benign_cases": "Where cron is allowed, a workflow manager can run on the frontend (I0705).",
+      "mechanism": "Login and service nodes are shared and policed, so long-running or heavy processes there are disallowed or terminated.",
+      "best_practice": "Launch the work as Slurm jobs with sbatch to the appropriate partition, and run the workflow manager itself as a job on a backend node where cron is not allowed.",
+      "consequences": [
+        "F4",
+        "F8"
+      ],
+      "detectability_tier": "T3",
+      "detectability_rationale": "Requires the site's policy on cron and login-node processes.",
+      "member_instances": [
+        "I0705",
+        "I1736"
+      ],
+      "counterexample_instances": [],
+      "notes": "Conflicts with G-workflow-controller-in-walltime-job, where running the controller inside a walltime-limited job fails for long pipelines."
+    },
+    {
+      "key": "G-workflow-controller-in-walltime-job",
+      "name": "Workflow controller run inside a walltime-limited job that must outlive the pipeline",
+      "symptom": "A workflow engine's master process (e.g. Snakemake) submitted as a compute-node job whose time limit is shorter than the pipeline, waiting for dependent jobs.",
+      "description": "The workflow controller is run as a batch job and waits for the jobs it submits, but the whole pipeline takes longer than the partition's time limit. The controller is killed before the pipeline finishes.",
+      "conditions": "Pipelines longer than the partition time limit; most clusters cap submitted jobs per user, which limits submitting the whole DAG at once.",
+      "benign_cases": "not stated",
+      "mechanism": "The controller's walltime bounds the pipeline because it must stay alive to submit later stages.",
+      "best_practice": "Submit the whole DAG with scheduler dependencies (e.g. Snakemake --immediate-submit with a helper that emits --dependency) so the controller need not wait.",
+      "consequences": [
+        "F1"
+      ],
+      "detectability_tier": "T3",
+      "detectability_rationale": "Needs the partition time limit and the expected pipeline duration.",
+      "member_instances": [
+        "I2966",
+        "I2967"
+      ],
+      "counterexample_instances": [],
+      "notes": "Single Q&A thread; conflicts with G-workflow-driver-on-login-cron (I0705 recommends running managers as backend jobs)."
+    },
+    {
+      "key": "G-submission-driver-run-as-job",
+      "name": "Submission driver itself run as a batch job (sbatch called from compute nodes)",
+      "symptom": "A script submitted with sbatch whose body calls sbatch (in a loop or to chain jobs) from the compute node.",
+      "description": "Users submit their job-submission loop as a batch job, or call sbatch from inside running jobs to spawn or chain further jobs. On some systems compute nodes cannot submit jobs, so the submissions fail.",
+      "conditions": "Stampede3 compute nodes; a wrapper script calling sbatch in a loop that was itself submitted with sbatch.",
+      "benign_cases": "not stated",
+      "mechanism": "The submission happens from a compute-node environment where sbatch is not available or not permitted.",
+      "best_practice": "Run submission loops directly on the login node (sh ./script), and submit dependent jobs from the login node with --dependency.",
+      "consequences": [
+        "F1"
+      ],
+      "detectability_tier": "T3",
+      "detectability_rationale": "Whether compute nodes may submit jobs is site policy.",
+      "member_instances": [
+        "I1982",
+        "I2942",
+        "I2943"
+      ],
+      "counterexample_instances": [],
+      "notes": "Other sites document self-resubmitting jobs that call sbatch from inside the job (ARCHER2, Alliance; see G-unbounded-automatic-resubmission); reviewer should reconcile."
+    },
+    {
+      "key": "G-nested-sbatch-for-subwork",
+      "name": "Nested sbatch for sub-work that should run as steps in the current allocation",
+      "symptom": "A batch script calls sbatch for sub-work and then waits or polls for the nested job.",
+      "description": "Instead of launching sub-work as job steps inside the running allocation, the batch script submits it as a new job and waits for it. The nested job is a new allocation request with its own queue wait, while the parent allocation idles.",
+      "conditions": "Parent batch job stays alive (waits or polls) until the nested job's work is done.",
+      "benign_cases": "not stated",
+      "mechanism": "sbatch from within a job creates a new job allocation request with a new job ID; srun inside a job runs within the existing allocation.",
+      "best_practice": "Launch the sub-work as srun job steps within the current allocation.",
+      "consequences": [
+        "F3",
+        "F5"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Needs the script's control flow (sbatch followed by waiting).",
+      "member_instances": [
+        "I2130"
+      ],
+      "counterexample_instances": [],
+      "notes": "Derived from Slurm documentation (provenance D); consequences inferred."
+    },
+    {
+      "key": "G-non-convex-task-grouping",
+      "name": "Grouping dependent tasks into jobs such that a dependency path leaves a job and re-enters it",
+      "symptom": "A task-to-job grouping in which some dependency path between two tasks of the same job passes through a task of another job.",
+      "description": "When a workflow's tasks are grouped into jobs by user-defined labels, a group can contain two tasks connected through a task outside the group. Such jobs depend on each other mid-run and would need co-scheduling on best-effort queued resources.",
+      "conditions": "Label-based grouping of a DAG into jobs on queued resources (Pegasus).",
+      "benign_cases": "Groups made of tasks from a single level (independent tasks) cannot be non-convex.",
+      "mechanism": "The external task must start after part of the group and finish before another part, creating a circular wait between separately queued jobs.",
+      "best_practice": "Ensure every grouped job contains all dependency paths between any two of its tasks (convexity), as Pegasus checks automatically.",
+      "consequences": [
+        "F1"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Needs the dependency graph and the grouping.",
+      "member_instances": [
+        "I3232"
+      ],
+      "counterexample_instances": [],
+      "notes": "Single source; consequence inferred."
+    },
+    {
+      "key": "G-cyclic-dependencies",
+      "name": "Job or task dependencies forming a cycle",
+      "symptom": "A dependency graph in which a task transitively waits on itself.",
+      "description": "Dependencies are added such that a task ends up waiting on itself through other tasks. Such tasks never become ready, so the workflow deadlocks.",
+      "conditions": "Stated for dwork's operation that adds prerequisites to a running task; applicability to Slurm dependencies is by analogy.",
+      "benign_cases": "not stated",
+      "mechanism": "A cycle means no task in it can ever have all prerequisites satisfied.",
+      "best_practice": "Keep the dependency graph acyclic.",
+      "consequences": [
+        "F1"
+      ],
+      "detectability_tier": "T2",
+      "detectability_rationale": "Needs the dependency graph.",
+      "member_instances": [
+        "I3239"
+      ],
+      "counterexample_instances": [],
+      "notes": "Single source on a non-Slurm task manager; transfer to Slurm is by analogy only."
+    },
+    {
+      "key": "G-trial-submit-cancel-churn",
+      "name": "Rapid submit-cancel-resubmit cycles of trial jobs",
+      "symptom": "Short trial jobs repeatedly submitted, cancelled after inspecting early output, and resubmitted in quick succession (observed for coding agents).",
+      "description": "To test a script or configuration, a user or coding agent submits a job, inspects early output, cancels it, revises and resubmits, many times in rapid succession. This job churn adds load to the scheduler.",
+      "conditions": "Coding-agent-driven activity on Harvard FASRC; scheduler load stated qualitatively.",
+      "benign_cases": "Trial jobs are legitimate and latency-sensitive; the problem is the queueing delay they face, not the trial practice itself (I1067).",
+      "mechanism": "Each submission and cancellation is scheduler work; rapid cycles multiply it.",
+      "best_practice": "Validate scripts with small bounded trial jobs (e.g. through a short-job or debug QoS where available) and limit cancel-and-resubmit cycles; the source lists site-side options such as short-job QoS, walltime limits and concurrency caps as open questions.",
+      "consequences": [
+        "F4"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Needs submission and cancellation history.",
+      "member_instances": [
+        "I1066"
+      ],
+      "counterexample_instances": [
+        "I1067"
+      ],
+      "notes": "Single source; no user-level remedy is stated, so the best practice is partly the analyst's inverse."
+    },
+    {
+      "key": "G-forfeiting-queue-age",
+      "name": "Pending jobs cancelled and resubmitted, or held, forfeiting accrued queue priority",
+      "symptom": "scancel of a pending job followed by resubmission of the same work, or scontrol hold on a queued job before it is ready.",
+      "description": "Users cancel a pending job and resubmit it, or hold a queued job early, which discards the age priority it had accumulated. The resubmitted or held job then waits longer than if it had stayed queued.",
+      "conditions": "Age priority accrues only if PriorityWeightAge is set; fair-share priority can also rise while waiting under some settings; LC Slurm documentation on holds.",
+      "benign_cases": "not stated",
+      "mechanism": "Age priority accrues with time spent eligible in the queue; cancellation resets it and held time does not count.",
+      "best_practice": "Leave jobs queued rather than cancelling and resubmitting, release holds as soon as the job is ready, and inspect priority with sprio.",
+      "consequences": [
+        "F5"
+      ],
+      "detectability_tier": "T4",
+      "detectability_rationale": "Needs queue history (cancellations, resubmissions, hold periods).",
+      "member_instances": [
+        "I1020",
+        "I1610"
+      ],
+      "counterexample_instances": [],
+      "notes": "Depends on site priority configuration (PriorityWeightAge)."
+    }
+  ],
+  "unassigned": [
+    {
+      "id": "I0152",
+      "reason": "Moab showstart polling: the stated harm comes from the administrator-chosen reservation depth and the remedy is site-side (showres with sufficient reservation depth); no user script mistake."
+    },
+    {
+      "id": "I0219",
+      "reason": "A single user's report of cancelling lower-priority jobs to stay under a running-job quota; the source frames it as a signal that administrators should adjust quotas and policies (site policy)."
+    },
+    {
+      "id": "I0235",
+      "reason": "Task-manager design advice (METAQ) to separate task descriptions from the job script for collaboration and flexibility; every batch script fixes its work at submission, so this is not a recognisable job-script mistake. Related counterexample I3211 is attached to G-allocation-held-through-task-tail."
+    },
+    {
+      "id": "I0522",
+      "reason": "File-system contention among different applications running at the same time on shared Lustre; a system-level observation with no user-controlled practice or user remedy."
+    },
+    {
+      "id": "I0806",
+      "reason": "A tool paper's manual baseline of submitting jobs to named nodes without monitoring; the proposed remedy (a 2 s sinfo polling dispatcher) is itself warned against in G-tight-polling-loop, and the practice is not a general job-script construct."
+    },
+    {
+      "id": "I1972",
+      "reason": "Site FAQ advice to use TAMULauncher instead of a job array when commands contain shell redirection operators; the mechanism is not stated and it depends on a site-specific array helper, so no general practice can be described faithfully."
+    },
+    {
+      "id": "I3219",
+      "reason": "Site-level deployment trade-off (nested schedulers hide per-task records, limits and preemption from Slurm); the source addresses sites choosing among strategies and describes no user mistake."
+    }
+  ],
+  "reassign": [
+    {
+      "id": "I0482",
+      "to_element": "H",
+      "proposed_antipattern": "Python packages installed on shared Lustre ($HOME/$WORK) and imported by many short concurrent jobs, generating metadata storms (cache or install on node-local or scratch storage)"
+    },
+    {
+      "id": "I0518",
+      "to_element": "I",
+      "proposed_antipattern": "Many concurrent task-farm tasks with similar metadata-heavy I/O on a shared Lustre file system"
+    },
+    {
+      "id": "I2083",
+      "to_element": "B",
+      "proposed_antipattern": "Workflow-manager submit template without a node-count bound (--nodes=1), letting multi-core tasks span nodes"
+    }
+  ]
+}

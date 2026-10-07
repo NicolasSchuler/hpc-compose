@@ -1,0 +1,138 @@
+{
+  "source_id": "resources-node-sharing",
+  "title": "An Analysis of Node Sharing on HPC Clusters using XDMoD/TACC_Stats",
+  "year": 2014,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/resources-node-sharing.md",
+  "lines_read": 263,
+  "total_lines": 263,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Reports the prevalence of jobs that request less than a node or use under half of a node's CPU on whole-node systems, and compares node-shared with exclusive Slurm jobs on memory, exit codes, I/O, network and CPU, so it measures consequences of a submission-level choice (node sharing versus exclusive)."
+  },
+  "tier": "B",
+  "summary": "XSEDE 2014 paper (Buffalo, TACC) analysing TACC_Stats data from January and February 2014 on Rush (Buffalo CCR, Slurm with cgroup task plugin, node sharing by default), Stampede and Lonestar4 (whole-node allocation). About 18% of Stampede and 15% of Lonestar4 jobs request less than a node; 18% and 15% of jobs use a single node at under 50% CPU. On Rush, two thirds of jobs share nodes. Shared and exclusive jobs show qualitatively similar memory, cache-miss, exit-code, I/O, InfiniBand and CPU distributions, so interference looks small for this job mix. Wall-time impact was not measured.",
+  "instances": [
+    {
+      "instance_id": "resources-node-sharing-i01",
+      "practice": "Requesting fewer cores than a node on a system that allocates whole nodes",
+      "quote": "they do represent a substantial fraction of the total number of jobs (~18% for Stampede and ~15% for Lonestar4 between January and February 2014)",
+      "locator": "Abstract",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Stampede (16 cores per node) and Lonestar4 (12 cores per node) assign a full node by policy when a user requests less than a full node. The introduction states that scheduling and resource waste issues grow as nodes get more cores. The CPU-hours of such jobs are small compared with total delivered CPU hours.",
+      "benign_cases": "Actual CPU-hours consumed by these jobs is small relative to the machine total.",
+      "remedy": "Site-level: allow node sharing, as on Rush; the introduction cites prior work claiming 10-20% throughput and energy-efficiency gains from node sharing.",
+      "magnitude": "About 18% of Stampede jobs and about 15% of Lonestar4 jobs, January to February 2014."
+    },
+    {
+      "instance_id": "resources-node-sharing-i02",
+      "practice": "Running a single-node job that keeps less than half of the allocated cores busy",
+      "quote": "18% of the jobs requested a single node and had less than 50% average CPU usage.",
+      "locator": "3.5 CPU Usage",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Stampede, whole-node allocation; the cpu_user fraction is user time over wall time averaged over allocated cores. Spikes at 0.5, 0.25 and 0.0625 correspond to jobs running only some of the 16 cores. On Lonestar4 a very large peak at 0.083 comes from 1-way jobs on 12-core nodes. On Rush, 1-way jobs on 8 and 12-core nodes also show up as low-usage peaks.",
+      "benign_cases": "Most jobs are efficient, with cpu_user fractions above 0.9.",
+      "remedy": "not stated",
+      "magnitude": "18% of Stampede jobs; 15% of Lonestar4 jobs (single node with less than 50% average CPU usage)."
+    },
+    {
+      "instance_id": "resources-node-sharing-i03",
+      "practice": "Letting small jobs share a node with other jobs instead of requesting exclusive use",
+      "quote": "Overall the data show little difference between the shared and exclusive jobs, suggesting that, for the job mix on CCR’s Rush production cluster, job interference is not a significant issue.",
+      "locator": "5 Discussion & Future Work",
+      "element": "B",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "counterexample",
+      "conditions": "Rush runs Slurm with the cgroup task plugin that confines jobs to their cpuset and memory. Two thirds of Rush jobs are shared, 98% of them on one node; the most common job size is one core (34%) and 64% use one or two cores. The criterion was only qualitative similarity of distributions. Metrics are per-node means, not per-job, and mean values may hide interference; hardware-counter analysis was not completed. Shared jobs wrote more to Panasas but most wrote under 2 MiB/s, which the source judges harmless. Impact on job wall-clock time was not measured.",
+      "benign_cases": "This is the benign case: shared nodes with cgroup confinement and sufficient memory per core (3-4 GB per core on most Rush nodes).",
+      "remedy": "not stated",
+      "magnitude": "not stated (comparison is by distribution plots; the introduction cites 10-20% throughput and energy-efficiency gains from node sharing in earlier work)."
+    },
+    {
+      "instance_id": "resources-node-sharing-i04",
+      "practice": "Starting processes on allocated nodes with ssh instead of srun",
+      "quote": "It is possible for jobs to escape from the cgroup restrictions by running processes on the nodes using ssh rather than via the slurm srun command.",
+      "locator": "3 Node-Sharing Analysis (footnote 1)",
+      "element": "D",
+      "consequences": ["F4"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Slurm with the cgroup task plugin on a node-sharing cluster; the plugin otherwise prevents most jobs from using CPU and memory allocated to other jobs. ssh to compute nodes is kept enabled on Rush because some user and commercial applications require it.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "resources-node-sharing-i05",
+      "practice": "A job script or application that exits with status 0 although the underlying software failed",
+      "quote": "Note that jobs can still fail even if a success code is returned to the scheduler. For example if the underlying software does not propagate the error.",
+      "locator": "3.2 Exit Codes",
+      "element": "F",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "The exit-code analysis counts only non-zero N:M codes as failures (N is the script return code, M the signal sent by the scheduler), so such silent failures are not captured.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "resources-node-sharing-i06",
+      "practice": "Jobs running into the partition time limit and being killed by the scheduler",
+      "quote": "most of these are timeouts with the job durations clustered around 0.5 hour, 1 hour and 72 hours.",
+      "locator": "3.2 Exit Codes",
+      "element": "C",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Applies to jobs ending with exit code 0:1 on Rush; the 1 hour and 72 hour values correspond to the debug and general-compute partition limits. Exclusive jobs time out after three days twice as often as shared jobs, and the source explains this by exclusive jobs being long. Exit code 1:0 (unknown failure) often happens quickly, with 24% of those jobs exiting within five minutes, but the cause is not given.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated in text (exit-code fractions are shown only in Fig. 8)."
+    },
+    {
+      "instance_id": "resources-node-sharing-i07",
+      "practice": "Sharing a node with other jobs without enough memory per core to avoid competition",
+      "quote": "Probably the most severe potential problem for sharing nodes is the competition for memory between jobs running on the same node.",
+      "locator": "3.1 Memory Usage",
+      "element": "B",
+      "consequences": ["F2"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Shared-node jobs on Rush show somewhat higher memory per core and page-cache use than exclusive jobs, partly because different processes share fewer libraries and touch different files; a cluster of jobs on 3 GB per core nodes peaks near the node's total memory because of page cache, which the source says is not a problem in itself. Last-level-cache read-miss rates rise modestly.",
+      "benign_cases": "On Rush most shared-node jobs use under 1 GB per core, and node memory is 3-4 GB per core for most nodes, so the source concludes this does not appear to be a problem; Stampede and Lonestar4 (2 GB per core) are described as having more than sufficient memory for their job mix.",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "XDMoD / Open XDMoD: portal for job accounting and efficiency metrics; no explicit job-script rule.",
+    "TACC_Stats: batch-job-aware collector (prolog, epilog and 10-minute reads) of CPU, memory, file system, interconnect and hardware-counter data tagged with job ID."
+  ],
+  "figure_dependent_claims": [
+    "Figs. 2-6: memory per core distributions on Stampede, Lonestar4 and Rush for exclusive versus shared jobs, including the peak near 2.8 GB on 3 GB-per-core nodes.",
+    "Fig. 7: last-level-cache read-miss rates, where shared nodes show a modest increase.",
+    "Fig. 8: fractional distribution of exit codes for exclusive versus shared jobs (the overall failure rate is lower for shared jobs).",
+    "Figs. 9-14: write rates to Panasas, InfiniBand write rates, and cpu_user, cpu_idle and cpu_system distributions."
+  ],
+  "snowball_leads": [
+    "Breslow et al. 2013, Enabling Fair Pricing on HPC Systems with Node Sharing",
+    "Breslow et al. 2013, The Case for Colocation of HPC Workloads"
+  ],
+  "notes": "Two-month traces from January and February 2014. Interference conclusion rests on node-averaged means and qualitative comparisons; the authors list this as a limitation and note job run time was not compared. The 'shared' definition is that at least one other job ran on the same nodes. Part of the Section 3 text is interleaved with a table in extraction. Prevalence figures in i01 come from the abstract and i02 from Section 3.5, and they may describe overlapping job sets."
+}

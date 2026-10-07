@@ -1,0 +1,302 @@
+{"rid": "W104326424", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W134722953", "decision": "exclude", "criterion": "E7", "reason": "Troubleshooting software misconfiguration via information flow; not batch job scripts."}
+{"rid": "W1480219339", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W1491499128", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W1500729112", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W151246516", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W1524327605", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W1532296632", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W1540412851", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W1548185962", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W155684218", "decision": "exclude", "criterion": "E3", "reason": "Site, system or middleware administration; no implication for user scripts."}
+{"rid": "W1566612762", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W1573279165", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W1581228599", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W1588195313", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W1600957085", "decision": "exclude", "criterion": "E1", "reason": "Grid runtime prediction survey; scheduler input, no user request practice."}
+{"rid": "W1605513031", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W1642179982", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W1697195705", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W173758654", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W1777325717", "decision": "exclude", "criterion": "E1", "reason": "Overbooking in reservation scheduling; scheduler-side, no user practice evidence."}
+{"rid": "W1810694562", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W184617241", "decision": "exclude", "criterion": "E3", "reason": "Site, system or middleware administration; no implication for user scripts."}
+{"rid": "W1890530603", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W1923954673", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W1944298717", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W1961284565", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W1965384207", "decision": "exclude", "criterion": "E7", "reason": "Parallel shell-script execution system; not Slurm job scripts."}
+{"rid": "W1967702193", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W1969363607", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W1972062817", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W1973607394", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W1974856641", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W1978406249", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W1980977295", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W1983208069", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W1984712701", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W1987706085", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W1989060947", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W1993033064", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W1996600599", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W1999951810", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2002257715", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2004387944", "decision": "exclude", "criterion": "E4", "reason": "Pilot-job provisioning system for grids/clouds; no practice-level finding."}
+{"rid": "W2006382393", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2009980104", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2014141753", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2015665441", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2017196167", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2019699016", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2023271753", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2025491049", "decision": "exclude", "criterion": "E3", "reason": "Site, system or middleware administration; no implication for user scripts."}
+{"rid": "W2027867854", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2029570992", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2031992366", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2034685564", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2036761487", "decision": "exclude", "criterion": "E1", "reason": "Scheduler-integrated input data staging scheme; system-side design."}
+{"rid": "W2039640252", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2042824850", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2045218961", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2047280416", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2048779915", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2050347536", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2052926483", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2056179306", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2059448777", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2062011830", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2065447517", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2068666958", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2070461101", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2073562876", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2075468261", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2077579791", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2078824716", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2080197151", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2082586732", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2084576132", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2087064593", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2090575249", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2092240655", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2094819362", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2097406530", "decision": "exclude", "criterion": "E3", "reason": "Site, system or middleware administration; no implication for user scripts."}
+{"rid": "W2099196930", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2100740649", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2102201073", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2103560106", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2105030296", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2108213917", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2109872008", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2112184595", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2114669797", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2116118837", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2119733057", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2120656004", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2123108145", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2124351063", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2125621954", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2127605311", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2130745734", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2132087203", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2135287233", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2136682257", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2139614599", "decision": "exclude", "criterion": "E1", "reason": "System-predicted runtimes for scheduling, not user-set requests; scheduler study."}
+{"rid": "W2140916464", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2142714770", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2144005862", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2146855196", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2148238464", "decision": "exclude", "criterion": "E7", "reason": "Make build tool; other artifact type."}
+{"rid": "W2149566273", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2151316504", "decision": "exclude", "criterion": "E3", "reason": "Open XDMoD monitoring tool for administrators; no script practice finding."}
+{"rid": "W2153228625", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2154158105", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2155670739", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2157727539", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2159410859", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2161385493", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2162993740", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2164715426", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2166791312", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2168112441", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2170413361", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2174510006", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2181930030", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2186737305", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2196501564", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2217211841", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2244905785", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2252937322", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2262972580", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2276362660", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2285006590", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2293322329", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2307033123", "decision": "exclude", "criterion": "E4", "reason": "Google datacenter trace analysis; not HPC batch job-script practice."}
+{"rid": "W2325975598", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2338198057", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2345980640", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2402138189", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2413546861", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W246144861", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2469871946", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2481891152", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2497023622", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2507549455", "decision": "uncertain", "criterion": "I1", "reason": "Exclusive versus node-sharing job modes performance effect; possibly placement-related."}
+{"rid": "W2513506562", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2522535842", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2528150028", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2535439249", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2540425054", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2549904038", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2561675875", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2569758175", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2578727350", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2588745414", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2604038029", "decision": "exclude", "criterion": "E3", "reason": "Site, system or middleware administration; no implication for user scripts."}
+{"rid": "W2606891699", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2613409207", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2619615718", "decision": "exclude", "criterion": "E3", "reason": "Site, system or middleware administration; no implication for user scripts."}
+{"rid": "W2674963269", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2727253905", "decision": "exclude", "criterion": "E3", "reason": "Site, system or middleware administration; no implication for user scripts."}
+{"rid": "W2736099364", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2744121667", "decision": "uncertain", "criterion": "I1", "reason": "Launcher tool for bundling many tasks in one job; abstract missing."}
+{"rid": "W2752391474", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2757481678", "decision": "exclude", "criterion": "E3", "reason": "Failure analysis of HPC center operations; component faults, not script practice."}
+{"rid": "W2763582535", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2765280423", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2767346922", "decision": "exclude", "criterion": "E3", "reason": "System reliability field study; hardware failures, not user scripts."}
+{"rid": "W2768994471", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2772607220", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2777834234", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2783425555", "decision": "exclude", "criterion": "E4", "reason": "General workload characterization of XDMoD resources; no practice-level finding."}
+{"rid": "W2791145573", "decision": "uncertain", "criterion": "I1", "reason": "Repository of job usage and failures; abstract missing, possibly script-related."}
+{"rid": "W2795273104", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2798648332", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2804145951", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2807254316", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W284139233", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2885384231", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2888531676", "decision": "uncertain", "criterion": "I1", "reason": "Detecting abnormal supercomputer job behavior; abstract missing, may concern job efficiency."}
+{"rid": "W2892500486", "decision": "exclude", "criterion": "E7", "reason": "Docker image storage architecture; other artifact/system."}
+{"rid": "W2897549309", "decision": "exclude", "criterion": "E1", "reason": "Simulation methodology for user behavior in scheduler evaluation."}
+{"rid": "W2899282055", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2901935513", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2903557353", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2906985039", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2909474723", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2913217867", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2918042974", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2940424401", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2943761765", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2946287217", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2949400012", "decision": "exclude", "criterion": "E2", "reason": "Burst buffer performance for workflows; system feature evaluation."}
+{"rid": "W2950493628", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2952354644", "decision": "exclude", "criterion": "E3", "reason": "Site, system or middleware administration; no implication for user scripts."}
+{"rid": "W2954741112", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2959950776", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2965205405", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2968147299", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2971833992", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W2973809927", "decision": "exclude", "criterion": "E3", "reason": "Site, system or middleware administration; no implication for user scripts."}
+{"rid": "W2979639293", "decision": "exclude", "criterion": "E3", "reason": "Site, system or middleware administration; no implication for user scripts."}
+{"rid": "W2985313082", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2990633277", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2994363342", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W2997206660", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W2999462779", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W3003432522", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W3007631219", "decision": "uncertain", "criterion": "I1", "reason": "Data analysis to inform HPC workloads; truncated abstract, possibly job-efficiency related."}
+{"rid": "W3012232415", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W3015657907", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W3021718926", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W3032768601", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W3036082746", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W3041193038", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W3044295492", "decision": "uncertain", "criterion": "I1", "reason": "HPC center workload analysis; abstract missing, may report user resource usage."}
+{"rid": "W3080528907", "decision": "exclude", "criterion": "E3", "reason": "Site, system or middleware administration; no implication for user scripts."}
+{"rid": "W3084863322", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W3092584845", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W3096250259", "decision": "exclude", "criterion": "E2", "reason": "Fugaku power control feature evaluation; system performance, not script anti-patterns."}
+{"rid": "W3101165753", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W3108987040", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W3116681219", "decision": "exclude", "criterion": "E2", "reason": "Container performance and I/O challenges in HPC; system-level evaluation."}
+{"rid": "W3123222707", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W3128607506", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W3131967407", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W3134136452", "decision": "uncertain", "criterion": "I1", "reason": "Supercomputer usage quality and resource utilization efficiency analysis; possibly job-level."}
+{"rid": "W3138896663", "decision": "uncertain", "criterion": "I1", "reason": "Preparing users for large-scale runs on Frontera; possibly launch practice findings."}
+{"rid": "W3145861683", "decision": "exclude", "criterion": "E3", "reason": "Site, system or middleware administration; no implication for user scripts."}
+{"rid": "W3154316529", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W3163179125", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W3169534665", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W3175950396", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W3180201702", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W3191023564", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W3197982730", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W3201370917", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W3202946265", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W3205434843", "decision": "exclude", "criterion": "E2", "reason": "ML-based CAE performance improvement method; not job-script practice."}
+{"rid": "W3207603082", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W3211341755", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W3217398483", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4200054101", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4200504264", "decision": "uncertain", "criterion": "I1", "reason": "Running large dataset generation efficiently on HPC; possibly job submission practice."}
+{"rid": "W4205916020", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W4210363011", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W4214826206", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W4224902928", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4231268463", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4234347480", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4239965317", "decision": "exclude", "criterion": "E1", "reason": "Game-theoretic grace-period policy; scheduler policy design."}
+{"rid": "W4243882493", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W4247196225", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W4252743600", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W4256344501", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W4281642035", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4285245330", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4289749939", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4292938160", "decision": "include", "criterion": "I1", "reason": "GPU supercomputer job characteristics, user behavior and resource utilization analysis."}
+{"rid": "W4299355756", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W4308558155", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W4312572335", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W4315647417", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W4320024253", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4362711735", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W4379052293", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4383710649", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4385212302", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4386749948", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W4387302750", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W4388581061", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W4390263770", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W4391233958", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4392661353", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W4394644095", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4396721167", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4399493545", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4400786105", "decision": "exclude", "criterion": "E4", "reason": "Checkpointing strategy survey; resilience theory, not script practice."}
+{"rid": "W4401482452", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4403210816", "decision": "exclude", "criterion": "E3", "reason": "Site, system or middleware administration; no implication for user scripts."}
+{"rid": "W4404370979", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W4405755738", "decision": "exclude", "criterion": "E1", "reason": "Job memory/compute-bound classification for scheduling; scheduler-side."}
+{"rid": "W4406164096", "decision": "exclude", "criterion": "E3", "reason": "Site, system or middleware administration; no implication for user scripts."}
+{"rid": "W4407169038", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W4409133375", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W4410782339", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4411800337", "decision": "exclude", "criterion": "E2", "reason": "Task-based framework failure handling; not job scripts."}
+{"rid": "W4412901305", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W4413159217", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W4414090729", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W4415817370", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W4416199133", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W4416875302", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W590986800", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W65738273", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W7116293487", "decision": "uncertain", "criterion": "I1", "reason": "One-rank-per-GPU allocation underutilization; launch configuration possibly relevant."}
+{"rid": "W7125413838", "decision": "exclude", "criterion": "E3", "reason": "Site, system or middleware administration; no implication for user scripts."}
+{"rid": "W7134177373", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W7148869091", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W7154913104", "decision": "exclude", "criterion": "E1", "reason": "Scheduler or resource-management algorithm design; no user practice evidence."}
+{"rid": "W7165686483", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W7169782358", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}
+{"rid": "W7204041382", "decision": "exclude", "criterion": "E2", "reason": "Application or code performance; no link to job configuration."}
+{"rid": "W881355676", "decision": "exclude", "criterion": "E4", "reason": "Not about HPC batch job-script practice; unrelated or general topic."}

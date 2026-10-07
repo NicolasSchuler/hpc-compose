@@ -1,0 +1,69 @@
+{
+ "_note": "Sources excluded after synthesis, applied downstream (assemble, agreement score, saturation) so that compact instance ids stay stable. Criterion E-lang: the source is not in English (user direction 2026-10-06: only English sources).",
+ "sources": {
+  "g1-calmip-script-slurm-moins-de-18-coeurs": {
+   "criterion": "E-lang",
+   "language": "French"
+  },
+  "g1-calmip-plusieurs-srun-meme-reservation": {
+   "criterion": "E-lang",
+   "language": "French"
+  },
+  "g1-calmip-tests-scalabilite-mkl": {
+   "criterion": "E-lang",
+   "language": "French"
+  },
+  "g1-enea-cresco8-description": {
+   "criterion": "E-lang",
+   "language": "Italian"
+  },
+  "g1-lncc-sdumont-faq": {
+   "criterion": "E-lang",
+   "language": "Portuguese"
+  },
+  "g1-lncc-sdumont-filas": {
+   "criterion": "E-lang",
+   "language": "Portuguese"
+  },
+  "g1-lncc-sdumont-submeter-jobs": {
+   "criterion": "E-lang",
+   "language": "Portuguese"
+  },
+  "g1-poznan-supercomputing-and-networking-center-large-jobs-eagle-altair": {
+   "criterion": "E-lang",
+   "language": "Polish"
+  },
+  "g1-poznan-supercomputing-and-networking-center-partitions-queues": {
+   "criterion": "E-lang",
+   "language": "Polish"
+  },
+  "g1-poznan-supercomputing-and-networking-center-slurm-job-submission": {
+   "criterion": "E-lang",
+   "language": "Polish"
+  },
+  "g1-romeo-hpc-center-ecrire-fichier-soumission": {
+   "criterion": "E-lang",
+   "language": "French"
+  },
+  "g1-romeo-hpc-center-lancer-un-calcul": {
+   "criterion": "E-lang",
+   "language": "French"
+  },
+  "g1-romeo-hpc-center-utiliser-openmpi": {
+   "criterion": "E-lang",
+   "language": "French"
+  },
+  "g1-truba-python-kullanimi": {
+   "criterion": "E-lang",
+   "language": "Turkish"
+  },
+  "g1-truba-sikca-sorulan-sorular": {
+   "criterion": "E-lang",
+   "language": "Turkish"
+  },
+  "g1-truba-slurm-betik-ozellikleri": {
+   "criterion": "E-lang",
+   "language": "Turkish"
+  }
+ }
+}

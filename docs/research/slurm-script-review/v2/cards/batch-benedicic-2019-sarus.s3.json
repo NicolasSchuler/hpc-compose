@@ -1,0 +1,102 @@
+{
+  "source_id": "batch-benedicic-2019-sarus",
+  "title": "Sarus: Highly Scalable Docker Containers for HPC Systems",
+  "year": 2019,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/batch-benedicic-2019-sarus.md",
+  "lines_read": 177,
+  "total_lines": 177,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: a container-engine design paper, but it reports user-visible launch-time mechanisms (Slurm step synchronization, GPU device visibility, host/container MPI ABI matching) and measures container versus native performance at up to 2888 GPU nodes."
+  },
+  "tier": "C",
+  "summary": "CSCS paper presenting Sarus, an OCI-based HPC container engine that runs Docker images with squashfs images on the parallel file system, an in-memory overlay, and OCI hooks for native MPICH-ABI MPI, NVIDIA GPUs, SSH between containers and a Slurm synchronization barrier. The evaluation on Piz Daint compares native and containerized GROMACS (up to 256 nodes), TensorFlow with Horovod (up to 512 nodes) and COSMO (up to 2888 nodes), 5 to 50 repetitions per point, and reports no meaningful performance loss (differences of up to a few percent attributed to shared-system noise). Practice-level content for job scripts is limited to the hook mechanisms and the native-parity measurement.",
+  "instances": [
+    {
+      "instance_id": "batch-benedicic-2019-sarus-i01",
+      "practice": "Starting containerized tasks that connect to peer containers (for example over SSH) without a synchronization barrier, so peers that are not yet up make the whole Slurm job step fail",
+      "quote": "This prevents actions (such as attempting SSH connections) towards containers which are not yet available from causing the whole Slurm job step to fail.",
+      "locator": "4.4 Slurm Scheduler Synchronization (H4)",
+      "element": "F",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "In some cases the allocated resources are not all made available at the exact same time. Relevant for distributed applications that need SSH between containers, for example Apache Spark.",
+      "benign_cases": "not stated",
+      "remedy": "A Sarus OCI hook implements a synchronization barrier before the user application starts inside the container; it uses the total number of tasks and the process identifiers from the environment set up by Slurm.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-benedicic-2019-sarus-i02",
+      "practice": "Manually overriding GPU selection (CUDA_VISIBLE_DEVICES) for a containerized job instead of letting the workload manager's device allocation stand",
+      "quote": "These modifications ensure that device allocations performed by the workload manager are respected",
+      "locator": "4.2 NVIDIA GPU Support (H2)",
+      "element": "E",
+      "consequences": ["F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "recommends",
+      "conditions": "Stated for the Sarus NVIDIA hook under a workload manager that sets CUDA_VISIBLE_DEVICES; it works even with partial or shuffled device selection on multi-GPU nodes. The source says no user action is required to enable GPU access inside the container in that case; it does not describe what happens when users override the variable.",
+      "benign_cases": "not stated",
+      "remedy": "Use the hook-managed device allocation (no user action).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-benedicic-2019-sarus-i03",
+      "practice": "Running a containerized MPI application whose MPI library is not ABI-compatible with the host's native MPI when relying on swapping in the host MPI at run time",
+      "quote": "ABI compatibility between host and container MPI libraries is fundamental to ensure the replacement works seamlessly at runtime without requiring a recompilation of the application.",
+      "locator": "4.1 Native MPICH-Based MPI Support (H1)",
+      "element": "H",
+      "consequences": ["F2", "F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "The Sarus MPI hook swaps MPICH-ABI-compatible libraries in the container for the host's native implementation, which is optimized for the system's network and allows the container to reach native performance. The source states the performance benefit; the failure mode of a mismatched ABI is implied, not described.",
+      "benign_cases": "not stated",
+      "remedy": "Build the container with a library that complies with the MPICH ABI Compatibility Initiative so the hook can replace it.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-benedicic-2019-sarus-i04",
+      "practice": "Avoiding containers for production HPC runs because of an assumed performance and scalability penalty",
+      "quote": "The presented results show no performance degradation when comparing the natively compiled versions with their containerized counterparts, even when deploying containers on 2888 GPU nodes.",
+      "locator": "6 Conclusions; 5.1 Scientific Applications",
+      "element": "H",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Sarus with the native MPI and NVIDIA hooks enabled, container images on Lustre, Piz Daint (Cray XC50/XC40, Aries). Native and container runs were done on the same allocated nodes; images were built as close to the native builds as possible, and the source notes that exact binary reproducibility cannot be guaranteed.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "GROMACS: identical up to 32 nodes, up to 2.7% difference at 256 nodes. TensorFlow with Horovod: below 0.5% up to 8 nodes, up to 6.2% at 256 nodes. COSMO weak scaling: 0.3% to 1.6%. COSMO strong scaling: 0.8% to 2.1%. The source attributes the differences to sharing the system with other users."
+    },
+    {
+      "instance_id": "batch-benedicic-2019-sarus-i05",
+      "practice": "Having every container instance read an unpacked root filesystem on the parallel file system instead of one loop-mounted image file",
+      "quote": "This strategy prevents metadata thrashing and improves caching behavior (F2), as all container instances access a single squashfs file on the parallel filesystem.",
+      "locator": "3.2 Container Creation, Root Filesystem (a)",
+      "element": "H",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "recommends",
+      "conditions": "The source states the squashfs-plus-loop-mount mechanism and cites Shifter for its effectiveness. The unpacked-tree alternative is implied by the phrase metadata thrashing, not described. Mostly a runtime design decision rather than a user choice.",
+      "benign_cases": "not stated",
+      "remedy": "Mount a single squashfs image as a loop device, with an in-memory overlay as the writable layer.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "Sarus: container engine for HPC with Docker-image compatibility, squashfs images, and OCI hooks (native MPICH-ABI MPI, NVIDIA GPU, SSH, Slurm synchronization).",
+    "Sarus Slurm synchronization hook: barrier before the container application starts, based on Slurm task count and process identifiers."
+  ],
+  "figure_dependent_claims": [
+    "Figs. 2 to 4: per-node-count performance, speedup and scalability curves for GROMACS, TensorFlow with Horovod and COSMO; the text gives only summary percentage differences."
+  ],
+  "snowball_leads": [],
+  "notes": "Container-engine design and benchmark paper (ISC 2019 workshops), close in kind to the Shifter paper already carded. A deep reviewer may reasonably classify it as E3/E4 because the user-controlled practice content is thin: no user-side anti-pattern is named, and the Slurm item is about a runtime hook, not a script construct. The squashfs claim (i05) concerns engine design, not a user choice. The text mentions the host/image environment-variable merge rule (the image wins on conflicts) but no consequence."
+}

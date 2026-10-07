@@ -1,0 +1,35 @@
+{
+ "AP-C13": {
+  "name": "Restartable run submitted as one long job, or split into too many short segments",
+  "symptom": "A restartable simulation or iterative computation submitted as a single job with a very long `--time` (near the partition maximum) instead of a dependency chain or a serial array of shorter segments; conversely, a chain of many very short segments, each paying checkpoint save/load and startup overhead.",
+  "description": "Long time requests wait longer and fit fewer nodes and backfill windows. When the application can checkpoint, splitting the run into a chain of shorter jobs (job dependencies, or a `%1` array that resumes from a state file) lets each segment start sooner. Each job in the chain, however, pays startup and shutdown overhead to save and load state, so splitting the run too finely spends more of the allocation on that overhead.",
+  "conditions": "The single long job is penalised on clusters where only a few nodes accept long jobs and many accept short ones (HPC wiki), where the longest runtime category had fewer eligible nodes and longer waits (SC45 study), and in NERSC and ARCHER2 guidance; it also applies to iterative computations whose iteration count depends on convergence. Splitting requires that the application supports checkpoints or autosaves. Over-fragmentation matters wherever each job pays state save/load overhead (ARCHER2 guidance).",
+  "benign_cases": "The two directions are a trade-off: long runtimes minimise checkpoint/restart cost, and short runtimes maximise queue throughput. A long single job is reasonable when per-segment save/load overhead outweighs the queue benefit; short segments are reasonable when the queue benefit outweighs that overhead.",
+  "mechanism": "Shorter time requests qualify for more nodes, shorter-limit classes and backfill holes, so each segment starts sooner. The save/load and startup overhead is repeated for every job in the chain.",
+  "best_practice": "Split long restartable runs into chained shorter jobs (`sbatch --dependency`, or a job array with `%1`) that resume from the last checkpoint, and choose the segment length by experiment so that checkpoint/restart overhead and queue throughput are balanced.",
+  "consequences": [
+   "F5",
+   "F2"
+  ],
+  "detectability_tier": "T5",
+  "detectability_rationale": "A long `--time` is visible, but whether the application can checkpoint and be split is application knowledge (T5); the over-fragmented variant needs measurements of per-segment overhead and queue wait (T4).",
+  "notes": "Merged from C-monolithic-long-job (main evidence) and its single-instance counterweight C-over-fragmented-chained-jobs (I1236, ARCHER2 advice); the two state opposite directions of one trade-off, recorded in conditions and benign_cases. I0086 rests on one accounting group, and its authors say many other factors affect waiting time. I3111 is a hypothesised case. Overlaps AP-C08 (time crossing a site boundary, I2012) and AP-C12 (long run without checkpoint/restart)."
+ },
+ "AP-C15": {
+  "name": "Requeue setting not matched to the script's restart safety",
+  "symptom": "Requeue in effect (`#SBATCH --requeue`, or no `--no-requeue` on a cluster whose `JobRequeue` default requeues jobs, for example after node failure) for a batch script that is not restart-safe: it appends to outputs, deletes inputs, overwrites or truncates earlier results or always starts from scratch, with no `--open-mode=append` and no branch on `SLURM_RESTART_COUNT`; the job's restart count is above zero. Conversely, `#SBATCH --no-requeue` (or `SBATCH_NO_REQUEUE`) on a job whose script can resume, for example one that handles `SLURM_RESTART_COUNT` or restarts from a checkpoint.",
+  "description": "When a job is requeued after a node failure, preemption, downtime or administrator action, Slurm runs the batch script again from the beginning under the same job ID, and several centers requeue jobs automatically after node failure. A script that assumes a single run then overwrites, truncates or duplicates its earlier output or repeats finished work, and large preemptible arrays with `--requeue` may restart many times. The inverse also occurs: `--no-requeue` on a job that could simply be restarted turns a recoverable interruption into a lost run (consequence inferred).",
+  "conditions": "Requeue happens after node failure, preemption or administrator action; the cluster default is set by `JobRequeue`, and `ForceRequeueOnFail` in `PrologFlags` can override `--no-requeue`. Sites whose default requeues jobs aborted by node failure: SDumont, LiDO3 and LUMI; TRUBA requeues jobs after compute-node faults; Clemson owner partitions preempt and requeue batch jobs. A Q&A case concerns a large job array in a scavenge partition. Requeue harms scripts that are not restart-safe, while `--no-requeue` harms jobs that are restart-safe; the candidates agree once restart safety is taken into account.",
+  "benign_cases": "Requeue is useful when the job can resume: retrying from the latest checkpoint after a transient failure saves GPU cycles. `--no-requeue` is the recommended setting for a script that has not been made restart-safe.",
+  "mechanism": "A requeued job restarts the batch script from the top with the same job ID, so non-idempotent steps run again, and output is truncated unless the file is opened in append mode (LUMI). With `--no-requeue` the job is not requeued after node failure, downtime or preemption (Slurm documentation).",
+  "best_practice": "Make the batch script restart-safe (resume from checkpoints, open output with `--open-mode=append` or `SBATCH_OPEN_MODE=append`, branch on `SLURM_RESTART_COUNT`, never append to or delete inputs and outputs blindly) and keep requeue enabled; otherwise submit with `--no-requeue` (or `SBATCH_NO_REQUEUE=1`).",
+  "consequences": [
+   "F1",
+   "F3",
+   "F7"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "An explicit `--requeue` with non-idempotent file operations needs data-flow analysis of the script (T2); when requeue comes from the cluster default, the site's `JobRequeue` setting is needed (T3); judging that a `--no-requeue` job could have been restarted is largely user intent (T5).",
+  "notes": "Merged from C-requeue-not-restart-safe, F-requeue-enabled-not-restart-safe and the inverse F-no-requeue-on-restartable-job; the candidates conditionally oppose each other but agree once restart safety is considered. I2142 and I2255 are semantics-derived (D) and corroborated by Clemson, TRUBA and Q&A. TRUBA's pages are ambiguous about whether manual resubmission or `--no-requeue` is preferred. Counterexample I0444 concerns ML training retries, not Slurm requeue specifically. The `--no-requeue` variant rests on a single Slurm-docs instance (I2223) with inferred consequence; the source states no remedy, so 'keep requeue enabled for restart-safe jobs' is derived as the inverse."
+ }
+}

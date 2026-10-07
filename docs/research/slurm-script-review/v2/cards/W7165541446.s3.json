@@ -1,0 +1,120 @@
+{
+  "source_id": "W7165541446",
+  "title": "Empirical CPU-Memory Benchmarking for Long-Read Genome Assembly Resource Optimization in High-Performance Computing",
+  "year": 2026,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W7165541446.md",
+  "lines_read": 239,
+  "total_lines": 239,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Measures runtime and quality effects of the Slurm CPU and memory request (--cpus-per-task, --mem) in a 3x3 factorial benchmark and discusses over-provisioning."
+  },
+  "tier": "B",
+  "summary": "Factorial benchmark of NextDenovo long-read genome assembly (55.2 GB ONT FASTQ) on one 64-core, 256 GB node of the Mahameru system under Slurm: 32/48/64 cores crossed with 32/64/128 GB memory, three repetitions each (27 runs), two-way ANOVA on runtime, N50 for all runs and BUSCO for one scenario. Core count dominates runtime (F = 77.41, p < 0.001); memory has a much smaller effect (F = 6.42, p = 0.007) and 128 GB gave no speedup over 64 GB. The authors pick 64 cores and 64 GB and recommend benchmarking to avoid over-provisioning. Single application and dataset.",
+  "instances": [
+    {
+      "instance_id": "W7165541446-i01",
+      "practice": "Requesting more memory (--mem=128G instead of 64G) than the application needs",
+      "quote": "This observation suggests that memory over-provisioning may lead to inefficient resource utilization without providing substantial performance gains.",
+      "locator": "3.2 Runtime Performance Across CPU-Memory Configurations",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "NextDenovo assembly of A. crassicarpa on a single 64-core, 256 GB node; 3 core counts x 3 memory sizes, 3 repetitions each. At 64 cores the runtimes at 64 GB and 128 GB are described as relatively similar. The memory effect in the ANOVA is statistically significant but much smaller than the core effect. Biological validation (BUSCO) was run only for the 64 core / 64 GB scenario.",
+      "benign_cases": "The paper says reducing resources does not necessarily degrade assembly quality 'provided that minimum operational thresholds are maintained', and that sufficient memory is necessary for graph construction and sorting.",
+      "remedy": "Benchmark the workflow to baseline CPU and memory needs; the authors select 64 cores with 64 GB.",
+      "magnitude": "At 64 cores mean runtime is 56:09:20 (128 GB), 59:39:40 (64 GB) and 55:42:40 (32 GB). ANOVA memory F = 6.42, p = 0.007 versus cores F = 77.41, p < 0.001. N50 ranges from 6.87 to 8.03 Mb across all nine scenarios."
+    },
+    {
+      "instance_id": "W7165541446-i02",
+      "practice": "Leaving application thread count and memory-limit settings (minimap2 -t, sort -m) unmatched to the #SBATCH --cpus-per-task and --mem request",
+      "quote": "SLURM resource requests via #SBATCH directives were rigidly synchronized with the internal NextDenovo runtime configuration file (run.cfg)",
+      "locator": "2.4 Genome Assembly Experiments",
+      "element": "D",
+      "consequences": ["F2", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "Method statement of the benchmark. Example: --cpus-per-task=64 and --mem=64G with minimap2_options_raw=-t 64 and sort_options=-m 64G in the assembler config. The paper says this 'eliminates resource leakage' and keeps the assembler within the allocation, but does not measure the effect of a mismatch.",
+      "benign_cases": "not stated",
+      "remedy": "Set the assembler's thread and memory parameters from the same values as the #SBATCH request.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7165541446-i03",
+      "practice": "Requesting fewer cores (--cpus-per-task=32 instead of 64) for a multi-threaded assembler",
+      "quote": "Configurations using higher core counts consistently produced shorter execution times, while lower core allocations resulted in substantially longer runtimes regardless of memory settings",
+      "locator": "3.2 Runtime Performance Across CPU-Memory Configurations",
+      "element": "B",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "NextDenovo is CPU-bound in the parallelizable read-correction stage; single node, one dataset, 3 repetitions per cell. CPU scaling is reported as largely independent of memory within the tested range (interaction F = 1.31, p = 0.305).",
+      "benign_cases": "not stated",
+      "remedy": "Allocate more cores (64) rather than more memory.",
+      "magnitude": "Mean runtime at 128 GB: 105:17:03 (32 cores), 73:13:40 (48), 56:09:20 (64). Going from 32 to 64 cores cuts mean runtime by about 38% to 47% in Table 3 (the abstract says up to 49%). Runtimes range from about 51 h to over 109 h."
+    },
+    {
+      "instance_id": "W7165541446-i04",
+      "practice": "Requesting memory close to the application's minimum (32 GB with 64 cores) on a shared cluster",
+      "quote": "This severe instability is caused by memory thrashing and disk swapping when running complex graph calculations near the absolute minimum boundary of 32 GB RAM in a shared cluster architecture.",
+      "locator": "3.6 Synthesis of Resource-Performance Trade-offs",
+      "element": "B",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Refers to Scenario 3 (64 cores, 32 GB), which had the shortest mean runtime of the 64-core scenarios but the highest runtime variance. Thrashing and swapping are asserted, not measured; only three repetitions per scenario.",
+      "benign_cases": "not stated",
+      "remedy": "Use the moderate 64 GB allocation (Scenario 2).",
+      "magnitude": "Scenario 3 runtime variance 1:43:20 versus 0:44:21 (64 GB) and 1:02:23 (128 GB). Mean runtime 55:42:40."
+    },
+    {
+      "instance_id": "W7165541446-i05",
+      "practice": "Requesting a larger memory allocation (for example 128 GB instead of 64 GB) for a memory-intensive assembly phase",
+      "quote": "Increasing memory capacity occasionally reduced runtime, especially in scenarios where sorting and graph construction phases were active",
+      "locator": "3.2 Runtime Performance Across CPU-Memory Configurations",
+      "element": "B",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "The improvement 'was not consistently proportional to memory size'. Memory had a statistically significant but small effect on runtime in the ANOVA.",
+      "benign_cases": "Larger memory occasionally shortened runtime during sorting and graph construction, so extra memory is not always pure waste.",
+      "remedy": "not stated",
+      "magnitude": "Memory main effect F = 6.42, p = 0.007 (versus cores F = 77.41, p < 0.001); at 48 cores, 32 GB (64:00:20) was faster than 64 GB (82:27:20) in Table 3, so the effect is not monotone."
+    },
+    {
+      "instance_id": "W7165541446-i06",
+      "practice": "Requesting resources significantly larger than the application needs, leaving stranded cores or memory",
+      "quote": "Inefficient allocation creates stranded resources, where allocated memory or CPU capacity remains idle while preventing other users from accessing the cluster, ultimately increasing queue waiting time and reducing overall system efficiency",
+      "locator": "1. Introduction",
+      "element": "B",
+      "consequences": ["F3", "F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Cited from prior work (refs 10, 13, 14). The paper says over-provisioning is typically motivated by attempts to avoid Out-of-Memory failures or by the assumption that larger allocations inherently improve performance.",
+      "benign_cases": "not stated",
+      "remedy": "Empirical benchmarking to baseline pipeline requirements before choosing the request.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "No checker or monitor described; the method is a 3x3 factorial benchmark with two-way ANOVA (Shapiro-Wilk and Levene checks), N50 and BUSCO."
+  ],
+  "figure_dependent_claims": [
+    "Runtime distribution across the nine configurations and the 51 h to over 109 h range (Fig. 3)",
+    "Read-length and quality distributions of the ONT data (Fig. 2)"
+  ],
+  "snowball_leads": [
+    "Tyryshkina 2019, Predicting runtimes of bioinformatics tools based on historical data: Five years of Galaxy usage",
+    "Bader 2024, Lotaru: Locally predicting workflow task runtimes for resource management on heterogeneous infrastructures"
+  ],
+  "notes": "Single application, dataset and node type, three repetitions per cell. Some claims are not supported by the paper's own Table 3: the text says the 128 GB scenario led to lower N50 (6.86 Mb) and that Scenario 2 has 'superior' N50, but N50 varies between 6.87 and 8.03 Mb with no clear memory trend (the highest is the 32-core, 32 GB scenario). Variance is not monotone in memory either: 48 cores with 64 GB has the highest variance (9:03:01) and 48 cores with 32 GB the lowest (0:29:08). Scenario 2 is chosen as 'optimal' by judgement, not as the fastest. BUSCO was run only for Scenario 2. The abstract's 'up to 49%' runtime reduction is higher than the 38 to 47% computable from Table 3. The paper's Table 1 lists sort memory options up to 16G-128G while scenarios use 32-128 GB. The paper's prior-work claim that many bioinformatics workloads are memory-bound contrasts with its own CPU-bound finding."
+}

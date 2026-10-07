@@ -1,0 +1,85 @@
+{
+  "source_id": "W4285744212",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 277,
+  "total_lines": 277,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Operator paper for a Slurm cluster that allocates cores and GPUs rather than whole nodes. It names the most common user-side inefficiencies: wrongly sized requests, a serial program on many cores or GPUs, and an allocation held without computing. It also describes configurable detection rules (indicators, tags and inferences, including inefficient CPU usage, GPU not used and inefficient salloc usage) that flag them.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "tool-paper",
+    "credibility_concerns": [
+      "No evaluation: no count of flagged jobs, no rule accuracy and no measured savings. The abstract's claim of 'significantly saving the expensive machine time' is unsupported.",
+      "The three inefficiency patterns are asserted as 'the most common examples' without data.",
+      "The worked example contradicts the stated rule. Task 405408 is labelled 'Successful task' ('all resources are used'), yet its GPU memory indicators (about 0.78) exceed the 'l <= 0.5 for all i' condition given for that inference in Table 9.",
+      "Table 9 and the indicator numbering in Table 8 are garbled in the extraction (for example, cn-004 core indicators are numbered 205-206, overlapping GPU indicators). Thresholds can only be read approximately.",
+      "The salloc inference and the per-user statistics are only shown in Figs. 2-3, which are unavailable. The Fig. 3 caption in the extraction does not match the pie chart described in the text."
+    ],
+    "applicability_to_current_slurm": "high: a 2022 Slurm cluster with shared nodes and per-core/per-GPU allocation, using the standard acct_gather and Telegraf data paths. The detection logic is generic utilization thresholds set by administrators."
+  },
+  "instance_review": [
+    {
+      "instance_id": "W4285744212-i01",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "Listed as one of 'the most common examples' of inefficient use of cluster resources at HSE, where users receive a number of cores and GPUs and several dozen jobs may share a node. No counts are given. The system's indicators (Table 4) only detect under-use of allocated CPU, GPU and GPU memory, so 'insufficient' allocation has no corresponding detection rule (reviewer observation)."
+      },
+      "reason": "The quote is verbatim (1). F3 is stated ('inefficient usage of cluster resources'), and problem-report/reports-occurrence fits. Conditions now note that the tool covers only the excessive-allocation half of the practice, so the instance does not imply rule support for under-sizing."
+    },
+    {
+      "instance_id": "W4285744212-i02",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "Listed with the other 'most common examples' of inefficient use of cluster resources. No counts are given. The source does not say which rule detects it. The per-core CPU usage and GPU usage indicators (Table 4) are the likely mechanism (reviewer inference)."
+      },
+      "reason": "The quote is verbatim (1), and F3 stated and the codes are correct. The S3 conditions presented the detecting indicators as a source statement. The paper never links this pattern to a specific indicator, so the link is now marked as inference."
+    },
+    {
+      "instance_id": "W4285744212-i03",
+      "verdict": "modify",
+      "corrections": {
+        "element": "F",
+        "conditions": "Listed with the other 'most common examples'. No counts are given. Sect. 4.4 mentions a task report 'with an inference of inefficient salloc usage' (Fig. 2, unavailable), and Table 3 has a tag 'Allocation of resources for calculations'. That these refer to this pattern is the reviewer's inference.",
+        "remedy": "Per-job reports with inferences shown to users, monthly statistics of active users with the lowest share of effective tasks followed by personal consultations, and a planned module to notify users when they launch inefficient tasks."
+      },
+      "reason": "The quote is verbatim (1). Holding an allocation without starting computation is a lifecycle/usage problem (F), not request sizing (B). The S3 conditions attributed the salloc mention to the Fig. 2 caption, but it is in the body text, and the link is inferential. The remedy listed only future work and omitted the existing reports and consultations."
+    },
+    {
+      "instance_id": "W4285744212-i04",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "Indicators l = 1 - (value - a)/(b - a), with a and b administrator-defined minimum and maximum values, run from 0 (full use) to 1 (no use). Inferences fire when all their indicator and tag conditions hold. Per the garbled Table 9: 'Successful task' needs all indicators at most 0.5 and no error tag, 'Inefficient CPU usage' needs CPU indicators above 0.5, and 'GPU is not used' needs GPU indicators above 0.8 with CPU indicators at most 0.5. Indicators exist for low average CPU usage, low CPU core usage, low GPU usage, low GPU memory usage and completion with error.",
+        "benign_cases": "Not stated. Thresholds are administrator-configurable. In the worked example (176 cores and 16 V100 GPUs on 4 nodes, 99.28% average core load, 71.54% average GPU utilization), the job is classified as successful even though its GPU memory indicators (about 0.78) exceed the 0.5 condition listed for that inference."
+      },
+      "reason": "The quote is verbatim (4). F3 stated and tool-rule/warns-against are correct. The worked example is not a benign case of the practice; it shows where the thresholds sit, and it is internally inconsistent with Table 9. This is now stated rather than presented as a clean non-trigger."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "W4285744212-o01",
+      "practice": "Holding an interactive salloc allocation whose resources are not used efficiently",
+      "quote": "An example of the task report with an inference of inefficient salloc usage is shown in Fig. 2.",
+      "locator": "4.4 Example (end) and Fig. 2",
+      "element": "F",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "Raised by HPC TaskMaster as an inference shown in a per-task report. The rule's conditions are not given in the text, and this inference is not among the four listed in Table 9. Details are only in Fig. 2 (unavailable).",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 1,
+    "rejected_instances": 0,
+    "modified_instances": 4,
+    "comment": "Captured the stated patterns and the generic threshold rule. However, it presented some reviewer links as source statements, misplaced the salloc mention, missed the separate salloc inference as a tool rule, and missed that the worked example contradicts its own inference conditions."
+  }
+}

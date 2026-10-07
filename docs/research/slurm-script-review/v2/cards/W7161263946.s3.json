@@ -1,0 +1,27 @@
+{
+  "source_id": "W7161263946",
+  "title": "Tuning Workflow Management Systems for shared HPC resources",
+  "year": 2026,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W7161263946.md",
+  "lines_read": 169,
+  "total_lines": 169,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "exclude",
+    "criterion": "E5",
+    "reason": "Conference slide deck that is the earlier, shorter presentation of the work written up in W7214768134, which cites it as ref [6]; the paper carries the same practices with explanations and measurements."
+  },
+  "tier": "X",
+  "summary": "Slide deck from an ASU Research Computing administrator on running Snakemake and Nextflow pipelines on a shared Slurm cluster with Fairshare. It lists user-side challenges (over-provisioned memory and time, runaway submissions, poor locality awareness), three scheduling challenges for the make_lastz_chains case (Fairshare score, scheduler load, failure tolerance) and ten best-practice bullets (smaller child jobs for backfill, retries, job arrays, polling limits, watchdog). Text-only content gives no methods or explanations. The one quantitative text item is a throughput list (30 samples per month on HPC, 90 with job arrays, about 110 with the nf-core refactor); the Slurm-stress benchmark is only in figures.",
+  "instances": [],
+  "tools_or_rules": [
+    "Nextflow report.html and timeline.html for per-task resource use (slide bullet).",
+    "Out-of-band watchdog, post-run assertion and Slurm tuning (slide bullet; described in W7214768134)."
+  ],
+  "figure_dependent_claims": [
+    "Slurm stress benchmark with and without job arrays (purple versus green plots).",
+    "Challenge #1 scheduling panels: Fairshare score, waiting time, total time and main-job crashes."
+  ],
+  "snowball_leads": [],
+  "notes": "Excluded as E5 because of the paper-slide relationship; an arbiter may recover slide-only items if wanted: (a) user challenges 'Over-provisioned memory & time', 'Runaway submissions' and 'Poor locality awareness'; (b) throughput bullets 'Workstation: 4 sample/month', 'HPC: 30 samples/month', 'HPC & Job Array: 90 samples/month', 'Nf-core refactor ~110 samples/month' (no method, presumably single site and workflow); (c) challenge list 'Hardcoded Slurm RPC limit', 'Runaway child jobs - no logs, not in squeue' and 'Main job stuck'. Slides use 'child job' for per-task Slurm jobs, which the paper deliberately avoids because Slurm does not track a parent-child relationship."
+}

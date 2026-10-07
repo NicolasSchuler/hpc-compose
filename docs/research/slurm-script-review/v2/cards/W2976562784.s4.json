@@ -1,0 +1,150 @@
+{
+  "source_id": "W2976562784",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 186,
+  "total_lines": 186,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Monitoring-tool paper from MPCDF, whose systems run Slurm. It names operator views for user-controlled request practices: GPU nodes reserved without GPU use, large-memory nodes reserved without much memory use, and jobs using less than half of the available cores. It also reports misallocation of special nodes with stated waste and queueing consequences. The arXiv preprint has substantive content (I2).",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "tool-paper",
+    "credibility_concerns": [
+      "No quantitative results for any detection view: no counts, prevalence, precision or recall, and no thresholds except 'less than half of the available CPU cores'. Misuse of special nodes is described only as happening 'sometimes'.",
+      "The case studies are anecdotal. 'Several cases' of job-script errors are mentioned without a single example. One user's hanging jobs were caught 'unintentionally, by manual inspection'. The automatic analytics module was still under development.",
+      "hpcmd 'typically' monitors only nodes running a single job, so the views do not cover jobs on shared nodes.",
+      "The overhead claim (a 'thorough evaluation' found it 'negligible') is asserted without data.",
+      "The tool authors describe their own system in an arXiv preprint. PDF extraction lost the ff, fi and fl ligatures (for example 'aect', 'xed')."
+    ],
+    "applicability_to_current_slurm": "high: DRACO and COBRA run Slurm, and hpcmd reads the Slurm job state. Reviewer note: the flagged practices map directly to Slurm partition, --gres and --mem choices, and to task and thread counts on exclusive nodes. Detecting them needs runtime data (T4)."
+  },
+  "instance_review": [
+    {
+      "instance_id": "W2976562784-i01",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "Operator report from MPCDF's heterogeneous Slurm systems (DRACO, COBRA), where some nodes have very large RAM or GPUs. Users whose applications need only moderate memory or lack GPU support allocate such nodes 'by mistake or by convenience'. Waste and longer queueing for 'legitimate users' arise only if the nodes would not otherwise be idle. No frequency is given. Detection needs runtime monitoring; the source says monitoring 'can easily detect' it and warn staff or users."
+      },
+      "reason": "Quote verbatim; stated F3 and F5, with the idle-node condition, are correct. Added the stated causes ('by mistake or by convenience') and the Slurm context; otherwise faithful."
+    },
+    {
+      "instance_id": "W2976562784-i02",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Allocating GPU or large-memory nodes for jobs that do not need them, while those nodes would otherwise be idle",
+        "consequence_basis": "stated"
+      },
+      "reason": "Quote verbatim, and the counterexample is real and worth counting separately from i01. The practice text stated a conclusion ('is harmless'), so it is reworded to name the construct and its benign condition."
+    },
+    {
+      "instance_id": "W2976562784-i03",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F3", "F5"],
+        "consequence_basis": "stated",
+        "conditions": "A 'specialized view' dashboard for administrators and management, built on hpcmd GPU data from nvidia-smi (memory occupation and overall utilization). No threshold is given. hpcmd 'typically' monitors only nodes with a single job. Section 5 names the consequences of the same practice: wasted resources and longer queueing for other users, but only when the GPU nodes would not otherwise be idle. Section 2 adds that monitoring data show 'to which degree GPUs are actually used, especially on multi-GPU nodes'.",
+        "benign_cases": "Per Section 5, not a problem if the GPU nodes would otherwise be idle."
+      },
+      "reason": "Quote verbatim and the tool-rule coding is correct. S3 marked the consequences inferred, but the source names waste and queueing for exactly this practice in Section 5, so F5 is added and the basis set to stated. The idle-node benign case and the 'typically' qualifier were missing."
+    },
+    {
+      "instance_id": "W2976562784-i04",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F3", "F5"],
+        "consequence_basis": "stated",
+        "conditions": "A 'specialized view' dashboard for administrators and management. hpcmd collects memory usage with ps, numastat and /proc. No threshold for 'much memory' is given. hpcmd 'typically' monitors only nodes with a single job. Section 5 names the consequences of the same practice: wasted resources and longer queueing for other users, but only when the large-memory nodes would not otherwise be idle.",
+        "benign_cases": "Per Section 5, not a problem if the large-memory nodes would otherwise be idle."
+      },
+      "reason": "Same correction as i03: Section 5 states the consequences and the idle-node benign case for jobs that need only moderate memory but allocate large-memory nodes."
+    },
+    {
+      "instance_id": "W2976562784-i05",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "inferred",
+        "conditions": "A dashboard for administrators and management. The threshold is half of the available CPU cores. The source does not say how core use is computed; hpcmd records the number of tasks and threads launched and their pinning. hpcmd 'typically' monitors only single-job nodes. The source names no consequence for this view."
+      },
+      "reason": "Quote verbatim, and F3 is correctly marked inferred. S3 presented the rule as computed from task counts and process data, which the source does not say. Element B is kept, although under-use of cores on an exclusive node can equally come from launch settings (D)."
+    },
+    {
+      "instance_id": "W2976562784-i06",
+      "verdict": "reject",
+      "corrections": {
+        "consequence_basis": "inferred"
+      },
+      "reason": "The source names no construct, only 'potential errors related to their job scripts' and 'several cases', with no example. The instance cannot be attached to any anti-pattern, and the F2/F3 codes and element J were entirely inferred. Kept as context in the appraisal."
+    },
+    {
+      "instance_id": "W2976562784-i07",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Jobs that hang at runtime (livelock or deadlock) and keep occupying their allocation without a controlled shutdown",
+        "consequence_basis": "stated",
+        "conditions": "The cause lies in the application code: the user 'investigated the code and fixed the issue'. The source names no job-script construct and no script-level safeguard such as time limits or progress checks (reviewer note). Hanging jobs show very low GFLOP/s and IPC. One user's jobs 'often' hung, and the case was caught 'unintentionally, by manual inspection'. Automatic detection was under development. The link to job scripts is weak: only the lifecycle consequence is relevant."
+      },
+      "reason": "Quote verbatim and F3 is stated ('can potentially waste a large number of CPU hours'). The practice wording 'Letting a job hang' implied a user choice the source does not describe. Added that the cause was in the code and that the source gives no script-level remedy."
+    },
+    {
+      "instance_id": "W2976562784-i08",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "stated"
+      },
+      "reason": "Quote verbatim and F4 is stated ('may affect ... potentially even the whole system'). The instance is generic, since no specific I/O pattern is named, and S3's conditions say so implicitly. Retained as mechanism evidence."
+    },
+    {
+      "instance_id": "W2976562784-i09",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "inferred",
+        "practice": "Treating low hardware-counter utilization as evidence of an inefficient job",
+        "conditions": "A related-work caveat on top-down hardware-counter analysis, which compares counter values with the machine's theoretical peak. It is not about allocated cores or memory. Low values can reflect 'the nature of the problem the code is solving or the required data structures', and 'one needs to be careful before declaring that a job has a performance issue'. It matters as a false-positive caveat for detection rules based on utilization, not as a benign case for under-requesting or over-requesting resources."
+      },
+      "reason": "Quote verbatim and the counterexample stance is correct. S3 left the scope ambiguous. The caveat concerns counter-based efficiency metrics (closer to E2), so it limits utilization-based detectors and does not excuse unused allocated cores."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "W2976562784-o01",
+      "practice": "Leaving allocated cores or accelerators idle, which allocation-based accounting cannot show",
+      "quote": "Performance metrics measured for each job are therefore crucial to learn, e.g., about under-utilization of allocated resources (idle vector units, or idle cores and accelerators), or other problematic usage patterns.",
+      "locator": "1 Introduction",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Batch-scheduler statistics report allocated CPU or GPU hours, which 'do not carry information about the actual resource utilization', so idle allocated cores and accelerators can be detected only with per-job runtime metrics. No frequency is given. Idle vector units are a code property (E2), not a job-configuration issue.",
+      "benign_cases": "not stated",
+      "remedy": "Per-job performance monitoring, with reports to users and application support.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2976562784-o02",
+      "practice": "Running hardware-counter profilers (e.g. VTune, PAPI) inside a job while the site's monitoring daemon is sampling the counters",
+      "quote": "users may suspend the hpcmd systemd service during the runtime of a job to get exclusive access to hard- ware counters",
+      "locator": "4.2 Data Collection",
+      "element": "H",
+      "consequences": ["F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "recommends",
+      "conditions": "MPCDF's hpcmd samples core and uncore counters through Linux perf. The suspension option exists 'to get exclusive access to hardware counters, e.g., for running performance profilers such as VTUNE or using libraries such as PAPI'. It is phrased as an option ('may'), not a requirement. The source does not state what happens if the daemon is not suspended; conflicting or unavailable counters are the reviewer's inference. The issue is site-specific and arises only where a counter-sampling monitor runs on compute nodes. Element H (tool setup inside the job) is the reviewer's choice.",
+      "benign_cases": "not stated",
+      "remedy": "Suspend the hpcmd service for the duration of the job (details in the hpcmd documentation, [13]).",
+      "magnitude": "not stated"
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 2,
+    "rejected_instances": 1,
+    "modified_instances": 7,
+    "comment": "S3 quoted faithfully but missed that Section 5 states the waste and queueing consequences, and the idle-node benign case, for the GPU and large-memory views. It kept an instance with no identifiable construct, invented a computation basis for the half-core rule, framed application hangs as a user choice, and missed the allocation-versus-utilization point and the profiler-versus-monitor counter conflict."
+  }
+}

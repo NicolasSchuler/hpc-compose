@@ -1,0 +1,127 @@
+{
+ "source_id": "W2912160038",
+ "reader": "claude-opus-5-5 (S4)",
+ "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W2912160038.md",
+ "lines_read": 106,
+ "total_lines": 106,
+ "eligibility": {
+  "decision": "include",
+  "criterion": "I1",
+  "reason": "Names drawbacks of script-level task bundling inside one batch allocation (one mpirun or batch-scheduler launch per task, user-declared per-task resources, topology-unaware node assignment) that transfer to Slurm job scripts launching many srun steps, and reports early measurements on co-running CPU and GPU tasks and on MPI library choice. Not E5: this is the later report in the METAQ/mpi_jm family and adds the Sierra tests.",
+  "changed_from_s3": false
+ },
+ "tier": "A",
+ "tier_changed_from_s3": false,
+ "appraisal": {
+  "design": "tool-paper",
+  "credibility_concerns": [
+   "Same publication as run-1 record workflows-mpi-jm (Berkowitz, Jansen, McElvain, Walker-Loud, ISC 2018 Workshops, LNCS 11203, pp. 432-439, DOI 10.1007/978-3-030-02465-9_30), not a different version; the two records should be merged into one source. Run-1 reconciliation predicted tier C without re-reading; this full read supports A.",
+   "Dependent evidence: the METAQ drawbacks (per-task mpirun load on service nodes, user-declared resources, node fragmentation) repeat claims in the same authors' 'Job Management and Task Bundling' (workflows-job-management-task-bundling) and METAQ (workflows-metaq) reports, which carry the actual Titan crash incident; count them as one family, not independent confirmations.",
+   "This paper asserts that simple bundling 'can' crash the scheduler and stresses service nodes but gives no incident data or measurements for it.",
+   "Sierra results are early-access tests: only GPU-task performance is quoted (no CPU throughput or resource-cost denominator), the scaling curve is figure-only, and no repetitions or variance are reported.",
+   "MPI-library figures come from 'initial tests' with no stated setup (about 20% penalty) and a hedged later result ('we seem to achieve only a 1% slowdown' with MVAPICH 2.3).",
+   "The large-node-count mpirun limitation and its cure ('particular command-line arguments') are not specified.",
+   "Tested CORAL systems (Sierra; Summit, Titan mentioned) do not run Slurm; the text speaks of 'mpirun (or equivalent)'."
+  ],
+  "applicability_to_current_slurm": "medium: the platforms are CORAL/LSF-era machines and the MPI_Comm_spawn and Spectrum MPI details are dated (2018), but the per-task launcher load, user-declared step resources, node-fragmentation placement and CPU/GPU co-scheduling concerns map directly to many srun steps inside one Slurm allocation."
+ },
+ "instance_review": [
+  {
+   "instance_id": "W2912160038-i01",
+   "verdict": "modify",
+   "corrections": {
+    "evidence_type": "mechanism",
+    "conditions": "CORAL-scale machines (Summit, Sierra). In METAQ, a suite of bash scripts, 'each task executes a separate mpirun (or batch-scheduler equivalent), putting a lot of stress on the service nodes of the machine, a serious concern for CORAL-scale machines'. This paper gives no incident data; the related report by the same authors (workflows-job-management-task-bundling) describes the actual Titan crash.",
+    "remedy": "mpi_jm: one mpirun (or equivalent) launches a jm_master on every node and tasks are spawned inside the allocation with MPI_Comm_spawn. Caveats stated in the source: many MPI implementations do not honour the disconnect semantics (the parent may abort when a child aborts), Spectrum MPI on CORAL did not yet support MPI_Comm_spawn, and the single mpirun itself hit limitations at very large node counts."
+   },
+   "reason": "Quote verbatim (abstract) and F4 is stated. The paper reports no occurrence, only that bundling 'can' over-tax service nodes and that per-task mpirun puts 'a lot of stress' on them, so the evidence type is mechanism, not problem-report. The remedy's own stated limitations were missing."
+  },
+  {
+   "instance_id": "W2912160038-i02",
+   "verdict": "modify",
+   "corrections": {
+    "evidence_type": "mechanism"
+   },
+   "reason": "Quote verbatim and F2 stated. The source presents this as a design shortcoming of METAQ ('if the user makes an error, the available resources may be oversubscribed') without reporting that it happened, so it is mechanism rather than problem-report."
+  },
+  {
+   "instance_id": "W2912160038-i03",
+   "verdict": "accept",
+   "corrections": {},
+   "reason": "Quote fragments verbatim; F2 is stated ('reducing performance'), mechanism evidence fits, and the block-based remedy (Section 2.1) is faithful."
+  },
+  {
+   "instance_id": "W2912160038-i04",
+   "verdict": "modify",
+   "corrections": {
+    "conditions": "Early Sierra tests with mpi_jm integrated into QMP: a GPU-capable executable doing linear solves (48^3 x 64 lattice, best on four nodes / 16 GPUs) overlaid with a CPU-only tensor-contraction executable. Only GPU-task performance is quoted, so CPU throughput and any net resource saving are not measured; the scaling result is shown in Fig. 2 only, held 'up to' a large-node-count mpirun limit, and has no repetitions. The 'large effective savings' from amortizing contractions on CPUs is asserted in Section 1, not measured. With METAQ, separately assigning GPU and CPU work depends on administrative policy, so amortization may not be possible.",
+    "benign_cases": "Co-locating CPU-only work with GPU tasks on the same nodes did not reduce GPU-task performance in these tests; the authors argue it amortizes the contraction cost."
+   },
+   "reason": "Quote verbatim and the counterexample stance is right, but S3 presented the 'large effective saving' as part of the result although it is an a-priori claim in the introduction; the GPU-only denominator, figure dependence and the scaling limit were lost qualifiers."
+  },
+  {
+   "instance_id": "W2912160038-i05",
+   "verdict": "modify",
+   "corrections": {
+    "practice": "Running many small-scaling tasks in one large allocation without fine-grained in-allocation management (concurrent problem sizes, independent CPU work, back-filling freed nodes), leaving allocated nodes idle",
+    "element": "G",
+    "evidence_type": "advice",
+    "conditions": "Lattice QCD solves on large lattices run best on a few nodes (8, 16 or 32, 'certainly not 1024'; in the Sierra tests four nodes / 16 GPUs). The source states that using a large fraction of a CORAL machine requires running different problem instances and sizes simultaneously, executing contractions independently of solves, and creating new work as work completes, 'intelligently back-filling an allocation to ensure very little time is wasted idling'."
+   },
+   "reason": "Quote verbatim and F3 is stated. S3's practice ('requesting a large fraction of the machine') misframes the claim: the source does not warn against the large request but says it can only be used effectively with fine-grained management, so the anti-pattern is the unmanaged large allocation (workflow structure, G). No mechanism is demonstrated, so advice fits better than mechanism."
+  },
+  {
+   "instance_id": "W2912160038-i06",
+   "verdict": "modify",
+   "corrections": {
+    "practice": "Launching a single mpirun across a very large node count without the command-line arguments needed at that scale",
+    "consequence_basis": "inferred",
+    "stance": "reports-occurrence",
+    "conditions": "Early Sierra tests launching mpi_jm's single mpirun (one jm_master per node) on a very large number of nodes; the paper calls these 'unexpected problems' and names neither the limit nor the arguments. Up to that limit scaling matched the naive expectation."
+   },
+   "reason": "Quote verbatim. The source does not say what failed ('limitations', 'unexpected problems'), so F1 is inferred; it reports the problem and its cure rather than warning against a practice, and 'default arguments' is the reviewer's reading. The launch in question was mpi_jm's own single mpirun, which S3 did not record."
+  },
+  {
+   "instance_id": "W2912160038-i07",
+   "verdict": "modify",
+   "corrections": {
+    "conditions": "On CORAL systems the installed Spectrum MPI did not yet support MPI_Comm_spawn, which mpi_jm needs, and Spectrum MPI inherited an OpenMPI problem that keeps spawned processes from fully disconnecting. The ~20% figure comes from 'initial tests' with no stated setup. The later MVAPICH 2.3 result is hedged ('we seem to achieve only a 1% slowdown') and was compared with native Spectrum MPI.",
+    "magnitude": "About 20% performance hit with other MPI libraries in initial tests; MVAPICH 2.3 'seem[s] to' give only about a 1% slowdown relative to native Spectrum MPI."
+   },
+   "reason": "Quote verbatim and stated F2. S3 dropped the 'seem to' hedge on the 1% result and the fact that the 20% comes from unspecified initial tests."
+  },
+  {
+   "instance_id": "W2912160038-i08",
+   "verdict": "modify",
+   "corrections": {
+    "evidence_type": "mechanism"
+   },
+   "reason": "Quote verbatim and the counterexample (independent tasks keep running when one fails; freed resources go to new tasks) is faithful with stated F7/F3. It describes a design property from production use, not a reported problem, so mechanism rather than problem-report."
+  }
+ ],
+ "added_instances": [
+  {
+   "instance_id": "W2912160038-o01",
+   "practice": "Fixing the work to be done in the batch job script at submission time instead of separating the task descriptions from the job so they can be changed until they run",
+   "quote": "Separating the description of work from the description of the job itself has a number of benefits: multiple collaborators may all submit tasks that can be accomplished by a single job, and the waiting tasks may be adjusted or entirely changed between the submission of the job script and the tasks’ execution, even while the job is running.",
+   "locator": "1 Introduction",
+   "element": "G",
+   "consequences": [
+    "F7"
+   ],
+   "consequence_basis": "inferred",
+   "evidence_type": "advice",
+   "stance": "recommends",
+   "conditions": "METAQ setting: task scripts describe their resources and anticipated wall-clock time, the job script only declares the available resources, and tasks are consumed while the allocation runs. Based on the authors' production use for lattice QCD; no measurement.",
+   "benign_cases": "not stated",
+   "remedy": "Describe tasks separately from the job (METAQ task scripts, mpi_jm Python job objects or planned YAML) so collaborators can add work to one job and waiting tasks can be changed while it runs.",
+   "magnitude": "not stated"
+  }
+ ],
+ "s3_quality": {
+  "missed_instances": 1,
+  "rejected_instances": 0,
+  "modified_instances": 7,
+  "comment": "Quotes and consequence codes were accurate, but unreported design shortcomings were coded as problem reports, hedges and GPU-only qualifiers were dropped, the large-allocation claim was misframed, and the duplicate identity with run-1 workflows-mpi-jm was not noted."
+ }
+}

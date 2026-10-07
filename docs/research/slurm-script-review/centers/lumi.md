@@ -9,13 +9,15 @@
 
 ## Passage records
 
-| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed |
-| --- | --- | --- | --- |
-| Unavailable cores; Batch jobs | LUMI-G reserves cores for low-noise operation | Requesting all physical cores exceeds the available allocation | Hardware count and allocatable count differ |
-| Restart output and state; requeue | Automatic restart can repeat a job and truncate output | Choose restart, append and requeue behavior deliberately | Need idempotence and checkpoint semantics |
-| RAM-backed temporary storage; memory | Temporary files consume the job's memory allowance | Include them in sizing or use appropriate storage | A path named tmp does not identify its storage medium |
-| Allocation granularity; Partitions | Small and whole-node partitions offer different sharing and billing | Serial preparation or a single GPU may suit shared partitions | Request adequacy depends on available partitions |
-| Defaults and intent; batch parameters | Required account information can come from environment | A missing directive is not necessarily missing effective configuration | Resolve submission environment |
+**Synthesis use.** Separate batch-script warnings from partition-sizing advice. Reserved cores and RAM-backed temporary files affect feasible requests; environment-supplied defaults are benign context.
+
+| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed | Document | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| Unavailable cores; Batch jobs | LUMI-G reserves cores for low-noise operation | Requesting all physical cores exceeds the available allocation | Hardware count and allocatable count differ | Batch jobs | Capacity and scaling; Effective submission semantics (resolution mechanism) | Advice; Qualification |
+| Restart output and state; requeue | Automatic restart can repeat a job and truncate output | Choose restart, append and requeue behavior deliberately | Need idempotence and checkpoint semantics | Batch jobs | Steps and lifecycle | Advice |
+| RAM-backed temporary storage; memory | Temporary files consume the job's memory allowance | Include them in sizing or use appropriate storage | A path named tmp does not identify its storage medium | Batch jobs | Storage and staging; Capacity and scaling | Advice; Qualification |
+| Allocation granularity; Partitions | Small and whole-node partitions offer different sharing and billing | Serial preparation or a single GPU may suit shared partitions | Request adequacy depends on available partitions | Partitions | Capacity and scaling | Advice; Qualification |
+| Defaults and intent; batch parameters | Required account information can come from environment | A missing directive is not necessarily missing effective configuration | Resolve submission environment | Batch jobs | Effective submission semantics (valid resolution context) | Qualification |
 
 ## Appraisal and use
 

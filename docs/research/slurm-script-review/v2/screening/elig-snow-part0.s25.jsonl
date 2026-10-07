@@ -1,0 +1,31 @@
+{"rid": "W2794038527", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Monitoring statistics and abnormal-job detection; no user job-script practice finding."}
+{"rid": "W2963551722", "decision": "unsure", "criterion": "E1", "predicted_tier": "B", "reason": "Wall-time estimate accuracy for node-allocation prediction; reports user overestimation factors, mainly scheduler-side."}
+{"rid": "W3000634994", "decision": "eligible", "criterion": "I1", "predicted_tier": "B", "reason": "Measured slowdown from concentrated versus distributed MPI task placement across nodes; launch/placement choice."}
+{"rid": "W4404133148", "decision": "exclude", "criterion": "E1", "predicted_tier": "X", "reason": "Online memory prediction method for workflow tasks; no study of user request practice."}
+{"rid": "W2768395119", "decision": "unsure", "criterion": "I1", "predicted_tier": "B", "reason": "Burst buffer #DW batch directives and workflow adaptation with measured I/O gains; practice link unclear."}
+{"rid": "W4319941941", "decision": "unsure", "criterion": "I1", "predicted_tier": "B", "reason": "Memory over-allocation by users on Titan; user analysis and prediction; prevalence content possible."}
+{"rid": "W1509413870", "decision": "unsure", "criterion": "I1", "predicted_tier": "B", "reason": "Choosing requested partition size to cut turnaround, compared with user choice; request-sizing consequence."}
+{"rid": "W3197816522", "decision": "exclude", "criterion": "E1", "predicted_tier": "X", "reason": "DL datacenter trace characterization feeding scheduler and energy services; no job-script practice."}
+{"rid": "W2888531676", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "ML data preparation for anomaly detection in job flow; administrator monitoring, no script practice."}
+{"rid": "W4292938160", "decision": "unsure", "criterion": "I1", "predicted_tier": "B", "reason": "Slurm GPU job characterization: idle GPUs in multi-GPU jobs, low utilization, user behavior; practice link unsettled."}
+{"rid": "W2516806418", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Failure prediction from monitored job logs for administrators; no user script practice."}
+{"rid": "W2772980054", "decision": "eligible", "criterion": "I1", "predicted_tier": "B", "reason": "Users give rounded or overestimated wall-clock requests; overestimation lengthens queue time; failure study."}
+{"rid": "W2907147708", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Scheduling efficiency metrics definition from Slurm statistics; administrator-oriented, no practice finding."}
+{"rid": "W3036137976", "decision": "exclude", "criterion": "E2", "predicted_tier": "X", "reason": "I/O feature clustering of Darshan workloads; application I/O characteristics, no job-configuration link."}
+{"rid": "W4409133382", "decision": "eligible", "criterion": "I1", "predicted_tier": "B", "reason": "Launching multiple processes per GPU via triples mode, measured throughput gain; launch concurrency practice."}
+{"rid": "W2110886323", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Trace analysis of user session behavior versus response time; no job-script practice."}
+{"rid": "W2765793472", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Container versus VM versus bare-metal benchmark on OpenPOWER; system evaluation, no script practice."}
+{"rid": "W3110051668", "decision": "exclude", "criterion": "E2", "predicted_tier": "X", "reason": "In situ workflow efficiency metric and component placement; workflow application tuning, no Slurm job-configuration link."}
+{"rid": "W3191909516", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Python import monitoring framework and usage statistics; no job-script practice finding."}
+{"rid": "W4367356046", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Job clustering method for administrator efficiency analysis; no user script practice."}
+{"rid": "W7212294676", "decision": "eligible", "criterion": "I1", "predicted_tier": "B", "reason": "Aggregating chained workflow tasks into single jobs; measured 11-12x queue-time reduction on three systems."}
+{"rid": "W2785907813", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Hardware and system failure study of petascale machines; no user script practice."}
+{"rid": "W4376454504", "decision": "unsure", "criterion": "I1", "predicted_tier": "B", "reason": "Perlmutter observational underutilization of CPU, GPU, memory per job; attribution to user requests unclear."}
+{"rid": "W7120020798", "decision": "eligible", "criterion": "I1", "predicted_tier": "B", "reason": "Analyzes user time-limit and node choices against wait time; users set bigger limits than needed."}
+{"rid": "W2147598193", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Data quality issues in workload archive logs; no job-script practice finding."}
+{"rid": "W2907255228", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "Review of HPC container technologies; no practice-level finding."}
+{"rid": "W4405873171", "decision": "eligible", "criterion": "I1", "predicted_tier": "B", "reason": "Detecting user resource overestimation (time limit, nodes) with wait-time effect; per-user example data."}
+{"rid": "W1575773008", "decision": "exclude", "criterion": "E4", "predicted_tier": "X", "reason": "1996 workload characterization of SP2 for scheduling policy; no practice-level anti-pattern content."}
+{"rid": "W3006264620", "decision": "unsure", "criterion": "E2", "predicted_tier": "C", "reason": "RAxML scalability and ML-based allocation choice on Santos Dumont; MPI/thread configuration link unclear."}
+{"rid": "W4386124061", "decision": "eligible", "criterion": "I1", "predicted_tier": "A", "reason": "PIKA heuristic checks for idle CPU/GPU, imbalance, misconfigured Slurm job scripts; tool rules."}
+{"rid": "W7140320444", "decision": "exclude", "criterion": "E1", "predicted_tier": "X", "reason": "Runtime prediction method under wallclock limits using user estimates as input; scheduler-side design."}

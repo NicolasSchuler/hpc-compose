@@ -1,0 +1,133 @@
+{
+  "AP-J01": {
+    "name": "New or changed job script submitted at full scale, as a large array or sweep, or resubmitted unchanged, without a small test run",
+    "symptom": "Not visible in the script itself; afterwards the job, or many jobs of an array, sweep or chain, fail to start, exit within seconds or minutes of starting, never use the CPU or end FAILED shortly after start, and accounting may show the same user submitting many identical jobs that end FAILED within seconds of starting, often after long queue waits.",
+    "description": "Users submit new, complex or modified job scripts straight to production queues or at full scale, or automate submission of many jobs (arrays, parameter sweeps), without first running a small test interactively or in a test/development queue. Spelling and syntax errors, wrong paths, invalid options and missing or misconfigured software then show up only after the jobs have queued and started, so they fail right after launch; some users keep resubmitting identical jobs that fail, repeating both the wait and the failure. Workload and failure studies report many short, immediately failing jobs and attribute them to misconfigured scripts, user oversights or novice users.",
+    "conditions": "Reported mostly for novice users and newly submitted jobs (System A in the failure study; new users in queue traces; new users at the start of a semester submitting many jobs that submission verifiers corrected or rejected); for large GPU/LLM jobs, script errors occur mainly at the beginning of workloads. NYU notes costs to the submitter and to others blocked from idle nodes; a job-classification rule flags jobs failing in rapid succession (chains or arrays). Repeated failing resubmission was observed for users with a high per-user failure ratio and a non-trivial number of jobs, with strongly waiting-dominant failed job sets. Sites provide test paths: interactive queues, *_dev queues with reduced limits and higher priority (SDumont), the devel QOS or interactivejobs (VSC/ASC). Several sources do not analyze the causes of short failures (walltime-modeling, PBS soft-limit trace, an energy study that also counts TIMEOUT, OUT_OF_MEMORY and NODE_FAIL, and the repeated-resubmission study, which stops at the FAILED state); the Blue Horizon papers cite misconfiguration as a likely, not an established, cause.",
+    "benign_cases": "Short exits are expected from new users learning the system and from debugging or 'hello world' jobs (I0004). Short failing jobs use little GPU time compared with infrastructure failures (I0699). On a system with mature, long-running codes the failure trend is the opposite (I0374). A test run catches only preliminary errors; the script may still fail later in the pipeline (I0412).",
+    "mechanism": "Errors that a small test would reveal (syntax, paths, options, software environment, huge resource demands) are only discovered after the job has queued and started at full size, so the wait and the allocated resources are spent on a run that fails at startup; in an array or sweep the defect is replicated across every submitted job instead of one test job. Why identical failing jobs are resubmitted is not stated.",
+    "best_practice": "Test a new or changed script on a small subset of resources or a few cases first (interactive session, test/devel QOS or dev queue), starting from simple documented examples, reading submission-time messages and the output of any early failure and fixing the script, then scale up step by step before submitting the production job, array or sweep.",
+    "consequences": [
+      "F1",
+      "F3",
+      "F4",
+      "F5",
+      "F7"
+    ],
+    "detectability_tier": "T4",
+    "detectability_rationale": "Whether a script was tested is not visible in its text; submission history and accounting data (exit within seconds, zero CPU use, FAILED state, wait time, repeated identical submissions, whether a small test preceded a batch) identify the failing jobs after the fact. All variants are T4.",
+    "notes": "Mixed evidence: advice to test first plus observational reports of short failing jobs whose causes are mostly not broken down. I0730/I0731 cover all unsuccessful end states and their early-stopping/checkpoint remedy overlaps element C; I2631 also counts walltime kills (element C). I3126 and I3168 are one family citing the same earlier work. I2427 is a T4 jobstats note. I2487 also covers chained jobs; I0269's remedy is implied rather than stated. The repeated-resubmission members (I0347, I0348) are a single family (W3015723467) that states only an operator-side remedy (reminders, priority changes); for that variant the best practice is the inverse of the reported behavior."
+  },
+  "AP-J02": {
+    "name": "Job script submitted without a pre-submission check (shell syntax, setup or site policy)",
+    "symptom": "No check runs before sbatch: the script fails bash -n or a job-script linter, has wrong file permissions or an incorrect environment, or has missing, out-of-range or policy-inconsistent parameters, and was not run through sbatch --test-only, a site checker (for example checkScript) or a look at the granted allocation, so the errors surface only at run time or as rejections, long waits or failures.",
+    "description": "Job scripts are submitted without any static check of the script, its environment setup or its parameters against site policy. Shell errors, wrong file permissions or an incorrect environment then show up only after the job has started and exited, and missing, out-of-range or policy-inconsistent parameters, which are common, surface only as rejections, long waits or failures. Failure studies and checker tools propose static analysis or a check at submission: a Grid Engine submission verifier corrected or rejected a share of submissions that could otherwise wait long or forever, and failure classifiers find user configuration errors that a submission-time check could reject.",
+    "conditions": "Shell and setup checks: LC Slurm tutorial (shell errors only fail at runtime); HepJob pre-check for HTCondor; a failure study recommends static analysis of submission scripts and environment setup but does not evaluate such tools; an LLM script benchmark requires a shebang and a clean bash -n as its syntax level. Site-policy checks: ARCHER2 checkScript; Torque and Grid Engine submit filters; Grid Engine failure prediction; policy-aware analysis tools; RPI CCI. Users also choose parameters without knowing the scheduler's policies and job categories.",
+    "benign_cases": "A syntax error that stops the script before the user code starts makes the scheduler end the job promptly, notify the user and release the reserved resources, so it costs no compute resources, unlike jobs aborted after the user code has started (I2646).",
+    "mechanism": "Shell errors are only detected when the script runs, after the job has queued and started (I1577); permission and environment errors appear only after the job has started and exited (I0398). Site policies and defaults are not visible to users, and errors in the request are found only by the scheduler.",
+    "best_practice": "Check the script before submitting it: require a shebang and a clean bash -n or run a job-script linter or submission pre-check that also covers file permissions and environment setup, validate the request against site policy with sbatch --test-only or a site checker, and verify the granted allocation (scontrol show job).",
+    "consequences": [
+      "F1",
+      "F5"
+    ],
+    "detectability_tier": "T1",
+    "detectability_rationale": "Syntax errors are found from the script text (bash -n); permission, environment and site-policy checks additionally need the target file system and site setup (T3), and that a script was submitted unchecked shows only in submission and rejection records (T4).",
+    "notes": "I1179's verifier also requires a shebang, which overlaps J-missing-or-malformed-shebang. HepJob's specific checks are listed only in a figure. The counterexample shows that early syntax errors waste no compute; the remaining cost is user turnaround. The site-policy members (from A) form a borderline umbrella that mostly describes site-side tools (submit filters, JSVs); the user-side practice is skipping available checks, and the reviewer may prefer to treat these instances as tool evidence for the specific entries."
+  },
+  "AP-J03": {
+    "name": "Job script or environment setup not adapted to the target cluster",
+    "symptom": "Scheduler options, launcher command, module loads, conda or Python setup, or communication-library settings that fit another cluster, or a partition with a different OS release, rather than the target one.",
+    "description": "Users reuse job settings, launch scripts and environment setup from an earlier machine or another center without change, or write launch scripts from scratch, including with general-purpose LLMs, without a cluster-specific template. Clusters and OS releases differ in scheduler options, launchers, module environments, recommended software setups and communication libraries, so such scripts fail, perform poorly or have to be reconfigured on the new system, for example when a conda-based Python is assumed everywhere.",
+    "conditions": "Production GPU clusters (e.g. Perlmutter srun/torchrun vs. Polaris mpiexec for the same job); NCAR systems, where users find it hard to understand each system's portability and performance issues; LLM-generated scripts without template retrieval; migration from NERSC Perlmutter to TACC Lonestar6, where recommended Python package management differs; Andalan and Kura partitions running AlmaLinux 8.",
+    "benign_cases": "With verified templates, generated scripts mostly succeed, but templates alone do not suffice for new models and tasks and scripts still need refinement (option order, batch size, tokenizer path).",
+    "mechanism": "Scheduler options, launcher, module environment, recommended software setups and communication libraries differ between clusters and OS releases, so settings tuned for one system fail or underperform on another.",
+    "best_practice": "Start from a verified per-cluster template, adapt it to the target system, including reconfiguring software dependencies for its recommended setup and adjusting module commands per partition, and check it there with a small verification run before production.",
+    "consequences": [
+      "F1",
+      "F2",
+      "F6"
+    ],
+    "detectability_tier": "T3",
+    "detectability_rationale": "Needs a description of the target cluster (launcher, scheduler options, modules, software environment), and for the environment-setup variant of both systems, to see that the script was written for a different one; both variants are T3.",
+    "notes": "Most members are one family (W4417117915, Maple); I0846/I0847 measure LLM-written scripts, not user-written ones. Overlaps elements D and H for the specific settings that differ. The environment-setup members are weak: one problem report and one table note (I0841, I1012), and I1012 does not say what must change."
+  },
+  "AP-J14": {
+    "name": "Relying on an implicit working directory",
+    "symptom": "Relative paths, imports of sibling modules, or tools invoked by script basename (for example matlab -r script) are used without a preceding cd or an #SBATCH --chdir/-D directive, relying on the directory sbatch was called from.",
+    "description": "Batch scripts that depend on an implicit (or absolute, site-specific) working directory break or become non-portable when the job starts somewhere else than the user expects. sbatch copies the script to a spool directory and runs it with the working directory set to the submission directory, so scripts that assume they run in their own directory fail when submitted from elsewhere; Grid Engine accounting shows jobs that could not start because the working directory could not be set, typical of new users. Sites recommend setting the working directory explicitly.",
+    "conditions": "LLNL LC and NOAA RDHPCS MSU-HPC advise an explicit working directory; Slurm Q&A on Python imports and MATLAB batch examples; Grid Engine failure code for start-directory errors. The harm depends on where the user submits from.",
+    "benign_cases": "On Slurm the submit directory is the working directory unless --chdir/-D is given, so an explicit cd to it is redundant (IT4I, I1519); LC and MSU-HPC nevertheless advise setting the directory explicitly.",
+    "mechanism": "Relative paths resolve against whatever directory the job starts in (implied by the advice, not stated explicitly); the running script's location is the spool directory and its working directory is the submission directory, not the script's directory.",
+    "best_practice": "Set the working directory explicitly at the top of the script (#SBATCH -D/--chdir, or cd to $SLURM_SUBMIT_DIR or an absolute path) and use absolute paths for scripts and modules.",
+    "consequences": [
+      "F1",
+      "F6"
+    ],
+    "detectability_tier": "T2",
+    "detectability_rationale": "Needs control and data flow within the script to see whether relative paths are used before any cd or with no --chdir; both variants are T2.",
+    "notes": "Conflict: LC and MSU-HPC advise an explicit directory, IT4I calls cd to the submit directory redundant. The A coder noted overlap with J's hard-coded or relative path entries."
+  },
+  "AP-J15": {
+    "name": "Locating helper files or modules relative to the batch script's own path ($0, BASH_SOURCE, local Python imports)",
+    "symptom": "dirname/realpath of $0 or ${BASH_SOURCE[0]} in a batch script, or a Python batch job (including a Python script with #SBATCH lines) that imports custom modules from its own directory or the submission directory with no PYTHONPATH set and no sys.path entry for that directory.",
+    "description": "Slurm runs a copy of the submitted batch script, not the file where it was submitted. Scripts that derive their own directory from $0 or BASH_SOURCE to source helpers, or Python scripts that import neighbouring modules, therefore look in the wrong place and fail; a Python script that imports local modules works interactively but fails in the batch job when the submission directory is not on the module search path.",
+    "conditions": "Any script submitted with sbatch, including Python scripts with #SBATCH directives and a Python shebang; Stack Overflow reports for Python imports of custom modules.",
+    "benign_cases": "Putting #SBATCH directives in a Python script with a Python shebang is fine in itself (I2824). realpath \"$0\" remains a valid fallback outside a Slurm allocation (I2938).",
+    "mechanism": "Slurm executes a copy of the submitted script, so $0 and the script directory refer to the copy rather than to the original location, and the submission directory is not on the Python module search path in the batch job.",
+    "best_practice": "Do not derive paths from the batch script's location: run from a fixed directory or export a root-path variable, recover the original path with scontrol show job \"$SLURM_JOB_ID\" (Command=), and for Python set PYTHONPATH in the job script or add the working directory to sys.path near the beginning of the script.",
+    "consequences": [
+      "F1"
+    ],
+    "detectability_tier": "T1",
+    "detectability_rationale": "Uses of $0, BASH_SOURCE or the script directory in a batch script can be matched in the script text (T1); whether a Python job's imports rely on the submission directory needs the Python sources and the intended import layout (T5).",
+    "notes": "Strong agreement across several Q&A threads for the $0/BASH_SOURCE case. I3083 suggests sbatch --wrap as a workaround, which conflicts with the advice in J-sbatch-wrap-instead-of-script. The Python-import members from H (I2814-I2816, two threads) are borderline; I2814 states no remedy."
+  },
+  "AP-J22": {
+    "name": "No explicit output and error file names (relying on the scheduler's default output file)",
+    "symptom": "No #SBATCH --output/-o (and --error/-e) directive, or output names without %j; on LoadLeveler (#@ output/#@ error) or LSF (-o), output keywords omitted on systems whose default is /dev/null or an emailed job report.",
+    "description": "Without explicit output options, Slurm writes stdout and stderr together into the default file in a default location, and fixed names without %j make new output append to old output; sites recommend naming the output and error files with -o/-e and including %j. On other schedulers the default can be lossy: LoadLeveler sends output and error to /dev/null when no file is given, so the job log is lost, and an LSF configuration that mailed a report per job flooded a user's inbox, with mail falling back to the system administrator, after many jobs were submitted without -o.",
+    "conditions": "Slurm: LLNL LC (default slurm-<jobid>.out with stdout and stderr combined); MSU ARC clusters; Stack Overflow advice. Lossy defaults: LoadLeveler (SuperMUC, Blue Gene/Q); LSF configured to email job reports. Per the A coder's note, Slurm writes slurm-%j.out by default, so omission is not lossy in default Slurm.",
+    "benign_cases": "On RRZE clusters the submit filter sets output defaults and users should not pass --output (I2510, in A-overriding-site-managed-options).",
+    "mechanism": "The Slurm default puts stdout and stderr in one file at a default location, and reused file names make new output append to old output (LC); on LoadLeveler and mail-configured LSF the scheduler's default destination for output is lossy or mail-based.",
+    "best_practice": "Name output and error files explicitly with a job-ID component, e.g. #SBATCH --output=myjob.%j.out (and --error), and always set them where the system default discards or mails output.",
+    "consequences": [
+      "F4",
+      "F7"
+    ],
+    "detectability_tier": "T1",
+    "detectability_rationale": "Whether output directives are present and contain %j can be read from the script text (T1); whether the default output handling is lossy or mail-based (LoadLeveler, LSF) needs the scheduler's or site's configuration (T3).",
+    "notes": "I1584's practice text (output appended to old output) does not match the per-job default name it cites; the appending risk applies to fixed names without %j, and the reviewer should check this. Slurm-variant consequences are inferred. The LoadLeveler/LSF variant is a weak Slurm transfer that the A coder suggested dropping or merging. The RRZE submit filter (I2510) is a site case against passing --output."
+  },
+  "AP-J34": {
+    "name": "Stack limit left at its default for stack-hungry applications or libraries",
+    "symptom": "No ulimit -s in the batch script (and no OMP_STACKSIZE/KMP_STACKSIZE/MP_THREAD_STACKSIZE for threaded codes) for an application that segfaults or that runs code linked against Cray LibSci (without ulimit -s unlimited or CRAYBLAS_ALLOC_TYPE=2), or the limit is raised only in ~/.bashrc.",
+    "description": "Applications that need more stack than the default crash with segmentation faults or out-of-memory errors, and code linked against Cray LibSci fails under a limited stack size. Site FAQs say a stack-size problem is more likely than a code bug, and tell users to raise the limit inside the batch script rather than in ~/.bashrc. For threaded and MPI codes, the per-thread and service-thread stack variables may also need raising.",
+    "conditions": "PARAM Utkarsh; SDumont (forrtl severe (174) SIGSEGV); MSU-HPC Orion and Hercules; IBM PE MPI service threads; Intel OpenMP (KMP_STACKSIZE, OMP_STACKSIZE for OpenMP 3.0 and higher); CINES Adastra known issue for Cray LibSci.",
+    "benign_cases": "On SDumont, ulimit -s unlimited triggers an OpenMPI 2.X MXM warning about possible negative performance, but the site saw no performance problem in its benchmarks (I1612).",
+    "mechanism": "The default stack is too small for some applications or their threads, which then segfault; no mechanism is stated for the LibSci case. MSU-HPC says to set the limit in the batch script rather than in ~/.bashrc but does not say why.",
+    "best_practice": "Raise the stack limit in the batch script before starting the application (ulimit -s; for Cray LibSci ulimit -s unlimited, or CRAYBLAS_ALLOC_TYPE=2 if that is not possible), and for threaded codes that segfault also set OMP_STACKSIZE or KMP_STACKSIZE.",
+    "consequences": [
+      "F1"
+    ],
+    "detectability_tier": "T3",
+    "detectability_rationale": "Variants differ: for Cray LibSci a detector needs to know that the executable links LibSci and the site's stack limit (T3); in general, whether the application needs a larger stack only shows at run time (SIGSEGV in the job output, T4), and the ~/.bashrc variant also needs the user's dotfiles.",
+    "notes": "Most members recommend the inverse (raise the limit). Sites differ between 'unlimited' and a specific size. I1611 also recommends ulimit -c unlimited, which conflicts with the core-dump entry (AP-J35). The LibSci case is a single-site known issue (I1302, Adastra)."
+  },
+  "AP-J35": {
+    "name": "Unrestricted core dumps in large parallel jobs",
+    "symptom": "A script that launches many MPI tasks or processes sets ulimit -c unlimited or BG_COREDUMPDISABLED=0, or leaves the core-file limit unlimited (no ulimit -c 0 or reduced limit, no stack-trace-only core format), or launches from a non-parallel (NFS) directory where the core files land.",
+    "description": "Enabling or leaving unrestricted core dumps for every process of a large job makes each crashing process write its own full-size core file when the job fails. Members report core files filling the scratch quota, loading the file system, and hanging parallel jobs launched from NFS directories. Sources advise using core dumps with care and only for debugging runs.",
+    "conditions": "Blue Gene mpirun with BG_COREDUMPDISABLED=0; Spectrum MPI jobs with ulimit -c unlimited (RPI DCS); CINES Adastra (ulimit -c unlimited by default, cores written to ${SCRATCHDIR}/COREDIR/<job_id>/<hostname>); LLNL many-process jobs; LLNL core dumps written to the launch directory; IBM POE (MP_COREFILE_FORMAT) for large parallel applications.",
+    "benign_cases": "Core dumps are fine for debugging runs with few tasks; reproduce the error with as few tasks as possible before enabling them (I0605). Full core files are needed for debugging with TotalView (I1564). SDumont, by contrast, recommends ulimit -c unlimited together with ulimit -s unlimited in submission scripts with no scale caveat (I1611, in the stack-limit entry).",
+    "mechanism": "Every crashing process writes its own full core file to the launch or scratch directory, filling quota and loading the file system it lands on.",
+    "best_practice": "Keep core dumps off or small in large production jobs (ulimit -c 0, a small core limit or a stack-trace-only core format, launched from a parallel file system directory), and enable full core dumps only for small debugging runs after reproducing the failure with as few tasks as possible.",
+    "consequences": [
+      "F1",
+      "F2",
+      "F4"
+    ],
+    "detectability_tier": "T2",
+    "detectability_rationale": "An explicit core-limit setting together with the resolved task count of the launch is visible within the script (T2); a missing ulimit -c is harmful only where the site default is unlimited, and where the cores land needs site information (T3).",
+    "notes": "Conflict: SDumont (I1611, in AP-J34) recommends ulimit -c unlimited with no scale caveat. The F4 consequence of I1914 is inferred. MP_COREFILE_FORMAT is POE-specific (medium Slurm transfer)."
+  }
+}

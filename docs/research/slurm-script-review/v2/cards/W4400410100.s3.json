@@ -1,0 +1,28 @@
+{
+  "source_id": "W4400410100",
+  "title": "Cross-System Analysis of Job Characterization and Scheduling in Large-Scale Computing Clusters",
+  "year": 2024,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W4400410100.md",
+  "lines_read": 363,
+  "total_lines": 363,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "exclude",
+    "criterion": "E4",
+    "reason": "A trace-based workload characterization of Mira, Theta, Blue Waters, Philly and Helios (job geometries, failure shares, per-user behavior) used to motivate scheduler improvements, with no finding on a specific user-controlled job-script practice."
+  },
+  "tier": "X",
+  "summary": "IPDPS 2024 cross-system trace analysis of five clusters (Mira, Theta, Blue Waters, Philly, Helios) covering job runtime, arrival, size, utilization, waiting time, failure status and per-user behavior, summarized as eight takeaways. Two use cases (elapsed-time runtime prediction and adaptive relaxed backfilling, evaluated in the SchedGym simulator) use the findings to improve scheduling. Failed or killed jobs are 30 to 40 percent of jobs and take a larger share of core hours than their count. Users submit smaller jobs when queues are long. No job-script practice, rule or user-side remedy is stated.",
+  "instances": [],
+  "tools_or_rules": [],
+  "figure_dependent_claims": [
+    "Job size and run time dependence of Passed, Failed and Killed shares (Fig. 7) are shown only in figures.",
+    "Queue-length dependence of requested size and run time for each system (Fig. 9, Fig. 10) is shown in figures; the text gives only the Philly example and a summary by system.",
+    "Per-user run time distributions by job status (Fig. 11) are figure only."
+  ],
+  "snowball_leads": [
+    "Patel 2020, Job characteristics on large-scale systems: long-term analysis, quantification, and implications",
+    "Rodrigo 2018, Towards understanding HPC users and systems: a NERSC case study"
+  ],
+  "notes": "Read completely (363 lines; most of the tail is references). Scheduler-centric, so excluded as E4 (not E1 only because it does report some user request behavior). Observations a deep reviewer might still want as context: (1) Failed or Killed jobs are about 30 percent of jobs on Mira and 40 percent on Philly; in Philly 66 percent of GPU resources go to Failed or Killed jobs; the paper states that Failed jobs 'are often caused by software bugs or wrong configuration settings' and so fail early (a one-sentence explanation, not measured). (2) 'In some extreme cases, such as Mira, almost 99% of the Long job will be killed eventually'; the text does not say whether the cause is the walltime limit (statuses are derived from signals such as SIGTERM and SIGKILL), so no walltime claim can be taken from it. (3) Users submit smaller jobs when the queue is long (Philly: nearly 100 percent single-GPU when more than 3,000 jobs are queued, under 80 percent when under 1,000 are queued); shorter jobs when busy only in the DL clusters, not in Mira, Theta or Blue Waters, which the authors attribute to run time not being a direct factor in start probability. These are descriptive and do not name an anti-pattern. PDF extraction garbled several figure labels and the Table II and takeaway text; numbers were taken only from clean prose."
+}

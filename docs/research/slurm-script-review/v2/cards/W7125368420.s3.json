@@ -1,0 +1,140 @@
+{
+  "source_id": "W7125368420",
+  "title": "Exploring I/O Performance and Power Consumption Trade-offs in Production Environments",
+  "year": 2026,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W7125368420.md",
+  "lines_read": 169,
+  "total_lines": 169,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: the evidence is an IO500 benchmark comparison, but it measures the performance and energy cost of choosing shared Lustre versus a job-scoped node-local BeeOND file system requested through an sbatch/salloc/srun option, which is a submission-time storage choice."
+  },
+  "tier": "B",
+  "summary": "SCA/HPCAsia 2026 workshop paper from JGU Mainz on the Mogon NHR/KI cluster. A Slurm SPANK plugin lets a job request a BeeOND on-demand parallel file system on its own nodes (prolog and epilog create and tear it down). IO500 runs compare production Lustre with BeeOND shared (clients and storage on the same nodes) and dedicated storage nodes. BeeOND raises the IO500 score from 17.35 to 23.10 (shared) and 25.25 (dedicated), and handles hard mixed I/O far better; Lustre wins sequential reads and some hard metadata tests. A time-proportional model attributes Lustre energy to jobs, giving about 72% higher power for the Lustre configuration. Evidence comes from the benchmark and one 10-node job configuration, not from user application scripts.",
+  "instances": [
+    {
+      "instance_id": "W7125368420-i01",
+      "practice": "Running I/O-intensive jobs with random or mixed access directly on the shared Lustre file system instead of job-scoped node-local storage",
+      "quote": "Lustre drops below 0.4 GiB/s, whereas BeeOND maintains roughly 5-6 GiB/s",
+      "locator": "4.2 BeeOND Performance as Node-Local Storage",
+      "element": "I",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "IO500 (IOR and mdtest) hard test cases on 10 client nodes with 8 processes per node (reduced because Lustre inode quotas limit metadata-heavy benchmarks); production Lustre with 4 MDS, 8 OSS, 32 HDD-backed OSTs and shared with other users; BeeOND on 3.2 TB node-local NVMe. The shared file system degrades under contention.",
+      "benign_cases": "Sequential reads (Lustre slightly ahead) and some hard metadata tests (see counterexample instance).",
+      "remedy": "Request a BeeOND file system on the job's nodes through the SPANK option of sbatch, salloc or srun, with choice of number of storage and metadata servers.",
+      "magnitude": "Total IO500 score 17.35 (Lustre) vs 23.10 (BeeOND shared) vs 25.25 (BeeOND dedicated); dedicated BeeOND about 45% better than Lustre; hard-case bandwidth below 0.4 GiB/s on Lustre vs 5-6 GiB/s on BeeOND."
+    },
+    {
+      "instance_id": "W7125368420-i02",
+      "practice": "Running metadata-heavy file operations (create, write, delete of many small files) on the shared Lustre file system",
+      "quote": "For metadata operations, BeeOND also performs strongly in easy tests such as easy-delete and easy-write, often exceeding Lustre's throughput by more than a factor of two.",
+      "locator": "4.2 BeeOND Performance as Node-Local Storage",
+      "element": "I",
+      "consequences": ["F2", "F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Same IO500 setup. The paper also reports that on the production system Lustre inode quotas constrain metadata-heavy benchmarks, which forced a reduction to 8 processes per node so that all configurations complete reliably.",
+      "benign_cases": "In some hard metadata tests (hard-delete, hard-stat) Lustre performs better.",
+      "remedy": "Use node-local on-demand storage (BeeOND) for metadata-intensive phases.",
+      "magnitude": "BeeOND often more than 2x Lustre throughput for mdtest easy-delete and easy-write at 8 processes per node (values only in figures)."
+    },
+    {
+      "instance_id": "W7125368420-i03",
+      "practice": "Doing the I/O of a job on shared Lustre when node-local storage is available, which adds file-system energy to the job's cost",
+      "quote": "Overall, the total power consumption of the configuration using Lustre (6.17 kW) is approximately 72% higher than that of the node local BeeOND setup (3.57 kW).",
+      "locator": "4.3 Energy Analysis",
+      "element": "I",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "One 10-node IO500 job. The Lustre figure includes a modelled share of Lustre power (887.375 GB read and 147.687 GB written) added to the compute-node power of 3.06 kW; the share is estimated assuming Lustre power is proportional to aggregate I/O because idle Lustre power could not be measured on the production system. Instantaneous power readings have a standard deviation of about 10%. The BeeOND nodes themselves draw more (3.57 kW vs 3.06 kW).",
+      "benign_cases": "not stated",
+      "remedy": "Use job-scoped node-local storage; the paper also defines I/O energy efficiency (bytes moved per kWh).",
+      "magnitude": "6.17 kW (Lustre configuration) vs 3.57 kW (BeeOND) for the job, about 72% higher; I/O energy efficiency 65.25 GB/kWh (Lustre) vs 182.84 GB/kWh (BeeOND)."
+    },
+    {
+      "instance_id": "W7125368420-i04",
+      "practice": "Doing job I/O on the shared Lustre file system instead of job-scoped node-local storage (sequential reads, hard-delete and hard-stat metadata tests)",
+      "quote": "For sequential reads, Lustre slightly leads with around 29.6 GiB/s ... In some hard metadata tests (e.g., hard-delete and hard-stat), Lustre performs better.",
+      "locator": "4.2 BeeOND Performance as Node-Local Storage",
+      "element": "I",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "IO500 with 8 client processes per node on 10 nodes; BeeOND sequential write is comparable (20-23 GiB/s) and BeeOND sequential read is described as comparable to Lustre's 29.6 GiB/s.",
+      "benign_cases": "Large sequential reads and hard-delete and hard-stat metadata tests, where shared Lustre is as fast or faster than BeeOND.",
+      "remedy": "not stated",
+      "magnitude": "Lustre sequential read about 29.6 GiB/s, slightly above BeeOND."
+    },
+    {
+      "instance_id": "W7125368420-i05",
+      "practice": "Requesting an on-demand node-local file system for a job that does little I/O",
+      "quote": "in the idle state, the ten nodes consume on average 2.41 kW without BeeOND and 2.55 kW with BeeOND, corresponding to an overhead of about 5.7%.",
+      "locator": "4.3 Energy Analysis",
+      "element": "I",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Idle 10-node job with BeeOND enabled versus disabled, power from Slurm ConsumedEnergy (IPMI based, 60 s sampling). The paper does not state a recommendation to avoid BeeOND for light-I/O jobs; the inference is the reviewer's.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "2.41 kW without BeeOND vs 2.55 kW with BeeOND on ten idle nodes, about 5.7% overhead."
+    },
+    {
+      "instance_id": "W7125368420-i06",
+      "practice": "Co-locating BeeOND storage servers and I/O client processes on the same nodes instead of separate storage nodes",
+      "quote": "increases from 9.0 GiB/s to 10.0 GiB/s and IOPS from 105 kIOPS to 116 kIOPS, improving the overall IO500 score by about 10%.",
+      "locator": "4.2 BeeOND Performance as Node-Local Storage",
+      "element": "I",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "IO500 with 64 processes per node on 10 client nodes. The dedicated configuration uses 10 additional storage nodes; the paper does not weigh this extra node cost. Gains are largest for write-heavy and metadata-heavy workloads, and hard read and write tests change only slightly.",
+      "benign_cases": "Shared mode still delivers notable gains over Lustre without extra nodes.",
+      "remedy": "Provide separate storage nodes for the BeeOND instance when the extra nodes are affordable.",
+      "magnitude": "IO500 score about 10% higher with dedicated storage; ior-easy-write about 46% higher, mdtest-easy-stat about 20% higher, find over 70% higher."
+    },
+    {
+      "instance_id": "W7125368420-i07",
+      "practice": "Provisioning too few metadata servers (for example one) in a job-scoped BeeOND file system for metadata-heavy work",
+      "quote": "increasing the number of metadata servers strongly improves metadata throughput and can nearly double the IO500 score in BeeOND configurations.",
+      "locator": "5 Conclusion",
+      "element": "I",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "10 dedicated storage nodes and 10 IO500 client nodes with 64 processes each (640 processes); the number of metadata servers is selectable through the SPANK plugin option. Bandwidth is stable because it is limited by the storage servers, not by metadata capacity.",
+      "benign_cases": "Data bandwidth-dominated workloads gain little from extra metadata servers.",
+      "remedy": "Raise the number of metadata servers when requesting BeeOND for metadata-intensive jobs.",
+      "magnitude": "IO500 score from about 17.2 (1 MDS) to about 34.1 (10 MDS); mdtest-easy-stat from about 116 to about 974 kIOPS (about 8.4x)."
+    }
+  ],
+  "tools_or_rules": [
+    "BeeOND SPANK plugin: extra sbatch/salloc/srun option that creates a job-scoped BeeGFS file system on the job's nodes, with a prolog that mounts and tunes it and an epilog that runs beeond stop and removes data.",
+    "IO500 (IOR and mdtest easy and hard cases) used as the I/O benchmark.",
+    "Time-dependent energy attribution model for Lustre: job energy share = integral of (job I/O bytes / total I/O bytes) x Lustre power over time.",
+    "Slurm accounting ConsumedEnergy via the accounting_gather plugin, plus Prometheus Node Exporter and IPMI Exporter, used for job-level energy."
+  ],
+  "figure_dependent_claims": [
+    "Figs. 1-2: IO500 bandwidth and IOPS versus number of metadata servers (only the endpoints are given in text).",
+    "Figs. 3-4: scaling with client processes per node (up to 32 processes per node, then flattening).",
+    "Figs. 5-8: per-test-case bandwidth and IOPS for dedicated, shared BeeOND and Lustre; most per-test comparisons are only in the figures.",
+    "Figs. 9-12: Lustre power over two weeks and per-job power and energy."
+  ],
+  "snowball_leads": [
+    "Purohit 2024, Power Patterns: Understanding the Energy Dynamics of I/O for Parallel Storage Configurations",
+    "Liem 2021, User-Centric System Fault Identification Using IO500 Benchmark"
+  ],
+  "notes": "Evidence is from IO500, not user application scripts, and from one cluster. The Lustre energy per job is a model assumption (linear relation between I/O activity and power; idle baseline not measured) and the authors say future work will validate it with per-job measurements. The 72% figure compares total power of two configurations (6.17 kW vs 3.57 kW), whereas the abstract describes it as job-level I/O energy reduction; the arithmetic of the 15.86 kWh vs 5.66 kWh efficiency calculation assumes BeeOND moved the same data as measured for Lustre. The 45% IO500 gain is for the dedicated setup at 8 processes per node. The BeeOND SPANK plugin is site-specific, so transfer to other Slurm sites depends on a comparable node-local burst-buffer facility."
+}

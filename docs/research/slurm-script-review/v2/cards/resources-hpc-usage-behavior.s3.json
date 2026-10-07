@@ -1,0 +1,122 @@
+{
+  "source_id": "resources-hpc-usage-behavior",
+  "title": "HPC Usage Behavior Analysis and Performance Estimation with Machine Learning Techniques",
+  "year": 2012,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/resources-hpc-usage-behavior.md",
+  "lines_read": 196,
+  "total_lines": 196,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Reports field data on how users set requested walltime on Kraken (PBS/Moab), the resulting under- and over-estimation, and the share of jobs that fail or are killed at the walltime limit, plus an experiment on tighter versus safer walltime requests."
+  },
+  "tier": "B",
+  "summary": "NICS/University of Tennessee study of 321,290 jobs on the Kraken Cray XT5 (Jan to Jul 2011, 843 researchers). Six clustering methods yield six usage-behavior categories (plus a manual massive-job category) that feed a knowledge-based recommendation system for software, cores, memory, queue time and runtime. The relevant findings for job scripts are that user walltime requests are poor: average accuracy (used over requested walltime) is about 32.5% overall and under 38% in each category; 31.8% of jobs were incorrect or terminated; and in a 127-job user test, using the system's runtime estimate as the walltime request got 28.9% of jobs killed, versus 12.2% with a safer estimate at 33.3% accuracy.",
+  "instances": [
+    {
+      "instance_id": "resources-hpc-usage-behavior-i01",
+      "practice": "Requesting a walltime far above the actual runtime",
+      "quote": "an overestimation of the job runtime usually results in a longer queuing time",
+      "locator": "1. Introduction; Figure 1; Section 5.2 (WRA)",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Kraken historical log, correct jobs only (memory used, over 30 s, ended before its walltime request). The queue-time consequence is asserted, not measured in the paper. Accuracy is the walltime request accuracy WRA = used walltime over requested walltime. Per-category values are in Figure 1.",
+      "benign_cases": "not stated",
+      "remedy": "Use the recommendation system's estimated runtime (or its safer estimate) as the requested walltime.",
+      "magnitude": "average accuracy of the estimated runtime (used over requested walltime) about 32.5% over the whole dataset and below 38% for every job category"
+    },
+    {
+      "instance_id": "resources-hpc-usage-behavior-i02",
+      "practice": "Requesting too short a walltime so the job is killed at the limit",
+      "quote": "An underestimation increases the risk that a job is forcefully terminated by an HPC system before its completion.",
+      "locator": "1. Introduction; 3. Usage Data Processing",
+      "element": "C",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "The source says it is very common that users underestimate runtime due to lack of experience, and that a job terminated by the system is counted as an incorrect job. A prevalence figure for walltime kills alone is not given; see the incorrect-job prevalence instance.",
+      "benign_cases": "not stated",
+      "remedy": "Request a safer walltime estimate; see the tight-versus-safe request instance.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "resources-hpc-usage-behavior-i03",
+      "practice": "Requesting walltime equal to a point runtime estimate with no safety margin",
+      "quote": "28.9% jobs were terminated in force by the Kraken supercomputer, due to running out of requested walltime ... only 12.2% jobs exceeded their requested walltime",
+      "locator": "5.2 Information Recommendation",
+      "element": "C",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "127 jobs from seventeen non-expert researchers in different fields, moderately optimized, run on Kraken. Walltime request was the system's estimated runtime (formula with alpha = 0.05, beta = 0) or a safe estimate (beta = 0.3). The safe estimate raises the request and lowers accuracy to 33.3%, similar to the dataset average. Not a controlled comparison on identical jobs as far as the text says.",
+      "benign_cases": "not stated",
+      "remedy": "Request the safe runtime estimate, trading accuracy for fewer terminations.",
+      "magnitude": "28.9% of jobs killed at the walltime with the plain estimate (average accuracy 64.2%) versus 12.2% killed with the safe estimate (average accuracy 33.3%); Kraken dataset 31.8% terminated at 32.5% accuracy"
+    },
+    {
+      "instance_id": "resources-hpc-usage-behavior-i04",
+      "practice": "Padding the requested walltime of large jobs",
+      "quote": "users often tries to make the job safer (i.e., with a higher probability to successfully complete the job), by intentionally requesting a longer system walltime",
+      "locator": "4.2 Information Recommendation (runtime estimation)",
+      "element": "C",
+      "consequences": ["F5", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "reports-occurrence",
+      "conditions": "Applies to larger jobs with more compute resources and longer runtime. The source gives the rationale that if a large job is forcefully terminated by the system before completion, it often costs much more than a small job. Used to justify the (1 + alpha) factor in its runtime model; the source does not measure the padding separately.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "resources-hpc-usage-behavior-i05",
+      "practice": "Submitting jobs that fail to start, exit immediately or run into the walltime limit (incorrect jobs)",
+      "quote": "including 102206 incorrect jobs (termination-rate = 31.8%)",
+      "locator": "5. Experimental Results; 3. Usage Data Processing",
+      "element": "J",
+      "consequences": ["F1", "F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "A job is incorrect if it used no memory (failed to start, for example compile problems), quit right after execution (runtime errors such as segmentation faults), or was terminated by the system at its requested walltime. The filter also removes Hello World and simple test jobs; the source notes it does not remove all incorrect jobs. Kraken, 2 Jan to 21 Jul 2011, 321,290 jobs in 24 research fields from 843 researchers. The source says most users are not HPC experts.",
+      "benign_cases": "Short or test jobs are removed from the correct set by the second literal of the definition (walltime over 30 s).",
+      "remedy": "not stated",
+      "magnitude": "102,206 incorrect jobs, termination-rate 31.8% of the dataset (321,290 jobs)"
+    },
+    {
+      "instance_id": "resources-hpc-usage-behavior-i06",
+      "practice": "Running an executable that was compiled on another HPC system with a different architecture",
+      "quote": "the job is compiled on another HPC system with a different architecture",
+      "locator": "3. Usage Data Processing (definition of correct jobs)",
+      "element": "H",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Hedged: a job that consumes no memory 'indicates that the job fails to start executing, possibly due to some compiling problems', including this case. It is an interpretation of zero-memory jobs, not a measured cause.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "Knowledge-based recommendation system: predicts queue time and a safe runtime to request as walltime from per-category and per-research-field Kraken job statistics (UPGMA clustering into six behavior categories).",
+    "Incorrect-job filter: a job is correct only if memory used is nonzero, walltime exceeds 30 s and walltime is below the requested walltime."
+  ],
+  "figure_dependent_claims": [
+    "Per-category average walltime request accuracy (Figure 1; the text only bounds it below 38%)",
+    "Cluster characteristics and queue/run times per behavior category (Table 3, Figures 2 to 4)"
+  ],
+  "snowball_leads": [
+    "Zhang 2012, Comprehensive workload analysis and modeling of a petascale supercomputer",
+    "Tsafrir 2007, Backfilling using system-generated predictions rather than user runtime estimates",
+    "Wolter 2006, What's working in HPC: Investigating HPC user behavior and productivity"
+  ],
+  "notes": "Publication year is not printed in the text; 2012 is inferred from the data collection (2011), the access date of references (Nov 2011) and a 2012 cited companion paper. Kraken is a Cray XT5 under PBS and Moab, not Slurm; the walltime practices transfer. The 31.8% 'termination rate' is a heuristic count of incorrect jobs, mixing start failures, early exits and walltime kills, so it must not be read as a walltime-kill rate. The accuracy measure (used over requested walltime) is computed only on correct jobs, and the user test of the recommendation system uses 127 jobs from 17 researchers without a stated control group. Queue-time penalty from over-requested walltime is asserted in the introduction, not measured here."
+}

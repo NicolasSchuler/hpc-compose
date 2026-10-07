@@ -1,0 +1,136 @@
+{
+  "source_id": "W4388662073",
+  "title": "Mirage: Towards Low-interruption Services on Batch GPU Clusters with Reinforcement Learning",
+  "year": 2023,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W4388662073.md",
+  "lines_read": 261,
+  "total_lines": 261,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Reports and measures the cost of the user practice of chaining checkpoint/resume jobs and submitting each successor reactively after its predecessor, and evaluates early submission as the alternative."
+  },
+  "tier": "B",
+  "summary": "SC23 paper on long-running DL training and inference under fixed Slurm wall-clock limits, where users checkpoint and resubmit consecutive jobs. Using 20-month job traces from three TACC GPU clusters (V100, RTX, A100) and a Slurm simulator, it compares reactive submission (successor submitted when the predecessor finishes), an average-wait baseline, random forest, XGBoost and RL provisioners (Mirage) that decide when to submit the successor. Reactive chaining gives long interruptions (up to 40 h wait on V100); proactive submission cuts interruption by 17-100% but adds overlap when machines are lightly loaded. The models are cluster-specific and trained on that cluster's trace.",
+  "instances": [
+    {
+      "instance_id": "W4388662073-i01",
+      "practice": "Chaining checkpoint/resume jobs by submitting each successor only after its predecessor completes (reactive resubmission)",
+      "quote": "We find that users can experience long wait time by submitting consecutive jobs reactively (e.g., up to 40 hour wait time on a V100 cluster in February 2021, as shown in Figure 1).",
+      "locator": "1 Introduction (Fig. 1)",
+      "element": "G",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "warns-against",
+      "conditions": "Applies to long-running work that exceeds the wall-clock limit (TACC Longhorn 48 h, NERSC Perlmutter 12 h) so the user checkpoints and submits a second job. The source states that the reactive approach inevitably introduces interruptions, limits QoS and hurts responsiveness.",
+      "benign_cases": "Under light load (reactive queue wait within two hours) jobs can easily get compute nodes without a significant long wait time.",
+      "remedy": "Submit the successor proactively, ahead of the predecessor's end (Mirage); a simple alternative is the avg baseline that submits one average queue wait before the predecessor finishes.",
+      "magnitude": "up to 40 hour wait time on a V100 cluster in February 2021"
+    },
+    {
+      "instance_id": "W4388662073-i02",
+      "practice": "Relying on Slurm job dependencies for job chains although a dependent job does not accumulate priority until its predecessor completes",
+      "quote": "submitting an array of jobs to the scheduler, e.g., SLURM, which does not start accumulating the priority of a dependent job until the previous one completes [39]",
+      "locator": "1 Introduction; 3.2 Data Cleaning (dependency semantics)",
+      "element": "G",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Cited to the SchedMD multifactor priority documentation (age factor). Section 3.2 adds that Slurm releases the next dependent job to the queue upon the finish of the previous one, so the successor starts waiting only then. The source phrases this as an array of jobs although the mechanism concerns dependent jobs.",
+      "benign_cases": "not stated",
+      "remedy": "Submit the successor before the predecessor ends so it accrues queue time (the proactive approach).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4388662073-i03",
+      "practice": "Reactive successor submission as the common researcher practice for long jobs",
+      "quote": "It is worth noting that, the reactive baseline is what researchers usually use as a common practice [39].",
+      "locator": "6 Experiments and Results (baselines)",
+      "element": "G",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Prevalence claim is asserted with a citation to the Slurm priority documentation, not measured. The introduction also says scientists resort to consecutive jobs, checkpointing just before the time limit and resuming by submitting a second job, usually automated.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated (no prevalence figure)"
+    },
+    {
+      "instance_id": "W4388662073-i04",
+      "practice": "Submitting chained follow-up jobs only after the predecessor finishes, versus proactive early submission",
+      "quote": "Our experiments show that the Mirage can reduce interruption by 17-100%",
+      "locator": "Abstract; 6.1 Single-node Evaluation; 6.2 Multi-node Evaluation; 8 Conclusion",
+      "element": "G",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Trace-driven simulation of consecutive 48-hour jobs on three TACC GPU clusters (single-node and 8-node pairs), validated 80:20 on trace splits; Slurm simulator fidelity checked against the standard Slurm simulator (makespan difference under 2.5%, JCT geometric-mean difference at most 15%). Gains are largest under heavy load (reactive queue wait above 12 h). The models are trained on one cluster's trace and are only effective on that cluster.",
+      "benign_cases": "Under light load jobs can easily get compute nodes without a significant long wait time, and the learned provisioners then introduce overlap.",
+      "remedy": "Learned proactive provisioner (MoE+DQN default, transformer+PG for heavily loaded machines).",
+      "magnitude": "Heavy load, single-node: random forest, XGBoost, transformer and RL variants cut average interruption by 44.1%, 33.7% and 84.7% (V100, RTX, A100) versus reactive; overall 17-100% reduction and 23%-76% of jobs with zero interruption (the introduction says 23%-72%)."
+    },
+    {
+      "instance_id": "W4388662073-i05",
+      "practice": "Submitting the successor job too early, creating overlap (double allocation) when the cluster is lightly loaded",
+      "quote": "They inevitably introduce overlap between jobs when the machine is lightly loaded",
+      "locator": "6.3 Overlap with Low Machine Load",
+      "element": "G",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Applies to the learned and ensemble provisioners under light load (reactive queue wait within two hours), where jobs get nodes quickly. The source itself does not call overlap waste (see the counterexample instance). The ensemble methods and transformer+PG produce about 2X longer overlap than MoE+DQN.",
+      "benign_cases": "A few hours of overlap on 48-hour jobs is not a big problem (see W4388662073-i06).",
+      "remedy": "Use the less aggressive MoE+DQN policy on lightly loaded machines; transformer+PG only when load is high.",
+      "magnitude": "transformer+PG pays 1.8-2.6x higher overlap than MoE when machines are lightly loaded; absolute overlap hours are in Fig. 10 only"
+    },
+    {
+      "instance_id": "W4388662073-i06",
+      "practice": "Overlapping predecessor and successor jobs by submitting the successor early",
+      "quote": "Given the 48-hour wall clock time, a few hour overlap is not a big problem for the proactive provisioner, as the subsequent job needs to load data, checkpoints, and libraries.",
+      "locator": "6.3 Overlap with Low Machine Load",
+      "element": "C",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "counterexample",
+      "conditions": "Jobs with a 48-hour wall-clock limit that checkpoint and resume; once the successor is ready the current job can be released and the successor resumes from the latest checkpoint.",
+      "benign_cases": "The source states there is no redundant computation or wasted node hours in this case.",
+      "remedy": "not stated",
+      "magnitude": "a few hours of overlap on 48-hour jobs"
+    },
+    {
+      "instance_id": "W4388662073-i07",
+      "practice": "Requesting hours of wall clock time for jobs that run only about 30 seconds",
+      "quote": "the A100 job trace has less noisy jobs (those request hours of wall clock time but run for only 30 seconds)",
+      "locator": "6.2 Multi-node Evaluation; 3.1 Difference in Job Traces",
+      "element": "C",
+      "consequences": ["F3", "F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "The source uses the noise only to explain why its RL methods work better on the cleaner A100 trace. Section 3.1 separately reports 96,780 short jobs (less than 30 secs) on the RTX cluster, kept in the trace because they reflect real usage; it does not say how many of them requested hours. Consequences are inferred from the mechanism, not stated.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "96,780 jobs shorter than 30 secs on RTX (trace of 175,090 filtered jobs); share that requested hours is not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "Mirage: Slurm-compatible proactive provisioner that decides when to submit the successor sub-job; RL (DQN, policy gradient, with transformer or mixture-of-experts) and random forest/XGBoost variants. It is a provisioner, not a script checker.",
+    "Low-overhead Slurm simulator: replays job traces with backfilling and priority scheduling; 3-26x lower overhead than the standard Slurm simulator."
+  ],
+  "figure_dependent_claims": [
+    "Average interruption and overlap of all methods on V100, RTX and A100 for single-node and 8-node 48-hour job pairs under heavy, medium and light load (Figs. 8, 9, 10).",
+    "How the avg (submit one average queue wait early) heuristic compares with the reactive baseline (only shown in Fig. 8/9).",
+    "Average queue wait on V100 and RTX over time and per-month wait distributions (Figs. 1 and 4)."
+  ],
+  "snowball_leads": [
+    "SchedMD n.d., Multifactor Priority Plugin (age factor and dependent jobs)"
+  ],
+  "notes": "Primary contribution is an RL/ML provisioner (scheduler-side tooling); the job-script-relevant content is the reactive-chain practice and its measured cost. Numbers are inconsistent: the zero-interruption range is given as 23%-72% in the introduction and 23%-76% in the abstract and conclusion, and Table 1 lists 24,779 filtered A100 jobs while Section 3.1 says 17,570. The trace data are proprietary. Effects are per-cluster and from simulation, not from live Slurm. The paper describes the dependency semantics as an array of jobs; the cited multifactor priority page concerns the age factor."
+}

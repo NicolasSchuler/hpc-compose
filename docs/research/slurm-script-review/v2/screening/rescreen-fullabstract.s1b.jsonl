@@ -1,0 +1,113 @@
+{"rid": "W2030742422", "decision": "include", "criterion": "I1", "reason": "Poor-job fixes: thread counts, core binding, script changes; measured speedups."}
+{"rid": "W2071338545", "decision": "exclude", "criterion": "E1", "reason": "Queue-wait prediction model; no evidence on how users set requests."}
+{"rid": "W2613195858", "decision": "exclude", "criterion": "E1", "reason": "Workflow-aware scheduler design evaluated by simulation; no user-practice evidence."}
+{"rid": "W2969309550", "decision": "include", "criterion": "I1", "reason": "Mira failure study; 99.4% of failures attributed to user configuration and misoperation."}
+{"rid": "W4406586245", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; Slurm resource management chapter plausibly covers request practice."}
+{"rid": "W7170762900", "decision": "uncertain", "criterion": "I1", "reason": "Brief Slurm how-to guide; content unknown, may contain script advice."}
+{"rid": "W2067485497", "decision": "exclude", "criterion": "E4", "reason": "Grid job accounting tool; no user script practice finding stated."}
+{"rid": "W2886032908", "decision": "include", "criterion": "I1", "reason": "Characterizes how users request resources on Trinity from job data."}
+{"rid": "W2940009754", "decision": "exclude", "criterion": "E4", "reason": "Tool generating OpenMP batch files from directives; no practice-level finding."}
+{"rid": "W2954075028", "decision": "exclude", "criterion": "E4", "reason": "System overview chapter of ALCF machines and scheduler; no practice findings."}
+{"rid": "W3005137444", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; Matlab-on-Slurm user guide may contain script practice."}
+{"rid": "W3085532996", "decision": "exclude", "criterion": "E1", "reason": "Feedback-based workflow memory prediction; user estimates only a baseline."}
+{"rid": "W3173475201", "decision": "exclude", "criterion": "E1", "reason": "Checkpoint-interval algorithm validated by simulation; no user-practice evidence."}
+{"rid": "W4220997874", "decision": "exclude", "criterion": "E4", "reason": "Cloud HPC application results and general best practices; not job-script practice."}
+{"rid": "W4403862136", "decision": "exclude", "criterion": "E4", "reason": "Nix package management discussion; no job-script practice finding."}
+{"rid": "W4416004168", "decision": "exclude", "criterion": "E2", "reason": "GPU frequency and power capping energy study; no job-script link."}
+{"rid": "W7125426083", "decision": "include", "criterion": "I1", "reason": "Static analysis of job scripts to detect rogue workloads on Fugaku."}
+{"rid": "W7155517944", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; chapter on practical HPC access may cover job submission."}
+{"rid": "W7161840308", "decision": "uncertain", "criterion": "I1", "reason": "No abstract; user-facing walltime recommendation may report over-estimation."}
+{"rid": "W7169732383", "decision": "exclude", "criterion": "E1", "reason": "Artifact for memory/walltime prediction pipeline; no practice finding stated."}
+{"rid": "W2297656524", "decision": "exclude", "criterion": "E1", "reason": "Grid scheduler prediction engine proposal; no user-practice evidence."}
+{"rid": "W2740480782", "decision": "exclude", "criterion": "E1", "reason": "Data mining for grid failure diagnosis and scheduling; no script practice."}
+{"rid": "W2886153462", "decision": "uncertain", "criterion": "I1", "reason": "Misconfigured user parameters cause failed YARN jobs; transfer to Slurm unclear."}
+{"rid": "W2914701204", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; job scheduling reliability analysis may involve user-caused failures."}
+{"rid": "W2999339769", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; Slurm usage guide may contain script practice."}
+{"rid": "W3116549985", "decision": "exclude", "criterion": "E4", "reason": "Cloud batch job behavior observations; no job-script practice finding."}
+{"rid": "W4322751020", "decision": "exclude", "criterion": "E4", "reason": "Nix package management discussion; no job-script practice finding."}
+{"rid": "W4393155671", "decision": "exclude", "criterion": "E1", "reason": "Job failure prediction model; no user-practice finding."}
+{"rid": "W4410289977", "decision": "include", "criterion": "I1", "reason": "Compares srun and sbatch submission modes by CPU utilization and runtime."}
+{"rid": "W7161848854", "decision": "uncertain", "criterion": "I1", "reason": "No abstract; user-facing walltime recommendation may report over-estimation."}
+{"rid": "W7166573644", "decision": "include", "criterion": "I1", "reason": "Dataset of measured MPI-OpenMP-GPU launch layouts on Slurm."}
+{"rid": "W7169745379", "decision": "exclude", "criterion": "E4", "reason": "JUBE workflow tutorial; no anti-pattern or consequence finding."}
+{"rid": "W2049923077", "decision": "exclude", "criterion": "E4", "reason": "Launcher tool for parametric sweeps; no practice-level finding."}
+{"rid": "W2966301346", "decision": "exclude", "criterion": "E1", "reason": "Walltime prediction for scheduling; no abstract, title indicates scheduler method."}
+{"rid": "W2997416009", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; Docker-on-Slurm guide may contain script practice."}
+{"rid": "W4309442582", "decision": "exclude", "criterion": "E4", "reason": "Environment-building tool for DNN training; no practice-level finding."}
+{"rid": "W4360764517", "decision": "exclude", "criterion": "E1", "reason": "Walltime prediction model framework; no user-practice evidence."}
+{"rid": "W4391326400", "decision": "exclude", "criterion": "E1", "reason": "Simulation model of user submission feedback; not script practice."}
+{"rid": "W4400798716", "decision": "exclude", "criterion": "E1", "reason": "Queue and runtime prediction study; no user-practice evidence."}
+{"rid": "W4415250800", "decision": "exclude", "criterion": "E1", "reason": "Runtime prediction from application inputs; no script practice finding."}
+{"rid": "W7135234845", "decision": "include", "criterion": "I1", "reason": "Per-task submission queue delays versus aggregated submission in climate workflows."}
+{"rid": "W2156643924", "decision": "exclude", "criterion": "E4", "reason": "Cross-cluster runtime middleware; no practice-level finding."}
+{"rid": "W2898633672", "decision": "exclude", "criterion": "E4", "reason": "Science gateway lessons learned; no job-script practice stated."}
+{"rid": "W2913870819", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; advanced Slurm scheduling tutorial may cover submission practice."}
+{"rid": "W3022478881", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; SGE-to-Slurm directive mapping guide may cover script pitfalls."}
+{"rid": "W4200132557", "decision": "include", "criterion": "I1", "reason": "Measures throughput and response cost of overestimated job memory requests."}
+{"rid": "W4229054296", "decision": "exclude", "criterion": "E4", "reason": "Login node snapshot dataset; no job-script practice finding."}
+{"rid": "W4400798820", "decision": "exclude", "criterion": "E1", "reason": "AI scheduler framework; notes default or maximum requests without evidence."}
+{"rid": "W4406265565", "decision": "exclude", "criterion": "E4", "reason": "ML versus generic workload characterization; no script-practice finding."}
+{"rid": "W7165427099", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; energy-aware resource recommendation may address request sizing."}
+{"rid": "W7170064248", "decision": "exclude", "criterion": "E4", "reason": "Open OnDemand tool explaining pending reasons; no practice finding."}
+{"rid": "W7171350180", "decision": "exclude", "criterion": "E4", "reason": "BoF session materials on user system literacy; no practice finding."}
+{"rid": "W2735418241", "decision": "include", "criterion": "I1", "reason": "Failure study linking unsuccessful jobs to resource usage and job configuration settings."}
+{"rid": "W2791582463", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; Slurm resource management chapter plausibly covers request practice."}
+{"rid": "W2911827426", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; title suggests job packing for throughput and hardware load."}
+{"rid": "W3011206051", "decision": "exclude", "criterion": "E2", "reason": "Deep learning nondeterminism on a GPU cluster; no job-script link."}
+{"rid": "W3090251462", "decision": "exclude", "criterion": "E4", "reason": "Spark/YARN parameter performance modeling; not Slurm job-script practice."}
+{"rid": "W3130641895", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; game-theoretic Slurm characterization may address user request behavior."}
+{"rid": "W4205726346", "decision": "exclude", "criterion": "E1", "reason": "GCN prediction of failure and requirements from logs; no practice finding."}
+{"rid": "W4297903397", "decision": "exclude", "criterion": "E1", "reason": "Job failure prediction framework; no script-practice finding."}
+{"rid": "W4320061076", "decision": "exclude", "criterion": "E2", "reason": "Emergency backup data-transfer middleware; no user-script practice."}
+{"rid": "W4400410100", "decision": "include", "criterion": "I1", "reason": "Cross-system job geometry, failure and per-user behavior analysis."}
+{"rid": "W4404099724", "decision": "exclude", "criterion": "E4", "reason": "Poster on LLM workload monitoring; no practice-level finding stated."}
+{"rid": "W4415828205", "decision": "exclude", "criterion": "E1", "reason": "Runtime and utilization prediction method; no abstract, title indicates prediction."}
+{"rid": "W7169867774", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; NUMA scalability may involve thread and binding configuration."}
+{"rid": "W7171361051", "decision": "exclude", "criterion": "E4", "reason": "BoF session materials on user system literacy; no practice finding."}
+{"rid": "W162059453", "decision": "exclude", "criterion": "E1", "reason": "Scheduler redesign using runtime predictions instead of user estimates."}
+{"rid": "W2025129284", "decision": "exclude", "criterion": "E4", "reason": "Early SP2 batch workload characterization; no request-practice finding stated."}
+{"rid": "W2070120183", "decision": "uncertain", "criterion": "I1", "reason": "Stores job scripts for pattern analysis; user-practice findings unclear."}
+{"rid": "W2081950120", "decision": "exclude", "criterion": "E4", "reason": "General accounting-log usage description; no practice-level finding."}
+{"rid": "W2491532013", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; MySQL job control under Slurm may be a task-farming practice."}
+{"rid": "W2557174605", "decision": "include", "criterion": "I1", "reason": "Titan failures cross-correlated with jobs; inspects job submission files."}
+{"rid": "W2751753557", "decision": "exclude", "criterion": "E1", "reason": "SVM job failure prediction; no user-practice evidence."}
+{"rid": "W2987126276", "decision": "exclude", "criterion": "E1", "reason": "LSTM resource prediction on Google trace; over-requesting only motivation."}
+{"rid": "W3017303849", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; I/O behavior study of 10^6 jobs may relate to job configuration."}
+{"rid": "W3149292517", "decision": "exclude", "criterion": "E1", "reason": "Decision-tree job failure prediction; no user-practice evidence."}
+{"rid": "W4302758067", "decision": "exclude", "criterion": "E2", "reason": "Application-specific proteomics parallelization on Slurm; no general practice finding."}
+{"rid": "W4323528788", "decision": "exclude", "criterion": "E1", "reason": "Job failure prediction with application semantics; no practice finding."}
+{"rid": "W4400798910", "decision": "exclude", "criterion": "E4", "reason": "Resource usage monitoring tool for users; no practice-level finding."}
+{"rid": "W1928993293", "decision": "exclude", "criterion": "E4", "reason": "Porting a batch script generator to LSF; no practice finding."}
+{"rid": "W2050955027", "decision": "exclude", "criterion": "E1", "reason": "Scheduling with adjusted runtime estimates; no abstract, scheduler method."}
+{"rid": "W2120192821", "decision": "uncertain", "criterion": "I1", "reason": "Abstract is boilerplate; title directly concerns submission scripts."}
+{"rid": "W2559796885", "decision": "exclude", "criterion": "E1", "reason": "ML runtime prediction from job scripts; prediction method, no practice finding."}
+{"rid": "W2611062825", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; containers under Slurm may involve job-script practice."}
+{"rid": "W2912228103", "decision": "exclude", "criterion": "E1", "reason": "Galaxy runtime and memory prediction service; no user-practice evidence."}
+{"rid": "W3007378281", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; MySQL job control under Slurm may be a task-farming practice."}
+{"rid": "W4200602750", "decision": "exclude", "criterion": "E1", "reason": "Tesseract resource usage prediction tool; no user-practice evidence."}
+{"rid": "W4285778510", "decision": "include", "criterion": "I1", "reason": "Dataset for ALCF inter-cluster job submission and execution behavior paper."}
+{"rid": "W4292157548", "decision": "include", "criterion": "I1", "reason": "Dataset for ALCF inter-cluster job submission and execution behavior paper."}
+{"rid": "W4400410905", "decision": "include", "criterion": "I1", "reason": "Association rules explain GPU underutilization and job failures from job features."}
+{"rid": "W4400799055", "decision": "exclude", "criterion": "E4", "reason": "Poster on job monitoring platform updates; no practice finding."}
+{"rid": "W4406157449", "decision": "exclude", "criterion": "E2", "reason": "ML energy efficiency benchmarking on HPC; no job-script link."}
+{"rid": "W4410537864", "decision": "exclude", "criterion": "E1", "reason": "Runtime prediction method; over-requesting only as motivation."}
+{"rid": "W7125368420", "decision": "include", "criterion": "I1", "reason": "Measures node-local BeeOND versus Lustre I/O energy and performance in jobs."}
+{"rid": "W7170031246", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; GPU utilization enforcement may target idle job allocations."}
+{"rid": "W2126503937", "decision": "include", "criterion": "I1", "reason": "Job analysis on WestGrid data guiding better user submission strategies."}
+{"rid": "W2418418119", "decision": "exclude", "criterion": "E4", "reason": "Submission timing behavior versus wait times; not script or configuration practice."}
+{"rid": "W2885147936", "decision": "exclude", "criterion": "E4", "reason": "Failed job statistics and hazard rates; no user-practice attribution."}
+{"rid": "W2998790575", "decision": "uncertain", "criterion": "I1", "reason": "Abstract missing; Matlab-and-Slurm guide may contain script practice."}
+{"rid": "W4394911246", "decision": "exclude", "criterion": "E3", "reason": "Administrator monitoring dashboard; no user-script implication stated."}
+{"rid": "W4407693322", "decision": "exclude", "criterion": "E4", "reason": "Descriptive queue resource usage distributions; no practice-level finding."}
+{"rid": "W7116567293", "decision": "exclude", "criterion": "E4", "reason": "LLM analytics workflow for Slurm traces; administrator-oriented, no practice finding."}
+{"rid": "W2567641063", "decision": "include", "criterion": "I1", "reason": "Conte study of user-caused job failures, resource wastage and performance issues."}
+{"rid": "W2612836460", "decision": "exclude", "criterion": "E4", "reason": "Socker secure Docker wrapper for Slurm; tool, no practice finding."}
+{"rid": "W7135173217", "decision": "exclude", "criterion": "E4", "reason": "Compares in-situ workflow managers; tool comparison, not script practice."}
+{"rid": "W7170538742", "decision": "uncertain", "criterion": "I1", "reason": "Brief Slurm how-to guide; content unknown, may contain script advice."}
+{"rid": "W3128667059", "decision": "exclude", "criterion": "E4", "reason": "Python environment tool for novices; no job-script practice finding."}
+{"rid": "W4386585099", "decision": "exclude", "criterion": "E4", "reason": "Monitoring dashboard service; no practice-level finding."}
+{"rid": "W3184689168", "decision": "exclude", "criterion": "E1", "reason": "Walltime-corrective scheduling simulation versus production; scheduler policy."}
+{"rid": "W4284958556", "decision": "exclude", "criterion": "E1", "reason": "ML pipeline for execution time prediction; no user-practice evidence."}
+{"rid": "W2965083441", "decision": "include", "criterion": "I1", "reason": "Measures effect of one-batch-job-per-task versus grouped partitioning on turnaround."}
+{"rid": "W4386585082", "decision": "uncertain", "criterion": "I1", "reason": "Training evaluation via scheduler job data; may report user job-practice changes."}
+{"rid": "W4386585065", "decision": "exclude", "criterion": "E1", "reason": "Runtime prediction methodology; user estimate error only as motivation."}

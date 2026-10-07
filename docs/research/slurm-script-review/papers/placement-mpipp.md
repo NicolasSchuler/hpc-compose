@@ -28,14 +28,16 @@ Five NAS kernels (LU, BT, SP, MG, CG), ZEUSMP, COMBUSTION and WRF are evaluated 
 
 ## Extracted evidence
 
-| Claim/practice | Exact section/page/table | Source-supported finding | Conditions, exceptions, uncertainty | Evidence kind |
-| --- | --- | --- | --- | --- |
-| Placement requires application and network information | §§3-4, pp. 355-357; Fig. 2 | Profile-derived messages and measured topology jointly determine a mapping used for the next run. | Assumes profiled behavior remains relevant; only point-to-point traffic modeled. | Implemented method |
-| Gains depend on interconnect hierarchy | Table 2, p. 358 | Three-tier Itanium COMBUSTION changes from 1,498 s default to 277 s mapped, reported 5.41×. | Deliberately structured small multicluster, not modern system-wide average. | Measurement |
-| Some applications gain essentially nothing | Table 1, p. 358 | Two-tier Itanium WRF changes from 583.71 to 582.99 s; reported speedup rounds to 1.00. | No uncertainty to separate the small difference from noise. | Measurement |
-| Mapping is not always better than partitioning | Tables 1-2, p. 358 | LU two-tier: METIS 189.59 versus mapper 180.83 MFLOP/s; CG three-tier: 16.93 versus 16.11. | Both can still improve over round-robin; contradicts an unqualified dominance reading. | Measurement |
-| A workload can regress | §5.1, p. 358 | Authors observed slight slowdown in a point-to-point CHARMM version and introduced an improvement threshold. | No magnitude, threshold or full result table is supplied; heavy asymmetric communication is the stated favorable condition. | Reported negative observation |
-| Optimization itself has scaling cost | §5.2; Table 4, p. 359 | Mapping 64-process profiles costs 0.326-0.380 s; approximately 1,000 s for 1,000 processes is an estimate from cubic complexity. | Does not include profiling/topology probes or demonstrate large-scale overhead. | Measurement / extrapolation |
+**Synthesis use.** Profile-guided mappings provide established placement-method evidence and conditional runtime contrasts on small hierarchical networks. Negligible gains, competitor wins and a reported slowdown are retained, while mapping-only timings and extrapolated scaling exclude profiling cost and cannot establish total-cost benefit or a universal default-placement fault.
+
+| Claim/practice | Exact section/page/table | Source-supported finding | Conditions, exceptions, uncertainty | Evidence kind | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| Placement requires application and network information | §§3-4, pp. 355-357; Fig. 2 | Profile-derived messages and measured topology jointly determine a mapping used for the next run. | Assumes profiled behavior remains relevant; only point-to-point traffic modeled. | Implemented method | Placement and visibility | Method; Qualification: topology and reusable point-to-point profiles jointly determine mapping |
+| Gains depend on interconnect hierarchy | Table 2, p. 358 | Three-tier Itanium COMBUSTION changes from 1,498 s default to 277 s mapped, reported 5.41×. | Deliberately structured small multicluster, not modern system-wide average. | Measurement | Placement and visibility | Support; Qualification: deliberately structured small interconnect hierarchy |
+| Some applications gain essentially nothing | Table 1, p. 358 | Two-tier Itanium WRF changes from 583.71 to 582.99 s; reported speedup rounds to 1.00. | No uncertainty to separate the small difference from noise. | Measurement | Placement and visibility | Qualification: negligible selected gain without uncertainty |
+| Mapping is not always better than partitioning | Tables 1-2, p. 358 | LU two-tier: METIS 189.59 versus mapper 180.83 MFLOP/s; CG three-tier: 16.93 versus 16.11. | Both can still improve over round-robin; contradicts an unqualified dominance reading. | Measurement | Placement and visibility | Qualification: competing partitioning policies win in retained cases |
+| A workload can regress | §5.1, p. 358 | Authors observed slight slowdown in a point-to-point CHARMM version and introduced an improvement threshold. | No magnitude, threshold or full result table is supplied; heavy asymmetric communication is the stated favorable condition. | Reported negative observation | Placement and visibility | Qualification: reported slowdown lacks magnitude and full case results |
+| Optimization itself has scaling cost | §5.2; Table 4, p. 359 | Mapping 64-process profiles costs 0.326-0.380 s; approximately 1,000 s for 1,000 processes is an estimate from cubic complexity. | Does not include profiling/topology probes or demonstrate large-scale overhead. | Measurement / extrapolation | Placement and visibility; Preparation and runtime environment (preparation location and repetition) | Method; Qualification: measured mapping cost excludes profiling; large-scale cost extrapolated |
 
 ## Appraisal
 

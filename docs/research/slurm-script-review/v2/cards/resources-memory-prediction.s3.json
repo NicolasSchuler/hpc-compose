@@ -1,0 +1,65 @@
+{
+  "source_id": "resources-memory-prediction",
+  "title": "Helping HPC Users Specify Job Memory Requirements via Machine Learning",
+  "year": 2016,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/resources-memory-prediction.md",
+  "lines_read": 255,
+  "total_lines": 255,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: a user-facing tool (lspredict, prepended to bsub) that helps users size job memory requests from scheduler history, but the paper offers no measurement of how users set requests or what mis-sizing costs."
+  },
+  "tier": "C",
+  "summary": "IBM Research arXiv/HUST paper presenting an LSF-integrated tool that predicts a job's maximum memory use at submission time from scheduler log features (user, queue, working directory, command, requested processors and time). Predictions are classified into 512 MiB bins and combined by weighted voting of SVM, random forest, MLP and kNN models. Evaluation uses 25,000 jobs from a 26-node POWER8 cluster and 25,000 jobs from a 2,128-node x86 production system and reports classification accuracy only. The abstract is garbled in the extracted text. No quantity of memory over- or under-requesting by users is reported.",
+  "instances": [
+    {
+      "instance_id": "resources-memory-prediction-i01",
+      "practice": "Choosing the job memory request (and other resource requests) by guesswork because users cannot determine what the job needs",
+      "quote": "HPC users still have difficulties to specify resource",
+      "locator": "V. Conclusion",
+      "element": "B",
+      "consequences": [
+        "F1",
+        "F3"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "Stated as a general difficulty of users in batch systems such as LSF, PBS, TORQUE and Slurm-like environments. The consequences of wrong values are only fragmentarily readable in the garbled abstract (allocation of resources wasted or impacted); the full sentences cannot be quoted reliably.",
+      "benign_cases": "not stated",
+      "remedy": "Predict maximum memory from historical scheduler data and show it to the user at submission time (lspredict wrapper around bsub).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "resources-memory-prediction-i02",
+      "practice": "Setting a job's memory request without reference to the memory actually used by recent similar jobs",
+      "quote": "memory usage tends to persist, making the recent past a good predictor of the near future.",
+      "locator": "III.A Environment Setup",
+      "element": "B",
+      "consequences": [
+        "F3"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "Stated as the 'principle of persistence' heuristic used to justify training on the 10,000 most recently finished jobs. The paper reports prediction accuracy of its models, not any effect on request sizing by users; maximum memory is only known after a job finishes.",
+      "benign_cases": "On the varied POWER8 cluster, memory usage is highly concentrated in a single 512 MiB bin, so predicting the mode is nearly as good as the learned models; learned models do not add much there.",
+      "remedy": "Use the maximum memory observed in recent finished jobs with similar features (user, queue, working directory, command, requested processors) as the basis for the request.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "lspredict: command-line tool with bsub syntax that submits a suspended copy of the job (bsub -H), reads its features from LSF, predicts a memory bin by weighted voting over SVM, random forest, MLP and kNN, then kills the placeholder job."
+  ],
+  "figure_dependent_claims": [
+    "Figs. 2 and 3: accuracy of the polling predictor versus the mode baseline and versus an oracle weighting on both systems."
+  ],
+  "snowball_leads": [
+    "Lee 2006, On the user-scheduler dialogue: studies of user-provided runtime estimates and utility functions",
+    "Lee 2004, Are user runtime estimates inherently inaccurate?",
+    "Tsafrir 2007, Backfilling using system-generated predictions rather than user runtime estimates"
+  ],
+  "notes": "The PDF-to-text extraction of the abstract and first page is scrambled (words from different sentences are interleaved), so only the Conclusion sentence is quotable for the user-difficulty claim. Tables IV and V show strong validation/test discrepancies for some models (for example svm-2 on the x86 system: validation accuracy about 0.88 to 0.93, test accuracy as low as 0.0484), which the authors attribute to over-fitting. Prediction accuracy is a property of the predictor, not an effect of a user practice, so it is not recorded as magnitude. The paper does not report the share of jobs that over- or under-request memory. The authors' kNN queue-time and run-time work is cited as Cunha et al. 2017."
+}

@@ -24,13 +24,15 @@ The stated procedure reserves 30% for testing, tunes 50 sampled hyperparameter s
 
 ## Extracted evidence
 
-| Claim/practice | Exact locator | Source-supported finding | Conditions, exceptions, uncertainty | Evidence kind |
-| --- | --- | --- | --- | --- |
-| Request-limit prediction needs more than script text | §3, pp. 182–186, Tables 1–2 | Models combine requested resources with measured CPU, memory and GPU use plus identity/context | Prediction time and partial-run feature construction are not established | Method |
-| Overall scores conceal missed underestimates | §5.1, p. 192, Table 5 | XGBoost has TP 10,677, FP 2,749, FN 4,596, TN 278,115; minority precision/recall/F1 round to .80/.70/.74 while aggregate F1 is .97 | Random split within one site's historical dataset; not prospective accuracy | Held-out classification |
-| Application-specific performance differs | §5.2, pp. 193–194, Figs. 2–4 | Results vary widely; small minority groups have unstable folds; POV-Ray is highlighted as strong | Selecting the strongest subset does not describe the whole population | Cross-validation and selected-subset result |
-| False alarms have different practical costs from misses | §5.2, p. 194 | Authors discuss user and administrator preferences for precision versus recall | No utility, cancellation-cost or saved-resource experiment validates those preferences | Author interpretation |
-| Feature importance is descriptive | §5.3, pp. 195–196, Fig. 5 | Memory, virtual memory, CPU use, requested time and GPU use rank differently by application | Tree split frequency is not a causal resource-effect estimate | Model analysis |
+**Synthesis use.** This paper contributes offline runtime-limit classification and evaluation methods, including class-specific errors, application variation and false-alarm costs. Runtime telemetry, an unspecified decision horizon and descriptive feature importance prevent treating its scores as validated submission-time warnings or causal resource-saving evidence. These assignments recode the existing extraction; human validation remains pending.
+
+| Claim/practice | Exact locator | Source-supported finding | Conditions, exceptions, uncertainty | Evidence kind | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| Request-limit prediction needs more than script text | §3, pp. 182–186, Tables 1–2 | Models combine requested resources with measured CPU, memory and GPU use plus identity/context | Prediction time and partial-run feature construction are not established | Method | Time requests | Method; Qualification — runtime/context features lack a validated prospective decision horizon |
+| Overall scores conceal missed underestimates | §5.1, p. 192, Table 5 | XGBoost has TP 10,677, FP 2,749, FN 4,596, TN 278,115; minority precision/recall/F1 round to .80/.70/.74 while aggregate F1 is .97 | Random split within one site's historical dataset; not prospective accuracy | Held-out classification | Time requests | Method; Qualification — minority-class errors qualify aggregate offline scores |
+| Application-specific performance differs | §5.2, pp. 193–194, Figs. 2–4 | Results vary widely; small minority groups have unstable folds; POV-Ray is highlighted as strong | Selecting the strongest subset does not describe the whole population | Cross-validation and selected-subset result | Time requests | Method; Qualification — selected small application subsets do not establish population-wide prediction quality |
+| False alarms have different practical costs from misses | §5.2, p. 194 | Authors discuss user and administrator preferences for precision versus recall | No utility, cancellation-cost or saved-resource experiment validates those preferences | Author interpretation | Time requests | Method; Qualification — evaluation-cost preferences lack an outcome or saved-resource study |
+| Feature importance is descriptive | §5.3, pp. 195–196, Fig. 5 | Memory, virtual memory, CPU use, requested time and GPU use rank differently by application | Tree split frequency is not a causal resource-effect estimate | Model analysis | Time requests | Method; Qualification — split-frequency analysis does not establish causal resource effects |
 
 ## Appraisal
 

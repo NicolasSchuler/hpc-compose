@@ -1,0 +1,130 @@
+{
+  "source_id": "resources-jobstats",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 214,
+  "total_lines": 214,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Tool paper (PEARC 2023) whose jobstats notes and job defense shield alerts operationalise detection of user-controlled Slurm request practices: memory over-allocation, excessive time limits, too many nodes, multiple cores for serial codes, oversized GPUs and idle or low-utilisation allocations.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "tool-paper",
+    "credibility_concerns": [
+      "No evaluation: no alert counts, prevalence, user study or before/after comparison; 'proven to be of great value' and 'notes ... have proven to be very useful in guiding users' are unverifiable claims.",
+      "Rule criteria are given only for the top-N low-efficiency alert (60% CPU, 15% GPU, N = 15, 7-day example). 'Excessive' run time limits, 'too many' nodes, 'much more than the default' memory, zero-utilisation threshold time and the less-powerful-GPU criterion are not quantified in the text; the full rule set lives in GitHub repositories not supplied.",
+      "Only six topics of the 'more than twenty' jobstats notes are named; the rest cannot be extracted.",
+      "Single site (Princeton, 100,000 CPU cores and 500 GPUs).",
+      "Measurement limits that affect detection: jobs shorter than 60 s fall back to seff, the GPU approach is not appropriate for clusters with GPU sharing (sharding), and 11 of 17 Grafana metrics are node-level and cannot be attributed on shared nodes.",
+      "The PDF extraction interleaves Table 2 with body text; the example memory note is split by table fragments but recoverable."
+    ],
+    "applicability_to_current_slurm": "high: Slurm-native (cgroup job accounting, sacct AdminComment, MailProg, --mem/--mem-per-cpu advice) and current GPU hardware (MIG, H100); cgroup v1 paths shown are administrator detail that does not affect the user-side rules."
+  },
+  "instance_review": [
+    {
+      "instance_id": "resources-jobstats-i01",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "stated"
+      },
+      "reason": "Quote verbatim; the example note states 'This will reduce your queue times and make the resources available to other users' (F5, F3). Example values and the --mem-per-cpu=3G / --mem=18G remedy are faithful (reviewer arithmetic: 18G is about 1.2 times the 15 GB used). The 'much more than the default' scope is kept in the practice."
+    },
+    {
+      "instance_id": "resources-jobstats-i02",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F3", "F5"],
+        "consequence_basis": "inferred"
+      },
+      "reason": "Quote verbatim (alert list; also a jobstats note topic, 'using excessive run time limits'). The source names no consequence for this rule; F3 follows only from the section framing ('jobs that waste or misuse the resources'). F5 is added as an inferred code because a long time limit primarily affects scheduling (backfill), a mechanism the source does not state; both codes are marked inferred."
+    },
+    {
+      "instance_id": "resources-jobstats-i03",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "inferred"
+      },
+      "reason": "Quote verbatim; the notes call this job fragmentation ('allocating more nodes than necessary'). No consequence is named for the rule, so F3/F2 are inferred."
+    },
+    {
+      "instance_id": "resources-jobstats-i04",
+      "verdict": "modify",
+      "corrections": {
+        "element": "B",
+        "consequence_basis": "inferred",
+        "conditions": "Detection method and threshold are not stated; the alert wording is 'jobs that run a serial code while allocating more than 1 CPU-core', and it is also a jobstats note topic."
+      },
+      "reason": "Quote verbatim. The rule targets the request (allocating more than one core for a serial code), so element B fits better than D. S3 conditions claimed detection from CPU utilisation versus allocated cores, which the source does not state. F3 is inferred from the section framing."
+    },
+    {
+      "instance_id": "resources-jobstats-i05",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "inferred"
+      },
+      "reason": "Quote verbatim; thresholds, N = 15 and the 7-day example are faithful, as is the per-user (not per-job) scope. No consequence is named beyond the section framing of waste or misuse, so F3 is inferred. The remedy describes the tool's enforcement, not a script change; acceptable."
+    },
+    {
+      "instance_id": "resources-jobstats-i06",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "inferred"
+      },
+      "reason": "Quote verbatim; threshold time configurable and unstated, as S3 says. Consequence inferred from the section framing."
+    },
+    {
+      "instance_id": "resources-jobstats-i07",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F3"],
+        "consequence_basis": "inferred",
+        "conditions": "Detection criterion not stated in the text; the example contrasts an NVIDIA MIG GPU with an H100 at a site offering both."
+      },
+      "reason": "Quote verbatim, but S3 conditions invented the detection basis ('measured GPU utilisation and GPU memory use'), and F5 was coded although S3 itself noted that no consequence beyond waste is stated. F5 dropped; F3 marked inferred."
+    },
+    {
+      "instance_id": "resources-jobstats-i08",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Running jobs in the test queue (the note's criterion is not stated)",
+        "consequence_basis": "inferred",
+        "conditions": "Listed only as a topic of one of the more than twenty Princeton jobstats notes; no criterion, reason or threshold is given, and the consequence code is a reviewer guess."
+      },
+      "reason": "Quote verbatim, but the source says 'running jobs in the test queue'; the qualifier 'production' in the S3 practice is not in the source."
+    },
+    {
+      "instance_id": "resources-jobstats-i09",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "stated"
+      },
+      "reason": "Quote verbatim; 'it will not be possible to disentangle the data' is the stated consequence (loss of diagnosability, coded F7). The 11-of-17 node-level count and the six job-level metrics as the benign case are faithful."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "resources-jobstats-o01",
+      "practice": "Opting out of per-job completion email reports (Slurm mail directives), which at this site carry the job's efficiency report",
+      "quote": "Users can receive an email utilization report upon completion of each job via Slurm directives. Because some users decide not to receive these emails, it is important to periodically send a compre- hensive utilization report to each user.",
+      "locator": "3.5 Utilization Reports; 3.1 jobstats and A.2 (MailProg replaced by jobstats_mail.sh)",
+      "element": "A",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "Princeton replaces Slurm's MailProg so that completion emails contain the jobstats efficiency report; users receive them only if they request mail via Slurm directives. The source names no consequence of opting out; loss of efficiency feedback (F3) is inferred.",
+      "benign_cases": "The site compensates with periodic (monthly) utilization reports to users and sponsors.",
+      "remedy": "Site-level: send comprehensive utilization reports periodically, for example once per month.",
+      "magnitude": "not stated"
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 1,
+    "rejected_instances": 0,
+    "modified_instances": 4,
+    "comment": "Rule extraction was complete for the alerts and note topics in the text, but every instance lacked consequence_basis, two conditions invented detection criteria (serial-code and less-powerful-GPU rules), one practice added an unsupported 'production' qualifier, and F5 was coded for the GPU rule without support."
+  }
+}

@@ -1,0 +1,302 @@
+{"rid": "W123095809", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W1451881698", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W1484901374", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W149320042", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W1505990572", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W1516979707", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W1527417319", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W1534446504", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W1543659823", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W1552387776", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W1560179297", "decision": "uncertain", "criterion": "I1", "reason": "Models requested time versus runtime; abstract partial, may report user request behavior."}
+{"rid": "W1569090332", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W1575276008", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W1585314083", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W1592794821", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W1603527427", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W1617211704", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W167086471", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W1707787606", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W1759296773", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W1798528872", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W1820389309", "decision": "uncertain", "criterion": "I1", "reason": "Workload modeling book; may cover user runtime estimates; no abstract."}
+{"rid": "W1860710787", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W1902444979", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W193386108", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W194832848", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W1964530510", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W1966162430", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W1968102614", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W1970212427", "decision": "uncertain", "criterion": "I1", "reason": "Grid job statistical analysis; no abstract; may include request characteristics."}
+{"rid": "W1972811242", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W1974048680", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W1977556410", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W1979566015", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W1981840935", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W1983444731", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W1986758862", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W1988243929", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W1991076437", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W1994209517", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W1998420701", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2000863312", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2002896567", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2005073368", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2008005532", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2011301426", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2014444014", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2016071609", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2018957623", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2021171338", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2024161915", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2026424905", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2028889993", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2031282237", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2033848632", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2035970724", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2038924755", "decision": "exclude", "criterion": "E3", "reason": "System monitoring or site administration; no user script implication."}
+{"rid": "W2040613244", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2044845028", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2045793256", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2047659840", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2049585661", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2051621383", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2054989395", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2056722718", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2059875042", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2062871157", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2067263736", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2069319784", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2071304942", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2074466695", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2076523597", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2078085994", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2079141300", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2081461624", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2083350792", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2086126933", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2088552220", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2091519884", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2093512919", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2095582338", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2098121818", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2099746875", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2101234009", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2102665164", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2103808595", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2106843513", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2108905989", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2111556044", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2113496384", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2115110170", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2118449103", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2120422789", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2121467483", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2123768693", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2124585980", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2126374822", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2130062566", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2131615589", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2132721976", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2136145671", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2138765863", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2140141029", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2141704113", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2143251418", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2145007102", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2147598193", "decision": "uncertain", "criterion": "I1", "reason": "Workload archive experience; no abstract; possible user-behavior and estimate findings."}
+{"rid": "W2149055750", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2150833091", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2151844571", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2153530968", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2154983209", "decision": "exclude", "criterion": "E3", "reason": "System monitoring or site administration; no user script implication."}
+{"rid": "W2156476100", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2158049821", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2160314261", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2162214087", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2163891305", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2165768408", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2167338637", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2169272415", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2171268876", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2177192778", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2183430633", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2187867194", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2208965674", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2230728100", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W22490863", "decision": "uncertain", "criterion": "I1", "reason": "Automated thread-to-core pinning; binding relevant; no abstract."}
+{"rid": "W2255807046", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2269808894", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2278883498", "decision": "exclude", "criterion": "E3", "reason": "System monitoring or site administration; no user script implication."}
+{"rid": "W2288337563", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2294866038", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2318507312", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2329776257", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2341771787", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2398534651", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2406013352", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2426066171", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2467005034", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2475706125", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2490296388", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2500094992", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2510074138", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2519765495", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2525489984", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2529487057", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2536999580", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2544624872", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2560127491", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2563104556", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2574086625", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2582955817", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2593660710", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2605592668", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2612788059", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2615613277", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2624339165", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2725626595", "decision": "exclude", "criterion": "E3", "reason": "System monitoring or site administration; no user script implication."}
+{"rid": "W2732631634", "decision": "uncertain", "criterion": "I1", "reason": "Blue Waters workload analysis of 4.5M jobs; may report request versus usage."}
+{"rid": "W273955616", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2749093116", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2753235574", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2759243812", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2765081049", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2766817938", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2767897789", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2770204424", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2774492845", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2780255679", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2786784689", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2792804042", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2797552932", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2802660172", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2805670877", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2808326407", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W285749399", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2886156228", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2891041086", "decision": "exclude", "criterion": "E3", "reason": "System monitoring or site administration; no user script implication."}
+{"rid": "W2895413049", "decision": "uncertain", "criterion": "I1", "reason": "HTCondor tutorial for scientists; may give job submission practice advice."}
+{"rid": "W2898134157", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2899533614", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2902896512", "decision": "exclude", "criterion": "E3", "reason": "System monitoring or site administration; no user script implication."}
+{"rid": "W2905698965", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2907255228", "decision": "uncertain", "criterion": "I1", "reason": "Containers for HPC; no abstract; possibly user container launch practice."}
+{"rid": "W2912041739", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2915425304", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2931065016", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2942334720", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2944938400", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2947327813", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2949941039", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2951336492", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2953235427", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W2955646189", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2963467342", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2966232787", "decision": "uncertain", "criterion": "I1", "reason": "Parallel efficiency analysis software for applications; no abstract; job efficiency possible."}
+{"rid": "W2970040153", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2972087877", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2975757482", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2982750330", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W2985791937", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2991654262", "decision": "exclude", "criterion": "E3", "reason": "System monitoring or site administration; no user script implication."}
+{"rid": "W2995892091", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W2998912277", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W3000556906", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W3005973922", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W3010415461", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W3013247086", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W3016092102", "decision": "exclude", "criterion": "E3", "reason": "System monitoring or site administration; no user script implication."}
+{"rid": "W3022841918", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W3034735433", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W3037896947", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W3042760775", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W3046656719", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W3082198846", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W3090040199", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W3094428287", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W3097861169", "decision": "uncertain", "criterion": "I1", "reason": "Job-aware monitoring identifying underperforming jobs; possible job configuration inefficiency findings."}
+{"rid": "W3105506680", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W3111989663", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W3119301002", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W3124761011", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W3130100201", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W3132905410", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W3135729051", "decision": "exclude", "criterion": "E3", "reason": "System monitoring or site administration; no user script implication."}
+{"rid": "W3141163691", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W3148991082", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W3157934962", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W3165027330", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W3173677859", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W3176807569", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W3187418919", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W3192554803", "decision": "exclude", "criterion": "E3", "reason": "System monitoring or site administration; no user script implication."}
+{"rid": "W3198657569", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W3201941117", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W3203718464", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W3206416201", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W3209605437", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W3211996282", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W361655797", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4200345482", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W4205464437", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4206429995", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4212877965", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4220669883", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4229499352", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4231958882", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W4238156748", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4241335538", "decision": "uncertain", "criterion": "I1", "reason": "Supercomputer workload model with requested versus execution time; may report user estimates."}
+{"rid": "W4246366511", "decision": "exclude", "criterion": "E3", "reason": "System monitoring or site administration; no user script implication."}
+{"rid": "W4249923483", "decision": "exclude", "criterion": "E3", "reason": "System monitoring or site administration; no user script implication."}
+{"rid": "W4254778370", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4280615353", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4283364342", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4285744212", "decision": "uncertain", "criterion": "I1", "reason": "Task efficiency monitoring at supercomputer center; no abstract; user job efficiency plausible."}
+{"rid": "W4290714079", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4296425805", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W4306179866", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4311380743", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4313433616", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W4318603256", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W4321446241", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W4376478565", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W4381327234", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W4384559060", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4386117806", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4387006264", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4387788811", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4388581188", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W4390787653", "decision": "uncertain", "criterion": "I1", "reason": "Cluster workload analytics; abstract uninformative; possibly job request analysis."}
+{"rid": "W4391989540", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4393171932", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W4394998532", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4398774455", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4399854525", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W4400880307", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W4402293228", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W4403880903", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4405255171", "decision": "exclude", "criterion": "E3", "reason": "System monitoring or site administration; no user script implication."}
+{"rid": "W4405873171", "decision": "uncertain", "criterion": "I1", "reason": "Helping HPC users reduce time to result; no abstract; user practices plausible."}
+{"rid": "W4406460997", "decision": "uncertain", "criterion": "I1", "reason": "Tapis job parameter selection (queue, nodes, runtime); possibly recommends submission settings."}
+{"rid": "W4407718887", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W4409898949", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4411469366", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W4412130287", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4413059289", "decision": "uncertain", "criterion": "I1", "reason": "Jobstats platform against underutilization; no abstract; job resource waste likely."}
+{"rid": "W4413371849", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4414898775", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W4416004297", "decision": "uncertain", "criterion": "I1", "reason": "User-centered HPC cluster paper; may describe user submission practices and tooling."}
+{"rid": "W4416203767", "decision": "exclude", "criterion": "E3", "reason": "System monitoring or site administration; no user script implication."}
+{"rid": "W52311198", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W615184625", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W7106833025", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W7123703360", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W7130424279", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W7139938866", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W7151995783", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}
+{"rid": "W7155551675", "decision": "uncertain", "criterion": "I1", "reason": "FRESCO production resource usage waste analysis; no abstract; likely utilization findings."}
+{"rid": "W7167012048", "decision": "exclude", "criterion": "E2", "reason": "Application or tool performance; no link to job configuration."}
+{"rid": "W7202168381", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W7213584117", "decision": "exclude", "criterion": "E4", "reason": "Outside scope: general computing, other domain, or no practice-level finding."}
+{"rid": "W93986749", "decision": "exclude", "criterion": "E1", "reason": "Scheduler, simulation or grid scheduling design; no user practice evidence."}

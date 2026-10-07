@@ -1,0 +1,24 @@
+{
+  "source_id": "resources-cscs-gpu",
+  "title": "GPU Usage Reporting",
+  "year": 2018,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/resources-cscs-gpu.md",
+  "lines_read": 129,
+  "total_lines": 129,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "exclude",
+    "criterion": "E3",
+    "reason": "CSCS describes a site-side mechanism (Cray RUR plugin, slurmctld prolog and epilog, AdminComment JSON in Slurm accounting) for capturing GPU statistics and a job summary report; it reports no user-script practice, prevalence or consequence."
+  },
+  "tier": "C",
+  "summary": "CUG-style paper from CSCS (Piz Daint, 7,134 compute nodes, P100 GPUs) on capturing per-job GPU statistics under Slurm. A modified Cray Resource Utilization Reporting plugin gathers GPU seconds and memory per node and stores a JSON string in the AdminComment field of the Slurm accounting record. A batch job summary report (elapsed versus requested time, nodes, energy, GPU usage, scratch inode usage) is appended to each batch job's stdout. The only practice-adjacent statement is that a job that did not use an allocated GPU becomes identifiable. No prevalence or effect data on job configuration is given.",
+  "instances": [],
+  "tools_or_rules": [
+    "CSCS GPU statistics capture: modified Cray RUR (gpustat_stage.py, taskstats_stage.py and a new Slurm output plugin) writes maxgpusecs, maxmem, gpupids, summem and gpusecs as JSON into the AdminComment field of the Slurm job record; read with sacct and jq.",
+    "Batch Job Summary Report: bash script run from the slurmctld prolog/epilog and written to the batch job's stdout; shows submit/start/end, elapsed versus time limit, nodes, energy, GPU usage statistics and scratch inode usage."
+  ],
+  "figure_dependent_claims": [],
+  "snowball_leads": [],
+  "notes": "Borderline context-only source. The stated purpose is to determine whether a batch job used the GPU it was allocated ('it is possible to determine if a batch job simply used the node with the host processor or actually used the available GPU'), which makes idle-GPU allocations detectable, but the paper gives no counts of such jobs and names no script-level cause. The report contents were chosen from an analysis of user tickets, and the summary report format could serve as a reference for user-facing monitors. Extraction layout of the code snippets (RUR patch and MySQL update) is garbled."
+}

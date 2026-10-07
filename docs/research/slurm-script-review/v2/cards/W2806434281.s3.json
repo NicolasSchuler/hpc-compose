@@ -1,0 +1,56 @@
+{
+  "source_id": "W2806434281",
+  "title": "Machine Learning for Predictive Analytics of Compute Cluster Jobs",
+  "year": 2018,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W2806434281.md",
+  "lines_read": 248,
+  "total_lines": 248,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: mainly a machine-learning predictor for jobs that fail from insufficient requested memory or time, kept as context because it states the failure and waste consequences of under-requesting and the difficulty users have estimating time and memory, without prevalence data."
+  },
+  "tier": "C",
+  "summary": "Preprint from Kansas State University (Beocat cluster) that trains regression and classification models on a sample of the SGE accounting log (2009-2017, about 20 million jobs; 1 million sampled jobs of users with at least 200 jobs, 18 features) to predict CPU and memory use and whether a job fails because it requested too few resources, adding per-user aggregate features as a proxy for expertise. Results are weak: R-squared roughly 6% to 30% for usage regression; classification accuracy about 92% to 99% with no appreciable gain from per-user features; the authors call the experiment inconclusive. Practice-level content is limited to two statements about under-requesting and the difficulty of estimating requests.",
+  "instances": [
+    {
+      "instance_id": "W2806434281-i01",
+      "practice": "Under-requesting memory or time so that the job fails during execution",
+      "quote": "if a user submits a job which will fail during execution because this user underestimates resource needs at submission, the job will occupy some resources after submission until it has been identified as having failed by the queue management software of the compute cluster.",
+      "locator": "1 Introduction",
+      "element": "B",
+      "consequences": ["F1", "F3", "F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Beocat (SGE log data; the acknowledgements also mention Slurm log formats); the source says the situation 'will not only affect the available resources but also affect other jobs in the cluster's queues' and calls the issue pervasive in HPC. No rate of such failures is reported in the text.",
+      "benign_cases": "not stated",
+      "remedy": "Submit more robust job specifications; the paper proposes ML-derived recommendations of estimated CPU and RAM use, not validated.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2806434281-i02",
+      "practice": "Specifying the estimated running time and maximum memory without measured knowledge of the job's needs",
+      "quote": "users cannot in general estimate the usage of their jobs with high accuracy, as it is challenging even for trained and experienced users to estimate how much time and memory a job requires.",
+      "locator": "Abstract; 1 Introduction",
+      "element": "B",
+      "consequences": ["F1", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "Beocat users must specify estimated running time and memory when submitting; the central hypothesis, based on observation of users over the cluster's 20-year life, is that estimation accuracy correlates with user experience in the particular use case (codes and data). The hypothesis was not confirmed by the experiment.",
+      "benign_cases": "not stated",
+      "remedy": "not stated beyond model-generated resource recommendations",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "Supervised models over submission-time features (reqMem, reqTime, per-user average requested time and memory, role): linear, LassoLarsIC, ElasticNetCV, ridge, CART for usage regression; logistic regression, CART, Gaussian naive Bayes, random forest for job-failure classification. No deployed checker."
+  ],
+  "figure_dependent_claims": [],
+  "snowball_leads": [
+    "Rodrigues, Cunha, Netto and Spriggs 2016, Helping HPC users specify job memory requirements via machine learning"
+  ],
+  "notes": "Results are inconclusive by the authors' own statement; per-user features raised R-squared (for example 6.01% to 15.86% in one table) but did not raise classification accuracy. The extracted layout puts two regression tables side by side, so it is unclear which table is the CPU model and which the memory model. No job-failure prevalence is reported in text, and the class balance of the failed label is not described, so the 92% to 99% accuracies cannot be interpreted. The data are SGE log fields (reqMem, reqTime, maxvmem, cpu, failed). The abstract text is extracted in interleaved two-column order."
+}

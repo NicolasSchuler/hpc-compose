@@ -1,0 +1,78 @@
+{
+  "source_id": "batch-shao-2022-job-script-generator",
+  "title": "NERSC Job Script Generator",
+  "year": 2022,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/batch-shao-2022-job-script-generator.md",
+  "lines_read": 71,
+  "total_lines": 71,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {"decision": "include", "criterion": "I1", "reason": "Describes a tool that prevents mis-specified Slurm job scripts (thread affinity, QOS limits, variable-time jobs), though the two-page talk abstract states no practice-level findings or data."},
+  "tier": "C",
+  "summary": "A two-page HUST 2022 talk abstract describing the NERSC web-based Slurm job script generator (about 1500 lines of PHP and JavaScript), first deployed in 2016 for hybrid MPI+OpenMP process/thread affinity on Cori and extended to Perlmutter and more job types (multiple parallel jobs run sequentially or simultaneously, MPMD, variable-time checkpoint/restart jobs). The interface adapts QOS lists and resource-limit instructions to the machine and node type and checks inputs. It reports no measurements or user-error prevalence; it only asserts that proper scripts are hard to write because of many architectures and Slurm options.",
+  "instances": [
+    {
+      "instance_id": "batch-shao-2022-job-script-generator-i01",
+      "practice": "Hybrid MPI+OpenMP job launched without an explicit process and thread affinity (binding) configuration",
+      "quote": "The job script generator was first deployed in 2016 to help generate an optimal process/threads affinity for the hybrid MPI + OpenMP applications",
+      "locator": "I. Introduction",
+      "element": "E",
+      "consequences": ["F2"],
+      "evidence_type": "tool-rule",
+      "stance": "recommends",
+      "conditions": "NERSC Cori (Haswell and KNL, where KNL has several memory modes); the source does not say what happens without the generated binding settings.",
+      "benign_cases": "not stated",
+      "remedy": "Generate the job script with the tool, which lets the user select a thread-binding option.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-shao-2022-job-script-generator-i02",
+      "practice": "Requesting nodes or walltime beyond the selected QOS limits",
+      "quote": "When a QOS is selected, the instruction sections for the input units will be updated with the associated QOS resource limits, e.g., max walltime, max nodes, etc.",
+      "locator": "III. Features Supported",
+      "element": "A",
+      "consequences": ["F1", "F5"],
+      "evidence_type": "tool-rule",
+      "stance": "recommends",
+      "conditions": "NERSC QOS structure (QOS used instead of partitions); the tool also performs error checking of all user inputs, details not given.",
+      "benign_cases": "not stated",
+      "remedy": "The generator updates instructions and limits per QOS and machine type and validates inputs.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-shao-2022-job-script-generator-i03",
+      "practice": "Long job on the flex QOS without a variable-time checkpoint/restart script",
+      "quote": "a tab option will be added to generate the variable-time job script [5] that can automatically checkpoint/restart jobs until the job completes",
+      "locator": "III. Features Supported",
+      "element": "C",
+      "consequences": ["F1"],
+      "evidence_type": "tool-rule",
+      "stance": "recommends",
+      "conditions": "NERSC flex QOS only; the source states the generator offers the variable-time script but not what happens without it.",
+      "benign_cases": "not stated",
+      "remedy": "Use the variable-time job script that checkpoints and restarts automatically until the job completes.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-shao-2022-job-script-generator-i04",
+      "practice": "Hand-writing job scripts across architectures without tool support",
+      "quote": "due to the wide range of services available across multiple different architectures, as well as numerous batch options made available by Slurm, it is hard for users to create appropriate job scripts",
+      "locator": "IV. Summary and Future Work",
+      "element": "A",
+      "consequences": ["F1", "F2"],
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "NERSC with Cori and Perlmutter and a complicated queue structure; no data or user study given.",
+      "benign_cases": "not stated",
+      "remedy": "Use the NERSC job script generator; the authors also plan data-driven 'smart' job scripts using parallel scaling data for top applications such as VASP.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "NERSC Job Script Generator (my.nersc.gov): web application in PHP and JavaScript that generates Slurm job scripts per machine, node type, job type and QOS, with input checking and thread-binding choices."
+  ],
+  "figure_dependent_claims": [
+    "Fig. 1 shows the user interface of the generator (not available as text)."
+  ],
+  "snowball_leads": [],
+  "notes": "Talk abstract, two pages, no evaluation, no measured error rates; the instances are tool design choices and all consequence codes are inferred from context, not stated. The paragraph on multiple-parallel-jobs and MPMD job types is garbled by a table in the extraction. The extension was still to be tested thoroughly at publication time."
+}

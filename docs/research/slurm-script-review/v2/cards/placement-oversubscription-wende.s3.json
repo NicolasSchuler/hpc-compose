@@ -1,0 +1,122 @@
+{
+  "source_id": "placement-oversubscription-wende",
+  "title": "The Impact of Process Placement and Oversubscription on Application Performance: A Case Study for Exascale Computing",
+  "year": 2015,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/placement-oversubscription-wende.md",
+  "lines_read": 198,
+  "total_lines": 198,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: measures the performance effect of ranks-per-node oversubscription (with and without Hyper-Threading) and of rank placement across cabinets, both launch-level choices, although the study is framed around fault-tolerant restart on Cray and InfiniBand systems rather than Slurm scripts."
+  },
+  "tier": "B",
+  "summary": "ZIB case study with CP2K, MOM5 and BQCD on a Cray XC40 (Aries dragonfly) and an InfiniBand cluster. It measures (a) the runtime cost of placing distinguished MPI ranks in a different electrical group, which is within 10% for the tested inputs, and (b) oversubscription: one rank per core, two ranks per core with Hyper-Threading (HT-OS), and two ranks per hardware thread without HT (2x-OS) at half the node count. Two ranks per hardware thread cause more than a factor-two slowdown, while Hyper-Threading generally helps; running two applications concurrently on HT0 and HT1 gave up to 20% speedup. Evidence is measured but limited to three codes and dedicated systems.",
+  "instances": [
+    {
+      "instance_id": "placement-oversubscription-wende-i01",
+      "practice": "Launching two MPI ranks per hardware thread (rank count per node doubled beyond the hardware-thread count) to halve the node count",
+      "quote": "two processes per hardware CPU thread cause more than a factor two performance degradation compared to no oversubscription",
+      "locator": "6. Conclusion; 5.1 Oversubscription",
+      "element": "D",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "CP2K, MOM5, BQCD built MPI-only; 2x-OS uses 48 ranks per node on the 24-core XC40 node and 80 on the 40-core IB node (no-OS: 24 and 40) so half the nodes are needed. The source attributes the loss to OS context switching at millisecond granularity plus cache invalidation. Strong-scaling runs from 192 to 1536 ranks (XC40) and 160 to 1200 ranks (IB cluster); dedicated systems.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "more than a factor two performance degradation (slowdown over no-OS) with 2x-OS; exact per-point values only in Figure 9"
+    },
+    {
+      "instance_id": "placement-oversubscription-wende-i02",
+      "practice": "Running only one MPI rank per physical core and leaving hardware threads unused",
+      "quote": "Using Hyper-Threading (HT), however, the program performance of all workloads could be improved.",
+      "locator": "6. Conclusion; 5.1 Oversubscription",
+      "element": "D",
+      "consequences": ["F2", "F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "HT-OS places two ranks per core on half the nodes (48 per XC40 node, 80 per IB node). For CP2K and MOM5 the execution time increases by less than a factor two compared with no-OS on twice the nodes, so CPU resources run idle in the no-OS case. The source links this to a growing MPI wait fraction (MPI_Wait above 50% for CP2K and MOM5) and imbalances around 40% at high rank counts.",
+      "benign_cases": "One rank per core is acceptable for CPU-bound codes: for BQCD the CPU utilization is already high and HT-OS gives no gain on the XC40.",
+      "remedy": "Use Hyper-Threading (two ranks per core) on fewer nodes for MPI-wait-heavy strong-scaling runs.",
+      "magnitude": "not stated in text (execution-time increase below a factor two for CP2K and MOM5; values in Figure 9)"
+    },
+    {
+      "instance_id": "placement-oversubscription-wende-i03",
+      "practice": "Doubling ranks per node to use both hardware threads on a fixed node allocation in the expectation of a shorter runtime",
+      "quote": "using N compute nodes with 48 processes does not lower the program execution time",
+      "locator": "5.2 Concurrent Program Execution",
+      "element": "D",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Compared with N nodes at 24 ranks per node on the XC40. The source states that for a given node allocation none of CP2K, MOM5 and BQCD can benefit from using both hardware threads per core, because the larger number of MPI ranks adds communication overhead.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "no reduction in execution time (not quantified in text)"
+    },
+    {
+      "instance_id": "placement-oversubscription-wende-i04",
+      "practice": "Giving each application exclusive nodes so that the hardware threads of the nodes are not shared with a second application",
+      "quote": "For the concurrent execution of two applications, one on HT0 and the other on HT1, we found an overall performance gain",
+      "locator": "6. Conclusion; 5.2 Concurrent Program Execution",
+      "element": "E",
+      "consequences": ["F3", "F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Two applications (same or different) run simultaneously on the same node allocation, one per hardware thread of each core, with 24 (XC40) or 40 (IB) MPI processes per node and application. Speedup is the ratio of sequential execution of both to concurrent execution. The gain tends to grow with the rank count, which the source ties to falling resource utilization at scale.",
+      "benign_cases": "For the cache-sensitive BQCD input (per-process lattice 24x3x4x4) concurrent execution on the XC40 takes slightly longer than sequential execution; on the IB cluster the two BQCD inputs do not differ.",
+      "remedy": "Co-locate two applications on HT0 and HT1 of the same allocation when neither fully utilizes the CPU.",
+      "magnitude": "speedup over sequential execution up to 20% for CP2K and MOM5; at most 10% for BQCD with the input that is not cache sensitive"
+    },
+    {
+      "instance_id": "placement-oversubscription-wende-i05",
+      "practice": "Placing two ranks per core with Hyper-Threading to halve the node count for a CPU-bound code",
+      "quote": "For BQCD, the utilization of the CPU is already high. Using the HT-OS scheme on the XC40 results in a factor two higher",
+      "locator": "5.1 Oversubscription",
+      "element": "D",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "BQCD on the XC40 (execution time compared with no-OS on twice the nodes). The difference between HT-OS and 2x-OS is immaterial for BQCD on the XC40. On the IB cluster HT-OS gives only a slight performance increase over no-OS and 2x-OS gives an effective performance loss.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "factor two higher execution time with HT-OS than no-OS for BQCD on the XC40"
+    },
+    {
+      "instance_id": "placement-oversubscription-wende-i06",
+      "practice": "Allowing ranks to land in different cabinets or electrical groups, separating collective-heavy ranks (rank 0, ranks 1..15) from the rest",
+      "quote": "is within 10% compared to all processes close to each other ... this value is more or less insignificant",
+      "locator": "6. Conclusion; 4.2 Unfavorable Process Placements",
+      "element": "E",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Cray XC40 with 512 MPI ranks at 16 ranks per node over four cabinets in two electrical groups; each point is the mean of six runs with almost no other users. The effect arises because most CP2K messages are latency bound and process 0 (and ranks 1..15 for collectives) is distinguished. For MOM5 about half the messages are latency bound.",
+      "benign_cases": "The effect is covered up by roughly 10% runtime variation when multiple jobs run side by side; Table 1 shows only latency, not bandwidth, varying slightly along the node hierarchy; on the IB cluster the flat network makes nodes equivalent.",
+      "remedy": "At restart on an unfavorable allocation, keep distinguished processes together, for instance via rank re-ordering.",
+      "magnitude": "about 8.4% (CP2K) and 3.6% (MOM5) longer execution when distinguished ranks sit in another electrical group; CP2K penalty falls to 3.5% when ranks are balanced over the four cabinets"
+    }
+  ],
+  "tools_or_rules": [
+    "No checker. Cray Performance Analysis Tool (CrayPAT) and PAPI are used for communication matrices and cache hit rates; Intel MPI pingpong benchmark for latency and bandwidth."
+  ],
+  "figure_dependent_claims": [
+    "HT-OS runtime increase below a factor two for CP2K and MOM5 (Figure 9); exact slowdowns per rank count",
+    "Cache hit rate differences between no-OS, HT-OS and 2x-OS (Figure 10)",
+    "Per-combination concurrent-execution speedups (Figure 11)",
+    "Two performance levels for CP2K across placements (Figure 6)"
+  ],
+  "snowball_leads": [
+    "Iancu 2010, Oversubscription on Multicore Processors",
+    "Christmann 2012, Oversubscription of Computational Resources on Multicore Desktop Systems"
+  ],
+  "notes": "No batch system or Slurm option is named; the transfer to job scripts is by the reviewer (ranks per node, binding, rank reordering). The conclusion says Hyper-Threading improved all workloads, while the body reports a factor-two slowdown (no net gain) for BQCD with HT-OS on the XC40. The 2x-OS case (two ranks per hardware thread, OS time slicing) is defined in Figure 8 and the text does not say how it is configured. Section 4 is motivated by restart on a reduced allocation after node failure, not by user submissions. Results are for three codes, dedicated systems and one network each."
+}

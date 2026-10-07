@@ -1,0 +1,251 @@
+{
+ "AP-A03": {
+  "fields": {
+   "conditions": "LC (Slurm) documentation; Grid Engine failure code for a wrongly specified shell path; easchmann slurm-lint (severity ERROR, the first line must start with #!); duplicate shebangs reported on Stack Overflow with no stated consequence; #!/bin/sh warned against on MSU ARC clusters (Orion, Hercules, Ptolemy, Atlas, Morrill)."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed SDumont and TRUBA from conditions (I1636, I2008 excluded); LC and slurm-lint still support the first-line rule.",
+  "reason": "E-lang"
+ },
+ "AP-A20": {
+  "fields": {
+   "symptom": "Requested walltime, cores, size or other resources above the limits of the chosen partition, queue, QoS or account association (for example --time above the partition MaxTime or MaxWallDurationPerJob, a core count outside the queue's allowed range); retry-scaled workflow requests (for example memory multiplied by task.attempt) that grow beyond the partition maximum; a pending job updated (scontrol update ... qos=) to a QoS whose limits it does not meet. Visible as a job left pending, rejection, or a silently capped request.",
+   "conditions": "Site-specific limits: queues defined by the system administrator (short, long, bigmem, GPU); NOAA RDHPCS QoS changes; Toubkal QoS limits per account; Torque queue core ranges and limits (NERSC); LoadLeveler job classes; a short partition with a multi-day request on Perun; LiDO3 partition limits; account association limits (MaxWallDurationPerJob); nf-core errorStrategy retry. Slurm documentation says a job above the time limit is left pending, possibly indefinitely; on one UGE system a job submission verifier silently capped the request to the project maximum."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed TRUBA's account core limit and SDumont's PartitionTimeLimit case (I1992, I1630 excluded), and the pending-reason names PartitionTimeLimit and AssocGrpCpuLimit, which only these two instances stated.",
+  "reason": "E-lang"
+ },
+ "AP-A23": {
+  "fields": {
+   "symptom": "Ordinary compute work on visualization, large-memory or special-purpose partitions; regular applications on the most powerful partitions; special node features such as hwperf requested without need; CPU-only work on a GPU partition or node; a small GPU program on a node with large-memory GPUs; a job on a large-memory node or partition whose peak memory is far below the node's memory; --mem-per-cpu set higher than needed so that only the largest-memory nodes qualify; jobs flagged by monitoring as queued in the wrong partition.",
+   "conditions": "LUMI-D (visualization and largemem); RRZE hwperf constraint; Lomonosov-2 TASC wrong-partition rule; monitoring-based bad-job detection; Stampede/TACC largemem queue; Berzelius, where CPU-only jobs on the GPU system may be cancelled automatically; Rockfish GPU partitions; DelftBlue memory partition; MPCDF DRACO and COBRA heterogeneous systems; Princeton jobstats; UiO ML nodes with implicit allocation and no batch queue (Jobanalyzer; transfer to Slurm by analogy through partition and constraint choice).",
+   "benign_cases": "Special partitions are appropriate for their stated uses (largemem for data-intensive pre- and post-processing). Not a problem when the special nodes would otherwise be idle; a user alone on the machine harms nobody, and a long single-CPU job is tolerated unless others need the resources (UiO)."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed the PCSS Eagle partition rules (I1876, I1877, I1879 excluded): the undocumented-partition variant, the test-partition and bigmem-priority benign cases. Conflict unaffected.",
+  "reason": "E-lang"
+ },
+ "AP-A24": {
+  "fields": {
+   "symptom": "Long, large-scale, production, chained or routine fast-turnaround jobs submitted to debug, test, fast or development partitions or QoS (for example pdebug, debug, dev-g, devel, gpu_debug, a dgx testing partition).",
+   "conditions": "LC pdebug and pserial; LUMI debug and dev-g; PC2 dgx partition; VSC devel QoS; NOAA debug QoS; FASRC test partition; Texas A&M ACES gpu_debug queue (short limit, few concurrent jobs).",
+   "benign_cases": "Testing, development and genuine trial jobs are the intended use; debugging batch jobs are allowed in LC pdebug (I1560)."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed the PCSS Eagle 'fast' partition (I1878 excluded); the benign case now rests on PC2 (testing and development) and FASRC (trial jobs).",
+  "reason": "E-lang"
+ },
+ "AP-A26": {
+  "fields": {
+   "conditions": "NOAA MSU-HPC (multi-partition requests recommended, wall-clock sized for the slowest partition); NAIC dashboard use case.",
+   "best_practice": "Check availability (for example in a site dashboard) before choosing a partition, and list several suitable partitions where the site recommends it, sizing the time request for the slowest."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed TRUBA (I1993 excluded), including its sinfo check; evidence now rests on NOAA MSU-HPC and the NAIC dashboard.",
+  "reason": "E-lang"
+ },
+ "AP-A42": {
+  "fields": {
+   "conditions": "Stated by many centers (CSCS, Pawsey, YCRC, Rockfish, DelftBlue, PARAM Utkarsh, RPI CCI, LiDO3, Texas A&M HPRC, NOAA RDHPCS, NYU Torch) and HPC Carpentry; SuperMUC/SuperMIG rules require test and production runs to go through the batch system; ALCF Graphcore POD64 requires IPU programs to be launched with srun or sbatch; JURECA (salloc shell on the login node); observed for AI agents on FASRC; monitored by an operations system."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed TRUBA (process killing, account suspension), SDumont (run-time limit for continuous processes) and ENEA CRESCO8 (I1481, I1633, I1986, I1987 excluded); enforced limits remain supported by CSCS and PARAM Utkarsh.",
+  "reason": "E-lang"
+ },
+ "AP-A43": {
+  "fields": {
+   "description": "srun outside a batch job is designed for interactive use with someone watching the output, and the job is killed when the terminal closes or the network drops. Centers also discourage heavy interactive jobs on systems not meant for interactive production; because the start time of an interactive job is not known in advance, the user must wait for the allocation, which a batch job avoids. Ad hoc commands also leave no self-documenting script.",
+   "conditions": "Slurm FAQ; LiDO3; PARAM Utkarsh; PC2 guidance; Q&A reports; training slides."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed ROMEO (I1899 excluded) and its statement that interactive jobs queue like any other; PC2's unknown start time remains.",
+  "reason": "E-lang"
+ },
+ "AP-B01": {
+  "fields": {
+   "description": "When the script does not request memory, Slurm or the queue applies the site default (a fixed amount per job or per core) as both the scheduled amount and the enforced limit, so a job that needs more is killed. Memory requested only on job steps does not raise the job's allocation, and when many CPUs are requested under a large per-CPU default the implied total can exceed node memory. Conversely, some sites allocate memory with whole nodes or fixed node fractions, or simply document that users should not request memory with --mem; setting a memory option there goes against the site's allocation scheme or policy.",
+   "conditions": "Omission is harmful on clusters that enforce memory limits with cgroups (DelftBlue) and for partial-node or shared-node jobs (ASC, Rockfish shared partition, MSU-HPC shared nodes for serial jobs). Site defaults differ: DefMemPerCPU on LiDO3, a per-core default on Spartan, a per-job default on one cluster's fast partition, a default share on NOAA RDHPCS, and defaults on the Alliance general-purpose clusters. A default memory per CPU larger than RealMemory/CPUTot makes many-CPU requests unsatisfiable. On Pawsey Setonix with vendor Slurm 22.02/22.05 the automatic memory calculation was not consistently enforced at submission, and Pawsey recommends always specifying memory. Step-only memory matters when the cluster default differs from the per-step need. In pilot and grid systems, passing no memory parameter leaves the queue default in charge. Opposite site rules: the HPC-Wiki says not to use --mem on RRZE and RWTH clusters (no reason given); IT4I cpu_ queues allocate whole nodes and gpu_ queues node fractions with matching memory, and only qfat takes --mem; ISSP ohtaka allocates dedicated nodes and puts --mem-per-cpu on srun, not sbatch."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed CALMIP, SDumont, PCSS and TRUBA (I1263, I1625, I1880, I2001 excluded), including the interactive-default case that only PCSS stated. The conflict rests on RRZE/RWTH, IT4I and ohtaka and is unaffected.",
+  "reason": "E-lang"
+ },
+ "AP-B03": {
+  "fields": {
+   "conditions": "Any Slurm cluster with GRES. JURECA gpus and vis partitions (a submission filter denies the job); RPI CCI and DCS and Clemson Palmetto 2, where every job must request a GPU; PARAM Utkarsh and LiDO3 GPU nodes; ALCF Graphcore POD64 IPUs. Nodes without a cgroup device constraint, where all devices stay visible; exclusive allocations without a GPU request, whose steps do not see the GPUs as expected. slurm-lint infers GPU jobs from the text 'gpu' or 'nvidia-smi'."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed SDumont and PCSS (I1645, I1881 excluded); the countless-request variant is still supported by the Slurm docs (I2161).",
+  "reason": "E-lang"
+ },
+ "AP-B09": {
+  "fields": {
+   "conditions": "Harmful where requests are enforced as limits: cgroup-based Slurm, HTCondor, LSF, PBS Pro, Grid Engine, container isolation (Mesos), and PDC Dardel even when the job lands on a larger-memory node; without an enforcement mechanism, over-use leads to swapping or interference instead. Hard limits kill jobs that exceed the request for a sustained period, and payload memory needs can grow over time. Time to failure is spread over the run, so a failed attempt wastes the resources used until then; memory-bound and long-running jobs are named as especially affected. An OOM on ASC nodes can leave the node in CG state that only an administrator can clear. Gaussian and VASP users accounted for many OOM terminations on Chama. On shared nodes the overrun can hit other users' jobs, although many centres have guardrails. LLM-generated scripts under-requested memory when the need was a property of the payload rather than stated in the task."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed ROMEO's per-server --mem (I1896 excluded); the note on I1896 no longer applies.",
+  "reason": "E-lang"
+ },
+ "AP-B14": {
+  "fields": {
+   "symptom": "--cpus-per-task, --ntasks-per-node, or --ntasks-per-node times --cpus-per-task above the node's usable CPUs, or a single-node shared-memory job asking for more cores than a node has; --mem at or above the node type's nominal physical memory, or --mem-per-cpu times CPUs per node (with --exclusive) or times tasks above node memory minus the operating-system reservation; more GPUs per node than any node in the target partition offers; a memory GRES that does not belong to the partition.",
+   "description": "A per-node request that no node in the partition can satisfy is rejected at submission ('Requested node configuration is not available'), cannot be scheduled and waits in the queue, or is restricted to fewer, larger nodes and waits longer. Typical causes are using nominal rather than available node memory, ignoring memory or cores the site reserves for the operating system, counting hardware threads as cores where Slurm allocates cores, multiplying a per-CPU memory value by all CPUs of an exclusive node, and asking for more GPUs, or more tasks times CPUs per task, than a node has. Submit-time checkers compare per-node task geometry with node sizes from a cluster description.",
+   "conditions": "Depends on the node types and their usable cores, threads, memory and GPUs. Quanah and Hrothgar node memory, checked by a JSV, and the Quanah sm PE limited to the cores of one node; JURECA memXXX GRES tied to partitions, added by a submit filter when missing; MSU ARC clusters; ENEA CRESCO7/XCRESCO; LiDO3 and VSC ASC, where the operating system holds part of node memory; Alliance general-purpose clusters, where nominal node memory exceeds what can be requested and Slurm reads G as a binary prefix; LUMI-G low-noise mode, which reserves a core for the OS and disables the first core of each L3 region; Slurm configured to allocate cores rather than threads; --exclusive combined with --mem-per-cpu (Slurm documentation); HTCondor matching. Checkers: the Quanah JSV, the JURECA submit filter, and hpclint and the easchmann linter with a cluster YAML (hpclint also checks a per-partition cpus_per_task_max)."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed SDumont expansion nodes and TRUBA (I1647, I2000 excluded), with the per-GPU memory variant and the gres error message that only SDumont stated; tasks times CPUs per task remains supported by hpclint (I2446), the node-configuration error by Stack Overflow (I2842).",
+  "reason": "E-lang"
+ },
+ "AP-B15": {
+  "fields": {
+   "conditions": "Sites offering shared partitions or node sharing: DelftBlue, CSCS Alps (Santis and xfer partitions), LUMI small/small-g, ENEA (--shared), PDC Dardel shared partition, Rockfish shared partition, TU Dortmund LiDO3, CINES Adastra GENOA nodes, and CSC GPU partitions (--exclusive to get disaggregated storage is billed as a full node); PC2, where requested resources are always exclusive; MIT LLSC (many bulk-synchronous jobs; under its whole-node policy debug and Jupyter jobs got whole nodes until shared partitions were added); RPI CCI. OSC research groups request full nodes for GPU jobs by default. slurm-lint flags --exclusive with ntasks=1 and cpus-per-task=1. Opposite advice: CINES also advises full nodes in exclusive mode to avoid sharing and reserves shared mode for debugging, non-scaling code and short computations, and performance- or memory-sensitive jobs can suffer on shared nodes (AP-E29)."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed SDumont's shared CPU and GPU queues (I1623, I1644 excluded). The conflict rests on CINES and is unaffected.",
+  "reason": "E-lang"
+ },
+ "AP-B22": {
+  "fields": {
+   "conditions": "Detected from accounting (CPU efficiency against allocated cores; the jobstats alert, a Job Defense Shield ratio rule, a Jobanalyzer example of a multi-core, high-memory request for a one-core program). Princeton fair-share clusters; DelftBlue memory partition, where memory is requested via cores; a library parallel option that does not split the work (binary scikit-learn SGDClassifier fit). Deliberate exploitation of parallel-only nodes is described as possible, but no occurrence is reported."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed SDumont serial jobs (I1637 excluded); Princeton still supports the --nodes=1 --ntasks=1 remedy.",
+  "reason": "E-lang"
+ },
+ "AP-B23": {
+  "fields": {
+   "conditions": "Multithreaded tools with nonlinear gain (BLAST); small problem sizes (MD systems whose scaling limit depends on atom count, RAxML medium alignments with few bootstrap replicates); RAxML Hybrid on Santos Dumont; memory-bandwidth-bound codes on SMP and NUMA nodes and on shared-chipset Intel nodes; communication overhead once more than one node is involved, with a scaling limit that depends on the network; WRF beyond a domain-specific node count; lattice QCD tasks on very many nodes; LAMMPS on Chama; VASP on Perlmutter GPU nodes with low GPU-memory use; load-imbalanced task farms; in situ analysis beside a simulation; an Amdahl demo; a Princeton scaling table for a multithreaded code; applications that fail or run best below a core count (GeneMark, Trinity inchworm at TAMU). Charging and policy: ACCESS credits proportional to nodes; Alliance whole-node scheduling, where inflating the core count to obtain whole nodes is discouraged; the energy cost of maximal node counts. Short jobs at NSC and PDC; DelftBlue shared nodes; users with little experience of parallel jobs. jobstats flags 'job fragmentation' (few cores per node across many nodes)."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed CALMIP's MKL scaling test on Eos (I1267 excluded). Santos Dumont stays: it comes from the English RAxML paper (W3006264620).",
+  "reason": "E-lang"
+ },
+ "AP-C03": {
+  "fields": {
+   "description": "Without an explicit limit, the job inherits a site-dependent default. Some sites default to the partition maximum or a long value such as days. Others default to a few minutes so that users must set a limit, and some require --time. A long default makes the job unbackfillable and slow to start. A short default kills the job almost immediately.",
+   "conditions": "Defaults stated by members vary: a few minutes at MSU-HPC, one day at ASC, seven days on the hpclint example cluster, and 7 or 14 days at COARE. On a Stack Exchange case the partition maximum was 8 days but DefaultTime was short. Slurm documentation states that with backfill scheduling, jobs without time limits all receive the partition time limit. Ibex requires a time limit."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed CALMIP, SDumont and TRUBA (I1264, I1626, I1629, I1639, I1989, I1998 excluded) and ROMEO's mandatory --time; the half-queue-limit default and the rejection of jobs without --time rested only on SDumont, so the text now says some sites require --time (Ibex).",
+  "reason": "E-lang"
+ },
+ "AP-C04": {
+  "fields": {
+   "conditions": "Backfilling schedulers. Reported for SP2-era archive logs (maximum around 18 h, effective limits of 4 h and 2 h), NCSA O2K batch classes, Intrepid and Mira queues, MetaCentrum and CERIT-SC PBS queues, COARE (Slurm), a university Slurm cluster's QoS maxima, NERSC Torque queues and LiDO3. The motive is usually conjectured to be playing safe against kills. slurm-lint flags it using a hard-coded per-partition maximum table that the administrator should configure."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed TRUBA (I1990 excluded).",
+  "reason": "E-lang"
+ },
+ "AP-C08": {
+  "fields": {
+   "conditions": "Site-specific. Examples include WestGrid Moab (eligible nodes by walltime and CPU count), Mira prod-long (small jobs over 6 h restricted to a third of the machine), MetaCentrum and CERIT-SC queues (smaller node pools for long queues), DelftBlue rules for jobs under 4 h and 24 h, Alliance partitions by duration, LiDO3, a university Slurm cluster's QoS categories, an NCSA O2K 5-hour rule and the SDSC-BLUE 2-hour express queue."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed ROMEO (I1898 excluded); routing by requested time is still supported by MetaCentrum (I0736).",
+  "reason": "E-lang"
+ },
+ "AP-C15": {
+  "fields": {
+   "conditions": "Requeue happens after node failure, preemption or administrator action; the cluster default is set by `JobRequeue`, and `ForceRequeueOnFail` in `PrologFlags` can override `--no-requeue`. Sites whose default requeues jobs aborted by node failure: LiDO3 and LUMI; Clemson owner partitions preempt and requeue batch jobs. A Q&A case concerns a large job array in a scavenge partition. Requeue harms scripts that are not restart-safe, while `--no-requeue` harms jobs that are restart-safe; the candidates agree once restart safety is taken into account."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed SDumont and TRUBA (I1635, I1988, I2002 excluded); the note on TRUBA's ambiguous pages no longer applies, and I2142/I2255 are now corroborated by Clemson, LiDO3, LUMI and Q&A.",
+  "reason": "E-lang"
+ },
+ "AP-D01": {
+  "fields": {
+   "conditions": "Multi-node or multi-task allocations; parallel/MPI applications (LC parallel clusters, Spartan LAMMPS); backgrounded '&' bundles that need more than one node (the Linux scheduler spreads them only over one node); the slurm-lint rule fires when --nodes>1 or --ntasks>1 (or GPUs>0 without --container-image) and no srun/mpirun appears."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed ROMEO (I1902 excluded).",
+  "reason": "E-lang"
+ },
+ "AP-D02": {
+  "fields": {
+   "benign_cases": "Single-node, single-task or multithreaded single-node commands: several Stack Overflow answers say srun is allowed but not required there and spawns the same number of processes."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed the two SDumont counterexamples (I1617, I1638 excluded); two Stack Overflow counterexamples (I2898, I3035) remain, so the conflict still holds.",
+  "reason": "E-lang"
+ },
+ "AP-D03": {
+  "fields": {
+   "description": "Many centre guides and one linter tell users to start MPI programs inside a Slurm job with srun rather than mpirun or mpiexec. Members also report mpirun-specific failures: Open MPI 4.0 mpirun does not forward SIGINT, and Spectrum MPI 10.3 mpirun does not export environment variables to the ranks. A few sites invert the advice and require their own launcher, so the anti-pattern is a launcher the site does not support, not mpirun as such.",
+   "conditions": "Sites recommending srun: JSC/JURECA (psslurm with ParaStationMPI), CINES Adastra, CSC Roihu, GRNET ARIS, PC2, IT4I; Slurm docs recommend srun with the matching --mpi plugin for Open MPI built with PMI support. Sites recommending another launcher: NSC (mpprun or mpiexec.hydra, Slurm 20.11 and later), RWTH ($MPIEXEC $FLAGS_MPI_BATCH, set by the module system), RPI AiMOS (mpirun for Spectrum MPI). Signal forwarding stated for Open MPI 4.0 mpirun; environment export for Spectrum MPI 10.3.",
+   "mechanism": "Open MPI 4.0 mpirun does not propagate SIGINT to the application; Spectrum MPI 10.3 mpirun exports variables only when passed with -x. Most centre pages state the rule without a mechanism."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed ROMEO (I1901 excluded) and its claim that srun configures the launch from the job parameters while a hand-configured mpirun can diverge, which only ROMEO stated. The conflict rests on NSC, RWTH, RPI, IT4I, the Alliance and Stack Overflow and is unaffected.",
+  "reason": "E-lang"
+ },
+ "AP-D07": {
+  "fields": {
+   "description": "Starting processes on allocated nodes over SSH bypasses Slurm's launch path. Slurm docs describe mpirun over SSH/RSH as launching tasks outside Slurm, which then needs administrator measures (epilog, pam_slurm_adopt); a node-sharing study notes that only Slurm-launched processes are kept within their allocated CPUs and memory by the cgroup task plugin; a linter flags `ssh <host>` as HIGH severity. RPI CCI reports that mpirun fails to start daemons when passwordless SSH is not set up.",
+   "conditions": "mpirun with an SSH or RSH bootstrap (Slurm docs, MPI mode 3); Open MPI and Spectrum MPI mpirun on RPI CCI; node-sharing clusters with the cgroup task plugin where ssh to compute nodes stays enabled (Rush)."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed TRUBA (I1995 excluded) and its multi-node failure report; the SSH-key failure mode now rests on RPI CCI alone (I1924, I1925), so two members, not three, recommend setting up keys.",
+  "reason": "E-lang"
+ },
+ "AP-D08": {
+  "fields": {
+   "symptom": "mpirun is called with -hostfile, -f or --host (or a hand-maintained host list) inside a Slurm job.",
+   "description": "MPI libraries with batch-system integration read the host list from the allocation, so an explicit host list duplicates it and can contradict it. An MPI usage guide recommends omitting -hostfile/-f; a bioinformatics tips paper advises running mpirun on the host with resource-manager integration instead of maintaining host lists for containerised MPI jobs; a Stack Overflow user reports a failed run with mpirun called on a hard-coded host.",
+   "detectability_rationale": "The -hostfile/-f/--host options are visible in the script text."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed TRUBA (I2006 excluded), with -machinefile and -np, which only TRUBA named.",
+  "reason": "E-lang"
+ },
+ "AP-D14": {
+  "fields": {
+   "description": "ARCHER2 and PDC docs state that srun does not by default inherit the sbatch --cpus-per-task setting (PDC: for Slurm versions newer than 22.05), so processes and threads are placed incorrectly. The stated result is poor performance.",
+   "mechanism": "srun does not inherit --cpus-per-task from sbatch, so processes and threads are placed incorrectly."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed CALMIP (I1262 excluded) and its statement that all threads run on one core; the mechanism now follows ARCHER2's wording. Two centre families remain, not three.",
+  "reason": "E-lang"
+ },
+ "AP-D22": {
+  "fields": {
+   "description": "Backgrounding steps is not enough for them to run side by side. Job steps inherit the job's task and CPU settings; without per-step limits every step gets access to all CPUs of the job, so steps pile onto the same cores or wait for each other and run one after the other despite &. Centre docs (ARCHER2, CSCS, NSC, Perun) and many Stack Overflow threads report this; NSC warns that after Slurm 20.11 old srun --exclusive loops ran only one step per node and left most allocated CPUs idle."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed CALMIP and SDumont (I1261, I1642 excluded).",
+  "reason": "E-lang"
+ },
+ "AP-D27": {
+  "fields": {
+   "symptom": "OMP_NUM_THREADS, an application thread option (-t, --CPU, -num_threads, -nt, n_jobs) or a Python pool size is a literal or a value that differs from --cpus-per-task instead of being derived from $SLURM_CPUS_PER_TASK; --cpus-per-task missing or different from the thread count the program uses, including programs that spawn one thread per node core; a core-scheduled partition used as if whole nodes were allocated.",
+   "description": "Centre docs, tutorials, a linter and benchmark papers tell users to derive thread counts from SLURM_CPUS_PER_TASK and keep --cpus-per-task, OMP_NUM_THREADS and tool thread options consistent. A literal copied from an example drifts from the request: if the program starts more threads or processes than requested, they compete for the allocated cores (or, on shared nodes, for other jobs' cores), slowing the job and its neighbours; if it starts fewer, requested cores stay idle. Defaults make the mismatch easy: without --cpus-per-task a task gets one CPU, and core-scheduled partitions do not grant whole nodes.",
+   "conditions": "Hybrid MPI/OpenMP jobs and threaded tools (Trinity, blastn, minimap2 and sort -m, GATK -nt/-nct and ParallelGCThreads, Python ProcessPoolExecutor task farming, CSC application-specific thread counts, TAMU software without a recommended maximum core count); shared nodes, including LLNL clusters without an interconnect; core-scheduled debug partitions; Blue Gene/P execution modes, which fix the cores per task. Programs that size themselves to the node's core count ignore the allocation; for them B1 suggests --exclusive, which depends on the partition's OverSubscribe setting."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed SDumont and TRUBA (I1624, I1999 excluded), with the --nodes-without---ntasks variant (one core per requested node), which only SDumont stated.",
+  "reason": "E-lang"
+ },
+ "AP-D29": {
+  "fields": {
+   "description": "Without --cpus-per-task Slurm gives each task one CPU by default, so all threads of a task share one core, and a total processor count does not let Slurm keep each task's processors together on one node. LC, TU Dortmund, Perun and ERP guides and the Slurm docs tell users to request --ntasks for the tasks and --cpus-per-task equal to each task's threads; LC adds that hybrid jobs must request tasks times threads cores. On Frontier, srun with OMP_NUM_THREADS set but no -c ran all threads of each rank on one core until -c was added, and a GPU training job with several I/O workers on the default single CPU core stayed bottlenecked on I/O until the CPU request matched the workers.",
+   "conditions": "Sites where -c defaults to one core (LC serial clusters); hybrid MPI/OpenMP jobs (LC); Frontier srun launched with minimal arguments; GPU jobs with data-loader or I/O worker processes (Fox and Saga); tasks that each need several processors on the same node (Slurm docs)."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed SDumont (I1640 excluded) and the TRUBA mention.",
+  "reason": "E-lang"
+ },
+ "AP-D37": {
+  "fields": {
+   "symptom": "On an exclusive or full-node allocation, tasks per node times threads per task below the node's core count (one MPI process per node, low wayness, SMP or DUAL mode for a non-threaded MPI code); a multi-node job with few tasks per node although its cores would fit on fewer nodes; a task count that is not a multiple of the cores per node on a whole-node partition; a multi-node GPU job with fewer GPUs per node than the nodes hold.",
+   "description": "When nodes are allocated whole, cores without a task or thread are charged but idle, a partly filled node is still allocated in full, and a job spread thinly occupies more nodes than its work needs; large node requests also make the scheduler drain nodes to start the job. For communication-intensive MPI jobs, spreading over many partly filled nodes sends more communication over the network and fragments allocations, and splitting GPUs across nodes fragments GPU nodes. Field studies (Ranger, Mira, Big Red 200), operator monitors (NCAR, a one-process-per-node rule, Princeton's jobstats and Job Defense Shield) and site guides (ARCHER2, CSC Roihu, Princeton, LC, Pawsey) report or warn about such layouts, and a CP2K study found leaving cores per socket unused for the system slower than using all cores. Measurements disagree, however, on whether packing or spreading tasks is faster; the best mapping depends on the machine and the job size.",
+   "conditions": "Exclusive node allocation, where charges are proportional to nodes; pure-MPI non-threaded codes (Blue Gene/P VN versus SMP/DUAL modes); full-node partitions (ARCHER2, CSC Roihu); systems with exclusive node access (Pawsey); Quanah and Hrothgar MPI environments, where a submission verifier rejects core counts that are not whole-node multiples; communication-intensive runs at large task counts, where concentrated mappings were faster for LAMMPS, miniFE and bigFFT on Helios and Eagle (whether a LAMMPS run is communication-intensive depends on the atoms per core), under weak scaling on exclusive nodes; multi-node GPU jobs, judged against the site's GPUs per node. Conflicting position: on Stampede distributing tasks was faster, and distributed patterns gave higher efficiency for miniFE on Stampede and Helios.",
+   "benign_cases": "Deliberate under-population for more memory or bandwidth per process (ARCHER2, Mira, TACC Stats, Blue Gene/P), including memory-bandwidth-limited applications where under-populated nodes perform like full ones or that use fewer threads than cores per process; hybrid jobs whose threads fill the remaining cores; single applications that cannot use all of a node's hardware threads efficiently; small jobs, for which packing was not best on Eagle; spreading so that tasks do not compete for node-local resources (cited mini-kernel studies found distribution faster); jobs that use nearly all allocated memory, which are not counted as fragmented.",
+   "mechanism": "An exclusive allocation charges all cores of the node, so cores without a task or thread stay idle, and under-populated nodes inflate the node count, which makes the scheduler drain nodes for large requests. For communication-intensive jobs the members attribute the loss to inter-node collective, all-to-all and point-to-point communication, which concentrating tasks keeps inside nodes. Under UGE any core count is accepted, so only a submission verifier enforces whole-node multiples.",
+   "best_practice": "Fill the nodes you request (tasks per node times threads per task equal to the node's cores, all GPUs of a node before adding nodes, with --ntasks-per-node stated explicitly) unless under-population is a deliberate choice for memory or bandwidth or measurements on the target machine favour spreading."
+  },
+  "conflict": null,
+  "notes_append": "E-lang revision: removed TRUBA, SDumont and PCSS (I1646, I1874, I1994, I2004 excluded): the -n-without--N and --gpus-without---gpus-per-node variants, slower inter-node GPU links, uneven GPU placement, and the benign cases of an unspecified -N (counterexample I2004) and multi-server GPU applications. The conflict rests on Stampede versus Helios and Eagle (LAMMPS papers) and is unaffected.",
+  "reason": "E-lang"
+ }
+}

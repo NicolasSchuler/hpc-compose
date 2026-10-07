@@ -9,12 +9,14 @@
 
 ## Passage records
 
-| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed |
-| --- | --- | --- | --- |
-| Minimum allocation; serial/threaded examples | A serial job receives a quarter-node minimum | Multi-node allocations are exclusive regardless of requested subset | Request/use mismatch can reflect scheduler granularity |
-| Shared-storage traffic; concurrent programs | Repeated reads from home are avoided by staging to scratch | Copy-back and lifetime matter | Need storage identity and repeated-access evidence |
-| Independent task packing; concurrent programs/pipelines | Independent instances may run concurrently with a final wait | Sequential stages within each instance remain ordered | Distinguish task independence from arbitrary parallelization |
-| Array identity; final section | Array-task identifiers distinguish work and output | The actual input selection and naming must use the identifier | Merely declaring an array is not evidence of distinct work |
+**Synthesis use.** Storage and independent-task organization advice, with minimum-allocation and example-correctness qualifications; examples are not executed-job evidence.
+
+| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed | Document | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| Minimum allocation; serial/threaded examples | A serial job receives a quarter-node minimum | Multi-node allocations are exclusive regardless of requested subset | Request/use mismatch can reflect scheduler granularity | Example job scripts | Capacity and scaling; Effective submission semantics (valid resolution context) | Qualification |
+| Shared-storage traffic; concurrent programs | Repeated reads from home are avoided by staging to scratch | Copy-back and lifetime matter | Need storage identity and repeated-access evidence | Example job scripts | Storage and staging | Advice |
+| Independent task packing; concurrent programs/pipelines | Independent instances may run concurrently with a final wait | Sequential stages within each instance remain ordered | Distinguish task independence from arbitrary parallelization | Example job scripts | Task granularity and scheduler load; Steps and lifecycle | Advice; Qualification |
+| Array identity; final section | Array-task identifiers distinguish work and output | The actual input selection and naming must use the identifier | Merely declaring an array is not evidence of distinct work | Example job scripts | Steps and lifecycle | Advice; Qualification |
 
 ## Appraisal and use
 

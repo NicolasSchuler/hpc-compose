@@ -25,13 +25,15 @@ Reported metrics are average waiting time in minutes and average bounded slowdow
 
 ## Extracted evidence
 
-| Claim/practice | Exact locator | Source-supported finding | Conditions, exceptions, uncertainty | Evidence kind |
-| --- | --- | --- | --- | --- |
-| Site defaults can dominate requested walltime | §1, pp. 119–120; §3.1 and Fig. 1, pp. 121–122 | Authors report seven-/fourteen-day defaults and display a large request/runtime gap at COARE | One facility; descriptive evidence does not establish causal queue-delay magnitude | Operational account and workload observation |
-| The same user can run different jobs | §4.2, p. 125, Fig. 4 | Two users' runtime distributions differ markedly | User identity alone is an incomplete workload class | Trace illustration |
-| Automatic correction changes termination semantics | §4.4, pp. 127–129, Algorithm 2 | Time limits are repeatedly extended while work continues | Requires scheduler integration and a hard-limit policy; not safe to infer “request ten minutes” for ordinary jobs | Proposed mechanism |
-| Correction is not uniformly better on waiting time | §6.1, p. 133, Table 4 | Gaia rises from 260.96 minutes with user estimates to 1,137.67 with simple correction; COARE is 4.89 versus 4.90 | Simulated means; no intervals or controlled deployment | Simulation, unfavorable result |
-| Headline slowdown improvements need reconciliation | §5.3, p. 132, Eq. 2; Tables 4–5, pp. 133–134 | Table 5 reports COARE baseline slowdown 29,447 and correction 30 | Baseline is incompatible with Table 4 under the stated formula, units and common denominator; do not use its reduction as an established effect | Reported result with review consistency check |
+**Synthesis use.** This study contributes descriptive evidence about long site defaults and a proposed correction mechanism that changes termination behavior. Unfavorable waiting-time results qualify the policy, and the unresolved slowdown inconsistency excludes the headline reduction from established effect evidence. These assignments recode the existing extraction; human validation remains pending.
+
+| Claim/practice | Exact locator | Source-supported finding | Conditions, exceptions, uncertainty | Evidence kind | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| Site defaults can dominate requested walltime | §1, pp. 119–120; §3.1 and Fig. 1, pp. 121–122 | Authors report seven-/fourteen-day defaults and display a large request/runtime gap at COARE | One facility; descriptive evidence does not establish causal queue-delay magnitude | Operational account and workload observation | Time requests; Effective submission semantics (valid resolution context) | Support; Qualification — one site's default/request observations do not establish causal delay |
+| The same user can run different jobs | §4.2, p. 125, Fig. 4 | Two users' runtime distributions differ markedly | User identity alone is an incomplete workload class | Trace illustration | Time requests | Support; Qualification — historical user-level illustrations do not establish a stationary workload class |
+| Automatic correction changes termination semantics | §4.4, pp. 127–129, Algorithm 2 | Time limits are repeatedly extended while work continues | Requires scheduler integration and a hard-limit policy; not safe to infer “request ten minutes” for ordinary jobs | Proposed mechanism | Time requests; Effective submission semantics (resolution mechanism) | Background; Qualification — a proposed scheduler integration is not a safe ordinary short-limit rewrite |
+| Correction is not uniformly better on waiting time | §6.1, p. 133, Table 4 | Gaia rises from 260.96 minutes with user estimates to 1,137.67 with simple correction; COARE is 4.89 versus 4.90 | Simulated means; no intervals or controlled deployment | Simulation, unfavorable result | Time requests | Qualification — unfavorable simulated means limit a general correction benefit |
+| Headline slowdown improvements need reconciliation | §5.3, p. 132, Eq. 2; Tables 4–5, pp. 133–134 | Table 5 reports COARE baseline slowdown 29,447 and correction 30 | Baseline is incompatible with Table 4 under the stated formula, units and common denominator; do not use its reduction as an established effect | Reported result with review consistency check | Time requests | Unresolved — inconsistent reported metrics prevent using the headline reduction as an established effect |
 
 ## Appraisal
 

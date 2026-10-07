@@ -1,0 +1,324 @@
+{
+ "about": "S16 mechanism hierarchy. Roots and categories group by failure mechanism (why the practice goes wrong); groups hold catalog entries (short ids, AP- prefix omitted). Entries are grouped only, never merged or edited. Source of truth for tools/hierarchy.py check and render.",
+ "roots": [
+  {"id": "M1", "name": "Interpretation gap",
+   "description": "Slurm or the shell reads the script differently from its author, so the effective request or behaviour is not the written one.",
+   "boundary": "Would the job do what was intended if the text were interpreted the way its author believes?",
+   "children": [
+    {"id": "M1.1", "name": "Script text not parsed as intended",
+     "description": "Directives, interpreter line or option values are ignored, rejected or read with another meaning.",
+     "children": [
+      {"id": "M1.1.1", "name": "Directive placement and prefix", "description": "#SBATCH lines that sbatch never reads, or a script header it cannot run.",
+       "members": ["A01", "A02", "A03", "A09", "J08", "J09"]},
+      {"id": "M1.1.2", "name": "Values and expressions inside options", "description": "Option values whose syntax, units or expansion Slurm handles differently from the author's reading.",
+       "members": ["A04", "A05", "A06", "A07", "A08", "B05", "C06", "D17"]}
+     ]},
+    {"id": "M1.2", "name": "Defaults, precedence and option scope",
+     "description": "The effective value comes from somewhere other than the line the author looks at, or applies at another level or unit.",
+     "children": [
+      {"id": "M1.2.1", "name": "Silent defaults for omitted requests", "description": "A core request is left out and a site or Slurm default decides it.",
+       "members": ["A10", "B01", "B02", "B03", "C03", "D11"]},
+      {"id": "M1.2.2", "name": "Competing sources of option values", "description": "Environment variables, command-line options, site filters or repeated directives override the script's value.",
+       "members": ["A11", "A15", "A16", "F12"]},
+      {"id": "M1.2.3", "name": "Option scope and units misread", "description": "An option is read as per job when it is per node, task or CPU, or its meaning differs from its name.",
+       "members": ["A13", "A27", "B04", "B06", "B18", "D15", "D16", "E21", "G16"]},
+      {"id": "M1.2.4", "name": "Step inheritance from the allocation", "description": "srun steps inherit, exceed or silently alter the allocation's geometry and CPU mask.",
+       "members": ["D12", "D13", "D14", "E04"]},
+      {"id": "M1.2.5", "name": "Heterogeneous-job components", "description": "Options, environment and launches that do not carry over to, or address, the intended component.",
+       "members": ["A14", "D49", "D50", "D51", "G09"]}
+     ]},
+    {"id": "M1.3", "name": "Submission-time state assumed at run time",
+     "description": "The job sees state captured at submission, or evaluated in another context, rather than what the author expects.",
+     "children": [
+      {"id": "M1.3.1", "name": "Environment and limits propagated from the submit host", "description": "--export semantics and propagated limits give the job another environment than intended.",
+       "members": ["A33", "A34", "A35"]},
+      {"id": "M1.3.2", "name": "Files and locations assumed from submission", "description": "The job reads files after they were edited, or resolves paths relative to a location that is not the submit-time one.",
+       "members": ["A36", "J14", "J15"]},
+      {"id": "M1.3.3", "name": "Slurm variables read in the wrong context", "description": "Slurm environment variables that are unset, stale, multi-valued or evaluated in the batch shell instead of each task.",
+       "members": ["D10", "D18", "D19", "D20", "F28"]}
+     ]}
+   ]},
+  {"id": "M2", "name": "Site and scheduler mismatch",
+   "description": "The request is valid Slurm but does not fit what the target site offers, permits or how its scheduler decides.",
+   "boundary": "Would the same request behave as intended on a site with other names, limits, hardware or scheduling policy?",
+   "children": [
+    {"id": "M2.1", "name": "Site names, entitlements and limits",
+     "description": "Accounts, partitions, QoS, features and facilities that do not exist, are not granted or are exceeded.",
+     "children": [
+      {"id": "M2.1.1", "name": "Account and entitlement", "description": "The job is charged to no account, or to a combination the user is not entitled to.",
+       "members": ["A17", "A21"]},
+      {"id": "M2.1.2", "name": "Names and limits of the target site", "description": "Names that do not exist on the cluster, or requests above partition, QoS, job-count or array limits.",
+       "members": ["A20", "A22", "G03", "G07"]},
+      {"id": "M2.1.3", "name": "Partition and QoS class choice", "description": "A selection model or time/priority class that does not fit the job.",
+       "members": ["A18", "A19"]},
+      {"id": "M2.1.4", "name": "Site-specific resource and facility requests", "description": "GPUs, licenses or facilities requested in a form the site does not support, or used without being requested.",
+       "members": ["A29", "A30", "A31"]}
+     ]},
+    {"id": "M2.2", "name": "Node hardware and operating modes",
+     "description": "The request assumes a node shape, coupling or operating mode the target nodes do not have.",
+     "children": [
+      {"id": "M2.2.1", "name": "Request inconsistent with node hardware or site coupling", "description": "Per-node, per-GPU or memory-per-CPU requests that the nodes cannot provide or the site couples differently.",
+       "members": ["B07", "B14", "B31", "D40", "E06", "E36"]},
+      {"id": "M2.2.2", "name": "Power, frequency and node modes", "description": "Power caps, CPU frequency or node memory modes that are not applied as assumed or force reboots.",
+       "members": ["A37", "A38", "A39", "A40"]}
+     ]},
+    {"id": "M2.3", "name": "Queue wait from request shape",
+     "description": "The request is satisfiable but its shape or timing makes the scheduler start it later than necessary.",
+     "children": [
+      {"id": "M2.3.1", "name": "Over-constrained placement", "description": "Fixed node shapes, node lists, constraints or partitions that remove the scheduler's freedom.",
+       "members": ["A26", "B17", "E34", "E35"]},
+      {"id": "M2.3.2", "name": "Size and time chosen without regard to scheduling", "description": "Sizes and time limits that cross priority boundaries or give up backfill opportunities.",
+       "members": ["B25", "C08", "C09"]},
+      {"id": "M2.3.3", "name": "Reservations and maintenance windows", "description": "Reserved nodes left unused, or time limits that collide with maintenance.",
+       "members": ["A28", "C11"]}
+     ]}
+   ]},
+  {"id": "M3", "name": "Workload mismatch",
+   "description": "The amount, layout or duration of the requested resources does not match what the workload needs or can use.",
+   "boundary": "Is the request correctly interpreted and valid at the site, yet wrong for this particular workload?",
+   "children": [
+    {"id": "M3.1", "name": "Quantity sizing",
+     "description": "Memory, cores, GPUs or time are sized below the peak need, far above use, or without a sound basis.",
+     "children": [
+      {"id": "M3.1.1", "name": "Requests below the peak need", "description": "Memory, time or per-GPU resources too small for the job's peak, so it fails or slows.",
+       "members": ["B09", "B10", "B13", "B28", "B32", "C02"]},
+      {"id": "M3.1.2", "name": "Requests far above use", "description": "Memory, cores, GPU capacity or time requested well beyond what the job uses.",
+       "members": ["B11", "B20", "B21", "B27", "C01", "C04"]},
+      {"id": "M3.1.3", "name": "Sizing without measurement or per-job basis", "description": "Requests guessed, taken from misleading metrics, or reused across jobs and phases with different needs.",
+       "members": ["B12", "B33", "B35", "C05", "G35"]},
+      {"id": "M3.1.4", "name": "Values hard-coded instead of taken from the allocation", "description": "Tool, rank or CPU-ID values fixed in the script that diverge from what Slurm allocated.",
+       "members": ["B08", "D09", "E12"]},
+      {"id": "M3.1.5", "name": "Allocation held without work", "description": "The allocation stays reserved while sleeping or after the remaining work has run out.",
+       "members": ["F33", "G38"]}
+     ]},
+    {"id": "M3.2", "name": "Usable parallelism",
+     "description": "The allocation provides parallelism the program cannot use, or distributes the work unevenly over it.",
+     "children": [
+      {"id": "M3.2.1", "name": "Parallel resources for code that cannot use them", "description": "Several cores, tasks, nodes or GPUs for a serial, single-threaded or single-GPU program.",
+       "members": ["B22", "B26", "B29", "D33", "D34", "D35"]},
+      {"id": "M3.2.2", "name": "Scale beyond efficient scaling", "description": "More cores, nodes or GPUs than the application scales to.",
+       "members": ["B23", "B30"]},
+      {"id": "M3.2.3", "name": "Work unevenly spread over the allocation", "description": "Uniform allocation or static assignment for tasks of unequal size or duration.",
+       "members": ["B24", "F19", "G36", "G37", "G39"]}
+     ]},
+    {"id": "M3.3", "name": "Concurrency versus assigned CPUs",
+     "description": "Runnable threads and processes do not match the CPUs the step was actually given.",
+     "children": [
+      {"id": "M3.3.1", "name": "Thread and worker counts not tied to the allocation", "description": "Explicit, implicit or framework-chosen thread pools larger or smaller than the task's CPUs.",
+       "members": ["D27", "D28", "D29", "D30", "D31", "D32", "E02"]},
+      {"id": "M3.3.2", "name": "Hardware threads and system cores", "description": "SMT contexts treated as full cores, left unused, or no core left for system activity.",
+       "members": ["D42", "D43", "D44", "D45", "E14"]}
+     ]},
+    {"id": "M3.4", "name": "Placement and locality",
+     "description": "Ranks, threads, memory or components are placed against the workload's locality and communication needs.",
+     "children": [
+      {"id": "M3.4.1", "name": "CPU and thread binding", "description": "Missing, conflicting or mismatched binding of tasks and threads.",
+       "members": ["E01", "E03", "E05", "E07", "E10", "E11"]},
+      {"id": "M3.4.2", "name": "Ranks, threads and components per node", "description": "Node population and rank/thread decomposition not matched to memory, NUMA or component scaling.",
+       "members": ["D37", "D38", "D39", "D41", "E13", "E39"]},
+      {"id": "M3.4.3", "name": "Memory placement", "description": "No or unsuitable NUMA and high-bandwidth memory policy.",
+       "members": ["E15", "E16", "E17"]},
+      {"id": "M3.4.4", "name": "Topology and communication locality", "description": "Rank order and node placement ignore the communication pattern.",
+       "members": ["E33", "E37", "E38"]},
+      {"id": "M3.4.5", "name": "Node sharing versus exclusivity", "description": "Sharing nodes where isolation matters, or claiming whole nodes where it does not.",
+       "members": ["B15", "B16", "B19", "E29", "E30", "E31", "I37"]}
+     ]},
+    {"id": "M3.5", "name": "GPU mapping",
+     "description": "GPUs are assigned to, made visible to or shared between processes in a way the workload does not expect.",
+     "children": [
+      {"id": "M3.5.1", "name": "GPU assignment and visibility per rank", "description": "Ranks without their own GPU, wrong visibility variables or GPU indices, or GPUs far from the ranks' cores.",
+       "members": ["D36", "E18", "E19", "E20", "E22", "E23", "E24"]},
+      {"id": "M3.5.2", "name": "GPU sharing between processes", "description": "Too many processes per GPU, or sharing without MPS or isolation.",
+       "members": ["E25", "E26", "E27", "E28"]}
+     ]}
+   ]},
+  {"id": "M4", "name": "Execution-control gap",
+   "description": "The script's launch, control flow or workflow structure does not realise the intended execution, ending or recovery.",
+   "boundary": "Are the resources right, but the order, concurrency, termination or failure handling of the work wrong?",
+   "children": [
+    {"id": "M4.1", "name": "Launch structure",
+     "description": "Work is started outside Slurm's process management, or steps, background processes and services are not coordinated.",
+     "children": [
+      {"id": "M4.1.1", "name": "Work not launched through Slurm", "description": "Parallel work started without srun, over SSH or with host lists, so Slurm neither places nor tracks it.",
+       "members": ["D01", "D02", "D07", "D08"]},
+      {"id": "M4.1.2", "name": "Concurrent steps inside one allocation", "description": "Steps run serially where they could overlap, or concurrently without per-step resource limits.",
+       "members": ["D22", "D23", "D24", "D25", "F02", "F05"]},
+      {"id": "M4.1.3", "name": "Background processes and waiting", "description": "Backgrounded steps without wait, detached processes, or waits that do not mean what they seem.",
+       "members": ["F01", "F03", "F06", "F07", "F17"]},
+      {"id": "M4.1.4", "name": "Auxiliary services and helper processes", "description": "Helpers that take the main job's resources, block it, or are used before they are ready.",
+       "members": ["D26", "F04", "F25", "F26"]},
+      {"id": "M4.1.5", "name": "Distributed-framework launch", "description": "Framework launchers and rendezvous settings that conflict with Slurm's task model.",
+       "members": ["D46", "D47", "D48"]}
+     ]},
+    {"id": "M4.2", "name": "Termination and restart",
+     "description": "The job is ended by its time limit, preemption or a site rule without saving or resuming its work as intended.",
+     "children": [
+      {"id": "M4.2.1", "name": "Time limit and termination signals", "description": "No warning signal, a signal that never reaches the handler, or a time budget that differs from the real limit.",
+       "members": ["C07", "C10", "F08", "F09", "F10", "F11", "F29"]},
+      {"id": "M4.2.2", "name": "Checkpoint and requeue", "description": "Long or preemptible runs without checkpoints, or checkpoint interval and requeue settings that do not fit.",
+       "members": ["C12", "C14", "C15", "C16", "C17"]},
+      {"id": "M4.2.3", "name": "Restart chains", "description": "Restartable work segmented badly, or successors queued too late or too early.",
+       "members": ["C13", "G26", "G27"]}
+     ]},
+    {"id": "M4.3", "name": "Failure detection and propagation",
+     "description": "Failures are hidden, spread to unrelated work, go unnoticed or are answered by blind resubmission.",
+     "children": [
+      {"id": "M4.3.1", "name": "Exit status that hides failure", "description": "The script's exit status or COMPLETED state does not reflect whether the work succeeded.",
+       "members": ["F14", "F15", "F16", "J05"]},
+      {"id": "M4.3.2", "name": "Failure propagation between tasks", "description": "One task's failure kills unrelated work, or a failing task leaves the rest running or hung.",
+       "members": ["F18", "F20", "F21", "F23", "G42"]},
+      {"id": "M4.3.3", "name": "Stalls go unnoticed", "description": "No progress or watchdog monitoring for long jobs and workflow drivers.",
+       "members": ["F22", "F24"]},
+      {"id": "M4.3.4", "name": "Trial-and-error submission", "description": "Needs discovered by failing, untested full-scale runs, and uncapped retries or resubmission cycles.",
+       "members": ["B34", "G28", "G30", "J01", "J02"]}
+     ]},
+    {"id": "M4.4", "name": "Workflow structure",
+     "description": "Dependencies, task granularity and orchestration do not match the workflow's structure.",
+     "children": [
+      {"id": "M4.4.1", "name": "Dependencies between jobs", "description": "Stages sequenced without or with fragile, cyclic or wrongly scoped scheduler dependencies.",
+       "members": ["G10", "G11", "G12", "G13", "G14", "G15", "G17", "G18"]},
+      {"id": "M4.4.2", "name": "Task granularity", "description": "Work split into too many small jobs or steps, or bundled into one monolithic job.",
+       "members": ["G31", "G32", "G33", "G34", "G40"]},
+      {"id": "M4.4.3", "name": "Workflow orchestration", "description": "Drivers run where they cannot live, nested submission, or hand-run multi-stage workflows.",
+       "members": ["G23", "G24", "G25"]}
+     ]},
+    {"id": "M4.5", "name": "Concurrent instances interfere",
+     "description": "Tasks, jobs or array elements that run at the same time collide on shared names, files or values.",
+     "children": [
+      {"id": "M4.5.1", "name": "Collisions between concurrent tasks", "description": "Output names, paths, seeds or ports that are not unique per task.",
+       "members": ["G08", "I13", "I33", "J13", "J32"]},
+      {"id": "M4.5.2", "name": "Shared-file consistency", "description": "Data read through caches or claimed with operations that are not atomic across file systems.",
+       "members": ["I08", "I30"]}
+     ]}
+   ]},
+  {"id": "M5", "name": "Environment gap",
+   "description": "The software environment at run time is not the one the job assumes, or is prepared at the wrong place or time.",
+   "boundary": "Is the problem which software, libraries, settings or images the job actually runs with?",
+   "children": [
+    {"id": "M5.1", "name": "Environment construction in the job",
+     "description": "The environment is not built by the script itself, is built in the wrong place, or is built inside the paid allocation.",
+     "children": [
+      {"id": "M5.1.1", "name": "Environment not self-contained in the script", "description": "Modules, shell initialisation and paths come from the submission shell or startup files, or are set in the wrong order.",
+       "members": ["H01", "H02", "H03", "H04", "H05", "H09", "H10", "H11"]},
+      {"id": "M5.1.2", "name": "Environment location and scope", "description": "Environments, packages and caches installed on unsuitable storage, too broadly, or on one node only.",
+       "members": ["H08", "H15", "H16", "H34", "H35", "I05"]},
+      {"id": "M5.1.3", "name": "Compute nodes assumed to match the login node", "description": "Software, network access, mounts or file-system features assumed on compute nodes.",
+       "members": ["H24", "H25", "H36", "I06"]},
+      {"id": "M5.1.4", "name": "Preparation inside the allocation", "description": "Compiling, pulling images or staging data while the allocated resources wait.",
+       "members": ["H23", "H54", "I14"]}
+     ]},
+    {"id": "M5.2", "name": "Compatibility and runtime settings",
+     "description": "Versions, builds, MPI stacks or runtime settings that do not fit each other or the hardware.",
+     "children": [
+      {"id": "M5.2.1", "name": "Incompatible versions and builds combined", "description": "Modules, toolchains, frameworks or builds that conflict with each other or with the job type.",
+       "members": ["H06", "H07", "H18", "H19", "H26", "H27", "H28", "H31"]},
+      {"id": "M5.2.2", "name": "Build not matched to the target hardware", "description": "Binaries built for another instruction set, untuned, or replacing the site's optimised builds.",
+       "members": ["H20", "H21", "H22"]},
+      {"id": "M5.2.3", "name": "MPI launcher and PMI compatibility", "description": "Launcher, PMI interface or PMIx domain that does not match the MPI library.",
+       "members": ["D03", "D04", "D05", "D06"]},
+      {"id": "M5.2.4", "name": "Library substitution", "description": "Forcing host or alternative libraries into binaries or images that are not ABI-compatible.",
+       "members": ["H47", "H52", "H53"]},
+      {"id": "M5.2.5", "name": "Runtime library and process settings", "description": "Communication-library, huge-page, stack and core-dump settings not matched to the application.",
+       "members": ["H29", "H30", "J34", "J35"]}
+     ]},
+    {"id": "M5.3", "name": "Containers",
+     "description": "Container runtime, image and host integration that do not fit the batch environment.",
+     "children": [
+      {"id": "M5.3.1", "name": "Container runtime integration", "description": "Unsupported runtimes, missing GPU passthrough or mounts, and host settings expected inside the image.",
+       "members": ["H37", "H42", "H43", "H44", "H45"]},
+      {"id": "M5.3.2", "name": "Host MPI and interconnect in containers", "description": "Containerised MPI without, or with hand-built, binding to the host's MPI and network stack.",
+       "members": ["H46", "H50", "H51"]},
+      {"id": "M5.3.3", "name": "Image choice and design", "description": "Whether to use an image, and how large and how mutable it is.",
+       "members": ["H17", "H49", "H57", "H58"]}
+     ]}
+   ]},
+  {"id": "M6", "name": "Shared-system externality",
+   "description": "The job works for its owner but burdens shared services or other users, or breaks site policy.",
+   "boundary": "Is the main cost borne by the scheduler, shared storage, other users or the site rather than by the job itself?",
+   "children": [
+    {"id": "M6.1", "name": "Scheduler load and fair use",
+     "description": "Submission, polling and partition use that load the controller or take resources from other users.",
+     "children": [
+      {"id": "M6.1.1", "name": "Submission volume", "description": "Many jobs or steps submitted one by one, in bursts, at peak times, or without a concurrency limit.",
+       "members": ["G01", "G02", "G04", "G06", "G41"]},
+      {"id": "M6.1.2", "name": "Polling the scheduler", "description": "Frequent squeue, sacct or engine status queries.",
+       "members": ["G19", "G20", "G21", "G22"]},
+      {"id": "M6.1.3", "name": "Gaming priority and limits", "description": "Placeholder jobs, split submissions, redundant copies or dummy activity to gain priority or avoid limits.",
+       "members": ["G29", "G43", "G44", "G45", "J33"]},
+      {"id": "M6.1.4", "name": "Partitions used for the wrong kind of work", "description": "Special, debug or production partitions used for work they are not meant for.",
+       "members": ["A23", "A24", "A25"]},
+      {"id": "M6.1.5", "name": "Work outside batch jobs", "description": "Computation on login nodes or in interactive sessions where a batch job belongs, and idle interactive allocations.",
+       "members": ["A42", "A43", "D21", "F30", "F31", "F32", "H32"]}
+     ]},
+    {"id": "M6.2", "name": "Shared storage load",
+     "description": "File-system choice and access patterns that slow the shared storage for everyone.",
+     "children": [
+      {"id": "M6.2.1", "name": "Wrong storage tier", "description": "Job I/O on home or the parallel file system where scratch, node-local or job storage fits.",
+       "members": ["I01", "I02", "I03", "I04"]},
+      {"id": "M6.2.2", "name": "Metadata-heavy access", "description": "Many small files, crowded directories, recursive scans and high-rate metadata operations.",
+       "members": ["I20", "I21", "I22", "I26"]},
+      {"id": "M6.2.3", "name": "Inefficient I/O patterns", "description": "Small or random operations, uncoordinated shared-file writes, unneeded append mode, serial merges and unsuitable striping.",
+       "members": ["I23", "I24", "I25", "I29", "I34"]},
+      {"id": "M6.2.4", "name": "Simultaneous load from many processes or jobs", "description": "Software stacks, images and inputs read by every task at once, or many I/O-heavy jobs run together.",
+       "members": ["H33", "H55", "H56", "I11", "I12", "I31", "I32"]},
+      {"id": "M6.2.5", "name": "Data movement", "description": "Bulk transfers outside transfer nodes, file-by-file copies, and uncompressed large inputs.",
+       "members": ["I15", "I27", "I28"]},
+      {"id": "M6.2.6", "name": "Job-scoped and burst-buffer storage", "description": "Burst buffers and on-demand file systems requested or configured where they do not fit.",
+       "members": ["I35", "I36", "I38", "I39"]}
+     ]},
+    {"id": "M6.3", "name": "Storage capacity and data lifetime",
+     "description": "Storage quota, capacity and retention are not secured for the data the job creates.",
+     "children": [
+      {"id": "M6.3.1", "name": "Capacity not secured", "description": "Quota or node-local capacity not checked or requested before writing.",
+       "members": ["I07", "I10"]},
+      {"id": "M6.3.2", "name": "Data retention and cleanup", "description": "Results left on purged or job-scoped storage, stale files kept, or purge rules evaded.",
+       "members": ["F13", "I09", "I16", "I17", "I18", "I19"]}
+     ]},
+    {"id": "M6.4", "name": "Security",
+     "description": "Practices that expose data, credentials or nodes to other users.",
+     "children": [
+      {"id": "M6.4.1", "name": "Weakened container isolation", "description": "Privileged containers, sensitive or writable bind mounts, and exposed host home and environment.",
+       "members": ["H38", "H39", "H40", "H41"]},
+      {"id": "M6.4.2", "name": "Secrets, exposed services and weakened safeguards", "description": "Credentials in scripts or output, services open on shared nodes, and safeguards disabled to get past errors.",
+       "members": ["J29", "J30", "J31"]}
+     ]}
+   ]},
+  {"id": "M7", "name": "Fragile or opaque script",
+   "description": "The script hides what happened, breaks under small changes, or cannot be reproduced or maintained.",
+   "boundary": "Does the job run as intended today, but leave its outcome unverifiable or break on the next change, input or cluster?",
+   "children": [
+    {"id": "M7.1", "name": "Shell robustness",
+     "description": "Shell constructs that fail silently or destructively when a value, path or character is unexpected.",
+     "children": [
+      {"id": "M7.1.1", "name": "Unchecked or destructive shell operations", "description": "Unchecked cd, mkdir and source, rm -rf on unset variables, and runaway loops.",
+       "members": ["J06", "J07", "J12"]},
+      {"id": "M7.1.2", "name": "Naming and character hazards", "description": "Variable names, locale-dependent tools and path characters that change behaviour.",
+       "members": ["J10", "J11", "J20"]},
+      {"id": "M7.1.3", "name": "Paths that may not exist", "description": "Input, output and project directories that are missing or not writable.",
+       "members": ["J16", "J18", "J21"]}
+     ]},
+    {"id": "M7.2", "name": "Observability",
+     "description": "The job leaves too little output, context or measurement to see what happened.",
+     "children": [
+      {"id": "M7.2.1", "name": "Output and notification", "description": "Default, discarded, buffered or unnamed output, and notifications that do not arrive.",
+       "members": ["A32", "J22", "J23", "J24", "J25"]},
+      {"id": "M7.2.2", "name": "Runtime context and usage not recorded", "description": "No record of the nodes, environment, timing or resource use of the run.",
+       "members": ["J26", "J27"]},
+      {"id": "M7.2.3", "name": "Instrumentation settings", "description": "Sampling, tracing, profiling and debug-logging settings that distort or miss what they measure.",
+       "members": ["A41", "E32", "F27", "J36"]},
+      {"id": "M7.2.4", "name": "Assumptions not checked at run time", "description": "Binding, GPU visibility and the MPI library in use assumed instead of verified in the job.",
+       "members": ["E08", "H48", "J04"]}
+     ]},
+    {"id": "M7.3", "name": "Reproducibility and maintainability",
+     "description": "Software state, requests and parameters are not pinned, recorded or kept where they can be reused.",
+     "children": [
+      {"id": "M7.3.1", "name": "Unpinned or unrecorded software and inputs", "description": "Unversioned modules and packages, mutable image tags, and results archived without their script and environment.",
+       "members": ["H12", "H13", "H14", "J28"]},
+      {"id": "M7.3.2", "name": "Script structure and request provenance", "description": "Requests kept outside the script, one-liner or hand-edited scripts, scattered or mixed parameters.",
+       "members": ["A12", "G05", "J37", "J38", "J39", "J40"]},
+      {"id": "M7.3.3", "name": "Portability across clusters", "description": "Scripts, paths and binding settings tied to one cluster or Slurm version.",
+       "members": ["E09", "J03", "J17"]}
+     ]}
+   ]}
+ ]
+}

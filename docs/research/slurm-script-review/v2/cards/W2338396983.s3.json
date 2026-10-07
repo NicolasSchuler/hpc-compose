@@ -1,0 +1,23 @@
+{
+  "source_id": "W2338396983",
+  "title": "Improving the Job Success Rate through Analysis of User Logs in HPC (HPC 환경에서 사용자 로그 분석을 통한 작업 성공률 개선)",
+  "year": 2015,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W2338396983.md",
+  "lines_read": 270,
+  "total_lines": 270,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "exclude",
+    "criterion": "E6",
+    "reason": "The paper body is in Korean (only the title and a garbled abstract are in English), so criterion I3 (English full text obtainable) is not met; no language-specific exclusion code exists, so E6 is used."
+  },
+  "tier": "X",
+  "summary": "KISTI paper (Journal of Digital Contents Society, 2015) analysing Sun Grid Engine job logs from the Tachyon supercomputer (3,200 nodes, exclusive-node policy, 48 h wall-time limit on the normal queue) for January to August 2015. Failed jobs (STATUS E) are filtered, and jobs killed at their h_rt wall-time limit are identified by comparing the backed-up job script's h_rt with the logged run time (plus or minus 5 s, array jobs excluded). The authors argue these jobs ran their iterative code normally and should not count as failures, and report monthly success rates rising 3 to 5 percentage points. The language prevents English full-text review.",
+  "instances": [],
+  "tools_or_rules": [
+    "Bash and awk log script (Figure 3): for each failed (STATUS E) non-array job in the SGE accounting log, reads h_rt from the backed-up job script and flags jobs whose run time is within 5 s of h_rt as wall-time-limit terminations."
+  ],
+  "figure_dependent_claims": [],
+  "snowball_leads": [],
+  "notes": "If the English-only rule is relaxed, this would be tier B for element C (time request). Readable numbers from the English-labelled tables: for April 2015, 42,071 total jobs, 41,271 target (non-array) jobs and 1,947 failed jobs, of which 740 were terminated by the wall-time limit (failure ratio 4.63 % to 1.76 %); across January to August 2015 the wall-time-limit failures per month were 939, 919, 566, 740, 607, 765, 1,077 and 1,457 against total failed jobs of 2,555, 2,443, 1,942, 1,947, 1,589, 1,813, 2,019 and 2,371. The Korean text states that most user applications run an iterative loop until the limit and so cannot be called failures; it does not frame the h_rt choice itself as a user error. SGE FAILED code 100 and exit codes 129 and 137 mark signal kills. The conclusion calls for future work on pre-submission script verification. Extraction is partly garbled (abstract, reference list, table of the user script)."
+}

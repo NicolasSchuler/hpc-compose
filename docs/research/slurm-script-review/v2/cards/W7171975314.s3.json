@@ -1,0 +1,75 @@
+{
+  "source_id": "W7171975314",
+  "title": "Underutilization in Research GPU Clusters: SE Challenges",
+  "year": 2026,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W7171975314.md",
+  "lines_read": 55,
+  "total_lines": 55,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Two-page MSR 2026 challenge paper that reports sustained low GPU utilization in user jobs on a Slurm cluster, a user survey, and argues for mining and validating Slurm job scripts and configuration for recurring inefficiency patterns; most evidence is cited from other work."
+  },
+  "tier": "C",
+  "summary": "Two-page MSR 2026 challenges paper from Warsaw and Torun. Using GPU utilization logs from the WUT Eden cluster, the authors found several users whose long-running jobs repeatedly stayed below 40% GPU utilization, then interviewed two users and surveyed 50 users (33 valid responses): only 24% often run replication packages, 29% often monitor GPU utilization, and 88% would adjust configurations if inefficiency were detected. It argues that SE/MSR work should mine inefficiency patterns, combine static and dynamic signals, validate Slurm job scripts, and build code-job-runtime datasets. Claims about script misconfiguration and pattern prevalence (about 85%) are cited from other work, not measured here.",
+  "instances": [
+    {
+      "instance_id": "W7171975314-i01",
+      "practice": "Misconfigured Slurm job scripts that waste GPU time",
+      "quote": "Misconfigured SLURM scripts remain a major cause of wasted GPU time",
+      "locator": "2 Implications for MSR Research, item (3)",
+      "element": "J",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Unsupported assertion with citations to JobCritic (SJTU Slurm job efficiency analysis scripts), the MIT Supercloud dataset and an HPC Wiki benchmarking page; no specific misconfiguration is named. The source proposes mining historical submissions to reveal recurring mistakes and their impacts.",
+      "benign_cases": "not stated",
+      "remedy": "Validate job scripts and configuration artefacts; mine historical submissions to find recurring mistakes.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7171975314-i02",
+      "practice": "Recurring static inefficiency patterns in deep-learning job code and configuration (data-loader bottlenecks, remote reads, oversubscription)",
+      "quote": "(e.g., data-loader bottlenecks, remote reads, oversubscription)",
+      "locator": "2 Implications for MSR Research, item (1)",
+      "element": "D",
+      "consequences": ["F2", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Secondhand: attributed to Gao et al. (ICSE 2024), an empirical study of low GPU utilization of deep-learning jobs in an industrial cluster; the source states that about 85% of inefficiencies correspond to identifiable static patterns and that low GPU utilization often stems from recurring, detectable patterns in code, configuration and runtime behaviour. The patterns are not specific to Slurm and are not mapped to job-script constructs.",
+      "benign_cases": "not stated",
+      "remedy": "Pattern mining from repositories and cluster logs to produce static checks and libraries of fixes; Semgrep/Opengrep style static analysis suggested as part of the solution.",
+      "magnitude": "About 85% of inefficiencies correspond to identifiable static patterns (cited from Gao et al., not measured here)."
+    },
+    {
+      "instance_id": "W7171975314-i03",
+      "practice": "Long-running GPU jobs with sustained low GPU utilization on a research cluster",
+      "quote": "We identified several users whose long-running jobs repeatedly showed sustained GPU utilization below 40%.",
+      "locator": "1 Motivation and Findings",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Analysis of GPU utilization logs from the WUT Eden cluster; no counts or shares of jobs are given; the cause is not attributed to a specific script setting. Context: cited studies report that up to half of deep-learning jobs in production have below 50% utilization.",
+      "benign_cases": "not stated",
+      "remedy": "Awareness and feedback: 88% of surveyed users say they would adjust configurations if inefficiency were detected; dashboards and training materials rated useful by 76% and 82%.",
+      "magnitude": "Several users, jobs below 40% GPU utilization (no prevalence given)."
+    }
+  ],
+  "tools_or_rules": [
+    "JobCritic (SJTU-HPC slurm-scripts, cited): Slurm job efficiency analysis scripts; not described in this paper.",
+    "Semgrep / Opengrep static analysis: proposed as one component for checking user scripts; no rules defined."
+  ],
+  "figure_dependent_claims": [],
+  "snowball_leads": [
+    "Gao et al. 2024, An Empirical Study on Low GPU Utilization of Deep Learning Jobs",
+    "Weakley et al. 2025, Monitoring and Characterizing GPU Usage",
+    "JobCritic Slurm Scripts 2025, JobCritic: SLURM Job Efficiency Analysis Scripts",
+    "Samsi et al. 2021, The MIT Supercloud Dataset"
+  ],
+  "notes": "Very short vision paper: the sentences about misconfigured Slurm scripts and the 85% pattern share are citations of other work. Survey findings (33 of 50 users): only 24% often run replication packages, 46% rarely or never; only 29% often monitor GPU utilization and 47% rarely or never; many assume the scheduler ensures efficiency; 88% would adjust configurations if inefficiency were detected. These describe user behaviour rather than script constructs and are not coded as instances. The paper cites Jakobsche et al. 2023 (W4387446178) for Slurm job resource requests. I2 (substantive paper) is borderline because of the two-page length."
+}

@@ -1,0 +1,178 @@
+{
+  "source_id": "W7165158046",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 847,
+  "total_lines": 847,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "Grey literature (training material, G5-type); white-literature I2 not met",
+    "reason": "Slide deck by an identifiable producer (ABiMS, Station Biologique de Roscoff; credited authors) giving advice and warnings on job-script practice (memory and time limits, CPU and memory variables, srun steps, sbatch --wrap, job arrays). It is not a paper, report, thesis or preprint, so it fails white-literature I2 but meets the grey-literature inclusion rule. Decision unchanged; the S3 criterion 'I1' is reclassified to the grey arm.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "guidance",
+    "credibility_concerns": [
+      "Advice only; no measurements. Command outputs are classroom illustrations, and several appear reused or edited: job 205709 is shown both as a Trinity run (CPUTime 1-00:19:46) and as a blastn run (CPUTime 00:19:46) with the identical batch-step MaxVMSize 81578052K, and the submission IDs 203738 and 203739 recur across different submissions and do not match the monitored job IDs (205576, 205709).",
+      "The output slide says 'By default, 2 files are generated: slurm-%j.out slurm-%j.err'; standard Slurm writes both streams to slurm-%j.out by default (reviewer knowledge), so this is either a site-specific setting or an error.",
+      "Memory sizing is taught with sacct MaxVMSize (virtual memory, which can exceed resident use; reviewer knowledge), and the --mem 100G fix for a blastn job killed at about 4 GB is not justified in the text.",
+      "The Trinity example passes $SLURM_MEM_PER_NODE, a value in megabytes without unit, to --max_memory; the slides do not address units (reviewer observation, not checked against Trinity documentation).",
+      "Extraction is garbled (flattened tables, French fragments); the referent of some tips (e.g. 'This method is better for reproducibility') is interpretive. The year is not printed.",
+      "Site-specific defaults (fast partition, 1 CPU, 2 GB RAM; 90-day scratch purge; backup by folder inclusion) limit generalisation."
+    ],
+    "applicability_to_current_slurm": "high: the options and variables taught (--mem, --cpus-per-task, --time, --array with %N, SLURM_CPUS_PER_TASK, SLURM_MEM_PER_NODE, SLURM_ARRAY_TASK_ID, srun steps, sbatch --wrap, sacct, reportseff) are current; defaults and storage policies are site-specific."
+  },
+  "instance_review": [
+    {
+      "instance_id": "W7165158046-i01",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; default 2 GB and kill on overrun stated (F1); remedy matches the 'learn from your past jobs, see sacct' tip."
+    },
+    {
+      "instance_id": "W7165158046-i02",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the CANCELLED state, 2048000 KB limit and follow-up --mem 100G script are faithful. Illustrative nature of the outputs is recorded in the appraisal."
+    },
+    {
+      "instance_id": "W7165158046-i03",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the card correctly notes that the outcome of a too-large booking is figure-only."
+    },
+    {
+      "instance_id": "W7165158046-i04",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; F1 stated; remedy follows the post-mortem slide (check walltime failures, fit the next --time)."
+    },
+    {
+      "instance_id": "W7165158046-i05",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Not setting a --time limit for the job, forgoing backfill and the ability to fit before planned maintenance or reservations"
+      },
+      "reason": "Quote verbatim and F5 correctly inferred, but the slide says nothing about a 'realistic' limit; it only lists the benefits of setting --time (backfill; planned maintenance or reservation)."
+    },
+    {
+      "instance_id": "W7165158046-i06",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; Trinity and blastn examples faithful; the mismatch ('mistake') consequence is left inferred, which is acceptable."
+    },
+    {
+      "instance_id": "W7165158046-i07",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; cgroup confinement is a stated mechanism, the slowdown from oversubscription is correctly inferred."
+    },
+    {
+      "instance_id": "W7165158046-i08",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; consequence correctly inferred. The unit question for the remedy is recorded in the appraisal."
+    },
+    {
+      "instance_id": "W7165158046-i09",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; 'nonlinear gain' for threads and 'linear gain' for split input with job arrays are on the slides; the Bowtie2 thread-scaling figure is correctly figure-dependent."
+    },
+    {
+      "instance_id": "W7165158046-i10",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the 'Why?' slide shows only per-step sacct rows, so the benefit (per-step accounting, F7) is correctly inferred."
+    },
+    {
+      "instance_id": "W7165158046-i11",
+      "verdict": "modify",
+      "corrections": {
+        "benign_cases": "The same slide presents sbatch --wrap positively for a quick single command: 'srun gunzip archive.gz' is marked as interrupted on logout, while 'sbatch --wrap \"gunzip archive.gz\"' survives logout; the warning is against abuse, not against --wrap as such."
+      },
+      "reason": "Quote verbatim and F6 inferred is acceptable, but the card lost the slide's own positive case for --wrap (survives logout, unlike foreground srun)."
+    },
+    {
+      "instance_id": "W7165158046-i12",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; F1 stated; benign case (short or quick jobs, development) faithful. The --wrap slide ('interruption X' for srun) corroborates it."
+    },
+    {
+      "instance_id": "W7165158046-i13",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; reproducibility named (F6 stated)."
+    },
+    {
+      "instance_id": "W7165158046-i14",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the card correctly flags that the referent of 'this method' is an interpretation of a flattened slide."
+    },
+    {
+      "instance_id": "W7165158046-i15",
+      "verdict": "modify",
+      "corrections": {
+        "benign_cases": "Arrays require that all jobs have the same initial options (e.g. size, time limit), so jobs that need different options are outside the array solution; array sizes are subject to configured limits."
+      },
+      "reason": "Quote verbatim and F7 stated via 'You only have to write one shell script'. The array slide's own limits (same initial options, configured size limits) bound when the naive solution is unavoidable and were not recorded as benign cases."
+    },
+    {
+      "instance_id": "W7165158046-i16",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the step is optional and no rationale is given, so F4 is correctly inferred; the squeue JobArrayTaskLimit example is faithful."
+    },
+    {
+      "instance_id": "W7165158046-i17",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "On the 'Management of my project directory' slide, within storage-quota advice ('Regularly, check the disk usage of my project to prevent saturation'); illustrated with two 26 GB FASTQ files reduced to 7.7 GB and 7.9 GB by gzip; TopHat2 and Trimmomatic are named as tools that read compressed input. The advice concerns project storage rather than job-script content."
+      },
+      "reason": "Quote verbatim and F3 inferred acceptable, but the conditions omitted that the advice sits in project-storage management (quota saturation), which limits its link to job scripts."
+    },
+    {
+      "instance_id": "W7165158046-i18",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F3", "F1"],
+        "consequence_basis": "inferred"
+      },
+      "reason": "Quote verbatim. 'Better fit' covers both directions, and the same slide names the failure checks ('memory exceed, walltime'), so under-sizing (F1) belongs with over-sizing (F3); both remain inferred for the practice."
+    },
+    {
+      "instance_id": "W7165158046-i19",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "One illustrative job (55931, 20 CPUs and 200 GB requested per the sacct slide, CPUTime 26-12:25:00) shown without comment. The job FAILED with MemEff 94.2% and MaxVMSize 207991596K against 200G requested, so the same example also shows memory near its limit at failure; the low TimeEff and CPUEff reading is the reviewer's. A single example, not a prevalence figure."
+      },
+      "reason": "Quote verbatim, but the card read the example only as over-allocation of time and CPU; the same job failed with memory at 94.2% of the request, which must be kept as a qualifier."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "W7165158046-o01",
+      "practice": "Leaving job results that must be kept on the purged, non-backed-up scratch space or outside the backed-up project folders",
+      "quote": "Data are not backed up • All files older than 90 days",
+      "locator": "Workspace (scratch2); Working directory: project-structure",
+      "element": "I",
+      "consequences": ["F7"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "recommends",
+      "conditions": "Site policy: scratch2 is shared (mutualised) space for the large temporary files of primary analyses; data are not backed up and files older than 90 days are automatically deleted. Project backup works by inclusion: only the folders finalresult, script and archive are saved, and the slide warns that folder names are case sensitive. The slides state no loss incident; data loss is the reviewer's inference.",
+      "benign_cases": "Temporary or intermediate files, for which scratch2 is intended.",
+      "remedy": "Keep results that must be conserved in the project's finalresult folder and scripts in script (backed-up folders).",
+      "magnitude": "not stated"
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 1,
+    "rejected_instances": 0,
+    "modified_instances": 6,
+    "comment": "S3 was largely faithful with verbatim quotes, but it added an unsupported qualifier ('realistic'), dropped the slides' own benign cases for --wrap and arrays, misread a failed near-memory-limit job as plain over-allocation, and missed the scratch purge and backup-by-inclusion policy."
+  }
+}

@@ -1,0 +1,87 @@
+{
+  "source_id": "W2122541608",
+  "title": "Grid Engine Script Generating Tool",
+  "year": 2003,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W2122541608.md",
+  "lines_read": 120,
+  "total_lines": 120,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: describes a Tcl/Tk GUI that generates Grid Engine batch scripts and validates user inputs to prevent submission and configuration errors, a tool for preventing script mistakes that transfers conceptually to Slurm, but with no evidence about error prevalence."
+  },
+  "tier": "C",
+  "summary": "DoD UGC 2003 paper from the ARL MSRC describing GEST, a Tcl/Tk GUI for Sun Grid Engine that generates (or submits) batch scripts for 14 commercial applications. Applications are defined as lists of typed questions with defaults and legal values; GEST checks required fields and context-dependent values, caps the processor count at the platform maximum, and generates scripts that stage inputs to scratch, set the environment, build the (MPI) command line and move output only on success. Results are usage counts (accesses, scripts created and submitted, users, time to use the tool) from January to May 2003, not error rates. The claim that GEST eliminates most incorrect runs is asserted, not measured.",
+  "instances": [
+    {
+      "instance_id": "W2122541608-i01",
+      "practice": "Hand-writing a batch submission script whose errors prevent submission or make the queuing system run the job differently than intended",
+      "quote": "errors can keep the script from submitting the job properly, or cause the queuing system to handle the job differently than what the user intended.",
+      "locator": "Abstract",
+      "element": "J",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "General statement about users who write submission scripts for the batch queuing system; no counts. The Help Desk informed new users and those with submission-script problems of GEST.",
+      "benign_cases": "not stated",
+      "remedy": "Generate the script from a validated form (GEST) that imposes a common framework across applications and can be customised afterwards.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2122541608-i02",
+      "practice": "Requesting more processors than the chosen architecture provides",
+      "quote": "if the number of processors selected exceeds the number available on the chosen architecture, the processor count is adjusted to the maximum allowed for the named platform.",
+      "locator": "2. Approach",
+      "element": "B",
+      "consequences": ["F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "Validation rule in the GEST GUI for the architectures offered at the site; the GUI clamps the value rather than rejecting it. No effect or prevalence is reported.",
+      "benign_cases": "not stated",
+      "remedy": "Clamp the processor count to the platform maximum when the script is generated.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2122541608-i03",
+      "practice": "Submitting a script with required fields missing or context-dependent values invalid for the target machine",
+      "quote": "GEST checks the information supplied by the user to ensure that all required fields have been entered, and that contextually dependent fields have valid values",
+      "locator": "2. Approach",
+      "element": "J",
+      "consequences": ["F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "tool-rule",
+      "stance": "recommends",
+      "conditions": "Validation happens before script generation; invalid or missing fields are highlighted in red. Each question has a type, count, default, legal values and required or optional status.",
+      "benign_cases": "not stated",
+      "remedy": "Validate inputs against typed, per-application question definitions before generating the script.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2122541608-i04",
+      "practice": "Moving all temporary output (including large scratch files and a possible core file) to the final output location when the job fails",
+      "quote": "If the job fails to complete, this final move is not performed due to the potential size of some of the temporary files and the possible existence of a core file.",
+      "locator": "3. Results",
+      "element": "F",
+      "consequences": ["F3", "F7"],
+      "consequence_basis": "inferred",
+      "evidence_type": "tool-rule",
+      "stance": "recommends",
+      "conditions": "Design choice in the generated script: output files are moved with tar to the final location only on successful completion; on failure Grid Engine's stdout and stderr stay in the submission directory and the script reports where the scratch space is so the user can analyse the failure.",
+      "benign_cases": "not stated",
+      "remedy": "Move outputs only on success and tell the user where the scratch directory is kept.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "GEST (Grid Engine Script Generating Tool): Tcl/Tk GUI that generates Grid Engine scripts for 14 COTS packages from application definitions written as lists of typed questions (form, variable, prompt, type, count, default, legal values, status, help).",
+    "Generated-script template: copy inputs to scratch, extract tar files, set environment variables, locate the executable for the chosen machine and 32/64-bit build, prefix the command line for MPI, move output on success."
+  ],
+  "figure_dependent_claims": [
+    "Figs. 3-7: GEST accesses, scripts created and submitted, user counts, per-application utilisation and time to use GEST (January-May 2003); the text only says usage and familiarity increased."
+  ],
+  "snowball_leads": [],
+  "notes": "2003 conference paper about Sun Grid Engine. Only a general statement of the problem and a few tool design choices; no data on script error types, rates or consequences. The abstract's claims that GEST 'significantly reduces' scripting and debugging time and 'in most cases eliminate[s]' incorrect runs are not backed by measurements in the text (time-to-use and usage statistics only, in figures). The planned use of GNU Modules is future work. Consequence codes are inferred."
+}

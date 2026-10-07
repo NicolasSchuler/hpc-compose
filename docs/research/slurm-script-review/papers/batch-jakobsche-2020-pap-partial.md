@@ -1,5 +1,7 @@
 # PAP: Performance Analysis Portal for HPC Applications — partial screening record
 
+Historical receipt from the initial screening. A fresh complete reading and final eligibility assessment are now recorded in [the full PAP record](batch-jakobsche-2020-pap.md). The partial coverage and provisional statements below are retained as history; they are not the current canonical status. In particular, the complete visual review found the generator image in Figure 5.4 on PDF p.69, resolving the earlier Figure 5.3 caption mismatch.
+
 ## Identity and relevance
 
 - Thomas Jakobsche; University of Basel master's thesis, 14 February 2020. Examiner Florina M. Ciorba; supervisor Jonas H. Müller Korndörfer.

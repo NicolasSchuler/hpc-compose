@@ -1,0 +1,104 @@
+{
+  "source_id": "walltime-underestimation-ml",
+  "title": "Machine Learning Predictions for Underestimation of Job Runtime on HPC System",
+  "year": 2018,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/walltime-underestimation-ml.md",
+  "lines_read": 366,
+  "total_lines": 366,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {"decision": "include", "criterion": "I1", "reason": "Measures the prevalence of user-requested walltime being shorter than actual runtime (job terminated at the limit) in about one million PBS jobs on TSUBAME 2.5, states its consequences, and builds a classifier to flag such jobs; PBS rather than Slurm, but the walltime practice transfers."},
+  "tier": "B",
+  "summary": "Guo et al. (SCFA 2018) predict whether a job will exceed its user-requested walltime (label: used_walltime minus req_walltime at least zero) from PBS accounting and Ganglia utilization features on TSUBAME 2.5, using XGBoost and Random Forest. On 987,123 jobs from 2015 to 2016, 5.18% were runtime-underestimated; per-application rates range from 0% to 29.5% (WRF). The model reaches 80% precision, 70% recall and 74% F1 on the minority class over the whole data set and up to 90/95/92 for one application subset. The paper states that underestimation kills the job, loses results and forces a rerun, and that overestimation lengthens queueing; it offers no script-level remedy beyond notifying users.",
+  "instances": [
+    {
+      "instance_id": "walltime-underestimation-ml-i01",
+      "practice": "Requesting a walltime shorter than the job's actual runtime (underestimated time limit)",
+      "quote": "In general, an underestimated runtime will lead to the HPC system terminating the job before its completion.",
+      "locator": "1 Introduction",
+      "element": "C",
+      "consequences": ["F1", "F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Batch systems that kill a job when its requested runtime expires; the source says users then lose their processing data and cannot get final results.",
+      "benign_cases": "not stated",
+      "remedy": "Notify the user (by administrators or an automated agent) when a running job is predicted to be runtime-underestimated so the user can kill and resubmit after parameter adjustment; no walltime sizing rule or checkpointing advice is given.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "walltime-underestimation-ml-i02",
+      "practice": "Rerunning a job from the beginning after it is killed at its walltime limit (no recovery of progress)",
+      "quote": "Therefore, most users have to resubmit their jobs again and run them again from the beginning, which is a costly situation for users and systems since they waste time and system resources.",
+      "locator": "1 Introduction",
+      "element": "C",
+      "consequences": ["F3", "F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Following underestimation termination; the source does not mention checkpointing or restart, so the practice 'no recovery of progress' is a reading of the described consequence. F5 (resubmission adds queueing) is inferred.",
+      "benign_cases": "not stated",
+      "remedy": "Early prediction and notification so the user can act sooner (not checkpoint/restart).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "walltime-underestimation-ml-i03",
+      "practice": "Requesting walltime shorter than runtime (underestimation), observed across a production job population",
+      "quote": "The majority class (labeled 0, not having runtime-underestimation) occu- pies overall 94.82% over the entire data set.",
+      "locator": "3.2 Feature Engineering and Table 3",
+      "element": "C",
+      "consequences": ["F1", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "TSUBAME 2.5 (PBS Professional 11) job logs, Jan 2015 to Dec 2016; label is 1 when used_walltime minus req_walltime is at least 0, i.e. runtime reached or exceeded the request. After dropping records with NaN, 987,123 jobs remain. Human intervention and random hardware failures are not considered.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "5.18% (51,197 of 987,123) of jobs runtime-underestimated overall."
+    },
+    {
+      "instance_id": "walltime-underestimation-ml-i04",
+      "practice": "Walltime underestimation rate varying strongly by application (requests for some applications far shorter than their runs)",
+      "quote": "For example, subsets named “Bio: BLAST”, “Bio: MEGADOCK” and “MD:Desmond MD”, the minority class (labeled 1, having runtime-underestimation) are less than 1%, 1.45% and 2.2% respectively on those subsets.",
+      "locator": "3.2 Feature Engineering and Table 3",
+      "element": "C",
+      "consequences": ["F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Per-application subsets of the same TSUBAME 2.5 data; the highest rates appear in Table 3 for WRF, MD: CHARMM, MD: NAMD, QM: VASP, CAE: Abaqus, Ab-Initio: PHASE and QM: Quantum Espresso; two subsets (RISM, CAE: MSC Marc) have no underestimated jobs. Application name is taken from accounting logs.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "Table 3 minority-class share: WRF 29.53%, MD: CHARMM 23.3%, MD: NAMD 18.67%, CAE: Abaqus 15.89%, QM: VASP 15.7%, Ab-Initio: PHASE 15.41%, QM: Quantum Espresso 15.05%, Python 4.56%, MD: GROMACS 3.43%, Bio: MEGADOCK 1.45%, Bio: BLAST 0.23%, RISM 0%."
+    },
+    {
+      "instance_id": "walltime-underestimation-ml-i05",
+      "practice": "Requesting a walltime much longer than needed (overestimated time limit)",
+      "quote": "On the other hand, an overestimated runtime of the job usually results in a longer queuing time.",
+      "locator": "1 Introduction",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Stated as general scheduler behaviour and attributed to the authors' reference [1]; not measured in this paper.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "XGBoost and Random Forest binary classifiers that predict, after submission and from progress information (PBS request fields plus Ganglia CPU, memory and GPU usage normalized by wall clock time), whether a job's runtime will reach its requested walltime; reported 80% precision, 70% recall, 74% F1 on the minority class over the whole data set, up to 90%, 95% and 92% for the Vis: POV-RAY subset."
+  ],
+  "figure_dependent_claims": [
+    "Per-application AUC, precision and recall of the classifiers (Figures 2 and 3).",
+    "Feature-importance ranking by application (Figure 5); the text names used mem, used vmem, used cpupercent, req walltime and gpu utilization as the most important features for the top-5 AUC subsets.",
+    "ROC curves for CAE: Abaqus and Bio: BLAST (Figure 4)."
+  ],
+  "snowball_leads": [
+    "Fan et al. 2017, Trade-off between prediction accuracy and underestimation rate in job runtime estimates",
+    "Zhang et al. 2012, HPC usage behavior analysis and performance estimation with machine learning techniques",
+    "Rodrigues et al. 2016, Helping HPC users specify job memory requirements via machine learning",
+    "McKenna et al. 2016, Machine learning predictions of runtime and IO traffic on high-end clusters"
+  ],
+  "notes": "PBS Professional on TSUBAME 2.5, not Slurm. The label equals 1 when used walltime is at least the requested walltime, so jobs killed at the limit and jobs that finished exactly at it are not separated, and jobs killed for other reasons are not excluded. The study is a prediction paper: the practice-level content is the prevalence of underestimation and the stated consequences; it does not analyse why users underestimate or give sizing advice. Inconsistencies: the text says Bio: BLAST has 15 minority jobs and 0.45% but Table 3 says 0.23%; Table 6 TP+FN is 15,465 while the class total is 15,304 (and negatives sum to 280,672 versus 280,833); the 'leave-one-out cross-validation' is actually a 30% hold-out plus 5-fold CV. Features such as used mem and used cpupercent are recorded usage values, so the online-prediction claim is not demonstrated on in-flight data. Chapter was revised for an affiliation erratum; year taken as 2018 (LNCS 10776, SCFA 2018)."
+}

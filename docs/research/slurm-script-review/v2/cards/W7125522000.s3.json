@@ -1,0 +1,88 @@
+{
+  "source_id": "W7125522000",
+  "title": "Queue wait time prediction in high performance computing (HPC) systems",
+  "year": 2026,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W7125522000.md",
+  "lines_read": 424,
+  "total_lines": 424,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Mainly an ML wait-time prediction study, but it also reports observational queue-penalty evidence tied to user-chosen request settings (node count, queue), which is a F5 consequence of submission configuration."
+  },
+  "tier": "B",
+  "summary": "Argonne study of queue wait time on Theta (Cobalt, 2017-2023, over 400k jobs) and Polaris (2022-2024, over 500k jobs). It trains random forest, XGBoost and MLP models to predict eligible wait time from submission-time attributes (nodes, walltime, queue, core-hours, mode, allocation category) and tests outlier removal, PCA and feature selection. XGBoost is best (test R2 0.61 on Theta, 0.87 on Polaris). Relevance to job-script practice is limited and descriptive: jobs requesting more nodes waited longer, waits differ strongly by queue, and users shifted toward fewer larger jobs. The per-setting wait differences are shown only in figures; no controlled effect size is given in the text.",
+  "instances": [
+    {
+      "instance_id": "W7125522000-i01",
+      "practice": "Requesting a large node count (large jobs wait longer in the queue)",
+      "quote": "We also observed that large jobs, i.e., jobs that requested more nodes, spent more time in the queue compared to smaller-sized jobs, as can be seen in Fig. 4.",
+      "locator": "3.2.1 Job queues (Fig. 4); 1 Introduction (backfilling remark)",
+      "element": "B",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Job logs of Theta (Cobalt) and Polaris, all queues. Size groups were defined by the authors: on Theta small is fewer than 802 nodes, medium 802-2,000, large more than 2,000. The source says this may be attributed to the fact that it is easier to find spaces to slot in smaller jobs, whereas larger jobs have to get to the top of the queue; the introduction also says backfilling prioritizes smaller jobs down the queue. Not a controlled comparison; queue and allocation program are not held fixed.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated in text (Fig. 4 only)"
+    },
+    {
+      "instance_id": "W7125522000-i02",
+      "practice": "Submitting to the default or backfill queue instead of a debug queue (queue choice affects wait)",
+      "quote": "For Theta, jobs on the default and backfill queues spent more time waiting on the queue compared to jobs on the debug queues",
+      "locator": "3.2.1 Job queues (Fig. 3)",
+      "element": "A",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Theta debug queues are limited to a maximum of 8 nodes and a one-hour wall time, with 16 dedicated nodes each and at most 1 queued job per user per debug queue. The backfill queue is for projects that exhausted their allocation, has lower priority than the default queue, and runs when there are scheduling windows that no default job can use. On Polaris, the Large execution queue had longer waits than the other queues.",
+      "benign_cases": "Debug queues are only usable for small, short jobs (8 nodes, one hour on Theta).",
+      "remedy": "not stated",
+      "magnitude": "not stated in text (Fig. 3 only)"
+    },
+    {
+      "instance_id": "W7125522000-i03",
+      "practice": "Submitting a few large jobs instead of several smaller jobs",
+      "quote": "Over time, users became more comfortable submitting large jobs rather than submit- ting several smaller jobs.",
+      "locator": "3.2 Analysis of job characteristics",
+      "element": "G",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Theta 2018-2023: the number of jobs declined while mean wait time rose until 2020 and then fell. The source says these trends can be partially attributed to shifts in user behavior, particularly changes in job submission patterns; the causal link and the direction of the effect on wait are not tested. Consequence code is inferred from the surrounding wait-time discussion.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7125522000-i04",
+      "practice": "Submitting to a preemptable queue where running jobs can be killed",
+      "quote": "Jobs in the preempt- able queue can be killed at any time if jobs are submitted to the demand queue.",
+      "locator": "3.2.1 Job queues (Polaris queues)",
+      "element": "A",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Polaris queue policy description, not given as user advice: demand-queue jobs take priority over preemptable-queue jobs, and preemptable jobs may be preempted (killed without any warning) when jobs arrive in the demand queue. Preemptable queue allows up to 72 h of wall time.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [],
+  "figure_dependent_claims": [
+    "Large jobs spent more time in the queue than small and medium jobs (Fig. 4).",
+    "Wait time differences between queues on Theta and Polaris (Fig. 3).",
+    "Jobs with unusual wall time (above 24 h, outside the preemptable queue) spent less time in the queue (Fig. 5); the authors attribute this to special reservations and case-by-case high priority, so it is not a script practice."
+  ],
+  "snowball_leads": [
+    "Brown et al. 2022, Predicting batch queue job wait times for informed scheduling of urgent HPC workloads"
+  ],
+  "notes": "Primary contribution is ML wait-time prediction (E1-like); only the observational job-characteristics analysis is relevant, and its quantitative support is in figures and Table 3 (descriptive wait statistics, not a practice effect). Wall time as a wait determinant is listed among studied characteristics but the text gives no direction for ordinary walltime requests. Theta used Cobalt, not Slurm; Polaris scheduler is not named in the text. A deep reviewer should check the ALCF data dictionary and the public GitHub analysis code if a quantitative node-count effect is needed."
+}

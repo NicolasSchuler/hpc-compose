@@ -1,0 +1,207 @@
+{
+  "source_id": "placement-cori-users",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 218,
+  "total_lines": 218,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "NERSC experience paper (CUG 2017 / CCPE) that names concrete user-controlled Slurm job-script practices on Cori (srun -c and cpu_bind with OMP_NUM_THREADS/OMP_PROC_BIND/OMP_PLACES, sbcast staging for large launches, mandatory versus preferred mem_bind, core specialization, KNL mode requests that trigger node reboots, the switches option) and states their consequences; it also describes a job script generator with warning/error checking.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "experience-report",
+    "credibility_concerns": [
+      "Center experience report: recommendations come from staff experience, NESAP work and early-access user feedback, not from a systematic study of job scripts or of how often users get them wrong.",
+      "Quantitative claims (at most 5% differences between KNL modes, flat beating cache by a few percent, 30% run-time variability, 30% or higher loss from cache conflicts, up to several minutes of startup skew) are stated without data in the text; the supporting Figures 5, 10 and 12 are unavailable.",
+      "Job completion analysis is preliminary and batch-job based: COMPLETED and TIMEOUT are merged into one 'about two-thirds' node-hour share, and stdout/stderr had not yet been used to attribute failures.",
+      "Early-access period (January to April 2017) on a system in transition; findings are tied to KNL, Aries, CLE6 and Slurm 17.02.",
+      "PDF extraction duplicates Section IV.C as IV.D and interleaves the job script generator section with figure captions and table fragments, so the generator's checks are only partly legible."
+    ],
+    "applicability_to_current_slurm": "medium: KNL, MCDRAM modes, Aries and Cray CLE are obsolete and Cori has been retired (reviewer note), but srun -c and --cpu-bind with OMP_* affinity variables, Slurm's cpu = hyperthread semantics, sbcast staging of executables for large launches, mandatory versus preferred --mem-bind, core specialization, --switches and node-feature reboots remain current Slurm features (option spellings are now hyphenated), and flat/cache memory-mode choices recur on HBM-equipped CPUs (reviewer note)."
+  },
+  "instance_review": [
+    {
+      "instance_id": "placement-cori-users-i01",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; 'an important consideration for performance' states F2. The 68-core divisibility, unequal NUMA domains, overlapping Linux/Slurm/OpenMP binding features, the Haswell benign case and the generator/xthi remedy are all faithful."
+    },
+    {
+      "instance_id": "placement-cori-users-i02",
+      "verdict": "modify",
+      "corrections": {
+        "benign_cases": "Not a blanket rule: through training and documentation the authors 'aim to give users the ability to deviate from our recommendations when it would be advantageous to do so'; no specific case is named."
+      },
+      "reason": "Quote verbatim and F2 correctly marked inferred. S3 set benign_cases to 'not stated' and lost the stated qualifier that deviating from the recipe can be advantageous."
+    },
+    {
+      "instance_id": "placement-cori-users-i03",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; Slurm's cpu = hyperthread semantics is correctly coded as mechanism, F1 is marked inferred, and the user-confusion context (verbal descriptions left users confused, diagrams help) is faithful. Four hardware threads per core is stated in the introduction."
+    },
+    {
+      "instance_id": "placement-cori-users-i04",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; reduced contention from the OS is stated, and the 'may be beneficial depending on the performance profile of an application' qualifier is preserved in conditions and benign cases."
+    },
+    {
+      "instance_id": "placement-cori-users-i05",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote matches (the source italicises 'does'); counterexample stance, the 'often' qualifier and the Haswell contrast (most of the workload does not use hyperthreading) are faithful."
+    },
+    {
+      "instance_id": "placement-cori-users-i06",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the startup delay (F2) and 'up to several minutes' are stated, and the Lustre MDS RPC mechanism and sbcast remedy are faithful. The source frames this as a challenge 'for the Lustre file system', so F4 would be an inferred addition; the stated consequence is the delay. The paragraph appears twice (IV.C and IV.D) because of extraction."
+    },
+    {
+      "instance_id": "placement-cori-users-i07",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; best communication performance is the stated aim and the KNL-needs-more-cores-to-drive-the-network condition is faithful."
+    },
+    {
+      "instance_id": "placement-cori-users-i08",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the stated benefit, the small-message/Alltoall condition, 'sufficient in many cases' and the dependence on Figure 10 are preserved. The source also notes hugepage availability declines with node uptime, which it assigns to system administrators."
+    },
+    {
+      "instance_id": "placement-cori-users-i09",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the source names neither the setting nor the consequence, and S3 marks F2 as inferred and says so in conditions."
+    },
+    {
+      "instance_id": "placement-cori-users-i10",
+      "verdict": "modify",
+      "corrections": {
+        "remedy": "Use preferred placement (srun mem_bind=preferred,map_mem:1, supported natively from Slurm 17.02; before that NERSC recommended numactl -p 1). For applications that will not fit in MCDRAM, allocate only the memory-bandwidth-critical variables to MCDRAM (identified with VTune; FASTMEM directives or hbw_malloc), or use AutoHBW, which places arrays in a size range given in an environment variable at run time without source changes."
+      },
+      "reason": "Quote verbatim and the application termination (F1) is stated. S3's remedy omitted the AutoHBW run-time option and the pre-17.02 numactl recommendation."
+    },
+    {
+      "instance_id": "placement-cori-users-i11",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the source states the DDR-first allocation behaviour but not the performance loss, so F2 is correctly inferred; the cache-mode benign case is stated in V.B."
+    },
+    {
+      "instance_id": "placement-cori-users-i12",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; 'wastes computing resources' states F3. The CF state, the wallclock accounting from the actual start, the roughly 3,000 rebootable nodes and the Slurm 17.02 option to wait instead of rebooting are faithful (reviewer note: this corresponds to sbatch --delay-boot, which the source does not name). The requester's own turnaround delay (F5) is implicit but not stated. Large-scale reboot failures (VI.E) are added separately as o01."
+    },
+    {
+      "instance_id": "placement-cori-users-i13",
+      "verdict": "modify",
+      "corrections": {
+        "benign_cases": "Not all codes saw any benefit, which implies some did (at most 5% differences in testing). NERSC lets users 'who are able to take advantage of other modes' reboot about 3,000 nodes. The HPX section expects SNC modes to give much better performance than quad mode for a runtime that confines task stealing and synchronisation to one sub-NUMA domain, but this is an untested expectation."
+      },
+      "reason": "Quote verbatim; the complexity added to job scripts (F7) is stated. S3 set benign_cases to 'not stated' and lost the partial-benefit qualifier, the reboot allowance for users who benefit and the HPX expectation. The complexity claim is a qualitative testing outcome; only the 5% figure is a measurement."
+    },
+    {
+      "instance_id": "placement-cori-users-i14",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "Flat mode beats cache mode by a few percent only in memory-bandwidth-bound benchmarks such as stream with working sets below 16 GB; in real applications the difference is often minimal and cache mode sometimes wins. Flat mode with data larger than 16 GB requires additional programming effort, and flat mode adds settings to the standard batch script. Countervailing cache-mode risk (VI.D): conflicts in the direct-mapped MCDRAM cache grow with node uptime and depend on application memory use, and 'in some cases a 30% or higher loss of performance is observed'. NERSC mitigates this by running the zonesort kernel module in the prolog of each job step. Cache mode is also listed among suspected causes of 30% run-time variability."
+      },
+      "reason": "Quote verbatim and measures-effect stance correct. S3 omitted the stated cache-mode downside (up to 30% or more loss from direct-map conflicts, mitigated by zonesort), which qualifies the comparison."
+    },
+    {
+      "instance_id": "placement-cori-users-i15",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Running a Haswell-targeted binary (built with the default craype-haswell module) on KNL nodes instead of building it for KNL",
+        "conditions": "Cray compiler wrappers on Cori, where Haswell is the default build target. A Haswell binary runs on KNL but 'will use compiler optimizations targeting Haswell rather than KNL'; the reverse does not run. The source states the optimization mismatch, not a measured loss for this case (Figure 5 compares AVX-512 and AVX2 builds but is unavailable). Job-script link (reviewer judgment): the mismatch between the binary's build target and the node type the job requests; on Cori the build itself must happen on login nodes."
+      },
+      "reason": "Quote verbatim and F2 correctly inferred. Reframed to the job-level mismatch, because on Cori builds must happen on login nodes, so the choice of target module alone is not a job-script practice."
+    },
+    {
+      "instance_id": "placement-cori-users-i16",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the failure of compiling in a job is inferred from the missing full build environment and correctly marked inferred; the Cori-specific in-memory OS image condition is faithful."
+    },
+    {
+      "instance_id": "placement-cori-users-i17",
+      "verdict": "reject",
+      "corrections": {},
+      "reason": "Out of scope. Configure/try_run steps failing while cross-compiling on login nodes are a build-system practice (E7-type artifact), not a job-script or submission-configuration practice. The quote and coding are otherwise faithful."
+    },
+    {
+      "instance_id": "placement-cori-users-i18",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim (it spans a paragraph break in the extraction); the hedged 'may mitigate', the queue-delay trade-off and the 'still investigating' context are preserved."
+    },
+    {
+      "instance_id": "placement-cori-users-i19",
+      "verdict": "modify",
+      "corrections": {
+        "magnitude": "Around two-thirds of the KNL workload, measured in node-hours during the early-access period (Figure 12), completes either successfully or with a timeout; the text does not separate the two states."
+      },
+      "reason": "Quote verbatim and the counterexample stance is correct. Added that the share is a node-hour share from the early-access period."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "placement-cori-users-o01",
+      "practice": "Requesting a non-default KNL cluster or memory mode for many nodes at once, so that large numbers of nodes must be rebooted for the job",
+      "quote": "We have observed that large scale KNL mode changes (reboots) are unreliable. Either the node reboot may fail leaving the node unresponsive, or the boot node managing the reboot can become overloaded and destablize the system.",
+      "locator": "VI.E Compute Node Failures",
+      "element": "A",
+      "consequences": ["F1", "F4"],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "Cori KNL early-access period (2017); listed among compute node failure modes, which 'especially affects large jobs'. Mode changes are triggered when allocated nodes are not in the requested cluster or memory mode; NERSC keeps most nodes fixed in quad,cache and lets users reboot only about 3,000 nodes.",
+      "benign_cases": "not stated",
+      "remedy": "Not stated for this failure mode; elsewhere the source recommends the default quad,cache mode and notes that Slurm 17.02 lets users wait up to a set time for nodes already in the requested mode instead of rebooting.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "placement-cori-users-o02",
+      "practice": "Relying on the batch job's exit code to detect failure when the batch script runs several job steps, although that exit code reflects only the last process executed in the script",
+      "quote": "The exit code for the entire job is from the exit code of the last process executed in the batch job. Slurm provides another exit code, called the derived exit code, which is the highest exit code value among all the job steps.",
+      "locator": "V.D Job Completion",
+      "element": "F",
+      "consequences": ["F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "reports-occurrence",
+      "conditions": "Slurm semantics as stated: an 8-bit exit code per job step plus a signal; the job exit code comes from the last process in the batch job, and the derived exit code is the highest step exit code. NERSC combines exit code, derived exit code and state to determine the true job states 'with some confidence', and adds a CANCELLED_SYSTEM category for jobs whose steps ran past their batch jobs. The source does not warn users or name a script construct; the risk that a failed earlier step is masked is the reviewer's reading of the stated semantics.",
+      "benign_cases": "not stated",
+      "remedy": "Not stated for scripts. For analysis, NERSC queries the exit code, derived exit code and state with sacct.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "placement-cori-users-o03",
+      "practice": "Not enabling Cray's DMAPP-based collective optimizations (linking libdmapp and setting MPICH_USE_DMAPP_COLL=1) for codes dominated by collective or RDMA operations",
+      "quote": "For some collective and RDMA operations Cray offers optimizations based on the DMAPP interface. The interface can be enabled by linking libdmapp and setting MPICH_USE_DMAPP_COLL=1.",
+      "locator": "IV.E Performance Tuning",
+      "element": "H",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "Cray Aries systems (Cori), for 'some collective and RDMA operations'; the setting also enables hardware acceleration for some operations such as barriers and alltoall. It appears in the Performance Tuning recommendations, but the source phrases it as an available option ('can be enabled'), not a firm recommendation. Slurm transfer (reviewer judgment): low, because DMAPP is specific to Cray Aries.",
+      "benign_cases": "not stated",
+      "remedy": "Link libdmapp and set MPICH_USE_DMAPP_COLL=1 in the job environment.",
+      "magnitude": "not stated"
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 3,
+    "rejected_instances": 1,
+    "modified_instances": 6,
+    "comment": "S3 captured the job-script recommendations accurately, with verbatim quotes and correct consequence bases. However, it kept an out-of-scope build-system pitfall, framed a build-target issue without its job link, dropped qualifiers (deviating from the affinity recipe, partial SNC benefit, the 30% cache-conflict loss, AutoHBW, the node-hour basis) and missed three claims: large-scale reboot failures, the job exit-code semantics and the DMAPP setting."
+  }
+}

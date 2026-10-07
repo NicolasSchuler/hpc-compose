@@ -23,13 +23,15 @@ A separate single-machine simulation selects 5,000 jobs requesting at most 10 GB
 
 ## Extracted evidence
 
-| Claim/practice | Exact locator | Source-supported finding | Conditions, exceptions, uncertainty | Evidence kind |
-| --- | --- | --- | --- | --- |
-| Requested and used resources differ substantially | §4, p. 508, Tables 2–3 | 68.94% of jobs have time-use/request ratio in `(0,.25]`; corresponding memory proportion is 44.07% | Job counts, not node-hour waste; failure handling and memory peaks unclear | Descriptive trace analysis |
-| Time and memory request ratios need separate treatment | Table 3, p. 508 | 31.46% have memory ratio above .75, versus .32% for time | Different resources, no demonstrated reclaimable saving | Observation |
-| Workload grouping can reduce dispersion | Table 4, p. 509 | Grouped ratios have smaller average standard deviation than pooled ratios | Not prospective predictor accuracy; group sizes/weighting unclear | Exploratory analysis |
-| Overbooking carries lost-work risk | §6, pp. 511–512, Fig. 1 | Simulated speedups vary, saturate or fluctuate; policy explicitly kills and reschedules jobs under memory pressure | Restricted small-memory subset and oracle runtime; not safe general advice | Simulation |
-| User-facing resource diagnostics already exist | §7, pp. 512–513, Figs. 2–3 | `resused` displays per-job warning labels and `resstat` aggregate requested/used resources | No warning thresholds, precision/recall, user study or measured improvement established | Tool description and example output |
+**Synthesis use.** The BEM traces contribute descriptive time/memory request-use differences, while the overbooking simulation preserves memory-pressure and lost-work risks. Workload grouping and existing diagnostic interfaces are method/prior-art evidence; their unvalidated thresholds and denominators do not establish reclaimable waste or safe automatic reductions. These assignments recode the existing extraction; human validation remains pending.
+
+| Claim/practice | Exact locator | Source-supported finding | Conditions, exceptions, uncertainty | Evidence kind | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| Requested and used resources differ substantially | §4, p. 508, Tables 2–3 | 68.94% of jobs have time-use/request ratio in `(0,.25]`; corresponding memory proportion is 44.07% | Job counts, not node-hour waste; failure handling and memory peaks unclear | Descriptive trace analysis | Time requests; Capacity and scaling | Support; Qualification — observed ratios lack a waste denominator and complete outcome/peak context |
+| Time and memory request ratios need separate treatment | Table 3, p. 508 | 31.46% have memory ratio above .75, versus .32% for time | Different resources, no demonstrated reclaimable saving | Observation | Time requests; Capacity and scaling | Qualification — resource-specific ratio distributions do not establish reclaimable savings |
+| Workload grouping can reduce dispersion | Table 4, p. 509 | Grouped ratios have smaller average standard deviation than pooled ratios | Not prospective predictor accuracy; group sizes/weighting unclear | Exploratory analysis | Time requests; Capacity and scaling | Method; Qualification — exploratory grouping is not held-out prediction accuracy |
+| Overbooking carries lost-work risk | §6, pp. 511–512, Fig. 1 | Simulated speedups vary, saturate or fluctuate; policy explicitly kills and reschedules jobs under memory pressure | Restricted small-memory subset and oracle runtime; not safe general advice | Simulation | Capacity and scaling; Steps and lifecycle | Support; Qualification — restricted oracle-runtime simulation includes killing and rescheduling |
+| User-facing resource diagnostics already exist | §7, pp. 512–513, Figs. 2–3 | `resused` displays per-job warning labels and `resstat` aggregate requested/used resources | No warning thresholds, precision/recall, user study or measured improvement established | Tool description and example output | Time requests; Capacity and scaling | Method — diagnostic-tool examples without threshold, accuracy or improvement validation |
 
 ## Appraisal
 

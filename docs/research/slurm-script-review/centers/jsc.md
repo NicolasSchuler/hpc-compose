@@ -9,14 +9,16 @@
 
 ## Passage records
 
-| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed |
-| --- | --- | --- | --- |
-| Plugin-specific binding; introduction/defaults | Standard Slurm options can behave differently with psslurm; operator explanation | Bind at launch; test actual masks | Require plugin/version and topology context |
-| CPUs per task; examples | Explicit setting can imply exact step allocation | Explicit one CPU can differ from an implicit default | Literal equality does not establish equivalent semantics |
-| Hint conflicts; Slurm options | JSC discourages hint combinations after observing unexpected pinning | This contrasts with ARCHER2's recommended hint setting | Preserve disagreement as a site condition |
-| SMT availability; multithreading | Allocation must allow the requested hardware threads | A launch-only change may not suffice | Compare effective allocation and step together |
-| OpenMP migration; threaded applications | A rank mask does not itself pin every thread | OpenMP placement controls are runtime-specific | Matching thread counts is insufficient to establish affinity |
-| Socket/mask overlap; advanced binding | Masks and socket binding can overlap or need special allocation conditions | Explicit overcommit/overlap can be deliberate | Do not infer misuse from a flag alone |
+**Synthesis use.** Plugin-specific affinity and request-interpretation advice, qualified by SMT, mask inheritance and legitimate overlap; no universal flag rule or measured effect.
+
+| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed | Document | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| Plugin-specific binding; introduction/defaults | Standard Slurm options can behave differently with psslurm; operator explanation | Bind at launch; test actual masks | Require plugin/version and topology context | JUSUF Processor Affinity | Placement and visibility; Effective submission semantics (resolution mechanism) | Advice; Qualification |
+| CPUs per task; examples | Explicit setting can imply exact step allocation | Explicit one CPU can differ from an implicit default | Literal equality does not establish equivalent semantics | JUSUF Processor Affinity | Effective submission semantics (valid resolution context) | Background; Qualification |
+| Hint conflicts; Slurm options | JSC discourages hint combinations after observing unexpected pinning | This contrasts with ARCHER2's recommended hint setting | Preserve disagreement as a site condition | JUSUF Processor Affinity | Placement and visibility; Effective submission semantics (interpretation fault) | Advice; Qualification |
+| SMT availability; multithreading | Allocation must allow the requested hardware threads | A launch-only change may not suffice | Compare effective allocation and step together | JUSUF Processor Affinity | Effective concurrency; Effective submission semantics (resolution mechanism) | Advice |
+| OpenMP migration; threaded applications | A rank mask does not itself pin every thread | OpenMP placement controls are runtime-specific | Matching thread counts is insufficient to establish affinity | JUSUF Processor Affinity | Placement and visibility | Advice; Qualification |
+| Socket/mask overlap; advanced binding | Masks and socket binding can overlap or need special allocation conditions | Explicit overcommit/overlap can be deliberate | Do not infer misuse from a flag alone | JUSUF Processor Affinity | Placement and visibility; Steps and lifecycle; Effective submission semantics (valid resolution context) | Advice: Placement and visibility; Qualification: Steps and lifecycle; Qualification: Effective submission semantics (valid resolution context) |
 
 ## Appraisal and use
 

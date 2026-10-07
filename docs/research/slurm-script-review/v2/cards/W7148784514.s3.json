@@ -1,0 +1,62 @@
+{
+  "source_id": "W7148784514",
+  "title": "A Practical Two-Stage Framework for GPU Resource and Power Prediction in Heterogeneous HPC Systems",
+  "year": 2026,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W7148784514.md",
+  "lines_read": 285,
+  "total_lines": 285,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: reports prevalence of low GPU-memory use among full-node GPU requests for VASP jobs (request over-sizing) from Slurm accounting plus DCGM data, although the main contribution is ML prediction of utilization and power."
+  },
+  "tier": "B",
+  "summary": "arXiv preprint (NERSC/Boston University) analysing 32,322 VASP GPU jobs on Perlmutter (March 2025) by joining Slurm accounting fields with DCGM metrics collected through LDMS. Maximum GPU utilization is high (10th percentile 82%) while maximum GPU memory utilization is low (75th percentile 21.5%). The authors then train LightGBM models that predict utilization and average power from six Slurm submission fields (symmetric accuracy up to 0.97) and from DCGM time series (up to 0.92 power-class accuracy). Job scripts were not analysed. Job-script relevance is limited to the over-sizing observation and the claim that predictions could help users pick an appropriate GPU node count.",
+  "instances": [
+    {
+      "instance_id": "W7148784514-i01",
+      "practice": "Requesting whole multi-GPU nodes for VASP jobs whose maximum GPU memory use stays low",
+      "quote": "This indicates that most VASP jobs utilize a small fraction of the available GPU memory.",
+      "locator": "IV. Resource and Power Utilization Analysis; Fig. 1",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Perlmutter GPU nodes (four A100 GPUs, 40 or 80 GB each); the requested node count fixes processors, memory and GPUs. The metric is the maximum over 10-second DCGM samples of fb_used/(fb_used+fb_free). Shared GPU nodes were excluded from the analysis. The source links accurate prediction of utilization to users selecting 'an appropriate number of GPU nodes ... reducing resource waste'.",
+      "benign_cases": "not stated",
+      "remedy": "Predict utilization from Slurm submission features before submission and select an appropriate number of GPU nodes (framework proposed, not deployed).",
+      "magnitude": "Maximum GPU memory utilization of VASP jobs: 10th percentile 10.24%, 75th percentile 21.54%, 95th percentile 34.35% (32,322 jobs, March 2025)."
+    },
+    {
+      "instance_id": "W7148784514-i02",
+      "practice": "Requesting GPU nodes for VASP jobs whose GPU compute activity is high (requested GPUs are kept busy)",
+      "quote": "at least 90% of the VASP jobs utilize over 82% of the GPU's capacity",
+      "locator": "IV. Resource and Power Utilization Analysis; Fig. 1",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "counterexample",
+      "conditions": "The reported figure is the maximum gpu_utilization over a job's samples, so it shows peak activity and not sustained use. The authors read it as the GPU being used almost fully.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "Maximum GPU utilization of VASP jobs: 10th percentile 82%, 75th percentile 96%, 95th percentile 100%."
+    }
+  ],
+  "tools_or_rules": [
+    "NVIDIA DCGM metrics (gpu_utilization, fb_used, fb_free, sm_active, dram_active, power_usage) collected system-wide through LDMS at 10-second intervals and joined to Slurm accounting by job ID, node list and times.",
+    "LightGBM regression on Slurm submission fields (User, JobName, Account, Category, ReqCPUs, ReqNode, ReqGPUs, ReqMem, Timelimit) to predict maximum GPU and memory utilization and average power before a job runs.",
+    "UoPC (Antici et al.): per-user kNN power-prediction baseline from Slurm submission parameters."
+  ],
+  "figure_dependent_claims": [
+    "Distribution shapes of maximum GPU utilization, memory utilization and average power (Fig. 1); only the quoted percentiles appear in the text."
+  ],
+  "snowball_leads": [
+    "Li et al. 2023, Analyzing Resource Utilization in an HPC System: A Case Study of NERSC's Perlmutter",
+    "Sencan et al. 2025, Analyzing GPU Utilization in HPC Workloads: Insights from Large-Scale Systems",
+    "Maloney et al. 2024, Analyzing HPC Monitoring Data with a View Towards Efficient Resource Utilization"
+  ],
+  "notes": "Borderline B/C. The authors state that job-script contents were not available; the over-sizing observation is application-specific (VASP) and node-granular, so the user cannot request less GPU memory except via shared nodes, which were excluded. The claim that there is often a mismatch between requested and used resources is cited from Li et al. 2023 and not measured here. Feature importance shows time limit, job name and username as the most important predictors; the paper does not frame these as anti-patterns."
+}

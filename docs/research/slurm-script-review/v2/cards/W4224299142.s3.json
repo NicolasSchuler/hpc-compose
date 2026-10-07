@@ -1,0 +1,30 @@
+{
+  "source_id": "W4224299142",
+  "title": "Unveiling User Behavior on Summit Login Nodes as a User",
+  "year": 2022,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W4224299142.md",
+  "lines_read": 247,
+  "total_lines": 247,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "exclude",
+    "criterion": "E4",
+    "reason": "Characterizes user behaviour and misuse on shared login nodes (running compute outside the batch system) rather than any practice in a batch job script or submission configuration."
+  },
+  "tier": "X",
+  "summary": "Observational study of the Summit login nodes: hourly user-space sampling for two years (2020-2021) of logged-in users, processes, CPU and memory, LSF job status and a 1 GB GPFS write-throughput probe, covering 1,967 users and 1,783,867 jobs. Reports login-node misuse (1,172 mpirun/mpiexec uses by 74 users, two users gaming cgroup limits for about 84 hours, 549 users running codes above 90% CPU, 41 users running codes without ever submitting a batch job), a correlation between many user processes and low GPFS write throughput, session lengths, and workflow system adoption. Findings concern login-node behaviour, not job-script content.",
+  "instances": [],
+  "tools_or_rules": [
+    "User-space hourly sampling script (w, top, ps, vmstat, bjobs, df, 1 GB GPFS write probe) run in tmux; a measurement method, not a checker.",
+    "Summit login-node cgroup limits: 16 hardware threads, 16 GB memory and 1 GPU per user, 0.5 hardware threads after 4 hours of CPU time, process killed after 8 hours; site policy, not a script rule."
+  ],
+  "figure_dependent_claims": [
+    "Distribution of login-node processes versus CPU utilization and duration (Figs. 10 and 11)",
+    "Cumulative growth of workflow-system processes on login nodes (Fig. 12)"
+  ],
+  "snowball_leads": [
+    "Schlagkamp 2016, Understanding User Behavior: From HPC to HTC",
+    "Wolter 2006, What's Working in HPC: Investigating HPC User Behavior and Productivity"
+  ],
+  "notes": "Excluded as borderline: the study is a usage-policy topic (run on login nodes versus submit a batch job), and the scheduler is LSF, not Slurm. A reviewer who treats 'running compute on login nodes instead of submitting a job' as a submission-level omission could revisit it using these locator-level findings: Sec. 4.2 Misuse reports 1,172 mpirun/mpiexec instances from 74 users (816 spawned one process for under an hour; longest 204 hours with 16 processes) and two users who held about 50% of login-node GPU resources for about 84 consecutive hours by re-initiating sessions so cgroup limits reset (stated as harmful to other users); Sec. 4.2 High-Throughput reports 8,014 instances above 90% CPU from 549 users (27.9%), 78% of 495 programs under one hour, 4,478 Python instances from 329 users, and 41 users (1,012 instances, 12.6%) who ran such codes without ever submitting a batch job; Sec. 3.2 reports GPFS write throughput as low as 42 MB/s when more than 3,000 user processes ran for over 3 consecutive hours (weak correlation, compute-node I/O also matters). Sec. 4.3 counts workflow-manager coordinator processes on login nodes (71 users) without calling them misuse. Sec. 3.3: 705,103 of 1,783,867 jobs exited with a non-zero code (no cause analysis). Text extraction contains a corrupted repeated line (line 113) and dropped 'fi' ligatures, and Sec. 4.2 has a garbled sentence ('1,172 uses of and mpiexec')."
+}

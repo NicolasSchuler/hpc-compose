@@ -1,0 +1,1024 @@
+[
+ {
+  "id": "batch-fulton-2024-command-lines",
+  "run1_class": "Direct",
+  "v2": "A (include I1)",
+  "basis": "S4 Opus",
+  "title": "Command Lines vs. Requested Resources: How Well Do They Align?"
+ },
+ {
+  "id": "batch-agrawal-2014-xalt",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "User Environment Tracking and Problem Detection with XALT"
+ },
+ {
+  "id": "batch-rotundo-2026-anvil",
+  "run1_class": "Direct",
+  "v2": "A (include I1)",
+  "basis": "S4 Opus",
+  "title": "Anvil: executable verification of LLM-generated HPC operational artifacts"
+ },
+ {
+  "id": "batch-abraham-2022-climate-containers",
+  "run1_class": "Direct",
+  "v2": "A (include I1)",
+  "basis": "S4 Opus",
+  "title": "Evaluating Integration and Performance of Containerized Climate Applications on a HPE Cray System"
+ },
+ {
+  "id": "batch-elahi-2024-full-stack-testing",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Full-stack Approach to HPC testing"
+ },
+ {
+  "id": "batch-cruz-2024-containers-first",
+  "run1_class": "Direct",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Containers-first user environments on HPE Cray EX"
+ },
+ {
+  "id": "batch-biddiscombe-2025-user-environments",
+  "run1_class": "Direct",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Modern Software Deployment on a Multi-Tenant Cray-EX System"
+ },
+ {
+  "id": "batch-karakasis-2017-reframe",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "A regression framework for checking the health of large HPC systems"
+ },
+ {
+  "id": "batch-fulton-2023-containers-everywhere",
+  "run1_class": "Direct",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Containers Everywhere: Towards a Fully Containerized HPC Platform"
+ },
+ {
+  "id": "batch-canon-2016-shifter",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Shifter: Containers for HPC"
+ },
+ {
+  "id": "batch-yoo-2003-slurm",
+  "run1_class": "Direct",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "SLURM: Simple Linux Utility for Resource Management"
+ },
+ {
+  "id": "batch-jette-2023-slurm-architecture",
+  "run1_class": "Direct",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Architecture of the Slurm Workload Manager"
+ },
+ {
+  "id": "batch-shao-2022-job-script-generator",
+  "run1_class": "Direct",
+  "v2": "C (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "NERSC Job Script Generator"
+ },
+ {
+  "id": "batch-madonna-2026-sarus-suite",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Sarus Suite: Cloud-native Containers for HPC"
+ },
+ {
+  "id": "batch-benedicic-2019-sarus",
+  "run1_class": "Direct",
+  "v2": "C (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Sarus: Highly Scalable Docker Containers for HPC Systems"
+ },
+ {
+  "id": "batch-benedicic-2017-portable-containers",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Portable, high-performance containers for HPC"
+ },
+ {
+  "id": "batch-shifter-2018-blue-waters",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Container solutions for HPC Systems: A Case Study of Using Shifter on Blue Waters"
+ },
+ {
+  "id": "batch-jakobsche-2020-pap",
+  "run1_class": "Direct",
+  "v2": "X (exclude E2)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "PAP: Performance Analysis Portal for HPC Applications"
+ },
+ {
+  "id": "batch-townsend-nicholson-2020-education",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Educating and engaging new communities of practice with high performance computing through the integration of teaching and research"
+ },
+ {
+  "id": "batch-telatin-2026-nbi-slurm",
+  "run1_class": "Direct",
+  "v2": "C (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "NBI-Slurm: Simplified submission of Slurm jobs with energy saving mode"
+ },
+ {
+  "id": "batch-alnasir-2021-fifteen-tips",
+  "run1_class": "Direct",
+  "v2": "A (include I1)",
+  "basis": "S4 Opus",
+  "title": "Fifteen quick tips for success with HPC, i.e., responsibly BASHing that Linux cluster"
+ },
+ {
+  "id": "batch-majee-2024-deepops",
+  "run1_class": "Excluded",
+  "v2": "excluded (run 1)",
+  "basis": "kept",
+  "title": "DeepOps & SLURM: Your GPU Cluster Guide"
+ },
+ {
+  "id": "batch-biggs-2024-hpc-support",
+  "run1_class": "Excluded",
+  "v2": "excluded (run 1)",
+  "basis": "kept",
+  "title": "Outcomes of HPC User Support using a Science Gateway AI Assistant"
+ },
+ {
+  "id": "batch-stephey-2022-podman",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Scaling Podman on Perlmutter: Embracing a community-supported container ecosystem"
+ },
+ {
+  "id": "methods-drive",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "DRIVE: Dockerfile Rule Mining and Violation Detection"
+ },
+ {
+  "id": "methods-binnacle",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Learning from, Understanding, and Supporting DevOps Artifacts for Docker"
+ },
+ {
+  "id": "methods-bash-wild",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Bash in the Wild: Language Usage, Code Smells, and Bugs"
+ },
+ {
+  "id": "methods-glitch",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "GLITCH: Automated Polyglot Security Smell Detection in Infrastructure as Code"
+ },
+ {
+  "id": "methods-gha-compliance",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "An Empirical Study of Complexity, Heterogeneity, and Compliance of GitHub Actions Workflows"
+ },
+ {
+  "id": "methods-configv",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Synthesizing Configuration File Specifications with Association Rule Learning"
+ },
+ {
+  "id": "methods-dockermock",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "DockerMock: Pre-Build Detection of Dockerfile Faults through Mocking Instruction Execution"
+ },
+ {
+  "id": "methods-temporary-file-study",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "An Empirical Case Study on the Temporary File Smell in Dockerfiles"
+ },
+ {
+  "id": "methods-temporary-file-detection",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Dockerfile TF Smell Detection Based on Dynamic and Static Analysis Methods"
+ },
+ {
+  "id": "methods-shipwright",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Shipwright: A Human-in-the-Loop System for Dockerfile Repair"
+ },
+ {
+  "id": "methods-docker-ecosystem",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "An Empirical Analysis of the Docker Container Ecosystem on GitHub"
+ },
+ {
+  "id": "methods-docker-over-time",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Revisiting Dockerfiles in Open Source Software Over Time"
+ },
+ {
+  "id": "methods-docker-smell-occurrence",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Characterizing the Occurrence of Dockerfile Smells in Open-Source Software: An Empirical Study"
+ },
+ {
+  "id": "methods-docker-refactoring",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Refactorings and Technical Debt in Docker Projects: An Empirical Study"
+ },
+ {
+  "id": "methods-gasel-control-dataflow",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Control and Data Flow in Security Smell Detection for Infrastructure as Code: Is It Worth the Effort?"
+ },
+ {
+  "id": "methods-oracle-agreement",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Do Experts Agree About Smelly Infrastructure?"
+ },
+ {
+  "id": "methods-build-script-smells",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Your Build Scripts Stink: The State of Code Smells in Build Scripts"
+ },
+ {
+  "id": "methods-abash",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "ABASH: Finding Bugs in Bash Scripts"
+ },
+ {
+  "id": "methods-fixing-docker-smells",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Fixing Dockerfile smells: an empirical study"
+ },
+ {
+  "id": "methods-gha-failures",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Why Do GitHub Actions Workflows Fail? An Empirical Study"
+ },
+ {
+  "id": "methods-glitch-demo-companion",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Polyglot Code Smell Detection for Infrastructure as Code with GLITCH"
+ },
+ {
+  "id": "methods-security-taxonomy-only",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Security smells in infrastructure as code: a taxonomy update beyond the seven sins"
+ },
+ {
+  "id": "methods-hpc-performance-bugs-boundary",
+  "run1_class": "Excluded",
+  "v2": "excluded (run 1)",
+  "basis": "kept",
+  "title": "An Empirical Study of High Performance Computing (HPC) Performance Bugs"
+ },
+ {
+  "id": "methods-rudsea",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "RUDSEA: Recommending Updates of Dockerfiles via Software Environment Analysis"
+ },
+ {
+  "id": "methods-rehearsal",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Rehearsal: A Configuration Verification Tool for Puppet"
+ },
+ {
+  "id": "methods-puppet-faults",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Practical Fault Detection in Puppet Programs"
+ },
+ {
+  "id": "methods-smelly-variables",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Smelly Variables in Ansible Infrastructure Code: Detection, Prevalence, and Lifetime"
+ },
+ {
+  "id": "methods-incorrect-build-rules",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Detecting Incorrect Build Rules"
+ },
+ {
+  "id": "methods-convergence",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Asserting Reliable Convergence for Configuration Management Scripts"
+ },
+ {
+  "id": "methods-veribuild",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "Escaping Dependency Hell: Finding Build Dependency Errors with the Unified Dependency Graph"
+ },
+ {
+  "id": "methods-buildfs",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "A Model for Detecting Faults in Build Specifications"
+ },
+ {
+  "id": "methods-buildsonic",
+  "run1_class": "Transferable analysis method",
+  "v2": "related-work (E7)",
+  "basis": "protocol rule",
+  "title": "BuildSonic: Detecting and Repairing Performance-Related Configuration Smells for Continuous Integration Builds"
+ },
+ {
+  "id": "placement-cp2k-affinity",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Performance Analysis of CP2K Code for Ab Initio Molecular Dynamics"
+ },
+ {
+  "id": "placement-caraml",
+  "run1_class": "Direct",
+  "v2": "A (include I1)",
+  "basis": "S4 Opus",
+  "title": "Performance and Power: Systematic Evaluation of AI Workloads on Accelerators with CARAML"
+ },
+ {
+  "id": "placement-likwid",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "LIKWID: Lightweight Performance Tools"
+ },
+ {
+  "id": "placement-mpibind",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "mpibind: A Memory-Centric Affinity Algorithm for Hybrid Applications"
+ },
+ {
+  "id": "placement-memory-hierarchy-mapping",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Achieving Transparency Mapping Parallel Applications: A Memory Hierarchy Affair"
+ },
+ {
+  "id": "placement-system-noise-smt",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "System Noise Revisited: Enabling Application Scalability and Reproducibility with SMT"
+ },
+ {
+  "id": "placement-thread-heterogeneity",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Accommodating Thread-Level Heterogeneity in Coupled Parallel Applications"
+ },
+ {
+  "id": "placement-collective-io-placement",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Optimized Process Placement for Collective I/O Operations"
+ },
+ {
+  "id": "placement-thread-pinning",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Performance Evaluation and Analysis of Thread Pinning Strategies on Multi-Core Platforms: Case Study of SPEC OMP Applications on Intel Architectures"
+ },
+ {
+  "id": "placement-hwloc",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "X (exclude E2)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "hwloc: A Generic Framework for Managing Hardware Affinities in HPC Applications"
+ },
+ {
+  "id": "placement-cp2k-cray",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "CP2K Performance from Cray XT3 to XC30"
+ },
+ {
+  "id": "placement-progress-threads",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Study on progress threads placement and dedicated cores for overlapping MPI nonblocking collectives on manycore processor"
+ },
+ {
+  "id": "placement-petsc-mixed-mode",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Mixed-mode implementation of PETSc for scalable linear algebra on multi-core processors"
+ },
+ {
+  "id": "placement-md-rank-thread-mix",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Performance metrics in a hybrid MPI-OpenMP based molecular dynamics simulation with short-range interactions"
+ },
+ {
+  "id": "placement-bml-affinity",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Performance Optimizations of Recursive Electronic Structure Solvers targeting Multi-Core Architectures (LA-UR-20-26665)"
+ },
+ {
+  "id": "placement-bfs-affinity",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "X (exclude E2)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Breadth First Search Vectorization on the Intel Xeon Phi"
+ },
+ {
+  "id": "placement-openmp-affinity-design",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "The Design of OpenMP Thread Affinity"
+ },
+ {
+  "id": "placement-cp2k-xeon-phi",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Optimising CP2K for the Intel Xeon Phi"
+ },
+ {
+  "id": "placement-efficient-mpi-placement",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Towards an Efficient Process Placement Policy for MPI Applications in Multicore Environments"
+ },
+ {
+  "id": "placement-near-optimal-numa",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Near-Optimal Placement of MPI Processes on Hierarchical NUMA Architectures"
+ },
+ {
+  "id": "placement-multicore-placement",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Process Placement in Multicore Clusters: Algorithmic Issues and Practical Techniques"
+ },
+ {
+  "id": "placement-mpipp",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "MPIPP: An Automatic Profile-guided Parallel Process Placement Toolset for SMP Clusters and Multiclusters"
+ },
+ {
+  "id": "placement-fault-aware-placement",
+  "run1_class": "Excluded",
+  "v2": "excluded (run 1)",
+  "basis": "kept",
+  "title": "Improving the Performance and Resilience of MPI Parallel Jobs with Topology and Fault-Aware Process Placement"
+ },
+ {
+  "id": "placement-cori-users",
+  "run1_class": "Direct",
+  "v2": "A (include I1)",
+  "basis": "S4 Opus",
+  "title": "Preparing NERSC users for Cori, a Cray XC40 system with Intel Many Integrated Cores"
+ },
+ {
+  "id": "placement-hemelb-variability",
+  "run1_class": "Direct",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Exascale potholes for HPC: Execution performance and variability analysis of the flagship application code HemeLB"
+ },
+ {
+  "id": "placement-hybrid-cug",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Communication Characteristics and Hybrid MPI/OpenMP Parallel Programming on Clusters of Multi-core SMP Nodes"
+ },
+ {
+  "id": "placement-oversubscription-wende",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "The Impact of Process Placement and Oversubscription on Application Performance: A Case Study for Exascale Computing"
+ },
+ {
+  "id": "resources-perlmutter-utilization",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Analyzing Resource Utilization in an HPC System: A Case Study of NERSC\u2019s Perlmutter"
+ },
+ {
+  "id": "resources-memory-prediction",
+  "run1_class": "Direct",
+  "v2": "C (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Helping HPC Users Specify Job Memory Requirements via Machine Learning"
+ },
+ {
+  "id": "resources-tacc-stats",
+  "run1_class": "Direct",
+  "v2": "A (include I1)",
+  "basis": "S4 Opus",
+  "title": "Comprehensive Resource Use Monitoring for HPC Systems with TACC Stats"
+ },
+ {
+  "id": "resources-xdmod-measurement",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Comprehensive job level resource usage measurement and analysis for XSEDE HPC systems"
+ },
+ {
+  "id": "resources-tacc-system-monitoring",
+  "run1_class": "Direct",
+  "v2": "A (include I1)",
+  "basis": "S4 Opus",
+  "title": "Understanding Application and System Performance Through System-wide Monitoring"
+ },
+ {
+  "id": "resources-node-sharing",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "An Analysis of Node Sharing on HPC Clusters using XDMoD/TACC_Stats"
+ },
+ {
+  "id": "resources-holistic-memory",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "A Holistic View of Memory Utilization on HPC Systems: Current and Future Trends"
+ },
+ {
+  "id": "resources-memory-underutilization",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "On the Memory Underutilization: Exploring Disaggregated Memory on HPC Systems"
+ },
+ {
+  "id": "resources-quantifying-memory",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Quantifying Memory Underutilization in HPC Systems and Using it to Improve Performance via Architecture Support"
+ },
+ {
+  "id": "resources-cori-disaggregation",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "A Case For Intra-rack Resource Disaggregation in HPC"
+ },
+ {
+  "id": "resources-archer-memory",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "A survey of application memory usage on a national supercomputer: An analysis of memory requirements on ARCHER"
+ },
+ {
+  "id": "resources-titan-utilization",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Learning from Five-year Resource-Utilization Data of Titan System"
+ },
+ {
+  "id": "resources-hpc-usage-behavior",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "HPC Usage Behavior Analysis and Performance Estimation with Machine Learning Techniques"
+ },
+ {
+  "id": "resources-zerosum",
+  "run1_class": "Direct",
+  "v2": "A (include I1)",
+  "basis": "S4 Opus",
+  "title": "ZeroSum: User Space Monitoring of Resource Utilization and Contention on Heterogeneous HPC Systems"
+ },
+ {
+  "id": "resources-juwels-utilization",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Analyzing HPC Monitoring Data With a View Towards Efficient Resource Utilization"
+ },
+ {
+  "id": "resources-nersc-users",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Towards understanding HPC users and systems: A NERSC case study"
+ },
+ {
+  "id": "resources-job-failure-prediction",
+  "run1_class": "Direct",
+  "v2": "A (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "HPC Jobs Classification and Resource Prediction to Minimize Job Failures"
+ },
+ {
+  "id": "resources-iu-gpu",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Monitoring and characterizing GPU Usage"
+ },
+ {
+  "id": "resources-cscs-gpu",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C (exclude E3)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "GPU Usage Reporting"
+ },
+ {
+  "id": "resources-keeneland-gpu",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "An Analysis of GPU Utilization Trends on the Keeneland Initial Delivery System"
+ },
+ {
+  "id": "resources-jobstats",
+  "run1_class": "Direct",
+  "v2": "A (include I1)",
+  "basis": "S4 Opus",
+  "title": "Jobstats: A Slurm-Compatible Job Monitoring Platform for CPU and GPU Clusters"
+ },
+ {
+  "id": "resources-jobstats-gpu-interventions",
+  "run1_class": "Direct",
+  "v2": "A (include I1)",
+  "basis": "S4 Opus",
+  "title": "Getting the Most Out of Your GPUs: Automatic Cancellation of Low Efficiency Jobs, GPU Fractionalization, Detailed Metrics, and GPU Sharing"
+ },
+ {
+  "id": "resources-open-xdmod",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Open XDMoD: A Tool for the Comprehensive Management of High-Performance Computing Resources"
+ },
+ {
+  "id": "resources-rapid-understanding",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Toward Rapid Understanding of Production HPC Applications and Systems"
+ },
+ {
+  "id": "resources-gpu-utilization-2025",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Analyzing GPU Utilization in HPC Workloads: Insights from Large-Scale Systems"
+ },
+ {
+  "id": "resources-remora",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "REMORA: a Resource Monitoring Tool for Everyone"
+ },
+ {
+  "id": "walltime-pbs-soft-limits",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Improving Accuracy of Walltime Estimates in PBS Professional Using Soft Walltimes"
+ },
+ {
+  "id": "walltime-modeling",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Modeling User Runtime Estimates"
+ },
+ {
+  "id": "walltime-predictions",
+  "run1_class": "Direct",
+  "v2": "X predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Backfilling Using System-Generated Predictions Rather Than User Runtime Estimates"
+ },
+ {
+  "id": "walltime-dynamics",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "The Dynamics of Backfilling: Solving the Mystery of Why Increased Inaccuracy May Help"
+ },
+ {
+  "id": "walltime-impact",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S4 Opus",
+  "title": "The Impact of More Accurate Requested Runtimes on Production Job Scheduling Performance"
+ },
+ {
+  "id": "walltime-correction",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Correcting Job Walltime in a Resource-Constrained Environment"
+ },
+ {
+  "id": "walltime-user-dialogue",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "On the User\u2013Scheduler Dialogue: Studies of User-Provided Runtime Estimates and Utility Functions"
+ },
+ {
+  "id": "walltime-inaccuracy-study",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "User Estimates Inaccuracy Study in HPC Scheduler"
+ },
+ {
+  "id": "walltime-underestimation-ml",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Machine Learning Predictions for Underestimation of Job Runtime on HPC System"
+ },
+ {
+  "id": "walltime-inherently-inaccurate",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Are User Runtime Estimates Inherently Inaccurate?"
+ },
+ {
+  "id": "workflows-metaq",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "METAQ: Bundle Supercomputing Tasks"
+ },
+ {
+  "id": "workflows-uq-task-scheduling",
+  "run1_class": "Direct",
+  "v2": "A (include I1)",
+  "basis": "S4 Opus",
+  "title": "A Performance Analysis of Task Scheduling for UQ Workflows on HPC Systems"
+ },
+ {
+  "id": "workflows-practical-schedulers",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Three Practical Workflow Schedulers for Easy Maximum Parallelism"
+ },
+ {
+  "id": "workflows-balsam-dynamic",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Balsam: Automated Scheduling and Execution of Dynamic, Data-Intensive HPC Workflows"
+ },
+ {
+  "id": "workflows-many-tasks-summit",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Characterizing the Performance of Executing Many-tasks on Summit"
+ },
+ {
+  "id": "workflows-flux-exascale",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "X predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Flux: Overcoming Scheduling Challenges for Exascale Workflows"
+ },
+ {
+  "id": "workflows-pegasus-mpi",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Enabling Large-scale Scientific Workflows on Petascale Resources Using MPI Master/Worker"
+ },
+ {
+  "id": "workflows-pegasus-clustering",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "A (include I1)",
+  "basis": "S4 Opus",
+  "title": "Workflow Task Clustering for Best Effort Systems with Pegasus"
+ },
+ {
+  "id": "workflows-radical-parsl",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "RADICAL-Pilot and Parsl: Executing Heterogeneous Workflows on HPC Platforms"
+ },
+ {
+  "id": "workflows-parsl",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Parsl: Pervasive Parallel Programming in Python"
+ },
+ {
+  "id": "workflows-job-management-task-bundling",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Job Management and Task Bundling"
+ },
+ {
+  "id": "workflows-balsam-realtime",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Toward Real-time Analysis of Experimental Science Workloads on Geographically Distributed Supercomputers"
+ },
+ {
+  "id": "workflows-radical-leadership",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Design and Performance Characterization of RADICAL-Pilot on Leadership-class Platforms"
+ },
+ {
+  "id": "workflows-pilot-systems",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Using Pilot Systems to Execute Many Task Workloads on Supercomputers"
+ },
+ {
+  "id": "workflows-radical-pmix",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "RADICAL-Pilot and PMIx/PRRTE: Executing Heterogeneous Workloads at Large Scale on Partitioned HPC Resources"
+ },
+ {
+  "id": "workflows-falkon",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Falkon: a Fast and Light-weight tasK executiON framework"
+ },
+ {
+  "id": "workflows-loosely-coupled",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Towards Loosely-Coupled Programming on Petascale Systems"
+ },
+ {
+  "id": "workflows-swift-grid",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Realizing Fast, Scalable and Reliable Scientific Computations in Grid Environments"
+ },
+ {
+  "id": "workflows-parameterized-workflows",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Parameterized Specification, Configuration and Execution of Data-Intensive Scientific Workflows"
+ },
+ {
+  "id": "workflows-insitu-workflows",
+  "run1_class": "Direct",
+  "v2": "X (exclude E2)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Accelerating Scientific Workflows on HPC Platforms with In Situ Processing"
+ },
+ {
+  "id": "workflows-task-packing-parallel-programs-excluded",
+  "run1_class": "Excluded",
+  "v2": "excluded (run 1)",
+  "basis": "kept",
+  "title": "Task Packing: Efficient task scheduling in unbalanced parallel programs to maximize CPU utilization"
+ },
+ {
+  "id": "workflows-nextflow-deployment",
+  "run1_class": "Direct",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Balancing Workload Performance and Slurm Stress: Four Nextflow Deployment Strategies"
+ },
+ {
+  "id": "workflows-mpi-fault-tolerance",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Supporting Task-level Fault-Tolerance in HPC Workflows by Launching MPI Jobs inside MPI Jobs"
+ },
+ {
+  "id": "workflows-mpi-jm",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "C predicted (not re-read)",
+  "basis": "S5a pre-class",
+  "title": "Job Management with mpi_jm"
+ },
+ {
+  "id": "workflows-trailing-tasks",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Scheduling Many-Task Workloads on Supercomputers: Dealing with Trailing Tasks"
+ },
+ {
+  "id": "workflows-data-diffusion",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Accelerating Large-scale Data Exploration through Data Diffusion"
+ },
+ {
+  "id": "workflows-insitu-ensemble-assessment",
+  "run1_class": "Supporting HPC evidence",
+  "v2": "B (include I1)",
+  "basis": "S3 Sonnet full re-read",
+  "title": "Performance assessment of ensembles of in situ workflows under resource constraints"
+ }
+]

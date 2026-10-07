@@ -1,0 +1,168 @@
+{
+  "source_id": "W1509413870",
+  "title": "Adaptive Selection of Partition Size for Supercomputer Requests",
+  "year": 2000,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W1509413870.md",
+  "lines_read": 354,
+  "total_lines": 354,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Quantifies the turn-around cost of the user-chosen partition size (node count) and wall-time accuracy on a backfilling supercomputer, and evaluates an application-level request-crafting tool; the practice is the user's fixed (n, tr) request."
+  },
+  "tier": "B",
+  "summary": "Simulation study (56,000 runs on four SP2 workload logs: ANL, CTC, KTH, SDSC; conservative backfilling) of SA, a request-crafting tool that picks the partition size of a moldable job by simulating all candidate requests against the scheduler availability list. Compared with the user's logged request, the geometric mean turn-around time falls from 1259.9 s to 453.3 s with 7 candidate sizes (relative performance 2.78) and to 423.6 s for the best candidate (2.98); with NAS benchmarks the factor is 4.19. Gains grow with job parallelism and range of choices and shrink with system load; accuracy of wall-time estimates matters little.",
+  "instances": [
+    {
+      "instance_id": "W1509413870-i01",
+      "practice": "Submitting a fixed node-count request for a moldable job without regard to current queue state",
+      "quote": "The turn-around time of best choice is around a third of the turn-around time attained by the user’s choice, yielding a relative performance of 2.98.",
+      "locator": "Section 4 Results, Table 2 and Table 3",
+      "element": "B",
+      "consequences": [
+        "F5"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Simulation with conservative backfilling; moldable jobs; speed-up generated with Downey's model (A and sigma drawn uniformly) with 3, 5 or 7 candidate sizes spread over a range; user's choice is the logged request of a randomly chosen job; four SP2 logs (ANL, CTC, KTH, SDSC). The best-choice strategy is not achievable in practice (needs perfect execution time knowledge); the gain grows with job parallelism A, number of choices and range of choices, is highest for medium-size jobs, and decreases as system load grows. The user cannot in general estimate wait time because it depends on n, tr, the scheduler and the current load.",
+      "benign_cases": "Gain falls with load and for small jobs (see W1509413870-i05 and i06).",
+      "remedy": "Craft the request adaptively: simulate submitting each candidate (n, tr) against the scheduler's availability list and submit the one with the smallest predicted turn-around time (SA tool); requires knowledge of the scheduler and current system state.",
+      "magnitude": "Geometric mean turn-around (s): user's choice 1259.9; SA with 3, 5, 7 choices 600.2, 525.3, 453.3; best choice 423.6 (relative performance 2.10, 2.40, 2.78, 2.98). With NAS benchmarks: 1164.70 vs SA 278.04 (4.19x) vs best 253.05 (4.60x)."
+    },
+    {
+      "instance_id": "W1509413870-i02",
+      "practice": "Requesting more processors than the job can effectively use (n above nlimit)",
+      "quote": "But since there is no advantage in requesting n > nlimit",
+      "locator": "Section 2 Scheduling Jobs on Supercomputers",
+      "element": "B",
+      "consequences": [
+        "F2",
+        "F5"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Execution time generally decreases with n but levels off or even increases for n above nlimit; increasing n might result in a larger wait time because more resources have to be available for the job to start. Not measured separately.",
+      "benign_cases": "not stated",
+      "remedy": "Do not request more than nlimit processors.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W1509413870-i03",
+      "practice": "Requesting much more wall time than the job uses (low accuracy a = used/requested time)",
+      "quote": "While it is true that small values of a (say a £ 0.2) result in greater turn-around times for all strategies, we expected this to happen more intensely.",
+      "locator": "Section 4.3 Results by Information Available to SA, Figure 8",
+      "element": "C",
+      "consequences": [
+        "F5"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Mechanism: a large request is harder to fit in the availability list and harder to backfill. In simulation a is uniformly distributed between 0 and 1; the effect on turn-around appears only for small a (about 0.2 or below) and is smaller than the authors expected; very small a (about 0.1 or below) slightly reduces the relative performance of SA. Conservative backfilling.",
+      "benign_cases": "Over-estimated run times only slightly hurt turn-around in these simulations.",
+      "remedy": "not stated",
+      "magnitude": "not stated (shown in Fig. 8 only)"
+    },
+    {
+      "instance_id": "W1509413870-i04",
+      "practice": "Inaccurate (over-estimated) wall-time requests under backfilling",
+      "quote": "Our results seem to corroborate other studies that have found inaccurate user’s estimates not to significantly hurt performance",
+      "locator": "Section 4.3 Results by Information Available to SA",
+      "element": "C",
+      "consequences": [
+        "F5"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Simulated conservative backfilling on SP2 logs; accuracy a shows almost no impact on the maximum improvement and little impact on the performance attained by SA; NAS-benchmark experiments show the same tolerance. Cited prior studies: Feitelson 1998, Zotkin 1999.",
+      "benign_cases": "Wall-time inaccuracy has little effect except for very low accuracy (about 0.2 or below).",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W1509413870-i05",
+      "practice": "Fixed node-count request that ignores queue state when the system is heavily loaded",
+      "quote": "This suggests that adaptively selecting which request to submit becomes less useful as the load in system grows.",
+      "locator": "Section 4.1 Results by the State of the System, Figure 3",
+      "element": "B",
+      "consequences": [
+        "F5"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Relative load N = jobs in system (running and waiting) divided by processors; relative performance of both SA and best choice decreases as N increases, while turn-around time increases with N because arriving jobs wait longer.",
+      "benign_cases": "At high load the user's fixed request is closer to the best achievable choice.",
+      "remedy": "not stated",
+      "magnitude": "not stated (figure-dependent)"
+    },
+    {
+      "instance_id": "W1509413870-i06",
+      "practice": "Tuning the node-count request of small, short jobs",
+      "quote": "A closer look at the jobs with small L reveals that most of them have very small turn-around times (up to 300 seconds).",
+      "locator": "Section 4.2 Results by Characteristics of the Job",
+      "element": "B",
+      "consequences": [
+        "F5"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Small sequential execution time L; the authors conjecture that small jobs are easier to schedule in the presence of backfilling and thus get through the system quickly, minimizing the benefits of adaptive request selection. The relative gain is also lower for very large L because execution time dominates turn-around.",
+      "benign_cases": "Small jobs under backfilling already get through quickly, so choosing the request size matters little.",
+      "remedy": "not stated",
+      "magnitude": "not stated (conjecture)"
+    },
+    {
+      "instance_id": "W1509413870-i07",
+      "practice": "Choosing the smallest feasible node count for a moldable job to look good on slowdown",
+      "quote": "one can often improve the slowdown by selecting nmin ... The problem is that such a strategy can (and often does) increase the turn-around time.",
+      "locator": "Section 3.4 The Performance Criteria",
+      "element": "B",
+      "consequences": [
+        "F5"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Argument about the choice of performance metric among multiple possible requests (slowdown = turn-around / execution time); not measured in the paper as a user behaviour.",
+      "benign_cases": "not stated",
+      "remedy": "Optimize turn-around time (geometric mean) rather than slowdown.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W1509413870-i08",
+      "practice": "Submitting the same job to all available supercomputers (submit-to-all)",
+      "quote": "it increases the load on all supercomputers, and thus might produce a bad Bushel of AppLeS effect.",
+      "locator": "Section 5 Future Work",
+      "element": "G",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Speculative: the paper says submit-to-all guarantees a turn-around no worse than picking one machine but might hurt the whole system if many users do it; not evaluated.",
+      "benign_cases": "Guarantees a turn-around time that is at least no worse than selecting one supercomputer.",
+      "remedy": "Suggested site policy: charge for submission as well as execution.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "SA (Supercomputer AppLeS): chooses the partition size and corresponding time request for a moldable job by simulating all candidate requests against the scheduler's availability list (conservative backfilling) and picking the smallest predicted turn-around time"
+  ],
+  "figure_dependent_claims": [
+    "Dependence of relative performance on load N, sequential time L, average parallelism A, range of choices and accuracy a (Figs. 3-9)",
+    "Insensitivity of SA to the coefficient of variance of parallelism sigma (Fig. 7)",
+    "NAS benchmark results by kind of benchmark, load and accuracy (Figs. 10-12)"
+  ],
+  "snowball_leads": [
+    "Zotkin 1999, Job-Length Estimation and Performance in Backfilling Schedulers",
+    "Feitelson 1998, Utilization and predictability in scheduling the IBM SP2 with backfilling"
+  ],
+  "notes": "Year is not printed in the text; refs date it to 2000 (JSSPP workshop paper). Results come from simulation with a synthetic Downey speed-up model and alternate requests generated around the user's logged request; the 'user's choice' baseline need not be one of the generated candidates. Under conservative backfilling arriving jobs never delay existing ones, which differs from schedulers where they can (Slurm priority scheduling). Moldable-job premise: users must supply several candidate sizes. The text extraction garbles table and figure data (some URLs shifted by letter), so numbers are taken from Tables 2 and 3 in prose. No Slurm commands are named."
+}

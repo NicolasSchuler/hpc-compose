@@ -1,0 +1,140 @@
+{
+  "source_id": "walltime-impact",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 468,
+  "total_lines": 468,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Reports how users set requested runtimes on a production system (mostly one of four coarse default classes, large over-estimation) and measures by trace-driven simulation what approximately accurate requests, partial compliance and test runs change for wait time and slowdown. This is consequence and prevalence evidence for a user-controlled time-request practice, not only scheduler design (Section 3 on reservations and priority weights is E1-type material and is not extracted).",
+    "changed_from_s3": false
+  },
+  "tier": "B",
+  "tier_changed_from_s3": true,
+  "appraisal": {
+    "design": "simulation",
+    "credibility_concerns": [
+      "Single system and era: ten monthly traces (Oct 2000 to Jul 2001) of the NCSA Origin 2000 under a Maui-style scheduler; results are shown for five representative months only.",
+      "The headline benefits are for the authors' own priority functions (LXF&W and square-root variants) that use requested runtime to favour short jobs; the FCFS-backfill effect is much smaller and appears mainly under exceptionally heavy load.",
+      "Accurate requests are synthetic: R* = min(R, kT) uses the true runtime T, compliant jobs are selected at random (not correlated with users or job types), and simulated requests never exceed the logged request; the cost of under-estimation is not studied.",
+      "Test-run parameters (min(1 h, 10% of R), 25% of jobs needing a test run, resubmission at 2T) are assumptions, not observed user behaviour; feasibility for iterative and convergence-driven codes is a stated hypothesis.",
+      "Most quantitative results are only in figures (Figs. 6-11); the text gives a few summary numbers (factor two to six slowdown, up to 60%, 20%, 50%, order of magnitude). No variance or repeated runs are reported.",
+      "PDF extraction drops the fi ligature and garbles tables, figure labels and the square-root symbol in policy names."
+    ],
+    "applicability_to_current_slurm": "medium: the prevalence findings (coarse default time classes, most jobs using a small fraction of their request) and the FCFS-backfill results transfer to Slurm's backfill scheduler, which uses the time limit to decide backfill; the large priority-related gains assume a priority function that favours short requested runtimes, which Slurm's multifactor priority does not do by default (reviewer note, not stated in the source)."
+  },
+  "instance_review": [
+    {
+      "instance_id": "walltime-impact-i01",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim (Section 2.2, Fig. 1(b) discussion). The percentages for R = 400 h and R = 50 h, the introduction's 30% of jobs requesting 200 h or more ending in under ten hours (citing [9]) and the Cirne and Berman SP2 figure are faithful. No consequence is attached to this observation in the passage, so F5 inferred is correct."
+    },
+    {
+      "instance_id": "walltime-impact-i02",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "Trace-driven simulation of high-performance backfill policies that favour short jobs (results shown for the square-root LXF&W variant; stated to be similar for the square-root STF&W variant and LXF&W) on O2K months including exceptionally heavy load. Mechanism stated: accurate requests let the scheduler give priority to jobs that are actually shorter. Perfect and approximately accurate (R* = min(R, 2T)) requests give similar improvements; average slowdown improves dramatically in every month, including typical-load July 2001. Accurate requests also improve the 95th-percentile wait for all jobs, the average wait of short jobs (up to 10 hours) and of jobs requesting more than 16 processors, and the maximum wait for all but the very largest jobs, without increasing the average wait of long jobs. The factor of two to six depends on system load and the fraction of jobs with the more accurate requests."
+      },
+      "reason": "Quote verbatim (Abstract). S3 conditions added a reviewer claim about Slurm's default multifactor policy that the source does not make (moved to the appraisal), and omitted that the slowdown gain holds even at typical load for these policies, unlike FCFS-backfill, and that the large-job and short-job wait improvements are stated. Consequence F5 stated is correct."
+    },
+    {
+      "instance_id": "walltime-impact-i03",
+      "verdict": "modify",
+      "corrections": {
+        "evidence_type": "mechanism"
+      },
+      "reason": "Quote verbatim (Section 2.3). The quoted sentence is the authors' mechanism explaining why earlier simulations found that randomly inflated requests did not hurt (or slightly helped) average wait and slowdown; the measured results are second-hand, from cited SP2 studies, and this paper does not reproduce them. Conditions, caveat on unmeasured maximum wait and benign cases are faithful."
+    },
+    {
+      "instance_id": "walltime-impact-i04",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim (Section 4.2). FCFS-backfill with two reservations, the heavy-load restriction, the 60% February 2001 slowdown figure, the stated mechanism (easier backfill of short jobs, shorter backfill windows for long jobs), the typical-load benign case and the lower impact of R* = kT are all faithful."
+    },
+    {
+      "instance_id": "walltime-impact-i05",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Over-estimating requested runtime under plain FCFS-backfill at typical system load"
+      },
+      "reason": "Quote verbatim (Introduction). The S3 practice ('Expecting accurate requested runtimes to change ...') describes a belief rather than a script practice; the counterexample is that inaccurate (over-estimated) requests cost little under FCFS-backfill at typical load. Conditions, including this paper's note that the conclusion fails for heavier loads and for short-job-favouring policies, are faithful."
+    },
+    {
+      "instance_id": "walltime-impact-i06",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "Simulated requests R* = min(R, kT) with k = 2 under the short-job-favouring priority backfill policies; k = 1.2 performs slightly better (results omitted). Simulated requests never exceed the logged request and are never reduced below kT, so the paper does not evaluate the cost of requests shorter than actual runtime; the O2K scheduler evicts a job one hour after its requested runtime. Under plain FCFS-backfill, approximately accurate requests (R* = kT) have a somewhat lower impact than perfect requests (not shown)."
+      },
+      "reason": "Quote verbatim (Abstract). S3 lost the qualifier that under FCFS-backfill factor-k requests give somewhat less of the benefit than perfect requests, so the 'nearly all of the improvement' claim is specific to the short-job-favouring policies. The rest of the conditions is kept, reworded to describe what the simulation does rather than assert a limitation the paper does not state."
+    },
+    {
+      "instance_id": "walltime-impact-i07",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "Hybrid scenarios on the square-root LXF&W-backfill policy in which a random 80% (hybrid 4:1) or 60% (hybrid 3:2) of jobs have approximately accurate requests (R* = min(R, 2T)). Per-job comparison is for hybrid(3:2) and jobs with actual runtime up to 50 hours; the wait improvements are for months during and immediately following extremely heavy load, while the slowdown improvement holds for any month. Jobs with approximately accurate requests also improve the average and 95th-percentile wait of the inaccurate jobs compared with all jobs using trace requests. Hybrid(4:1) has average and 95th-percentile wait similar to all-perfect requests; further reducing the compliant fraction makes the system increasingly similar to the all-trace case."
+      },
+      "reason": "Quote verbatim (Conclusions). S3 omitted the stated spill-over benefit to inaccurate jobs, the diminishing return as the compliant fraction falls, and the fact that the wait improvements are restricted to heavy-load periods while the slowdown gain holds in every month. Magnitudes and the over-50-hour benign case are faithful."
+    },
+    {
+      "instance_id": "walltime-impact-i08",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim (Section 4 opening). The authors' inference about coarse-grain defaults and the missing incentive under the current policy is reported as their explanation, and no percentage is invented. The consequence is not named in this passage, so F5 inferred is correct."
+    },
+    {
+      "instance_id": "walltime-impact-i09",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "Simulated on the square-root LXF&W-backfill policy with R* = min(R, 2T). A test run requests min(1 hour, 10% of the user request); if the job runs longer it is resubmitted with request 2T, and the test-run wait and runtime are counted in total wait. Of the jobs given more accurate requests, 25% (100% as a pessimistic case) need a test run and the rest are assumed to estimate from previous runs. The 25% case is very similar to perfect requests for every measure except average slowdown in February 2001. In hybrid scenarios where only 50% or 80% of jobs improve their requests (25% of them via test runs), average wait for short jobs, 95th-percentile wait and average slowdown are still significantly better than with trace requests, and test runs add no significant overhead in hybrid(4:1). With 100% test runs the overhead becomes prominent, although during and after heavy-load months average and 95th-percentile wait and especially average slowdown remain lower than with trace requests. Applicability to iterative codes whose iteration count or time per iteration is estimable after the first iterations is a stated hypothesis.",
+        "benign_cases": "Jobs whose request is already within a factor of two of actual runtime are assumed to need no test run, and jobs repeated with similar inputs can use previous executions instead of a test run.",
+        "magnitude": "test runs add only 1-3% to processor and memory demand per month even for 100% test runs; 35-45% of jobs per month had R > 2T and T above the test-run limit; the 25% test-run case is very similar to R* = T for all shown measures except average slowdown in February 2001"
+      },
+      "reason": "Quote verbatim (Conclusions). S3 put the 100% test-run overhead (a limitation of the remedy) into benign_cases, omitted the February 2001 slowdown exception and the partial-compliance (hybrid) test-run results, and did not record when no test run is needed."
+    },
+    {
+      "instance_id": "walltime-impact-i10",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim (Section 5). Correctly recorded as an untested feasibility hypothesis (advice) for convergence-driven codes such as stochastic optimization; the passage names no consequence, so F5 inferred is correct."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "walltime-impact-o01",
+      "practice": "Performing long initial data setup inside the allocation while the job holds its requested processors and memory",
+      "quote": "the actual job runtime in these traces includes the initial data setup time, during which the job occupies its requested resources (i.e., processors and memory) but it has not yet started its computa- tion",
+      "locator": "2.2 Workloads",
+      "element": "I",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "NCSA O2K traces October 2000 to July 2001; the authors note this as a difference from earlier traces, not as a problem, and attach no consequence.",
+      "benign_cases": "In aggregate the data setup time adds negligible total CPU and memory load each month (the extracted text reads '( 1%)'; the comparison symbol is lost).",
+      "remedy": "not stated",
+      "magnitude": "negligible aggregate load per month, but significant (e.g., 10 hours) for some jobs"
+    },
+    {
+      "instance_id": "walltime-impact-o02",
+      "practice": "Setting the runtime request without using the runtimes of previous executions of the same application",
+      "quote": "many applications are run a large number of times, and in many cases previous executions can be used to provide approximately accurate runtime requests",
+      "locator": "5.1 Improved Requested Runtimes for All Jobs; 5 (first feasibility case)",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "Stated as the reason the 100% test-run case is pessimistic. Section 5 hypothesises that many large-scale simulations run with input parameters similar to previous runs, or with changes that affect runtime predictably, so runtime can be estimated within a factor of two. In the simulated test-run scenarios, jobs that improve their request without a test run are assumed to estimate it from previous runs.",
+      "benign_cases": "not stated",
+      "remedy": "Derive the requested runtime from previous executions of the application with similar inputs.",
+      "magnitude": "not stated"
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 2,
+    "rejected_instances": 0,
+    "modified_instances": 6,
+    "comment": "Quotes and numbers were faithful, but S3 added an unsourced Slurm claim, lost the FCFS-backfill qualifier on factor-two requests and several conditions (typical-load slowdown gains, spill-over to inaccurate jobs, test-run exceptions), mis-framed one counterexample practice and missed the in-allocation data-setup observation."
+  }
+}

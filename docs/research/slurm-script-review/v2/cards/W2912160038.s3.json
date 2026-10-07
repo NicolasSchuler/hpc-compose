@@ -1,0 +1,149 @@
+{
+  "source_id": "W2912160038",
+  "title": "Job Management with mpi_jm",
+  "year": 2018,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W2912160038.md",
+  "lines_read": 106,
+  "total_lines": 106,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Identifies concrete drawbacks of script-level task bundling inside one batch allocation (one mpirun per task, user-declared resources, topology-unaware node assignment) that transfer to Slurm job scripts launching many srun or mpirun steps."
+  },
+  "tier": "A",
+  "summary": "ISC 2018 workshop paper presenting mpi_jm, a C library with a Python interface that runs many heterogeneous lattice-QCD tasks inside one large CORAL allocation with a single mpirun, replacing the authors' bash-script bundler METAQ that launched one mpirun per task. The paper lists METAQ shortcomings from production use: user-declared resources can oversubscribe nodes, a separate mpirun per task stresses service nodes and can crash the scheduler, and unaware node assignment can reduce performance. Early Sierra tests show GPU solves and CPU contractions overlaid with no GPU-task slowdown, about 20% penalty for non-native MPI libraries versus about 1% with MVAPICH 2.3, and mpirun limits at very large node counts.",
+  "instances": [
+    {
+      "instance_id": "W2912160038-i01",
+      "practice": "Bundling many tasks in one allocation with a separate mpirun or srun launch per task",
+      "quote": "simple bundling of tasks can over-tax the service nodes and crash the entire scheduler",
+      "locator": "Abstract",
+      "element": "D",
+      "consequences": ["F4"],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "warns-against",
+      "conditions": "CORAL-scale machines (Summit, Sierra). METAQ is a suite of bash scripts in which each task executes a separate mpirun (or batch-scheduler equivalent), which the source says puts a lot of stress on the service nodes. No incident data are given.",
+      "benign_cases": "not stated",
+      "remedy": "mpi_jm: one mpirun (or equivalent) launches a jm_master per node, and tasks are spawned from inside the allocation with MPI_Comm_spawn.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2912160038-i02",
+      "practice": "Declaring per-task resource needs inaccurately in a task bundler so that the allocation is oversubscribed",
+      "quote": "and accurately describe the needed resources—if the user makes an error, the available resources may be oversubscribed, yielding a performance hit",
+      "locator": "1 Introduction",
+      "element": "B",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "warns-against",
+      "conditions": "Applies to METAQ, where the job script tells the bundler the available resources and each task script declares the resources and anticipated wall-clock time it needs.",
+      "benign_cases": "not stated",
+      "remedy": "mpi_jm tracks resources itself in a scheduler process instead of relying on user declarations.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2912160038-i03",
+      "practice": "Assigning tasks to whatever nodes are free without regard to communication distance within the allocation",
+      "quote": "a suboptimal group of nodes may be set to a task ... for example—reducing performance",
+      "locator": "1 Introduction",
+      "element": "E",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "METAQ has no knowledge of the machine hardware; as tasks free and take resources, nodes that are far apart in communication terms may be combined. The source says tasks should be placed in blocks of nodes with fast communication.",
+      "benign_cases": "not stated",
+      "remedy": "Organize masters into blocks with fast communication; workers are assigned resources inside a single block.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2912160038-i04",
+      "practice": "Co-running CPU-only tasks and GPU tasks on the same nodes of one allocation",
+      "quote": "We quote only the performance of the GPU tasks, and find no performance reduction when executing both GPU and CPU tasks.",
+      "locator": "4 Initial Performance",
+      "element": "D",
+      "consequences": ["F2", "F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Early Sierra tests: GPU-capable linear solves overlaid with CPU-only tensor contractions through mpi_jm. The source says that executing contractions on CPUs while GPUs solve amortizes the cost of the contractions; with METAQ, separate assignment of GPU and CPU work depends on administrative policy.",
+      "benign_cases": "Overlaying is described as beneficial, giving a large effective saving.",
+      "remedy": "not stated",
+      "magnitude": "No GPU-task performance reduction when CPU tasks ran alongside; sustained about 20% of peak for the GPU tasks (weak-scaling-style test)."
+    },
+    {
+      "instance_id": "W2912160038-i05",
+      "practice": "Requesting a large fraction of the machine for one job type when individual tasks only scale to a few nodes",
+      "quote": "it is unlikely that LQCD can effectively use a large fraction of a CORAL machine without the ability to finely manage a large allocation",
+      "locator": "1 Introduction",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Lattice QCD solves on large lattices run on a few nodes (8, 16 or 32, not 1024). The source requires running different problem sizes simultaneously, independent contractions and new work as work completes, back-filling the allocation to ensure very little time is wasted idling.",
+      "benign_cases": "not stated",
+      "remedy": "Manage the large allocation finely with a task manager that back-fills idle resources (mpi_jm).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2912160038-i06",
+      "practice": "Launching on a very large number of nodes with default mpirun arguments",
+      "quote": "mpirun encountered some limitations that we now known can be cured with particular command-line arguments",
+      "locator": "4 Initial Performance",
+      "element": "D",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "warns-against",
+      "conditions": "Early Sierra tests at a very large node count; the paper calls these unexpected problems and does not name the arguments.",
+      "benign_cases": "not stated",
+      "remedy": "particular command-line arguments for mpirun (not specified)",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2912160038-i07",
+      "practice": "Substituting a less optimized MPI library for the vendor MPI to obtain a needed feature",
+      "quote": "other MPI libraries are not as highly optimized for these systems, yielding a ∼ 20% performance hit in our initial tests",
+      "locator": "2.4 Issues and Dependencies",
+      "element": "H",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "On CORAL systems the installed Spectrum MPI did not yet support MPI_Comm_spawn, which mpi_jm needs. Later tests with MVAPICH 2.3 showed only about a 1% slowdown relative to native Spectrum MPI.",
+      "benign_cases": "MVAPICH 2.3 showed about 1% slowdown, so the penalty depends on the substitute library.",
+      "remedy": "Use MVAPICH 2.3 in the later tests; bug reports to the vendor are in progress.",
+      "magnitude": "About 20% performance hit with other MPI libraries in initial tests; about 1% slowdown with MVAPICH 2.3."
+    },
+    {
+      "instance_id": "W2912160038-i08",
+      "practice": "Bundling independent tasks into one batch job with a script-level task manager (METAQ)",
+      "quote": "tasks launched by METAQ are robust, in the sense that the tasks are independent: if one fails the others continue happily and the relinquished resources may be dedicated to a new task",
+      "locator": "1 Introduction",
+      "element": "G",
+      "consequences": ["F7", "F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "counterexample",
+      "conditions": "Tasks are independent and the user describes the available resources in the job script; tasks are described by scripts with resources and anticipated wall-clock time. The source says METAQ was used in production for a variety of LQCD results. Separating work description from the job lets several collaborators add tasks to one job.",
+      "benign_cases": "Bundling is presented as useful when many small tasks must run on leadership resources; its drawbacks are listed in the other instances.",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "METAQ: bash scripts between the batch scheduler and the user; task scripts declare resources and anticipated wall-clock time, and the job script declares available resources.",
+    "mpi_jm: C library (jm_master per node, one jm_sched, jm_worker library) with a Python interface for task submission, resource tracking and block-based placement."
+  ],
+  "figure_dependent_claims": [
+    "Fig. 2: sustained TFlops versus number of GPUs with and without mpi_jm (weak-scaling-style test)."
+  ],
+  "snowball_leads": [
+    "Berkowitz et al. 2018, Job Management and Task Bundling (EPJ Web of Conferences 175, 09007)"
+  ],
+  "notes": "Short workshop paper. METAQ drawbacks are authors' production experience without incident counts. Several issues (MPI_Comm_spawn behaviour of MPI implementations, Spectrum MPI support) concern the library rather than job-script practice. The claim that bundling can crash the entire scheduler is asserted without data. The Fig. 2 numbers are not in the text."
+}

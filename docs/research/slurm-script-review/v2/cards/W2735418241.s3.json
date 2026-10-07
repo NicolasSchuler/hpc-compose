@@ -1,0 +1,70 @@
+{
+  "source_id": "W2735418241",
+  "title": "Learning from failure across multiple clusters: A trace-driven approach to understanding, predicting, and mitigating job terminations",
+  "year": 2017,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W2735418241.md",
+  "lines_read": 537,
+  "total_lines": 537,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Measures what high automatic task-retry limits in user-set job configuration cost (Hadoop and Google traces) and recommends capping retries, a practice that transfers conceptually to Slurm requeue and script-level retry loops; the rest of the paper is general failure characterization."
+  },
+  "tier": "C",
+  "summary": "ICDCS 2017 trace study of unsuccessful jobs in a Google cluster, a CMU Hadoop cluster (OpenCloud) and a LANL HPC cluster (3 years, 256 nodes, system 20). It compares duration, parallelism, requested resources and usage of failed, killed and finished jobs, tests root causes (resource-limit violation, fault-tolerance configuration, retries, machine outages), trains random forests to predict terminations, and proposes task cloning. Unsuccessful jobs use over 50 percent of cluster time. Retrying a failed task more than once or twice rarely succeeds, yet many users configure or allow many retries. Little is specific to Slurm job scripts.",
+  "instances": [
+    {
+      "instance_id": "W2735418241-i01",
+      "practice": "High or unbounded automatic retry limits for failing tasks (Hadoop max.attempts raised up to 100 or 130; re-execution up to 70-100 times)",
+      "quote": "While our observations above indicate that retrying tasks more than twice is almost futile, we find that many users are optimistic beyond hope, wasting significant cluster resources in the process",
+      "locator": "Section IV.C, Task failures causing job failures",
+      "element": "F",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "warns-against",
+      "conditions": "Google cluster tasks and CMU OpenCloud Hadoop jobs, where retry is the recovery mechanism; 4 percent of OpenCloud jobs changed the default limit of 4 map attempts (1 percent for reducers), and killed and failed jobs had the largest share of limits above the default. Not measured on a Slurm cluster; the LANL HPC trace has no retry data.",
+      "benign_cases": "not stated",
+      "remedy": "Cap the number of retries (see instance i02).",
+      "magnitude": "Probability that a task succeeds after one failed attempt: 42 percent (Google) and 28 percent (OpenCloud), versus 98 and 97 percent on the first attempt; after the second retry 2 percent (Google) and 11 percent (OpenCloud). 70-90 percent of failed tasks re-executed more than once, 15-30 percent more than twice, some 70-100 times."
+    },
+    {
+      "instance_id": "W2735418241-i02",
+      "practice": "No cap on the number of times a failed task or job is retried",
+      "quote": "we recommend putting a cap R on the number of times a task is retried after failure, to limit the amount of wasted resources.",
+      "locator": "Section VI.A, Policy recommendations",
+      "element": "F",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "Justified by the retry success probabilities of Fig. 6; framed as a cluster-side policy (the recommendation is to the system, not specifically to users).",
+      "benign_cases": "not stated",
+      "remedy": "A cap R on retries; the later cloning evaluation uses R = 4 retries.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2735418241-i03",
+      "practice": "Job or application without periodic checkpointing, so a failed or killed job loses its progress and intermediate results",
+      "quote": "Many programs rely on periodic checkpoints that can be used for recovery in the case of failure or to provide intermediate results for killed/failed jobs.",
+      "locator": "Section VI.A, Policy recommendations (Increasing frequency of checkpoints)",
+      "element": "C",
+      "consequences": ["F1", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "Offered as one use of the failure predictor (turn on or increase checkpointing once failure is predicted); not evaluated.",
+      "benign_cases": "not stated",
+      "remedy": "Turn on checkpointing or raise its frequency when unsuccessful execution is predicted.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [],
+  "figure_dependent_claims": [
+    "Distribution of configured maximum task retries (Fig. 5), requested resources of finished versus failed or killed jobs (Fig. 2), and the retry success curves (Fig. 6) are figures; the text gives the key numbers used above.",
+    "Job interruption rates normalized by system time for single versus multi-task jobs (Fig. 1) are figure only."
+  ],
+  "snowball_leads": [],
+  "notes": "Read completely (537 lines; text is a heavily interleaved two-column extraction). Mostly Hadoop and Google cluster data; only the LANL trace is an HPC batch system and it has no configuration or retry data, so the retry findings do not directly concern Slurm scripts (transfer is to requeue or script retry loops). Other findings that stay as context only: unsuccessful executions take more than 50 percent of cluster time in each trace; at LANL jobs that failed or were killed requested significantly more processors; 79 percent of LANL jobs ran on a single node with 70 percent versus 50 percent success for single-node and multi-node jobs, but normalized by system time parallel jobs show lower interruption rates; resource-limit violation (25 percent of failed Google tasks exceeded their memory limit at some point) is Google-specific; machine outages explain only about 5 percent of LANL job failures. The authors also note that a failed job can still have value ('jobs might generate output continuously throughout their runtime and those intermediate results can be useful'), a counterpoint to treating all failed job time as waste. Hadoop-only items: unsuccessful jobs more often disabled speculative execution (2 percent of failed jobs versus 0.02 percent of completed jobs)."
+}

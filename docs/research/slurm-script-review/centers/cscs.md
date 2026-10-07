@@ -9,15 +9,17 @@
 
 ## Passage records
 
-| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed |
-| --- | --- | --- | --- |
-| MPI plugin mismatch; MPI plugins | An incompatible PMI plugin can fail or silently start independent rank-zero processes | Defaults differ by cluster; environment can supply the setting | Resolve linked MPI runtime, defaults and launch options |
-| CPU/GPU affinity; GH200 | Multiple ranks may unintentionally choose one GPU | Deliberate sharing can benefit from MPS; application choice matters | GPU visibility alone does not prove actual device use |
-| NUMA and thread placement; AMD/OpenMP | Mapping affects locality; fewer ranks can benefit threaded codes | No universally optimal mapping; non-OpenMP runtimes differ | Need topology, runtime and workload |
-| Concurrent steps; node sharing | Step resource reservations can serialize intended concurrency | Subdivide resources, background and wait; whole-node policy differs by cluster | Allocation exclusivity and step exclusivity have different roles |
-| GPU sharing; multiple steps per GPU | MPS sharing may improve throughput while slowing individual tasks | Current example assumes similar task requirements and durations | Separate throughput from task latency |
-| Power and page policies; Slurm features | CPU/GPU power competition and transparent huge pages can affect performance | Power caps are experimental on named systems; page coalescing can hurt latency | Tuning advice needs deployment and workload evidence |
-| Shared services; Fair Usage | Bursts of submissions and heavy login-node activity disrupt shared services | Limits and permissible setup work are site-specific | Do not invent a universal query-rate threshold |
+**Synthesis use.** Separate Slurm launch/runtime advice from shared-service policy; retain GPU-sharing tradeoffs, valid defaults and experimental tuning limits.
+
+| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed | Document | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| MPI plugin mismatch; MPI plugins | An incompatible PMI plugin can fail or silently start independent rank-zero processes | Defaults differ by cluster; environment can supply the setting | Resolve linked MPI runtime, defaults and launch options | Slurm | Preparation and runtime environment (runtime compatibility); Effective submission semantics (valid resolution context) | Advice: Preparation and runtime environment (runtime compatibility); Qualification: Effective submission semantics (valid resolution context) |
+| CPU/GPU affinity; GH200 | Multiple ranks may unintentionally choose one GPU | Deliberate sharing can benefit from MPS; application choice matters | GPU visibility alone does not prove actual device use | Slurm | Placement and visibility; Capacity and scaling | Advice: Placement and visibility; Qualification: Capacity and scaling |
+| NUMA and thread placement; AMD/OpenMP | Mapping affects locality; fewer ranks can benefit threaded codes | No universally optimal mapping; non-OpenMP runtimes differ | Need topology, runtime and workload | Slurm | Placement and visibility; Capacity and scaling | Advice: Placement and visibility; Qualification: Capacity and scaling |
+| Concurrent steps; node sharing | Step resource reservations can serialize intended concurrency | Subdivide resources, background and wait; whole-node policy differs by cluster | Allocation exclusivity and step exclusivity have different roles | Slurm | Steps and lifecycle; Effective submission semantics (resolution mechanism) | Advice; Qualification |
+| GPU sharing; multiple steps per GPU | MPS sharing may improve throughput while slowing individual tasks | Current example assumes similar task requirements and durations | Separate throughput from task latency | Slurm | Capacity and scaling; Preparation and runtime environment (runtime policy tuning) | Advice; Qualification |
+| Power and page policies; Slurm features | CPU/GPU power competition and transparent huge pages can affect performance | Power caps are experimental on named systems; page coalescing can hurt latency | Tuning advice needs deployment and workload evidence | Slurm | Preparation and runtime environment (runtime policy tuning) | Advice; Qualification |
+| Shared services; Fair Usage | Bursts of submissions and heavy login-node activity disrupt shared services | Limits and permissible setup work are site-specific | Do not invent a universal query-rate threshold | Fair Usage of Shared Resources | Task granularity and scheduler load; Preparation and runtime environment (preparation location and repetition) | Advice; Qualification |
 
 ## Appraisal and use
 

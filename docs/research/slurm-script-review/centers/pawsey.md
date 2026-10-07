@@ -9,15 +9,17 @@
 
 ## Passage records
 
-| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed |
-| --- | --- | --- | --- |
-| Allocation versus launch semantics; upgrade Recommendations | Pawsey's CLI filter interprets allocation tasks as GPU-connected CPU chiplets | GPU packs and chiplets must match in the described release; srun retains ordinary task semantics | Comparing header and launch task counts literally can be wrong |
-| Version-specific request failures; upgrade examples | Previously valid requests may allocate insufficient CPU resources | Single-GPU default and explicit exclusive requests are exceptions | Rules need version, partition and plugin metadata |
-| Effective environment; Batch jobs / Job provenance | Site defaults affect export precedence; login environment setup is prescribed | Header text can be overridden by environment or CLI | Resolve effective settings rather than require a string |
-| Resource/time selection; Submitting / Launching | Time margins and thread/resource matching help scheduling and execution | Different parallel models and shared versus exclusive nodes | No universal optimal resource count |
-| Idle interactive allocations; Interactive jobs | Users must exit to release resources | Interactive debugging is legitimate | Duration and activity need runtime evidence |
-| Accounting units; Project accounting | SMT can change interpretation of reported core counts | Job, step and hardware-thread units differ | Normalize units before labeling underuse |
-| Reproducibility; Job provenance | Record software, environment, location and execution timing | Scripts alone omit externally supplied configuration | Useful requirements for a future empirical dataset |
+**Synthesis use.** Separate general scheduling guidance from version-specific GPU request interpretation. Unit normalization and provenance requirements qualify script-only diagnoses.
+
+| Warning name and locator | Source proposition and support kind | Conditions, exceptions and remedy | Analyst interpretation and information needed | Document | Family assignment | Evidence role |
+| --- | --- | --- | --- | --- | --- | --- |
+| Allocation versus launch semantics; upgrade Recommendations | Pawsey's CLI filter interprets allocation tasks as GPU-connected CPU chiplets | GPU packs and chiplets must match in the described release; srun retains ordinary task semantics | Comparing header and launch task counts literally can be wrong | Slurm 25.11.7 changes | Effective submission semantics (resolution mechanism) | Advice; Qualification |
+| Version-specific request failures; upgrade examples | Previously valid requests may allocate insufficient CPU resources | Single-GPU default and explicit exclusive requests are exceptions | Rules need version, partition and plugin metadata | Slurm 25.11.7 changes | Effective submission semantics (interpretation fault) | Advice; Qualification |
+| Effective environment; Batch jobs / Job provenance | Site defaults affect export precedence; login environment setup is prescribed | Header text can be overridden by environment or CLI | Resolve effective settings rather than require a string | Job Scheduling | Preparation and runtime environment (runtime compatibility); Effective submission semantics (resolution mechanism) | Advice; Qualification |
+| Resource/time selection; Submitting / Launching | Time margins and thread/resource matching help scheduling and execution | Different parallel models and shared versus exclusive nodes | No universal optimal resource count | Job Scheduling | Time requests; Effective concurrency; Capacity and scaling | Advice; Qualification |
+| Idle interactive allocations; Interactive jobs | Users must exit to release resources | Interactive debugging is legitimate | Duration and activity need runtime evidence | Job Scheduling | Steps and lifecycle | Advice; Qualification |
+| Accounting units; Project accounting | SMT can change interpretation of reported core counts | Job, step and hardware-thread units differ | Normalize units before labeling underuse | Job Scheduling | Capacity and scaling; Effective submission semantics (resolution mechanism) | Qualification |
+| Reproducibility; Job provenance | Record software, environment, location and execution timing | Scripts alone omit externally supplied configuration | Useful requirements for a future empirical dataset | Job Scheduling | Preparation and runtime environment (runtime compatibility); Effective submission semantics (resolution mechanism) | Method |
 
 ## Appraisal and use
 

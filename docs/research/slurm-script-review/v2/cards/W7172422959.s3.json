@@ -1,0 +1,106 @@
+{
+  "source_id": "W7172422959",
+  "title": "Machine Learning for Predicting Job States and CPU Power on a Supercomputer",
+  "year": 2026,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W7172422959.md",
+  "lines_read": 205,
+  "total_lines": 205,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: mainly an ML prediction paper, but it reports which submit-time request features (CPUs per node, requested CPU time, memory per CPU) are associated with failed jobs in Slurm accounting data."
+  },
+  "tier": "B",
+  "summary": "CARLA 2025 paper using about 40,837 sacct records (July 2024 to May 2025) from the Kabre supercomputer in Costa Rica to train a two-stage Random Forest: a classifier predicting completed versus failed jobs from submit-time request features, and a regressor estimating mean CPU power. Welch t-tests show failed jobs request more CPUs per node and more CPU time, and have less memory per CPU, than completed jobs. Classifier accuracy is 87.11% at threshold 0.4. The introduction states, citing earlier work, that over- and underestimation of memory, CPUs and time cause waste and failures. Practice-level evidence is associational only.",
+  "instances": [
+    {
+      "instance_id": "W7172422959-i01",
+      "practice": "Underestimating memory, CPU count or time limit so the job is terminated prematurely and has to be resubmitted",
+      "quote": "underestimation may cause premature job termination, forcing users to resubmit tasks and thereby increasing delays and computational costs",
+      "locator": "1 Introduction",
+      "element": "B",
+      "consequences": ["F1", "F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Stated generically for memory, number of processing units or execution time. Example given: a long-running simulation may fail after consuming thousands of CPU hours because of underestimated memory. Attributed to the earlier work of Tanash et al. 2021 (ref 11) and not tested in this paper.",
+      "benign_cases": "not stated",
+      "remedy": "Predict failure immediately after submission and give users actionable recommendations to adjust the submission (proposed ML model, not deployed).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7172422959-i02",
+      "practice": "Reserving significantly more CPUs, memory or time than the job needs",
+      "quote": "overestimation occurs when users reserve significantly more resources than required, causing CPUs to remain idle and wasting energy that could have been utilized by other jobs",
+      "locator": "2 Problem Description",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Example in the paper: a data analysis task that requests more CPUs than necessary leads to inefficient scheduling and restricts other users' access to those resources. No measurement of overestimation in the Kabre data.",
+      "benign_cases": "not stated",
+      "remedy": "Predict outcome and energy at submission to guide users to adjust requests (future interface, not built).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7172422959-i03",
+      "practice": "Requesting many CPUs per node and a long total CPU time (CPUs times time limit) in the submission",
+      "quote": "use more CPUs per node and request longer CPU time",
+      "locator": "5 Results and Discussion, Table 5",
+      "element": "B",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Welch t-tests on min-max normalised predictors for jobs on four Kabre partitions (Andalan, Dribe, Nu, Kura), Slurm 20.11.9. Association with the failed state only, no causal analysis. The failed class is not defined further (null records from cancelled or timed-out jobs were removed). CPU.time.requested is the time limit summed over all CPUs; CPUs.per.node is a derived variable.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "Normalised means completed vs failed: CPUs.per.node 0.22 vs 0.50 (t = -85.99); CPU.time.requested 0.53 vs 0.76 (t = -86.98); both p < 0.05. Not in natural units."
+    },
+    {
+      "instance_id": "W7172422959-i04",
+      "practice": "Requesting low memory per CPU",
+      "quote": "completed jobs tend to have more memory per CPU",
+      "locator": "5 Results and Discussion, Table 5",
+      "element": "B",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Same Welch t-test as above. The inverse reading (failed jobs have less memory per CPU) is an association, and the paper does not say whether failures are out-of-memory events. Normalised memory per CPU is log-transformed and then min-max scaled.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "Normalised mean memory per CPU 0.53 (completed) vs 0.38 (failed), t = 62.79, p < 0.05. Not in natural units."
+    },
+    {
+      "instance_id": "W7172422959-i05",
+      "practice": "Reusing a job script's module setup unchanged on partitions that run a different OS release (AlmaLinux 8)",
+      "quote": "Runs AlmaLinux 8 OS, requires SLURM script adjustment for modules.",
+      "locator": "Table 1 (Andalan and Kura partitions)",
+      "element": "H",
+      "consequences": ["F6"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Hardware table note for the Andalan and Kura partitions only. The paper does not say what must change in the script.",
+      "benign_cases": "not stated",
+      "remedy": "Adjust the module commands in the SLURM script for these partitions.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "Two-stage Random Forest model (binary completed/failed classifier on submit-time request features plus CPU-power regressor); proposed as a submission-time feedback interface, not deployed."
+  ],
+  "figure_dependent_claims": [
+    "Distributions of request variables by job state (Fig. 1)",
+    "Per-model accuracy comparison across 10-fold cross-validation (Fig. 2)"
+  ],
+  "snowball_leads": [
+    "Tanash 2021, Ensemble prediction of job resources to improve system performance for Slurm-based HPC systems",
+    "Tanash 2019, Improving HPC system performance by predicting job resources via supervised machine learning",
+    "Dash 2021, SMC Data Challenge 2021: Analyzing Resource Utilization and User Behavior on Titan Supercomputer"
+  ],
+  "notes": "Primarily an ML prediction paper (E1-adjacent); kept only for the observational association between request parameters and failed jobs. Failure causes (OOM, time limit, application error) are not distinguished. Class balance differs strongly by partition (Table 3, e.g. Andalan 1,096 completed vs 14,865 failed). The text garbles some numbers ('AUC=095', 'R2=098', 'RMSE 0047'). Predictors are min-max normalised, so effect sizes are not in natural units. The introduction's over/underestimation claims are cited from Tanash et al. 2021 and not demonstrated here."
+}

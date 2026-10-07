@@ -1,0 +1,179 @@
+{
+  "source_id": "resources-jobstats",
+  "title": "Jobstats: A Slurm-Compatible Job Monitoring Platform for CPU and GPU Clusters",
+  "year": 2023,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/resources-jobstats.md",
+  "lines_read": 214,
+  "total_lines": 214,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Describes monitoring tools whose alert rules detect resource-request practices in job scripts (memory over-allocation, excessive time limits, too many nodes, serial code with many cores, idle GPUs)."
+  },
+  "tier": "A",
+  "summary": "PEARC 2023 paper from Princeton Research Computing presenting Jobstats, a Slurm-compatible monitoring platform built on Prometheus exporters (cgroups, node, NVIDIA GPU, GPFS), Grafana and per-job summaries stored in Slurm's AdminComment. It describes tools: the jobstats command (efficiency report with advice notes), job defense shield (email alerts for wasteful jobs), gpudash, reportseff and monthly utilization reports. It lists more than twenty note types and several alert rules that detect script-level resource-request patterns. There is no evaluation of prevalence or effect; the platform is reported to be useful at a site with 100,000 CPU-cores and 500 GPUs.",
+  "instances": [
+    {
+      "instance_id": "resources-jobstats-i01",
+      "practice": "Requesting much more CPU memory than the default and not using it (--mem or --mem-per-cpu over-allocation)",
+      "quote": "jobs that request much more than the default CPU memory but do not use it",
+      "locator": "3.2 Job Defense Shield (alert list); 3.1 jobstats example note",
+      "element": "B",
+      "consequences": [
+        "F3",
+        "F5"
+      ],
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "Alert threshold values are not given for this rule. The example jobstats note says a job with 6 CPU-cores used 15% of the 100GB allocated and that allocating less will reduce queue times and free resources for other users.",
+      "benign_cases": "not stated",
+      "remedy": "Allocate less memory, for example --mem-per-cpu=3G or --mem=18G in the example note.",
+      "magnitude": "Example: 15% of 100GB used by a 6-core job; no prevalence given"
+    },
+    {
+      "instance_id": "resources-jobstats-i02",
+      "practice": "Setting an excessive run time limit (--time) far above actual runtime",
+      "quote": "jobs with excessive run time limits",
+      "locator": "3.2 Job Defense Shield (alert list); 3.1 jobstats notes",
+      "element": "C",
+      "consequences": [
+        "F3"
+      ],
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "Threshold for 'excessive' not stated; consequence not stated by the source (coded from the section's aim of combating jobs that waste or misuse resources).",
+      "benign_cases": "not stated",
+      "remedy": "not stated (the jobstats note and alert prompt the user to reduce the limit)",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "resources-jobstats-i03",
+      "practice": "Requesting more nodes than necessary, fragmenting a job (for example one core per node over 10 nodes)",
+      "quote": "jobs that request too many nodes (e.g., 1 CPU-core per node over 10 nodes)",
+      "locator": "3.2 Job Defense Shield (alert list)",
+      "element": "B",
+      "consequences": [
+        "F3",
+        "F2"
+      ],
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "The jobstats notes call this job fragmentation (allocating more nodes than necessary); consequence beyond waste is not stated.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "Example given: 1 CPU-core per node over 10 nodes"
+    },
+    {
+      "instance_id": "resources-jobstats-i04",
+      "practice": "Running a serial code while allocating multiple CPU-cores",
+      "quote": "running serial codes with multiple CPU-cores",
+      "locator": "3.1 jobstats (notes); 3.2 Job Defense Shield (alert: jobs that run a serial code while allocating more than 1 CPU- core)",
+      "element": "D",
+      "consequences": [
+        "F3"
+      ],
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "Detected from CPU utilisation versus allocated cores; exact rule not given.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "resources-jobstats-i05",
+      "practice": "Allocating CPUs or GPUs that run at low utilisation over a long window",
+      "quote": "The default thresholds are 60% and 15% for CPU and GPU utilization, respectively",
+      "locator": "3.2 Job Defense Shield",
+      "element": "B",
+      "consequences": [
+        "F3"
+      ],
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "Applies to users in the top N (default N = 15) by usage over a time window (the example uses 7 days); the alert is per user, not per job.",
+      "benign_cases": "not stated",
+      "remedy": "Email alert asking the user to take action; reports for sysadmins; users who ignore alerts are contacted directly.",
+      "magnitude": "Defaults: 60% CPU utilisation and 15% GPU utilisation; N = 15; 7-day example window"
+    },
+    {
+      "instance_id": "resources-jobstats-i06",
+      "practice": "Running jobs on allocated CPUs or GPUs that sit at zero utilisation (idle allocation)",
+      "quote": "actively running jobs where a CPU or GPU has zero utiliza- tion for longer than a threshold time value",
+      "locator": "3.2 Job Defense Shield (alert list)",
+      "element": "B",
+      "consequences": [
+        "F3"
+      ],
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "Checked on actively running jobs via Prometheus data; the threshold time is configurable and not given.",
+      "benign_cases": "not stated",
+      "remedy": "Email alert to the user.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "resources-jobstats-i07",
+      "practice": "Requesting a full high-end GPU (for example H100) when a smaller MIG GPU would suffice",
+      "quote": "jobs that could have been run on a less powerful GPU (e.g., an NVIDIA MIG GPU versus H100)",
+      "locator": "3.2 Job Defense Shield (alert list)",
+      "element": "B",
+      "consequences": [
+        "F3",
+        "F5"
+      ],
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "Based on measured GPU utilisation and GPU memory use; consequence beyond waste is not stated by the source.",
+      "benign_cases": "not stated",
+      "remedy": "Run on a less powerful GPU such as a MIG slice.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "resources-jobstats-i08",
+      "practice": "Running production jobs in the test queue",
+      "quote": "running jobs in the test queue",
+      "locator": "3.1 jobstats (list of more than twenty notes)",
+      "element": "A",
+      "consequences": [
+        "F3"
+      ],
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "Site-specific test queue at Princeton; the source gives no reason or threshold for this note (consequence code is a best guess).",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "resources-jobstats-i09",
+      "practice": "Troubleshooting with node-level metrics on a node shared with other jobs",
+      "quote": "To use these metrics to troubleshoot jobs, the job should allocate the entire node.",
+      "locator": "2.6 Grafana",
+      "element": "E",
+      "consequences": [
+        "F7"
+      ],
+      "evidence_type": "mechanism",
+      "stance": "recommends",
+      "conditions": "Eleven of seventeen metrics are node-level, so if multiple jobs run on the node the data cannot be disentangled; applies to node-level NFS, GPFS, Infiniband, disk and memory metrics.",
+      "benign_cases": "Job-level CPU and GPU utilisation and memory metrics (the other six) are per job and unaffected.",
+      "remedy": "Allocate the whole node when diagnosing with node-level metrics.",
+      "magnitude": "11 of 17 Grafana metrics are node-level"
+    }
+  ],
+  "tools_or_rules": [
+    "jobstats: command that prints a per-job CPU/GPU efficiency report from the Slurm AdminComment summary or live Prometheus data; the last panel prints advice notes (more than twenty at Princeton).",
+    "job defense shield: Python tool sending email alerts for zero utilisation, low CPU/GPU efficiency among top users, GPU over-provisioning, excessive run time limits, too many nodes, serial code with more than one core, and unused extra memory.",
+    "gpudash: text dashboard of GPU utilisation by node and GPU index.",
+    "reportseff: wrapper around sacct that tabulates efficiency for many jobs, output files or directories.",
+    "utilization reports: monthly per-user and sponsor email reports with CPU-hours, rank and efficiency.",
+    "Prometheus exporters: cgroup exporter (CPU time, memory, UID per job/step/task), node_exporter, NVIDIA GPU exporter (MIG aware), GPFS exporter; slurmctld epilog stores summaries in AdminComment."
+  ],
+  "figure_dependent_claims": [],
+  "snowball_leads": [
+    "Kunz 2022, HPC Job-Monitoring with Slurm, Prometheus and Grafana (bachelor thesis; detects anomalous jobs via simulation)",
+    "Pal and Malakar 2021, An Integrated Job Monitor, Analyzer and Predictor"
+  ],
+  "notes": "Tool paper: no prevalence, effect size, or user study of the alerts; the paper claims the notes proved useful in guiding users and cites the Jager 2023 goslmailer project as similar. The job defense shield README and GitHub repository likely contain the full rule list and thresholds (a deeper reviewer should check them). Only the rules named in the text are extracted. The cgroup path and slurm.conf settings (JobAcctGatherType, MailProg, EpilogSlurmctld) are administrator configuration (E3-type content) and are excluded from instances."
+}

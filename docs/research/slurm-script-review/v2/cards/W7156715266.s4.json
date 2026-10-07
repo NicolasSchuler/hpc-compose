@@ -1,0 +1,108 @@
+{
+  "source_id": "W7156715266",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 247,
+  "total_lines": 247,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "A public NAIC deliverable report (D9.1, Zenodo), which meets I2. It is borderline against E4 because it is mostly an architecture and deployment description of Jobanalyzer. It is included because it names user job practices that the tool flags: Mice (requesting massive resources but using a fraction), Cpuhogs (CPU use without GPU use on ML nodes), Vampires (many small jobs to bypass limits), jobs holding unused resources, and over- or undersubscription warnings. It comes from the same NAIC WP9 project family as W7156638546, the WP9 final report. That report cites this D9.1 as the 'Full report', shares the contributors Hansen, Wijesiri, Roehr and Razick, and repeats the misfit-class glossary entries word for word. Not E5: this is the more complete version of the monitoring content, while the final report adds other content. Both are kept and linked; the shared misfit-class instances are counted once, with this report as their primary source.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "tool-paper",
+    "credibility_concerns": [
+      "No evaluation. The usability and scalability evaluation with a large user base was deferred, and the claims that the system 'has proven its worth' are anecdotal, with no cases or counts.",
+      "The misfit classes are one-line glossary or business-case entries. No detection rule, threshold, metric or prevalence is given, and terms such as 'ML nodes', 'massive', 'over- or undersubscription' and 'policy violators' are not defined.",
+      "The authors report a sampling anomaly: shared memory between processes leads to 'too-high measurements of memory usage'. This could bias memory-based warnings about misfit or oversubscribed jobs (reviewer inference).",
+      "The glossary was extracted with terms and descriptions in separate lists. The term-description mapping follows list order and is confirmed for Cpuhogs, Mice and Vampires by the Business Justification section.",
+      "Some flagged behaviour may concern shared nodes outside strict scheduler limits rather than Slurm batch jobs: 'nodes without strict usage limits', 'ML nodes' and the UiO 'light HPC' systems. Reviewer knowledge, not verifiable from this text: Sonar/Jobanalyzer were first developed for UiO ML nodes that are not batch-scheduled.",
+      "Same project and authors as W7156638546; the misfit-class definitions overlap word for word.",
+      "The completion date is given as '31-04-2026', which is not a valid date (a minor editorial issue)."
+    ],
+    "applicability_to_current_slurm": "medium: Jobanalyzer runs on Slurm clusters (Fox, Saga, Fram, Betzy, eX3), and its slurm-monitor component queries Slurm job data. The flagged classes are not defined in terms of Slurm options or thresholds, and some may apply to shared nodes that are not batch-scheduled."
+  },
+  "instance_review": [
+    {
+      "instance_id": "W7156715266-i01",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "The quote is verbatim (glossary) and is confirmed by the Business Justification ('requesting massive resources but using a fraction'). F3 is stated in substance, the tool-rule/warns-against coding fits, and the remedy correctly separates the administrator action from the unstated user fix."
+    },
+    {
+      "instance_id": "W7156715266-i02",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "Flagged on 'ML nodes' ('using CPU but no GPU on ML nodes') so that workloads can be relocated and premium hardware such as A100 GPU nodes freed up. A related use case the source gives for users is verifying whether a script engaged the GPU (see o01). The text defines neither 'ML nodes' nor any detection rule or threshold, and it does not say whether the GPUs were requested.",
+        "remedy": "Not stated per class; the report says identifying the misfit classes 'allows administrators to relocate workloads and free up premium hardware'."
+      },
+      "reason": "The quote is verbatim, and F3 is acceptably stated ('fail to utilize the GPUs', 'free up premium hardware'). S3's remedy 'Relocate the workload from GPU to CPU nodes' names a target the source does not give, so it is replaced by the source's generic wording. The source also does not say the GPUs were requested, unlike one passage of the WP9 final report."
+    },
+    {
+      "instance_id": "W7156715266-i03",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "The quote is verbatim. F8 and F4 are correctly marked as inferred, and the conditions honestly record that detection, limits and harm are not stated."
+    },
+    {
+      "instance_id": "W7156715266-i04",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "The quote is verbatim (System Overview, Systems Administrators). 'Policy violators' (F8) and 'unused resources' (F3) are both named, so the basis is correctly 'stated'. The alert criteria are correctly noted as absent."
+    },
+    {
+      "instance_id": "W7156715266-i05",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "The quote is verbatim. The source does not define over- versus undersubscription. Oversubscription may mean using more than allocated (F2) and undersubscription using less (F3), and both readings are covered by the inferred F2/F3 coding. The project goal of comparing requested with actually needed resources is faithfully reported."
+    },
+    {
+      "instance_id": "W7156715266-i06",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "Listed among the uses through which 'The current system has proven its worth' on national HPC clusters. No counts, definition of overload or example are given, and the practice behind the overload is not specified. The text does not say whether these nodes run Slurm batch jobs; 'without strict usage limits' points to shared nodes where limits are not enforced, so the link to job scripts is uncertain."
+      },
+      "reason": "The quote is verbatim, and overloading shared nodes plausibly names harm to others (F4). The added caveat is about scope: the source may describe interactive or lightly managed nodes rather than batch submissions, and element D (oversubscription) is the reviewer's reading."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "W7156715266-o01",
+      "practice": "Running a GPU job script without checking that it actually engaged the GPU",
+      "quote": "Use cases include verifying if a script successfully engaged the GPU",
+      "locator": "System Overview and Primary Use Cases (Users and Support Staff)",
+      "element": "E",
+      "consequences": ["F1", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "tool-rule",
+      "stance": "recommends",
+      "conditions": "Presented as a user use case of the sonalyze CLI and the dashboard (per-job GPU utilization). The source does not say how often scripts fail to engage the GPU, or why.",
+      "benign_cases": "not stated",
+      "remedy": "Check per-job GPU utilization with sonalyze or the Jobanalyzer dashboard.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7156715266-o02",
+      "practice": "Choosing the batch queue (partition) or node for a submission without regard to current load or fit",
+      "quote": "and determining the best batch queue for future submissions",
+      "locator": "System Overview and Primary Use Cases (Users and Support Staff); Architecture and Data Pipeline (Cluster Dashboard)",
+      "element": "A",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "A tool use case; the dashboard is also meant to 'explore system availability and load (so as to place jobs in the best queue or on the best node)'. No evidence of a turnaround effect is given. This is a weak link to job scripts.",
+      "benign_cases": "not stated",
+      "remedy": "Inspect system availability and load in the dashboard before choosing the queue or node.",
+      "magnitude": "not stated"
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 2,
+    "rejected_instances": 0,
+    "modified_instances": 2,
+    "comment": "Quotes and codes were faithful. S3 added a relocation target the source does not state and did not flag that the node-overload report may not concern batch jobs. It folded the GPU-engagement check into another instance and missed the queue-choice use case."
+  }
+}

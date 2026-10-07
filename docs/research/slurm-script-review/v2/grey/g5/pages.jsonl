@@ -1,0 +1,9 @@
+{"gid": "g5-W4412792972", "producer": "unknown", "title": "Running matlab code on HPC with SLURM", "url": "https://doi.org/10.59350/0pps7-f7a86"}
+{"gid": "g5-W7170762900", "producer": "Albert Einstein Medical College", "title": "Using Slurm on the Einstein HPC cluster", "url": "https://doi.org/10.82502/einsteinmed.33080597.v1"}
+{"gid": "g5-W7170538742", "producer": "Albert Einstein Medical College", "title": "Using Slurm on the Einstein HPC cluster", "url": "https://doi.org/10.82502/einsteinmed.33080597"}
+{"gid": "g5-hpc-carpentry-scheduler", "producer": "HPC Carpentry", "title": "Scheduler Fundamentals", "url": "https://carpentries-incubator.github.io/hpc-intro/13-scheduler.html"}
+{"gid": "g5-hpc-carpentry-resources", "producer": "HPC Carpentry", "title": "Using resources effectively", "url": "https://carpentries-incubator.github.io/hpc-intro/18-resources.html"}
+{"gid": "g5-hpc-carpentry-parallel", "producer": "HPC Carpentry", "title": "Running a parallel job", "url": "https://carpentries-incubator.github.io/hpc-intro/17-parallel.html"}
+{"gid": "g5-hpc-wiki-job-efficiency", "producer": "HPC-Wiki", "title": "Job efficiency", "url": "https://hpc-wiki.info/hpc/Job_efficiency"}
+{"gid": "g5-hpc-wiki-slurm", "producer": "HPC-Wiki", "title": "SLURM", "url": "https://hpc-wiki.info/hpc/SLURM"}
+{"gid": "g5-hpc-wiki-job-classification", "producer": "HPC-Wiki", "title": "Job Classification", "url": "https://hpc-wiki.info/hpc/Job_Classification"}

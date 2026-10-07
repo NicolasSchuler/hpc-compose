@@ -1,0 +1,176 @@
+{
+  "source_id": "batch-abraham-2022-climate-containers",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 186,
+  "total_lines": 186,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Measures how the container MPI launch configuration (hybrid versus bound host Cray MPICH) affects performance and function, and reports how Slurm submission choices (heterogeneous allocations versus heterogeneous steps, hetjob flag, --export=NONE) make coupled jobs hang.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "experiment",
+    "credibility_concerns": [
+      "Large-scale OSU runs (450 nodes) are a single repetition because of time limits; ESM4 timings average only 2-3 runs; run-to-run variation is described qualitatively.",
+      "The stated hybrid penalty of 12% at 216 cores does not match Table III on a bare-metal base (1533.07 s vs 1745.50 s is about 14%; 12% is the difference relative to the hybrid time), while the stated 102% at 1728 cores uses the bare-metal base.",
+      "Container builds use a newer netCDF than bare metal, a confounder for native-versus-container comparisons.",
+      "Several benchmark effects (spikes at 16 and 64 bytes, hybrid advantage at 8192 and 16584 bytes) are figure-dependent and unexplained.",
+      "Heterogeneous-job hangs are tied to the Slurm and MPI versions of the time; the host-MPI hang disappeared after a Slurm update on a test system."
+    ],
+    "applicability_to_current_slurm": "medium: the bind-versus-hybrid principle and the --export=NONE environment issue transfer to current Slurm and HPE Cray EX systems, but the measurements are from a retired Cray XC40 (Aries, Cray MPICH 7.7.11) and the heterogeneous-job hangs are version-specific."
+  },
+  "instance_review": [
+    {
+      "instance_id": "batch-abraham-2022-climate-containers-i01",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "Aquaplanet main-loop one-month runs in the intel2021.2 container on GAEA (Cray MPICH 7.7.11 on host); the container and executable are identical for hybrid and bind, but container builds use a newer netCDF than bare metal. The authors conjecture that part of the hybrid slowness comes from the container's MPI lacking the host-specific Cray libraries (alps, ugni, udreg, xpmem). The ESM4 and aquaplanet models built with GNU compilers did not work at all with the hybrid model. Large-scale OSU allgather: the GNU MPICH hybrid container jumped several orders of magnitude worse starting at 8 bytes.",
+        "magnitude": "Stated: 12% slower at 216 cores and 102% at 1728 cores (aquaplanet). Table III gives 1533.07 s vs 1745.50 s at 216 cores (about 14% on a bare-metal base) and 283.91 s vs 572.44 s at 1728 cores; several orders of magnitude on some OSU allgather sizes."
+      },
+      "reason": "Quote verbatim and coding right, but the card missed that the GNU-compiled models did not run in hybrid mode at all, the netCDF confounder, and that the stated 12% does not match the table on the same base as 102%."
+    },
+    {
+      "instance_id": "batch-abraham-2022-climate-containers-i02",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "OSU allgather, small scale 16 nodes x 32 ranks (median of 5 runs) and large scale 450 nodes x 32 ranks (single repetition, time limits). The authors bound the non-Cray Intel MPI into the GNU MPICH container 'just to see how far the ABI compatibility could stretch'. In the large-scale run it showed spikes at 16 and 64 bytes (as did the two Intel hybrid runs; the authors suggest a quirk of GAEA networking, PMI or MPI tuning) and could only complete up to 512-byte messages before the job timed out. The authors suspect setup overhead not measured by the benchmark, because its measured performance approaches the other bind runs at 256 and 512 bytes.",
+        "benign_cases": "not stated"
+      },
+      "reason": "The convergence at 256 and 512 bytes is presented by the source as a measurement caveat (unmeasured setup overhead), not as a condition under which the practice is harmless; moved to conditions. Spikes shared with hybrid runs and the authors' attribution added."
+    },
+    {
+      "instance_id": "batch-abraham-2022-climate-containers-i03",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the ABI-compatibility condition, bind-versus-native results and the manual --bind remedy are faithful. ESM4 per-configuration differences in Table V range up to about 4%, consistent with the stated 1-2% average."
+    },
+    {
+      "instance_id": "batch-abraham-2022-climate-containers-i04",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Bind-mounting host-specific MPI libraries (libmpi.so and its Cray dependencies) into the container at launch",
+        "conditions": "Trade-off, not a rejection: the source recommends the bind model for performance (see i03) and states this portability cost of the same practice ('It is not so simple as just taking a container image and running'). Binding is manual: load the ABI-compatible MPI module if one exists and add --bind mounts for libmpi.so and all supporting libraries, which can be trial and error on Cray MPICH; no standard documentation exists."
+      },
+      "reason": "The source does not describe 'hard-coding' mounts; it states that binding host MPI breaks some portability while still recommending it for performance. The practice wording was invented and the trade-off was lost."
+    },
+    {
+      "instance_id": "batch-abraham-2022-climate-containers-i05",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the hang, the working alternative (heterogeneous job steps) and the version-dependence (fixed by a Slurm update on a test system) are faithful."
+    },
+    {
+      "instance_id": "batch-abraham-2022-climate-containers-i06",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the opposite requirement to host MPI and the remedy of linking the host MPI into the container executable are stated in the same paragraph."
+    },
+    {
+      "instance_id": "batch-abraham-2022-climate-containers-i07",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; F1 stated (incorrect creation and access of shared memory); the consequence that only MPI-Bind was used for ESM4 is from V.C."
+    },
+    {
+      "instance_id": "batch-abraham-2022-climate-containers-i08",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; the hang, the open question about needed variables and the ESM4 need to include the submitting environment are faithful."
+    },
+    {
+      "instance_id": "batch-abraham-2022-climate-containers-i09",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; site practice with stated reproducibility rationale (F6); the heterogeneous-job limitation is correctly recorded as the benign case for passing the environment."
+    },
+    {
+      "instance_id": "batch-abraham-2022-climate-containers-i10",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F1", "F2"],
+        "consequence_basis": "inferred"
+      },
+      "reason": "Because RPATH takes precedence, the added LD_LIBRARY_PATH entry was silently ignored and the container's own MPI kept being used: a silent misconfiguration (F1) whose effect was the missing performance benefit (F2). Both codes are inferred from the mechanism."
+    },
+    {
+      "instance_id": "batch-abraham-2022-climate-containers-i11",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F1", "F7"],
+        "benign_cases": "Setting LD_PRELOAD for the Cray MPI library was among the workarounds that were 'successfully tested'; the stated drawback is only its scope."
+      },
+      "reason": "The card lost the qualifier that the LD_PRELOAD workaround worked in the authors' tests. The source names no concrete failure, so F7 (robustness) is added alongside F1, both inferred."
+    },
+    {
+      "instance_id": "batch-abraham-2022-climate-containers-i12",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "Aquaplanet runs with the Intel (intel2021.2) container; at 216 cores the stated hybrid penalty was 12%, at 1728 cores 102%. The viability statement does not cover the GNU toolchain: the ESM4 and aquaplanet models built with GNU compilers did not work with the hybrid model.",
+        "magnitude": "Stated 12% slower at 216 cores (Table III: 1745.50 s vs 1533.07 s bare metal, about 14% on a bare-metal base)."
+      },
+      "reason": "Counterexample is correctly coded, but it needs the qualifier that GNU-compiled models failed in hybrid mode, and the 12% figure does not match the table on a bare-metal base."
+    },
+    {
+      "instance_id": "batch-abraham-2022-climate-containers-i13",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; figure-dependent counterexample with single-repetition caveat and F2 marked inferred."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "batch-abraham-2022-climate-containers-o01",
+      "practice": "Running GNU-toolchain containerized climate models on the container's own MPI (hybrid model)",
+      "quote": "We note that the climate model experiments primarily used the Intel compiler, and the ESM4 model and aquaplanet model with GNU compilers did not work with the hybrid model.",
+      "locator": "V Evaluation and Results (introductory paragraph)",
+      "element": "H",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "GNU MPICH container (RHEL 8.4, GCC 8.4.1, MPICH 3.3.2) on GAEA with Cray MPICH 7.7.11 on the host; the failure mode is not described.",
+      "benign_cases": "not stated",
+      "remedy": "not stated here (the GNU container ran in MPI-Bind mode, Table IV)",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-abraham-2022-climate-containers-o02",
+      "practice": "Launching the container executable through the dynamic linker with --inhibit-rpath to force use of host MPI libraries",
+      "quote": "In the last case, explicitly excluding search for MPI libraries in RPATH when a matching host library cannot be found can result in several different outcomes.",
+      "locator": "VI Discussion",
+      "element": "H",
+      "consequences": ["F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "One of three workarounds for an RPATH-pinned container MPI; the risk arises when a matching host library cannot be found. The workaround was among those 'successfully tested' on GAEA.",
+      "benign_cases": "not stated",
+      "remedy": "Use the GNU dynamic linker's --preload flag (glibc 2.30 or later), when available in the container, to preload the host library only for the specified executable.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-abraham-2022-climate-containers-o03",
+      "practice": "Reading large, improperly striped Singularity SIF images from Lustre in very large-scale runs",
+      "quote": "Testing how well the Lustre filesystem handles reads from the container images for very large scale deployments is of importance in the exascale era especially if the SIF files are large and aren’t properly striped.",
+      "locator": "VII Future Work",
+      "element": "I",
+      "consequences": ["F4", "F2"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "warns-against",
+      "conditions": "Stated as an open concern for future testing; no data in this paper. Applies to very large-scale deployments with large SIF files on Lustre.",
+      "benign_cases": "not stated",
+      "remedy": "not stated (proper striping of large SIF files is implied but not tested)",
+      "magnitude": "not stated"
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 3,
+    "rejected_instances": 0,
+    "modified_instances": 6,
+    "comment": "Thorough and mostly faithful card; corrections concern a lost GNU-hybrid failure qualifier, a numeric inconsistency in the source, an invented 'hard-coding' framing, a misplaced benign case and inferred consequence codes for the RPATH workarounds."
+  }
+}

@@ -1,0 +1,75 @@
+{
+  "source_id": "placement-md-rank-thread-mix",
+  "title": "Performance metrics in a hybrid MPI-OpenMP based molecular dynamics simulation with short-range interactions",
+  "year": 2014,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/placement-md-rank-thread-mix.md",
+  "lines_read": 412,
+  "total_lines": 412,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline application paper, kept because it measures how the MPI-ranks by OpenMP-threads split at a fixed core count changes run time, a launch choice made in job scripts; it is a single code on a six-node cluster with no scheduler or job script."
+  },
+  "tier": "B",
+  "summary": "Algorithm paper on a hybrid MPI/OpenMP atom-decomposition molecular dynamics code (EAM chromium film, nano-indentation) timed on a six-node, 8-cores-per-node InfiniBand cluster, with a LAMMPS comparison. Job-script relevance comes only from the measured ranks-by-threads splits at 48 cores: unthreaded MPI speed-up saturates near 18 ranks for the 11k-atom system, 6 ranks x 8 threads reaches speed-up 22.4 versus 12.7 for 48 unthreaded ranks, and the best split changes with problem size (6x8 for small, 12x4 for larger systems). The authors conclude no single split should be treated as best.",
+  "instances": [
+    {
+      "instance_id": "placement-md-rank-thread-mix-i01",
+      "practice": "Launching one unthreaded MPI rank per core instead of fewer ranks with OpenMP threads on multi-core nodes",
+      "quote": "For the 11k system, in the 6x8 scheme, the speed-up obtained is 22.4, which is significantly larger than the speed-up of 12.7 obtained by using 48 unthreaded MPI processes (Figure 9).",
+      "locator": "4.1 Unthreaded MPI vs. hybrid MP/OpenMP schemes",
+      "element": "D",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "One custom C code (atom decomposition with MPI_Allgatherv and MPI_Allreduce each step), 6 nodes with two quad-core Xeons each, 20 Gbps InfiniBand, ranks placed automatically by MPD; speed-up is relative to one unthreaded process; communication overhead grows with the number of MPI ranks and not with threads per rank.",
+      "benign_cases": "For larger systems, with increasing work load per SMP node, the performance differential may become negligible (conclusion).",
+      "remedy": "not stated",
+      "magnitude": "speed-up 22.4 (6 ranks x 8 threads) versus 12.7 (48 unthreaded ranks) for the 11k-atom system; about 41 for 6x8 on the 100k-atom system; conclusion: nearly twice as fast as pure message passing for certain system sizes"
+    },
+    {
+      "instance_id": "placement-md-rank-thread-mix-i02",
+      "practice": "Fixing one MPI-ranks by OpenMP-threads split regardless of problem size",
+      "quote": "The 6x8 configuration was fastest for small system sizes (small no. of atoms), but for larger systems the 12x4 configuration gave markedly superior performance.",
+      "locator": "4.1, Table 2 Scalability for various parallelization schemes",
+      "element": "D",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "All schemes use 48 cores; the authors attribute the crossover possibly to cache sharing (two cores per chip share a 6 MB L2) and interconnect latency versus intra-node communication; the conclusion says it is unwise to treat a particular scheme as the best processor-thread configuration and that larger clusters may have several competing schemes.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "average time per step: 0.0077 s (6x8) versus 0.0094 s (12x4) at 10x10x10 unit cells; 0.4523 s versus 0.4110 s at 40x40x40; 24x2 slower at all sizes (0.0166 s and 0.4686 s)"
+    },
+    {
+      "instance_id": "placement-md-rank-thread-mix-i03",
+      "practice": "Requesting more MPI ranks than the application's scaling limit for the problem size",
+      "quote": "For the 11k system, the speed-up flattens after only 18 processes have been put to use: from this point on, adding more processes up to the maximum of 48 in the cluster does not yield much greater speed-up",
+      "locator": "4.1 Unthreaded MPI vs. hybrid MP/OpenMP schemes",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Unthreaded MPI only; the source explains the limit by inter-process communication overhead offsetting the benefit of more ranks, and says better scaling needs a larger computational share per rank (100k system scales linearly to 24 ranks); it also links the slowdown of the 24x2 scheme to MPI scalability saturating at 18 processes.",
+      "benign_cases": "Larger problem sizes scale further (about 24 ranks for the 100k-atom system).",
+      "remedy": "not stated",
+      "magnitude": "speed-up flattens at about 18 ranks (11k atoms) and about 24 ranks (100k atoms); speed-up 12.7 at 48 ranks (11k atoms)"
+    }
+  ],
+  "tools_or_rules": [],
+  "figure_dependent_claims": [
+    "Figure 9: speed-up versus number of unthreaded MPI processes (flattening at 18 for 11k, linear to 24 for 100k).",
+    "Figure 10: speed-up for thread and process combinations (sublinear beyond 4 threads for 11k, linear to 8 threads for 100k).",
+    "Figure 11: inter-process communication time does not vary much with threads per rank and increases with the number of ranks.",
+    "Figures 12 and 13: comparison of 6x8, 12x4, 24x2 and 48x1 schemes and LAMMPS speed-up of 8 to 12."
+  ],
+  "snowball_leads": [
+    "Chorley and Walker 2010, Performance analysis of a hybrid MPI/OpenMP application on multi-core clusters",
+    "Rabenseifner 2003, Hybrid Parallel Programming: Performance Problems and Chances"
+  ],
+  "notes": "Primarily an algorithm and application paper (E2 borderline); evidence is one hand-written MD code and one small cluster launched with MPD, with no Slurm, no job script and no binding or affinity discussion (processes are distributed by the launcher; one process per node for 6 ranks). The year is not in the text; 2014 is inferred from the latest references (2013) and the venue the text appears to come from. The LAMMPS comparison (speed-up 8 to 12 versus about 41) is confounded because LAMMPS uses tabulated potentials and spatial decomposition and the paper itself says LAMMPS runs in much shorter absolute time. Section numbering jumps from 4 to 7. The statement that inactive threads and under-saturated interconnect bandwidth can reduce hybrid performance is attributed to reference [9], not measured here."
+}

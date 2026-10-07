@@ -1,0 +1,126 @@
+% PRISMA 2020 flow for the v2 multivocal review: (a) white literature by identification route,
+% (b) grey-literature streams G1-G5. Counts from batch-log.md, screening/*.final.jsonl,
+% synthesis/sources.jsonl and synthesis/exclusions.json (2026-10-06).
+% Build: latexmk -pdf prisma.tex. For the paper, copy the tikzpicture into a figure* environment.
+\documentclass[tikz,border=4pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usetikzlibrary{arrows.meta,calc}
+
+\begin{document}
+\begin{tikzpicture}[
+  font=\scriptsize,
+  box/.style={draw, rounded corners=1pt, align=center, text width=25mm, inner sep=2pt, minimum height=8mm},
+  ex/.style={draw, rounded corners=1pt, align=left, text width=24mm, inner sep=2pt, fill=gray!8, font=\tiny},
+  head/.style={draw, fill=gray!25, align=center, text width=25mm, inner sep=2pt, font=\scriptsize\bfseries},
+  phase/.style={draw, fill=gray!15, align=center, font=\scriptsize\bfseries, rotate=90, minimum height=5mm},
+  arr/.style={-{Stealth[length=1.5mm]}},
+  lbl/.style={font=\tiny, align=left, right, inner sep=1pt, text=black!70},
+]
+% column x positions (main box / exclusion box) and row y positions
+\def\xA{0}   \def\xAe{2.75}
+\def\xB{5.6} \def\xBe{8.35}
+\def\xC{11.2}\def\xCe{13.95}
+\def\yH{0} \def\yI{-1.4} \def\yS{-2.9} \def\yR{-4.4} \def\yE{-5.9} \def\yF{-7.3}
+
+% ---------- (a) white literature ----------
+\node[anchor=west, font=\small\bfseries] at (-2.0,0.8) {(a) White literature (PRISMA 2020, three identification routes)};
+
+\node[head] at (\xA,\yH) (hA) {Database search (OpenAlex) and venue hand-search};
+\node[head] at (\xB,\yH) (hB) {Run-1 inventory (reconciled, S5)};
+\node[head] at (\xC,\yH) (hC) {Citation search (snowballing, 137 seeds)};
+
+% Identification
+\node[box] at (\xA,\yI) (A1) {Records identified:\\search 4,993; venue scan 1,206};
+\node[ex]  at (\xAe+0.05,\yI) (A1x) {Removed before screening: 2,077\\wrong type 1,907; non-English 106;\\in run-1 inventory 32; venue duplicate 32};
+\node[box] at (\xB,\yI) (B1) {Run-1 records: 146};
+\node[ex]  at (\xBe+0.05,\yI) (B1x) {Transfer-method papers\\(related work, E7): 32\\Run-1 exclusions: 5};
+\node[box] at (\xC,\yI) (C1) {Candidate records: 2,719};
+
+% Screening
+\node[box] at (\xA,\yS) (A2) {Records screened (S1):\\search 2,916; venue 1,206};
+\node[ex]  at (\xAe+0.05,\yS) (A2x) {Excluded: search 2,644;\\venue 1,177\\(criteria E1--E7)};
+\node[box] at (\xB,\yS) (B2) {Records pre-classified (S5a): 109};
+\node[ex]  at (\xBe+0.05,\yS) (B2x) {Predicted tier C/X,\\not re-read: 41};
+\node[box] at (\xC,\yS) (C2) {Records screened (S1): 2,719};
+\node[ex]  at (\xCe+0.05,\yS) (C2x) {Excluded: 2,550};
+
+% Retrieval
+\node[box] at (\xA,\yR) (A3) {Reports sought: 301\\(search 272, venue 29)};
+\node[ex]  at (\xAe+0.05,\yR) (A3x) {Excluded on full abstract\\(S1b): 68\\Not retrievable (E6): 32};
+\node[box] at (\xB,\yR) (B3) {Cached full texts: 68};
+\node[box] at (\xC,\yR) (C3) {Reports sought: 169};
+\node[ex]  at (\xCe+0.05,\yR) (C3x) {Not retrieved: 78};
+
+% Eligibility on digests
+\node[box] at (\xA,\yE) (A4) {Assessed on digest (S2.5): 201};
+\node[ex]  at (\xAe+0.05,\yE) (A4x) {Excluded: 84\\Deferred (very long): 2};
+\node[box] at (\xC,\yE) (C4) {Assessed on digest (S2.5): 91};
+\node[ex]  at (\xCe+0.05,\yE) (C4x) {Excluded: 54};
+
+% Full reads
+\node[box] at (\xA,\yF) (A5) {Full reads (S3): 115};
+\node[box] at (\xB,\yF) (B5) {Full reads (S3): 68};
+\node[box] at (\xC,\yF) (C5) {Full reads (S3): 37};
+
+\foreach \a/\b in {A1/A2,A2/A3,A3/A4,A4/A5,B1/B2,B2/B3,B3/B5,C1/C2,C2/C3,C3/C4,C4/C5} \draw[arr] (\a) -- (\b);
+\foreach \a in {A1,A2,A3,A4,B1,B2,C2,C3,C4} \draw[arr] (\a.east) -- (\a x.west);
+
+% Merge
+\node[box, text width=128mm] at (\xB,-8.6) (T) {Full texts assessed: 220 (Sonnet cards; every tier-A source deep-read by Opus)};
+\node[box, text width=62mm, fill=gray!5, font=\scriptsize\bfseries] at (\xB,-10.3) (INC)
+  {Included: 178 sources in 170 study families\\[-1pt]\normalfont\scriptsize (database route 88, run 1: 57, snowballing 33)};
+\node[ex, text width=46mm] at (\xC+0.3,-9.45) (Tx) {Excluded: 42 --- not eligible (tier X) 18;\\context only (tier C) 18; slide decks and\\tutorials moved to grey stream G5: 6};
+\foreach \a in {A5,B5,C5} \draw[arr] (\a.south) -- (\a.south |- T.north);
+\draw[arr] (T) -- (INC);
+\draw[arr] ($(T.south)!0.5!(INC.north)$) -- (Tx.west);
+
+% phase bars (rotated: minimum width is the vertical extent)
+\node[phase, minimum width=12mm] at (-1.85,\yI) {Identifi-\\[-2pt]cation};
+\node[phase, minimum width=12mm] at (-1.85,\yS) {Screening};
+\node[phase, minimum width=57mm] at (-1.85,{(\yR-8.6)/2}) {Retrieval and eligibility};
+\node[phase, minimum width=10mm] at (-1.85,-10.3) {Included};
+
+% ---------- (b) grey literature ----------
+\def\yG{-11.9}
+\node[anchor=west, font=\small\bfseries] at (-2.0,\yG+0.2) {(b) Grey literature (multivocal streams)};
+\def\gw{27mm}
+\begin{scope}[box/.append style={text width=\gw}, head/.append style={text width=\gw}]
+\foreach \i/\x/\t in {1/0/{G1 Center documentation}, 2/3.3/{G2 Slurm documentation}, 3/6.6/{G3 Stack Exchange}, 4/9.9/{G4 Checker tools}, 5/13.2/{G5 Training material}}
+  \node[head] at (\x,\yG-0.8) (g\i h) {\t};
+
+% G1
+\node[box] at (0,\yG-1.9) (g11) {Sites in frame: 286\\(TOP500, ACCESS, EuroHPC, run 1)};
+\node[box] at (0,\yG-3.3) (g12) {Eligible: 148 sites,\\108 operators};
+\node[box] at (0,\yG-4.7) (g13) {Sampled: 46\\(14 run 1, 32 random)};
+\node[box] at (0,\yG-6.1) (g14) {Slurm producers: 44\\(104 pages)};
+\node[box, fill=gray!5, font=\scriptsize\bfseries] at (0,\yG-7.7) (g15) {Included: 39 producers,\\88 pages};
+\draw[arr] (g11) -- node[lbl] {not eligible: 138} (g12);
+\draw[arr] (g12) -- node[lbl] {stratified sample} (g13);
+\draw[arr] (g13) -- node[lbl] {not Slurm: 2} (g14);
+\draw[arr] (g14) -- node[lbl, pos=0.4] {non-English: 5 producers,\\16 pages} (g15);
+
+% G2
+\node[box] at (3.3,\yG-1.9) (g21) {SchedMD pages in frame: 12};
+\node[box, fill=gray!5, font=\scriptsize\bfseries] at (3.3,\yG-7.5) (g25) {Included: 11 pages\\(all claims verified, S8)};
+\draw[arr] (g21) -- node[lbl, pos=0.15] {excluded: \texttt{salloc}\\(interactive only)} (g25);
+
+% G3
+\node[box] at (6.6,\yG-1.9) (g31) {Questions (6 sites,\\3 tags, score $\geq$ 3): 452};
+\node[box] at (6.6,\yG-3.3) (g32) {Answered threads: 375};
+\node[box, fill=gray!5, font=\scriptsize\bfseries] at (6.6,\yG-7.5) (g35) {Included: 159 threads};
+\draw[arr] (g31) -- node[lbl] {no qualifying answer: 77} (g32);
+\draw[arr] (g32) -- node[lbl, pos=0.2] {not relevant: 216} (g35);
+
+% G4
+\node[box] at (9.9,\yG-1.9) (g41) {Tools found (GitHub\\searches, citations): 11};
+\node[box, fill=gray!5, font=\scriptsize\bfseries] at (9.9,\yG-7.5) (g45) {Included: 8 tools\\(rules at pinned commits)};
+\draw[arr] (g41) -- node[lbl, pos=0.2] {not relevant or\\unavailable: 3} (g45);
+
+% G5
+\node[box] at (13.2,\yG-1.9) (g51) {Training items: 13\\(incl.\ 6 moved from white)};
+\node[box, fill=gray!5, font=\scriptsize\bfseries] at (13.2,\yG-7.5) (g55) {Included: 12 items};
+\draw[arr] (g51) -- node[lbl, pos=0.2] {not relevant: 1} (g55);
+\end{scope}
+\end{tikzpicture}
+\end{document}

@@ -1,0 +1,291 @@
+{"rid": "W103167034", "decision": "exclude", "criterion": "E4", "reason": "Smart-space resource manager, not HPC batch job scripts."}
+{"rid": "W136443952", "decision": "exclude", "criterion": "E1", "reason": "Fairshare prioritization design, no user practice evidence."}
+{"rid": "W1481776720", "decision": "exclude", "criterion": "E1", "reason": "Adaptive scheduling algorithm for parallel jobs."}
+{"rid": "W1497299081", "decision": "exclude", "criterion": "E1", "reason": "Workload trace versus synthetic model comparison for scheduling evaluation; no abstract."}
+{"rid": "W1512908740", "decision": "exclude", "criterion": "E4", "reason": "Multi-agent digital library architecture."}
+{"rid": "W1526277009", "decision": "exclude", "criterion": "E1", "reason": "Grid job response time prediction method."}
+{"rid": "W1536639265", "decision": "exclude", "criterion": "E4", "reason": "Datacenter in-network aggregation for big data."}
+{"rid": "W1548189858", "decision": "uncertain", "criterion": "I1", "reason": "EGEE grid workload analysis for job submission optimization; abstract missing."}
+{"rid": "W156522773", "decision": "exclude", "criterion": "E4", "reason": "Departmental cluster system description."}
+{"rid": "W1589522252", "decision": "exclude", "criterion": "E4", "reason": "Hadoop adaptive indexing."}
+{"rid": "W1602331783", "decision": "exclude", "criterion": "E1", "reason": "Moldable job scheduling algorithm."}
+{"rid": "W1635738195", "decision": "exclude", "criterion": "E1", "reason": "Cloud batch job pricing and scheduling."}
+{"rid": "W1708665815", "decision": "exclude", "criterion": "E4", "reason": "Grid middleware description."}
+{"rid": "W1770788427", "decision": "exclude", "criterion": "E4", "reason": "Grid middleware interoperability prototype."}
+{"rid": "W1844855064", "decision": "exclude", "criterion": "E1", "reason": "Request scheduling with waiting-time estimation."}
+{"rid": "W1896860224", "decision": "exclude", "criterion": "E4", "reason": "Distributed key-value store."}
+{"rid": "W1951127886", "decision": "exclude", "criterion": "E4", "reason": "SAS macro for WinBUGS remote execution."}
+{"rid": "W1965681008", "decision": "exclude", "criterion": "E2", "reason": "Electromagnetic simulator application code."}
+{"rid": "W1970198220", "decision": "exclude", "criterion": "E1", "reason": "Scavenging idle cycles with small jobs; scheduling opportunity."}
+{"rid": "W1980589197", "decision": "exclude", "criterion": "E1", "reason": "Dynamic job decomposition scheduler approach."}
+{"rid": "W1985368246", "decision": "exclude", "criterion": "E4", "reason": "NoC simulation for SDR applications."}
+{"rid": "W1994002506", "decision": "exclude", "criterion": "E4", "reason": "Journal editorial."}
+{"rid": "W2000498735", "decision": "exclude", "criterion": "E4", "reason": "Psychology of codependence, unrelated."}
+{"rid": "W2005191568", "decision": "exclude", "criterion": "E1", "reason": "Scheduler performance evaluation for workstation clusters."}
+{"rid": "W2012231754", "decision": "exclude", "criterion": "E4", "reason": "Futurama trivia."}
+{"rid": "W2018439228", "decision": "exclude", "criterion": "E4", "reason": "PROOF cluster on demand utilities."}
+{"rid": "W2023095826", "decision": "exclude", "criterion": "E4", "reason": "fMRI simulation toolbox."}
+{"rid": "W2026427349", "decision": "exclude", "criterion": "E4", "reason": "Distributed database fault tolerance."}
+{"rid": "W2030782791", "decision": "exclude", "criterion": "E1", "reason": "Slurm CPU-GPU scheduler design."}
+{"rid": "W2036460783", "decision": "exclude", "criterion": "E4", "reason": "Grid-enabled BLAST application."}
+{"rid": "W2045259716", "decision": "exclude", "criterion": "E1", "reason": "Grid brokering algorithms."}
+{"rid": "W2049471393", "decision": "exclude", "criterion": "E4", "reason": "Sequencing preprocessing pipeline environment."}
+{"rid": "W2053255124", "decision": "exclude", "criterion": "E4", "reason": "UNICORE application steering."}
+{"rid": "W2056796026", "decision": "exclude", "criterion": "E4", "reason": "Pyrosequencer data handling, bioinformatics."}
+{"rid": "W206289861", "decision": "exclude", "criterion": "E4", "reason": "Job scripts as simulation workload representation, not practice."}
+{"rid": "W2067485497", "decision": "uncertain", "criterion": "I1", "reason": "Grid job execution reliability statistics; may report failure causes."}
+{"rid": "W2071648409", "decision": "exclude", "criterion": "E4", "reason": "Resource management systems overview, no abstract."}
+{"rid": "W2076613321", "decision": "exclude", "criterion": "E4", "reason": "Interactive HPC reservation system description."}
+{"rid": "W2085914302", "decision": "exclude", "criterion": "E4", "reason": "Smart grid Storm scheduling."}
+{"rid": "W2091876663", "decision": "exclude", "criterion": "E4", "reason": "Distributed locking."}
+{"rid": "W2096339900", "decision": "exclude", "criterion": "E4", "reason": "ARM HPC cluster evaluation."}
+{"rid": "W2100912599", "decision": "exclude", "criterion": "E1", "reason": "Slurm auction scheduler plug-in design."}
+{"rid": "W2107316920", "decision": "exclude", "criterion": "E4", "reason": "Grid-enabled BLAST application."}
+{"rid": "W2112168774", "decision": "include", "criterion": "I1", "reason": "Studies user runtime estimates and their effect on backfilling utilization."}
+{"rid": "W2115883902", "decision": "exclude", "criterion": "E4", "reason": "VM migration for HPC multi-clusters."}
+{"rid": "W2120888506", "decision": "exclude", "criterion": "E2", "reason": "GWAS SNP interaction computation."}
+{"rid": "W2123846711", "decision": "exclude", "criterion": "E2", "reason": "Reconfigurable hardware graph exploration."}
+{"rid": "W2130293873", "decision": "exclude", "criterion": "E4", "reason": "Live CD cluster for bioinformatics."}
+{"rid": "W2136794717", "decision": "exclude", "criterion": "E1", "reason": "MapReduce multi-job scheduling."}
+{"rid": "W2140424185", "decision": "exclude", "criterion": "E1", "reason": "MapReduce task scheduling algorithm."}
+{"rid": "W2144940413", "decision": "exclude", "criterion": "E1", "reason": "Backfilling scheduling policy design."}
+{"rid": "W2148995215", "decision": "exclude", "criterion": "E1", "reason": "Input data staging framework proposal, no user practice evidence."}
+{"rid": "W2155762818", "decision": "exclude", "criterion": "E2", "reason": "Multiprocessor memory bandwidth analysis."}
+{"rid": "W2159887592", "decision": "exclude", "criterion": "E1", "reason": "Scheduling metrics for virtual machine clusters."}
+{"rid": "W2163223582", "decision": "exclude", "criterion": "E1", "reason": "Grid resource scheduling algorithm."}
+{"rid": "W2166139243", "decision": "exclude", "criterion": "E4", "reason": "HDInsight Hadoop job submission book chapter."}
+{"rid": "W2170890154", "decision": "include", "criterion": "I1", "reason": "Impact of user walltime under-estimation on backfill execution; users over-estimate."}
+{"rid": "W2184439974", "decision": "exclude", "criterion": "E1", "reason": "Checkpoint-based job scheduling design, no abstract."}
+{"rid": "W2188837394", "decision": "exclude", "criterion": "E2", "reason": "Parareal plasma simulation algorithm."}
+{"rid": "W2210196998", "decision": "exclude", "criterion": "E4", "reason": "PanDA integration with Titan."}
+{"rid": "W2240806891", "decision": "exclude", "criterion": "E4", "reason": "OpenStack CMS analysis cloud overview."}
+{"rid": "W2262493459", "decision": "exclude", "criterion": "E4", "reason": "CORBA manufacturing software."}
+{"rid": "W2273254945", "decision": "exclude", "criterion": "E2", "reason": "FPGA SpMV kernel."}
+{"rid": "W228898923", "decision": "exclude", "criterion": "E4", "reason": "MapReduce workload traces, not HPC batch scripts."}
+{"rid": "W2296030857", "decision": "exclude", "criterion": "E3", "reason": "HPC system software design tradeoffs."}
+{"rid": "W2327231662", "decision": "exclude", "criterion": "E4", "reason": "Ballet selection, unrelated."}
+{"rid": "W2337589624", "decision": "exclude", "criterion": "E2", "reason": "CFD numerical method."}
+{"rid": "W2354108480", "decision": "exclude", "criterion": "E4", "reason": "Manufacturing batch scheduling problem."}
+{"rid": "W2363027179", "decision": "exclude", "criterion": "E4", "reason": "Single-machine production batch scheduling."}
+{"rid": "W2389671199", "decision": "exclude", "criterion": "E4", "reason": "Campus grid deployment description."}
+{"rid": "W2407872700", "decision": "exclude", "criterion": "E4", "reason": "Web service runtime errors, not HPC."}
+{"rid": "W2440706902", "decision": "exclude", "criterion": "E4", "reason": "YARN long-lived services."}
+{"rid": "W2483051661", "decision": "uncertain", "criterion": "I1", "reason": "Tool simplifying map-reduce launch on supercomputers; abstract truncated."}
+{"rid": "W2507480073", "decision": "exclude", "criterion": "E4", "reason": "Particle-in-cell method, name collision with Slurm."}
+{"rid": "W2518048923", "decision": "exclude", "criterion": "E2", "reason": "Molecular dynamics framework."}
+{"rid": "W2527686046", "decision": "exclude", "criterion": "E3", "reason": "Slurm extension for HPC cloud virtualization."}
+{"rid": "W2542159098", "decision": "exclude", "criterion": "E4", "reason": "Memory controller batch scheduler."}
+{"rid": "W2552966950", "decision": "exclude", "criterion": "E4", "reason": "HEP dynamic provisioning infrastructure."}
+{"rid": "W2561824179", "decision": "exclude", "criterion": "E2", "reason": "MapReduce parameter tuning tool for applications."}
+{"rid": "W2574040893", "decision": "exclude", "criterion": "E4", "reason": "PanDA integration with Titan."}
+{"rid": "W2588997336", "decision": "exclude", "criterion": "E4", "reason": "1977 mainframe systems note."}
+{"rid": "W2604790007", "decision": "exclude", "criterion": "E1", "reason": "Cloud resource usage prediction method."}
+{"rid": "W2613623759", "decision": "exclude", "criterion": "E4", "reason": "Cloud spot instance batch processing."}
+{"rid": "W2623002529", "decision": "exclude", "criterion": "E4", "reason": "Cloud resource allocation thesis."}
+{"rid": "W2725429285", "decision": "exclude", "criterion": "E3", "reason": "Power-aware Slurm framework for overprovisioning."}
+{"rid": "W2734636861", "decision": "exclude", "criterion": "E4", "reason": "HEP job submission tool description."}
+{"rid": "W2739994614", "decision": "exclude", "criterion": "E4", "reason": "Java RMI cluster tool."}
+{"rid": "W2747066406", "decision": "exclude", "criterion": "E4", "reason": "SQL Server programming book."}
+{"rid": "W2755236390", "decision": "exclude", "criterion": "E4", "reason": "Lattice physics web portal."}
+{"rid": "W2760703436", "decision": "exclude", "criterion": "E4", "reason": "Hardware simulator toolchain."}
+{"rid": "W2767472765", "decision": "exclude", "criterion": "E2", "reason": "Hang detection tool for applications."}
+{"rid": "W2769403629", "decision": "exclude", "criterion": "E1", "reason": "Scheduler fairness and utilization comparison."}
+{"rid": "W2772316998", "decision": "exclude", "criterion": "E4", "reason": "HPC cloud virtualization tutorial."}
+{"rid": "W2782674619", "decision": "exclude", "criterion": "E4", "reason": "Alibaba cloud trace analysis."}
+{"rid": "W2789547303", "decision": "exclude", "criterion": "E4", "reason": "Carbon sequestration risk modeling."}
+{"rid": "W2794653104", "decision": "exclude", "criterion": "E2", "reason": "GPU timing attack mitigation."}
+{"rid": "W2806008882", "decision": "exclude", "criterion": "E4", "reason": "Data center power consumption analysis."}
+{"rid": "W2810741448", "decision": "exclude", "criterion": "E1", "reason": "Cloud backfilling algorithm."}
+{"rid": "W287469076", "decision": "exclude", "criterion": "E4", "reason": "Biomolecular simulation software."}
+{"rid": "W2886032908", "decision": "uncertain", "criterion": "I1", "reason": "Trinity KNL job scheduling and efficient use; abstract truncated."}
+{"rid": "W2887488830", "decision": "exclude", "criterion": "E3", "reason": "Slurm database fault injection, site administration."}
+{"rid": "W2892876587", "decision": "exclude", "criterion": "E1", "reason": "Cloud cluster scheduler design."}
+{"rid": "W2902048825", "decision": "exclude", "criterion": "E2", "reason": "Astrophysical N-body code porting."}
+{"rid": "W2906952167", "decision": "exclude", "criterion": "E1", "reason": "Runtime prediction method for dataflow jobs."}
+{"rid": "W2910158239", "decision": "exclude", "criterion": "E4", "reason": "Private cloud experience report, no job script practice."}
+{"rid": "W2913081072", "decision": "exclude", "criterion": "E4", "reason": "Spark programming book."}
+{"rid": "W2914598449", "decision": "exclude", "criterion": "E4", "reason": "Jupyter-based HPC access tooling."}
+{"rid": "W2920660541", "decision": "exclude", "criterion": "E2", "reason": "Quantum chemistry program package."}
+{"rid": "W2940009754", "decision": "uncertain", "criterion": "I1", "reason": "Thesis easing novice supercomputer job use; may generate job scripts."}
+{"rid": "W2946396621", "decision": "uncertain", "criterion": "I1", "reason": "Users overestimate resource requests; proposes estimation, may measure waste."}
+{"rid": "W2950259565", "decision": "exclude", "criterion": "E4", "reason": "Physics event generator software."}
+{"rid": "W2954075028", "decision": "uncertain", "criterion": "I1", "reason": "ALCF overview chapter including job failure analysis system; abstract truncated."}
+{"rid": "W2962729096", "decision": "exclude", "criterion": "E4", "reason": "Cloud request prediction."}
+{"rid": "W2965386444", "decision": "exclude", "criterion": "E3", "reason": "Slurm extension for asynchronous data staging."}
+{"rid": "W2969373745", "decision": "exclude", "criterion": "E4", "reason": "Cloud allocation simulation framework."}
+{"rid": "W2978504430", "decision": "exclude", "criterion": "E1", "reason": "Heterogeneity-aware HPC scheduling approach."}
+{"rid": "W2983206570", "decision": "exclude", "criterion": "E1", "reason": "Advance reservation scheduling algorithms."}
+{"rid": "W2990399029", "decision": "exclude", "criterion": "E4", "reason": "Bioinformatics pipeline protocol."}
+{"rid": "W2996810289", "decision": "exclude", "criterion": "E4", "reason": "Grid site upgrade description."}
+{"rid": "W2999063186", "decision": "exclude", "criterion": "E4", "reason": "MapReduce performance model."}
+{"rid": "W3005137444", "decision": "uncertain", "criterion": "I1", "reason": "User guide for running Matlab jobs over Slurm; no abstract."}
+{"rid": "W3009373060", "decision": "exclude", "criterion": "E4", "reason": "Hadoop job failure prediction, not Slurm."}
+{"rid": "W3015626010", "decision": "exclude", "criterion": "E4", "reason": "Cloud VM purchasing cost optimization."}
+{"rid": "W3022016020", "decision": "include", "criterion": "I1", "reason": "Array job mechanism for scaling analysis on HPC; user submission practice."}
+{"rid": "W3032796647", "decision": "exclude", "criterion": "E4", "reason": "Weather warning automation system."}
+{"rid": "W3040748761", "decision": "exclude", "criterion": "E4", "reason": "Indoor localization privacy."}
+{"rid": "W3047653192", "decision": "exclude", "criterion": "E1", "reason": "Survey of cluster scheduling systems."}
+{"rid": "W3085532996", "decision": "uncertain", "criterion": "I1", "reason": "Workflow tasks need user-provided estimates; feedback allocation; may measure over-request."}
+{"rid": "W3092301733", "decision": "exclude", "criterion": "E4", "reason": "fMRI quality assurance software."}
+{"rid": "W3096093756", "decision": "exclude", "criterion": "E4", "reason": "Job I/O pattern classification using machine learning."}
+{"rid": "W3100412629", "decision": "exclude", "criterion": "E4", "reason": "Software stack provisioning with Kubernetes."}
+{"rid": "W3107358478", "decision": "exclude", "criterion": "E4", "reason": "Web portal for simulation steering."}
+{"rid": "W3112880620", "decision": "exclude", "criterion": "E4", "reason": "Astrophysics dataset deposit."}
+{"rid": "W3124592676", "decision": "exclude", "criterion": "E4", "reason": "Cloud resource allocation PSO method."}
+{"rid": "W3128950392", "decision": "exclude", "criterion": "E2", "reason": "Voice simulation model."}
+{"rid": "W3133290729", "decision": "exclude", "criterion": "E4", "reason": "Cloud configuration optimization for big data jobs."}
+{"rid": "W3137678309", "decision": "exclude", "criterion": "E4", "reason": "Audio processing with machine learning."}
+{"rid": "W3145128468", "decision": "exclude", "criterion": "E4", "reason": "Geodynamics research workflows thesis."}
+{"rid": "W3151682714", "decision": "exclude", "criterion": "E2", "reason": "MPI verification tool front-end."}
+{"rid": "W3155032957", "decision": "exclude", "criterion": "E4", "reason": "Spam, unrelated."}
+{"rid": "W3156506374", "decision": "exclude", "criterion": "E4", "reason": "Spam, unrelated."}
+{"rid": "W3166155703", "decision": "include", "criterion": "I1", "reason": "GPU cluster training job failures from logs, user-caused categories."}
+{"rid": "W3173475201", "decision": "uncertain", "criterion": "I1", "reason": "Checkpoint interval choice using batch traces; unclear user-level practice link."}
+{"rid": "W3183091789", "decision": "exclude", "criterion": "E4", "reason": "Reproducible biomedical analytics framework."}
+{"rid": "W3189516247", "decision": "exclude", "criterion": "E1", "reason": "Scheduler improvement via runtime classification."}
+{"rid": "W3195027513", "decision": "exclude", "criterion": "E4", "reason": "Memory disaggregation security."}
+{"rid": "W3201959960", "decision": "uncertain", "criterion": "I1", "reason": "Workflow execution on batch platforms strategy; abstract missing."}
+{"rid": "W3207153379", "decision": "exclude", "criterion": "E4", "reason": "Genome annotation platform."}
+{"rid": "W3209772967", "decision": "exclude", "criterion": "E4", "reason": "HPC job visualization tool, no abstract."}
+{"rid": "W3213987511", "decision": "exclude", "criterion": "E1", "reason": "Adaptive resource allocation for workflow tasks."}
+{"rid": "W392906556", "decision": "exclude", "criterion": "E4", "reason": "IceCube data processing management system."}
+{"rid": "W4205438141", "decision": "exclude", "criterion": "E4", "reason": "Wikisource conference session, unrelated."}
+{"rid": "W4207016172", "decision": "exclude", "criterion": "E2", "reason": "GPU unified memory runtime system."}
+{"rid": "W4220997874", "decision": "uncertain", "criterion": "I1", "reason": "Best practices for running HPC applications on public cloud; abstract truncated."}
+{"rid": "W4225767625", "decision": "exclude", "criterion": "E4", "reason": "Archived climate simulation code."}
+{"rid": "W4235662959", "decision": "exclude", "criterion": "E4", "reason": "Disease progression model framework."}
+{"rid": "W4242672120", "decision": "exclude", "criterion": "E4", "reason": "Chemistry boiling point prediction."}
+{"rid": "W4249142209", "decision": "exclude", "criterion": "E1", "reason": "Scheduler technique for runtime estimate errors, no abstract."}
+{"rid": "W4280517475", "decision": "exclude", "criterion": "E4", "reason": "Cloud failure prediction with machine learning."}
+{"rid": "W4283465733", "decision": "exclude", "criterion": "E4", "reason": "DOE biotechnology laboratory report."}
+{"rid": "W4285523038", "decision": "exclude", "criterion": "E4", "reason": "Poem, unrelated."}
+{"rid": "W4286877882", "decision": "exclude", "criterion": "E4", "reason": "Mouse behavior analysis data release."}
+{"rid": "W4288951620", "decision": "exclude", "criterion": "E4", "reason": "Containerized HPC scaling in cloud."}
+{"rid": "W4293240847", "decision": "exclude", "criterion": "E4", "reason": "Google cluster trace task failure prediction."}
+{"rid": "W4296525900", "decision": "exclude", "criterion": "E4", "reason": "Fermilab grid computing project description."}
+{"rid": "W4299300626", "decision": "uncertain", "criterion": "I1", "reason": "Best practice guide for Blue Gene/P; may cover job submission practices."}
+{"rid": "W4301431343", "decision": "exclude", "criterion": "E1", "reason": "Priority queue allocation framework."}
+{"rid": "W4307255517", "decision": "exclude", "criterion": "E4", "reason": "Quantum chemistry workflow Python package."}
+{"rid": "W4309070663", "decision": "exclude", "criterion": "E3", "reason": "HPC cluster administration tools."}
+{"rid": "W4311260365", "decision": "exclude", "criterion": "E4", "reason": "Population genetics analysis archive."}
+{"rid": "W4312747364", "decision": "exclude", "criterion": "E4", "reason": "Edge microservice orchestration."}
+{"rid": "W4313136793", "decision": "exclude", "criterion": "E1", "reason": "I/O-aware job scheduler design."}
+{"rid": "W4319661654", "decision": "exclude", "criterion": "E1", "reason": "Job runtime prediction model for scheduling."}
+{"rid": "W4321159997", "decision": "exclude", "criterion": "E1", "reason": "Data-locality-aware Slurm scheduling."}
+{"rid": "W4322731255", "decision": "exclude", "criterion": "E4", "reason": "Phylogenetic workflow approach, no practice finding."}
+{"rid": "W4324268085", "decision": "exclude", "criterion": "E4", "reason": "Public cloud job co-location prediction."}
+{"rid": "W4362724039", "decision": "exclude", "criterion": "E1", "reason": "Scheduler evaluation metrics."}
+{"rid": "W4367155943", "decision": "exclude", "criterion": "E1", "reason": "Queue time prediction model."}
+{"rid": "W4381890996", "decision": "uncertain", "criterion": "I1", "reason": "HPC job failure analysis from logs; no abstract, may attribute causes."}
+{"rid": "W4385407699", "decision": "exclude", "criterion": "E4", "reason": "Corporate ESG governance, unrelated."}
+{"rid": "W4386144763", "decision": "exclude", "criterion": "E1", "reason": "Scheduling strategy simulator."}
+{"rid": "W4386695659", "decision": "exclude", "criterion": "E4", "reason": "Bioinformatics pipeline."}
+{"rid": "W4387446188", "decision": "exclude", "criterion": "E2", "reason": "OpenMP loop scheduling selection."}
+{"rid": "W4388501632", "decision": "exclude", "criterion": "E4", "reason": "Snakemake genomic workflows."}
+{"rid": "W4388616139", "decision": "exclude", "criterion": "E1", "reason": "Scheduler simulation of AI workload impact."}
+{"rid": "W4389216662", "decision": "exclude", "criterion": "E4", "reason": "Cluster anomaly dataset."}
+{"rid": "W4390189037", "decision": "exclude", "criterion": "E2", "reason": "pPython parallel library performance."}
+{"rid": "W4391107315", "decision": "exclude", "criterion": "E4", "reason": "Cloud co-location scheduling model."}
+{"rid": "W4391657611", "decision": "exclude", "criterion": "E4", "reason": "Simulation analysis framework."}
+{"rid": "W4392365597", "decision": "exclude", "criterion": "E4", "reason": "HPC/big data/ML container convergence."}
+{"rid": "W4393141197", "decision": "exclude", "criterion": "E1", "reason": "Backfilling algorithm design."}
+{"rid": "W4394758252", "decision": "exclude", "criterion": "E1", "reason": "Queue wait time prediction."}
+{"rid": "W4395051666", "decision": "exclude", "criterion": "E4", "reason": "Cambodian memorial site chapter, unrelated."}
+{"rid": "W4396697576", "decision": "exclude", "criterion": "E4", "reason": "YARN on edge clusters."}
+{"rid": "W4399185702", "decision": "uncertain", "criterion": "I1", "reason": "Splitting FWI jobs to enable backfilling; user-adjustable granularity, unclear evidence."}
+{"rid": "W4400267093", "decision": "exclude", "criterion": "E4", "reason": "Slurm-native LLM serving service."}
+{"rid": "W4400509867", "decision": "exclude", "criterion": "E2", "reason": "Matrix computation algorithms."}
+{"rid": "W4400860300", "decision": "exclude", "criterion": "E3", "reason": "Slurm multiqueue configuration optimization."}
+{"rid": "W4401693633", "decision": "exclude", "criterion": "E4", "reason": "DAPHNE deployment on Vega."}
+{"rid": "W4402673640", "decision": "exclude", "criterion": "E4", "reason": "RPKI routing control platform."}
+{"rid": "W4403353693", "decision": "exclude", "criterion": "E4", "reason": "Kubernetes edge orchestration."}
+{"rid": "W4403862136", "decision": "uncertain", "criterion": "I1", "reason": "Software environment management on HPC with Nix; user-side practice comparison."}
+{"rid": "W4404570042", "decision": "exclude", "criterion": "E4", "reason": "Exascale workflow middleware retrospective."}
+{"rid": "W4405216627", "decision": "exclude", "criterion": "E4", "reason": "LLM speculative decoding."}
+{"rid": "W4405701291", "decision": "exclude", "criterion": "E4", "reason": "DDoS mitigation in cloud and IoT."}
+{"rid": "W4406171837", "decision": "exclude", "criterion": "E2", "reason": "DL caching system design; job failures only motivation."}
+{"rid": "W4406715995", "decision": "exclude", "criterion": "E4", "reason": "Bioinformatics tool for prophage proteins."}
+{"rid": "W4407794180", "decision": "exclude", "criterion": "E4", "reason": "Free energy calculation workflow."}
+{"rid": "W4408148424", "decision": "exclude", "criterion": "E4", "reason": "Cloud platforms for agentic AI review."}
+{"rid": "W4408869326", "decision": "exclude", "criterion": "E1", "reason": "Cloud cluster scheduler design."}
+{"rid": "W4409308793", "decision": "exclude", "criterion": "E4", "reason": "Green cloud database management."}
+{"rid": "W4410235663", "decision": "exclude", "criterion": "E1", "reason": "Joint storage and computation scheduling algorithm."}
+{"rid": "W4410842328", "decision": "exclude", "criterion": "E4", "reason": "Survival analysis statistical method."}
+{"rid": "W4411627067", "decision": "exclude", "criterion": "E4", "reason": "Federated reinforcement learning."}
+{"rid": "W4412645247", "decision": "exclude", "criterion": "E4", "reason": "Open science and AI commentary."}
+{"rid": "W4412981786", "decision": "exclude", "criterion": "E4", "reason": "Healthcare blockchain resource allocation."}
+{"rid": "W4413411955", "decision": "exclude", "criterion": "E1", "reason": "Job runtime prediction model."}
+{"rid": "W4414559305", "decision": "exclude", "criterion": "E4", "reason": "Metagenomic Slurm-compatible pipeline."}
+{"rid": "W4414792949", "decision": "exclude", "criterion": "E4", "reason": "Epigenomics Slurm pipeline tool."}
+{"rid": "W4414898350", "decision": "exclude", "criterion": "E3", "reason": "Slurm reservation extension."}
+{"rid": "W4415136495", "decision": "include", "criterion": "I1", "reason": "Slurm heterogeneous jobs in user scripts to reduce idle quantum allocation."}
+{"rid": "W4415591182", "decision": "exclude", "criterion": "E4", "reason": "Crystallography processing package."}
+{"rid": "W4416004168", "decision": "uncertain", "criterion": "I1", "reason": "GPU frequency and power capping effects on Frontier; unclear whether user-controlled."}
+{"rid": "W4416019844", "decision": "exclude", "criterion": "E4", "reason": "Parameter estimation command line tools."}
+{"rid": "W4416338499", "decision": "exclude", "criterion": "E3", "reason": "Quantum resources in resource managers, reference architecture."}
+{"rid": "W4416784464", "decision": "exclude", "criterion": "E4", "reason": "HPC training workforce lessons."}
+{"rid": "W4417034781", "decision": "exclude", "criterion": "E4", "reason": "Particle dynamics simulation repository."}
+{"rid": "W59652542", "decision": "exclude", "criterion": "E4", "reason": "PBS Pro scheduling attributes chapter, no abstract."}
+{"rid": "W7104281488", "decision": "exclude", "criterion": "E4", "reason": "Phylogenetics analysis scripts archive."}
+{"rid": "W7107969669", "decision": "exclude", "criterion": "E4", "reason": "Machine learning for molecular properties."}
+{"rid": "W7110704815", "decision": "exclude", "criterion": "E4", "reason": "Earth observation compositing processing."}
+{"rid": "W7115238436", "decision": "exclude", "criterion": "E4", "reason": "Solver benchmarking system thesis."}
+{"rid": "W7116855526", "decision": "exclude", "criterion": "E4", "reason": "Humanities geocoding workflow."}
+{"rid": "W7118021679", "decision": "exclude", "criterion": "E1", "reason": "Resource prediction framework, no abstract."}
+{"rid": "W7124137017", "decision": "exclude", "criterion": "E4", "reason": "Viral genome bioinformatics pipeline."}
+{"rid": "W7125120237", "decision": "exclude", "criterion": "E4", "reason": "EV battery study code archive."}
+{"rid": "W7125426083", "decision": "uncertain", "criterion": "I1", "reason": "Detects rogue HPC jobs from submissions; security, unclear script analysis."}
+{"rid": "W7127173224", "decision": "exclude", "criterion": "E3", "reason": "Accounting ecosystem description."}
+{"rid": "W7128010701", "decision": "exclude", "criterion": "E4", "reason": "Nextflow pipeline."}
+{"rid": "W7129051468", "decision": "exclude", "criterion": "E4", "reason": "Cloud testbed deployment."}
+{"rid": "W7130757402", "decision": "exclude", "criterion": "E1", "reason": "Malleable job scheduling evaluation."}
+{"rid": "W7131303975", "decision": "exclude", "criterion": "E3", "reason": "Hybrid Slurm-Kubernetes platform."}
+{"rid": "W7133509447", "decision": "exclude", "criterion": "E4", "reason": "Benchmarking automation tool."}
+{"rid": "W7134281521", "decision": "exclude", "criterion": "E4", "reason": "Research software engineering blueprint."}
+{"rid": "W7135215356", "decision": "exclude", "criterion": "E4", "reason": "Web security tutorials survey."}
+{"rid": "W7136248992", "decision": "exclude", "criterion": "E2", "reason": "Dask framework scalability analysis."}
+{"rid": "W7138142307", "decision": "exclude", "criterion": "E4", "reason": "Supplementary table, GWAS kinship."}
+{"rid": "W7139040641", "decision": "exclude", "criterion": "E4", "reason": "Collider event generation ML."}
+{"rid": "W7140167831", "decision": "exclude", "criterion": "E4", "reason": "Climate downscaling model archive."}
+{"rid": "W7141689686", "decision": "exclude", "criterion": "E4", "reason": "Controller synthesis reproducibility package."}
+{"rid": "W7147735129", "decision": "exclude", "criterion": "E4", "reason": "Forest fire detection on Raspberry Pi cluster."}
+{"rid": "W7151372205", "decision": "exclude", "criterion": "E4", "reason": "Collider event generation ML."}
+{"rid": "W7154396947", "decision": "exclude", "criterion": "E4", "reason": "LLM speculative decoding."}
+{"rid": "W7155358890", "decision": "exclude", "criterion": "E4", "reason": "Vision-language model decoding."}
+{"rid": "W7155517944", "decision": "uncertain", "criterion": "I1", "reason": "Chapter on practical HPC access; no abstract, may cover job submission."}
+{"rid": "W7155927306", "decision": "exclude", "criterion": "E4", "reason": "LLM virtual laboratory for chemistry."}
+{"rid": "W7157955485", "decision": "exclude", "criterion": "E4", "reason": "Consumer hardware voice AI pipeline."}
+{"rid": "W7160611028", "decision": "exclude", "criterion": "E4", "reason": "Computational chemistry infrastructure history."}
+{"rid": "W7161184802", "decision": "exclude", "criterion": "E4", "reason": "LLM batch inference podcast episode."}
+{"rid": "W7161840308", "decision": "uncertain", "criterion": "I1", "reason": "Walltime recommendation for HPC jobs; no description supplied."}
+{"rid": "W7162249670", "decision": "exclude", "criterion": "E4", "reason": "Kubernetes multi-cloud cost optimization."}
+{"rid": "W7162766486", "decision": "exclude", "criterion": "E4", "reason": "Virtual QPU service architecture on HPC."}
+{"rid": "W7163905786", "decision": "exclude", "criterion": "E4", "reason": "Python parallel processing library."}
+{"rid": "W7165048739", "decision": "exclude", "criterion": "E4", "reason": "Hybrid cloud workload performance modeling."}
+{"rid": "W7165813616", "decision": "exclude", "criterion": "E4", "reason": "Podcast tagging pipeline."}
+{"rid": "W7166562052", "decision": "exclude", "criterion": "E4", "reason": "Quantum cavity simulation repository."}
+{"rid": "W7167222912", "decision": "uncertain", "criterion": "I1", "reason": "Diagnosing GPU training-job failures with wrapper; high failure rate, unclear script practice."}
+{"rid": "W7167500658", "decision": "exclude", "criterion": "E4", "reason": "Kubernetes cost attribution."}
+{"rid": "W7168089854", "decision": "exclude", "criterion": "E4", "reason": "Benchmarking and workflow environment tool."}
+{"rid": "W7169732383", "decision": "uncertain", "criterion": "I1", "reason": "Artifact for memory and walltime request recommendations on production cluster."}
+{"rid": "W7170049938", "decision": "exclude", "criterion": "E4", "reason": "Agentic AI interface to HPC."}
+{"rid": "W7170091444", "decision": "exclude", "criterion": "E4", "reason": "R parallel computing workshop."}
+{"rid": "W7170926326", "decision": "exclude", "criterion": "E4", "reason": "LLM inference middleware."}
+{"rid": "W7171733859", "decision": "exclude", "criterion": "E4", "reason": "Molecular dynamics input files deposit."}
+{"rid": "W7171964082", "decision": "include", "criterion": "I1", "reason": "HPC users misconfigure power-management knobs per job, causing energy waste."}
+{"rid": "W7172275199", "decision": "exclude", "criterion": "E4", "reason": "AI agent data disclosure."}
+{"rid": "W7172437814", "decision": "exclude", "criterion": "E4", "reason": "Cloud resource allocation reinforcement learning."}
+{"rid": "W7202191176", "decision": "exclude", "criterion": "E4", "reason": "RNA-seq processing scripts archive."}
+{"rid": "W7203540180", "decision": "exclude", "criterion": "E1", "reason": "HPC scheduling with reinforcement learning."}
+{"rid": "W7204120152", "decision": "exclude", "criterion": "E4", "reason": "Parameter estimation supplementary material."}
+{"rid": "W7204642939", "decision": "exclude", "criterion": "E4", "reason": "Mathematics proof, unrelated."}
+{"rid": "W7204931517", "decision": "exclude", "criterion": "E4", "reason": "Digital pathology AI trial engine."}
+{"rid": "W7209498455", "decision": "exclude", "criterion": "E4", "reason": "Climate project resource application."}
+{"rid": "W7212182032", "decision": "exclude", "criterion": "E4", "reason": "Training platform project description."}
+{"rid": "W7213484772", "decision": "exclude", "criterion": "E4", "reason": "Unified address space architecture."}
+{"rid": "W7213634199", "decision": "exclude", "criterion": "E1", "reason": "Job resource demand prediction framework."}
+{"rid": "W7214725788", "decision": "exclude", "criterion": "E4", "reason": "Genomics thesis code archive."}
+{"rid": "W7214968133", "decision": "exclude", "criterion": "E4", "reason": "MPI performance visualization education poster."}
+{"rid": "W7216792120", "decision": "exclude", "criterion": "E4", "reason": "Hadoop faulty node detection."}
+{"rid": "W7220631045", "decision": "exclude", "criterion": "E4", "reason": "Kubernetes-based ML and HPC scheduling platform."}
+{"rid": "W831272151", "decision": "exclude", "criterion": "E4", "reason": "Grid infrastructure UNICORE description."}

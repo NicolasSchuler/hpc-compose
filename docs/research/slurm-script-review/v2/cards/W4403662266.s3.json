@@ -1,0 +1,110 @@
+{
+  "source_id": "W4403662266",
+  "title": "Generic and ML Workloads in an HPC Datacenter: Node Energy, Job Failures, and Node-Job Analysis",
+  "year": 2024,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W4403662266.md",
+  "lines_read": 792,
+  "total_lines": 792,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Reports the prevalence and energy cost of jobs ending in TIMEOUT, OUT_OF_MEMORY, FAILED or NODE_FAIL states and recommends checkpointing and pre-submission analysis, which is evidence about time-limit and checkpoint practice, although the authors do not attribute outcomes to specific scripts."
+  },
+  "tier": "B",
+  "summary": "Workload characterization of SURF's national Lisa cluster (338 nodes) that compares ML and generic jobs, using about 10 months of Slurm job records (1.6 M jobs) and 5 months of 30-second Prometheus node metrics. Findings: GPU nodes under-utilize CPUs (median node load 9.6%) and memory, GPUs often reach temperature limits, ML jobs take 39% of energy with 9% of submissions, jobs ending in TIMEOUT take about 26-27% of runtime, and about half of cluster energy goes to jobs that end unsuccessfully (failed, timeout, out-of-memory, node failure). Concurrent jobs on the same node tend to end in the same state. Single-site, correlational study; the authors recommend checkpointing.",
+  "instances": [
+    {
+      "instance_id": "W4403662266-i01",
+      "practice": "Running long jobs without checkpointing, so that partial work is lost when jobs fail",
+      "quote": "Actionable Insight 3: Checkpointing [34] should be ... used to save partial work to avoid energy wastage due ... to failures.",
+      "locator": "Sec. VI Main Finding 3 and Actionable Insight 3",
+      "element": "C",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "Derived from Main Finding 3: unsuccessful jobs consume about half of the total cluster energy at SURF Lisa; a single datacenter, 10 months of Slurm data; the authors cite Shiraz (Garg et al. 2018) for checkpointing and give no measurement of checkpointing itself.",
+      "benign_cases": "not stated",
+      "remedy": "Use checkpointing to save partial work.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4403662266-i02",
+      "practice": "Jobs that run until the time limit and end in the TIMEOUT state",
+      "quote": "Runtimes for jobs ending in a timeout ... state take up significant fractions of around 26-27% for both ... generic and ML types, at the cost of smaller fractions for",
+      "locator": "Sec. VI-A Job Submissions, Runtime, and Energy Usage (Fig. 9)",
+      "element": "C",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "SURF Lisa, job states recorded by Slurm over about 10 months; the paper does not analyze why jobs time out (time request too short, hung jobs, or no early stopping). Energy shares by state follow the runtime pattern, with the timeout fraction growing even larger.",
+      "benign_cases": "not stated",
+      "remedy": "Early-stopping mechanisms for long-running jobs that end up in a timeout (see next instance); checkpointing.",
+      "magnitude": "TIMEOUT-state jobs account for about 26-27% of total job runtime for both generic and ML jobs"
+    },
+    {
+      "instance_id": "W4403662266-i03",
+      "practice": "Submitting jobs that end FAILED, TIMEOUT, OUT_OF_MEMORY or NODE_FAIL",
+      "quote": "about half of the used energy is spent ... on jobs resulting in unsuccessful terminations, like failures, ... timeouts, out-of-memory, or node failures.",
+      "locator": "Sec. VI-A Observation 10",
+      "element": "J",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Job energy computed by joining Slurm job intervals to 30-second node power samples (jobs under 30 s are left out, under 0.1% of runtime); one datacenter; causes of the unsuccessful states and user attribution are not analyzed because the job data lack user information.",
+      "benign_cases": "not stated",
+      "remedy": "Analyze jobs more intensively before submission, add early stopping for long-running jobs that end in a timeout, and checkpoint.",
+      "magnitude": "about 50% of total cluster energy is used by jobs terminating unsuccessfully"
+    },
+    {
+      "instance_id": "W4403662266-i04",
+      "practice": "Submitting long jobs without pre-submission analysis or early stopping",
+      "quote": "huge potential for energy savings, e.g., by analyzing jobs more ... intensively before submission or implementing early-stopping ... mechanisms for long-running jobs that end up in a timeout.",
+      "locator": "Sec. VI-A Observation 10",
+      "element": "J",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "Offered as an implication of the finding that about half of the energy goes to unsuccessful jobs; the authors do not evaluate any pre-submission analysis or early-stopping method.",
+      "benign_cases": "not stated",
+      "remedy": "Analyze jobs more intensively before submission; implement early-stopping mechanisms for long-running jobs that end up in a timeout.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4403662266-i05",
+      "practice": "Judging a memory request as over-provisioned from low mean memory utilization alone",
+      "quote": "memory utilization may alone not be a sufficient metric for ... making a statement on memory over-provisioning, since peak ... loads also have to be handled [26]",
+      "locator": "Sec. IV-A Node Utilization (Observation 1)",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "counterexample",
+      "conditions": "Node-level measurements (Prometheus, 30 s samples) rather than per-job requests: mean CPU memory usage 10.3% on CPU-only and 8.1% on GPU nodes, mean GPU memory 18.7%, with many outliers near 100% in the box plots; the point is that low means do not show that memory is over-requested.",
+      "benign_cases": "Jobs whose peak memory is high even though mean utilization is low.",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "XALT (run by system administrators) identifies libraries such as torch and cuda used by each job, which the authors use to classify jobs as ML or generic",
+    "Pearson correlation of concurrent jobs' Slurm exit states on the same node, restricted to high node-power periods found by peak detection",
+    "Open dataset (Zenodo 10.5281/zenodo.13685426) and analysis toolkit (GitHub atlarge-research/2024-icpads-hpc-workload-characterization)"
+  ],
+  "figure_dependent_claims": [
+    "Share of job states (COMPLETED, FAILED, CANCELLED, TIMEOUT, OUT OF MEMORY, NODE FAIL) by submissions, runtime and energy for generic and ML jobs (Fig. 9)",
+    "CDFs of CPU cores per job and node hours per job (Fig. 8)",
+    "Heatmaps of exit-state correlations between concurrent jobs (Fig. 10), partly recoverable from text"
+  ],
+  "snowball_leads": [
+    "Chu, Talluri, Versluis and Iosup 2023, How do ML jobs fail in datacenters? Analysis of a long-term dataset from an HPC cluster",
+    "Versluis et al. 2023, Less is not more: We need rich datasets to explore",
+    "Patel et al. 2020, Job characteristics on large-scale systems: long-term analysis, quantification, and implications",
+    "Antici et al. 2023, PM100: A job power consumption dataset of a large-scale production HPC system"
+  ],
+  "notes": "The PDF extraction interleaves the two text columns, so quotes use ellipsis-joined fragments. The link to script practice is weak: the authors report job exit states, energy and node metrics but do not attribute outcomes to requests or scripts, and the job dataset has no user information. Other descriptive findings not recorded as instances: median failed-job runtime 5 s versus 44 s for completed jobs, and about 85% of failed ML jobs end within 6 minutes (consistent with startup or configuration errors, which the paper does not claim); failed generic jobs peak at 2 and 16 requested cores (48% and 40% of jobs at those core counts failed) and 75% of completed generic jobs request 16 cores, which the authors conjecture is one full CPU node; ML jobs mostly get 3 of 24 cores on GPU nodes, allocated by the scheduler (confirmed by operators), so this is site policy rather than user choice; concurrent jobs on the same node tend to end in the same state (NODE_FAIL correlation 0.94 for generic and 0.75 for ML jobs, OUT_OF_MEMORY 0.53 for generic and none for ML), and the authors suggest same-user submission as one possible reason."
+}

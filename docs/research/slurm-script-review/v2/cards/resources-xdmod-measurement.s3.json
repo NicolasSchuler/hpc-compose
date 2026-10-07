@@ -1,0 +1,92 @@
+{
+  "source_id": "resources-xdmod-measurement",
+  "title": "Comprehensive Job Level Resource Usage Measurement and Analysis for XSEDE HPC Systems",
+  "year": 2013,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/resources-xdmod-measurement.md",
+  "lines_read": 264,
+  "total_lines": 264,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: mainly a measurement-methodology and workload-characterization paper, but it reports observed prevalence of jobs using only part of each node's cores, low NUMA efficiency and low memory use on two TACC systems."
+  },
+  "tier": "C",
+  "summary": "XSEDE 2013 paper presenting a methodology and the TACC_Stats node-level collector (run from the batch prolog and epilog and every 10 minutes by cron) feeding XDMoD, applied to Ranger (521,010 jobs) and Lonestar4 (337,011 jobs) over 14-20 months. It reports job duration and size distributions, per-job CPU, memory, NUMA, file system and InfiniBand metrics, and per-application and per-field-of-science comparisons using kernel density plots and radar charts. Practice-relevant observations are qualitative and figure-based: most jobs use the CPU efficiently, some cluster at fractions of the cores per node, most use little node memory, and NUMA efficiency is mostly near one. No consequences or remedies are quantified.",
+  "instances": [
+    {
+      "instance_id": "resources-xdmod-measurement-i01",
+      "practice": "Running with fewer processes or threads than the cores available on each node (partial-node core usage)",
+      "quote": "These are jobs that use only a fraction of the cores; each peak indicates a specific number of cores used per node.",
+      "locator": "3.2 CPU and Memory usage and NUMA efficiency",
+      "element": "D",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Ranger (16 cores per node) shows peaks at 12, 8, 4 and 1 cores; Lonestar4 (12 cores per node) at 8, 6, 4 and 1 cores plus a very strong cluster at half a core. The source says 1-cpu_user approximates the idle CPU fraction but does not call these jobs wasteful.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated; shown only in Figures 5 and 6, where most jobs sit in the 0.95-1.00 cpu_user range"
+    },
+    {
+      "instance_id": "resources-xdmod-measurement-i02",
+      "practice": "Using whole nodes while peak memory use is a small fraction of node memory",
+      "quote": "most jobs use only a small fraction of the node’s available memory of 24 GB on Lonestar4 and 32 GB on Ranger",
+      "locator": "3.2 CPU and Memory usage and NUMA efficiency",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "mem_used includes the disk buffer and cache managed by Linux, so memory use may be overestimated; the paper uses the finding for system purchase design, not for user request sizing.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated; shown only in Figures 7, 8, 11 and 12"
+    },
+    {
+      "instance_id": "resources-xdmod-measurement-i03",
+      "practice": "Running jobs with poor NUMA locality (a high share of remote-memory accesses)",
+      "quote": "On Ranger, see Figure 10, most jobs are also close to unit efficiency but the distribution is broader with a small tail of less efficient jobs.",
+      "locator": "3.2 CPU and Memory usage and NUMA efficiency",
+      "element": "E",
+      "consequences": ["F2"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "numa_eff = numa_hit / (numa_hit + numa_miss); the Lonestar4 distribution is very sharply peaked near unity, indicating generally good NUMA performance. The source does not say how jobs were placed or bound.",
+      "benign_cases": "Most jobs on both systems have NUMA efficiency near one.",
+      "remedy": "not stated",
+      "magnitude": "not stated; small tail of less efficient jobs on Ranger (Fig. 10)"
+    },
+    {
+      "instance_id": "resources-xdmod-measurement-i04",
+      "practice": "Running with incorrect process affinity or CPU binding, found through monitoring (second-hand from Del Vento et al.)",
+      "quote": "able to improve CPU usage (e.g. correct process affinity/CPU binding) and troubleshoot thorny issues (e.g. memory leak)",
+      "locator": "4. Related Work",
+      "element": "E",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "Reported for the IBM POWER/AIX monitoring study of Del Vento et al. [9]: once monitoring identified problems, staff worked with users to fix them. This paper does not repeat the finding for its own data.",
+      "benign_cases": "not stated",
+      "remedy": "Correct process affinity or CPU binding, found through monitoring and consulting.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "TACC_Stats: job-aware node-level collector (CPU, memory, NUMA, Lustre, InfiniBand, hardware counters) run from the batch prolog and epilog and every 10 minutes by cron, tagging data with the batch job id.",
+    "XDMoD: XSEDE metrics and auditing portal that receives the TACC_Stats data realm.",
+    "ibrun logging: the MPI launcher on Ranger and Lonestar4 records the job id, executable path, binary checksum and linked libraries, used to map jobs to known applications."
+  ],
+  "figure_dependent_claims": [
+    "Fractional CPU use and the peaks at partial core counts (Figs. 5-6).",
+    "Memory used per node (Figs. 7-8) and per-application CPU and memory efficiency (Figs. 11-12).",
+    "NUMA efficiency distributions (Figs. 9-10) and all radar-chart comparisons (Figs. 13-26)."
+  ],
+  "snowball_leads": [
+    "Del Vento 2011, System-level monitoring of floating-point performance to improve effective system utilization"
+  ],
+  "notes": "Mostly a measurement-framework paper on Ranger and Lonestar4 (2011-2013). Jobs shorter than the 10-minute sampling interval were excluded. The 24 h and 48 h job-duration peaks are attributed to queue policy, with the remark that such jobs try to do as much work as possible and can restart from checkpoint data; this is descriptive, so no instance was recorded. Practice-level claims are qualitative and rely on figures; the text states that most jobs use the CPU efficiently."
+}

@@ -1,0 +1,153 @@
+{
+  "source_id": "workflows-practical-schedulers",
+  "title": "Three Practical Workflow Schedulers for Easy Maximum Parallelism",
+  "year": 2021,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/workflows-practical-schedulers.md",
+  "lines_read": 272,
+  "total_lines": 272,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Although it presents three workflow tools, it measures the per-task cost of launching many job steps (jsrun or srun) inside one batch allocation and describes bundling many small batch jobs into one allocation, which are user-controlled launch and workflow-structure practices; borderline between B and C."
+  },
+  "tier": "B",
+  "summary": "ORNL paper presenting pmake (make-like, each task a background jsrun or srun step), dwork (central task server) and mpi-list (MPI bulk-synchronous lists), run inside a single Slurm or LSF allocation on Summit. A GPU matrix-multiply benchmark quantifies the minimum effective task granularity (METG): about 0.3 ms for mpi-list, 25 ms for dwork and 4500 ms for pmake at 864 ranks. Job-script relevant findings: launching each small task as its own job step costs seconds, so tasks must be long enough; bundling many batch jobs into one allocation avoids queue waits; idle time at the end of a task sequence; Python import startup growing with rank count; dependency cycles deadlock.",
+  "instances": [
+    {
+      "instance_id": "workflows-practical-schedulers-i01",
+      "practice": "Submitting many small independent tasks as separate batch jobs instead of bundling them into one allocation managed by a task runner",
+      "quote": "It is intended to bundle multiple batch-queue jobs into a single batch job to reduce overall queue wait times and increase (outer) batch job sizes.",
+      "locator": "1.1 Review of existing schedulers (MetaQ); pmake description",
+      "element": "G",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "Statement describes the purpose of MetaQ, and the author says pmake likewise uses all resources within a single batch job to avoid indefinite batch-queue waits; campaigns can need more resources than one batch job allows (node and run-time limits). No queue-wait measurement is given.",
+      "benign_cases": "not stated",
+      "remedy": "Run the tasks as job steps inside one allocation with a task manager (pmake, dwork or mpi-list).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "workflows-practical-schedulers-i02",
+      "practice": "Launching each short task as its own srun or jsrun job step inside an allocation",
+      "quote": "Because job launch can take pmake tens of seconds, tasks must take at least this long in order to make eective use of the machine with this approach.",
+      "locator": "5 Discussion; 3 Evaluation Method; Table 4",
+      "element": "D",
+      "consequences": ["F2", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Summit, jsrun under LSF (the tool also generates srun for Slurm; not measured on Slurm); GPU matrix-multiply benchmark, 1 rank per GPU, 256 kernel iterations per pmake task, 6 to 6912 ranks; pmake pays batch spawn and allocation cost per task, and job-step launch time grows roughly logarithmically with rank count. Prose says launch can take tens of seconds, while Table 4 as extracted shows about 1 to 4 s of jsrun time, so the figures are not consistent.",
+      "benign_cases": "Acceptable when tasks are long, as in the counterexample instance.",
+      "remedy": "Use a task manager without per-task job-step launch (dwork or mpi-list) or make tasks long compared to the launch time.",
+      "magnitude": "pmake METG about 4500 ms at 864 ranks (text says 846 once); Table 4 extraction suggests jsrun time of about 0.99 s at 6 ranks rising to about 3.8 s at 6912 ranks (column mapping inferred)."
+    },
+    {
+      "instance_id": "workflows-practical-schedulers-i03",
+      "practice": "Choosing tasks that are not several times longer than the task runner's minimum effective task granularity",
+      "quote": "In practice, the eect of overhead is negligible when tasks are a few times larger than the METG.",
+      "locator": "3 Evaluation Method",
+      "element": "D",
+      "consequences": ["F2", "F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "METG is the task duration at which scheduling overhead equals useful work; it depends on machine size and tool design. For dwork the METG scales linearly with concurrent ranks because a single server answers about 44 000 requests per second (23 microseconds each), so with 44 000 ranks each task must last at least one second. Measured on Summit with an overlap-capable client.",
+      "benign_cases": "Tasks a few times larger than the METG have negligible overhead.",
+      "remedy": "Size or batch tasks above the METG, for example send multiple tasks per Steal request or replicate the server.",
+      "magnitude": "METG at 864 ranks: mpi-list 0.3 ms, dwork 25 ms, pmake 4500 ms. At 1-6912 ranks the METG varied between 0.5 ms and 5 s depending on the tool."
+    },
+    {
+      "instance_id": "workflows-practical-schedulers-i04",
+      "practice": "Running a sequence of coarse tasks in a fixed-size allocation so that resources idle while the last task finishes",
+      "quote": "the typical task size provides an estimate of the computational idle time caused at the completion of a sequence of tasks",
+      "locator": "3 Evaluation Method",
+      "element": "G",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "All task managers here operate inside a Slurm or LSF allocation, so all but about one task's worth of the allocated resources can remain idle at the end. This is a mechanism statement; idle time is not measured.",
+      "benign_cases": "Coarser tasks reduce the relative scheduling overhead, so the trade-off is against i03.",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "workflows-practical-schedulers-i05",
+      "practice": "Having every rank import Python libraries from shared storage at job start",
+      "quote": "I/O overhead from all ranks importing libraries on startup",
+      "locator": "5 Discussion; Table 4",
+      "element": "H",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Author observed a moderately large Python startup time for the initial launch that is not a per-task cost and increases with the number of MPI ranks, and says it is likely due to this I/O overhead (cause not isolated). Summit, mpi-list with mpi4py and cupy, up to 6912 ranks.",
+      "benign_cases": "not stated",
+      "remedy": "Future work should investigate the spindle tool to reduce the cost.",
+      "magnitude": "not stated in prose; Table 4 as extracted appears to show import time growing from about 1 s at 6 ranks to about 27 s at 6912 ranks (column mapping inferred)."
+    },
+    {
+      "instance_id": "workflows-practical-schedulers-i06",
+      "practice": "Statically assigning an equal fixed number of work items to every rank in a bulk-synchronous job",
+      "quote": "or have slower than usual GPU accesses will hold back progress on all the other ranks",
+      "locator": "3 Evaluation Method (mpi-list)",
+      "element": "D",
+      "consequences": ["F2", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "mpi-list gives each of the ranks exactly 1024 kernel runs, so interrupted or slow ranks delay all others; the METG equals the slowest minus fastest completion time. The delay is described as slowly increasing with rank count. The source does not name it as an anti-pattern.",
+      "benign_cases": "not stated",
+      "remedy": "Use dynamic work assignment (a task server such as dwork) where per-task time varies.",
+      "magnitude": "mpi-list METG 0.3 ms at 864 ranks in one passage, but a later passage gives about 1-5 s; the paper is inconsistent."
+    },
+    {
+      "instance_id": "workflows-practical-schedulers-i07",
+      "practice": "Adding job or task dependencies that form a cycle so a task transitively waits on itself",
+      "quote": "this is a user-error that creates deadlock",
+      "locator": "2.2 dwork",
+      "element": "G",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Stated for dwork's Transfer operation, which adds new prerequisites to a running task; such tasks never enter the ready state and are never served to workers. Applicability to Slurm dependencies is by analogy.",
+      "benign_cases": "not stated",
+      "remedy": "Valid task graphs contain no cycles; the syntax for creating tasks mostly guarantees this.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "workflows-practical-schedulers-i08",
+      "practice": "Launching each task as a separate srun or jsrun step when tasks are long compared to the launch time",
+      "quote": "tasks must take at least this long in order to make eective use of the machine with this approach. This is usually the case when bundling together many jobs that would otherwise have been run on their own as",
+      "locator": "5 Discussion",
+      "element": "D",
+      "consequences": ["F2"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "counterexample",
+      "conditions": "Applies when tasks last at least tens of seconds, as is usual when bundling many jobs that would otherwise be isolated batch scripts; scanning file presence and building a task graph also adds delay but is worthwhile because it avoids duplicated work.",
+      "benign_cases": "Per-task job-step launch is acceptable for tasks lasting tens of seconds or longer.",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "pmake: make-like scheduler in a single Python process; each rule becomes a shell script prepended with set -e and a cd, run in the background, with an automatic mpirun expanded to srun or jsrun and a resource set per task.",
+    "dwork: client/server bag-of-tasks over ZeroMQ with a TKRZW database; a task is served only when all dependencies are complete.",
+    "mpi-list: Spark-like distributed lists over mpi4py, bulk-synchronous with statically assigned data.",
+    "METG (minimum effective task granularity, from Task Bench): task duration at which overhead equals useful work, used to compare tools."
+  ],
+  "figure_dependent_claims": [
+    "Efficiency versus task size curves and METG for the three tools at 6, 864 and 6912 ranks (Fig. 4).",
+    "Per-task time breakdown into compute, alloc, jsrun, communicate and sync (Fig. 5); Table 4 is garbled in extraction."
+  ],
+  "snowball_leads": [
+    "Slaughter 2020, Task Bench: A Parameterized Benchmark for Evaluating Parallel Runtime Performance",
+    "Berkowitz 2017, METAQ: Bundle Supercomputing Tasks"
+  ],
+  "notes": "Scheduler and workflow-tool paper (arXiv 2110.11461v1); measurements are on Summit with jsrun, not Slurm, so Slurm transfer is by analogy. Several numbers conflict: dwork overhead stated as 23 microseconds and later as 23 milliseconds; mpi-list METG is 0.3 ms in one place and 1-5 s in another; 846 versus 864 ranks; pmake launch said to take tens of seconds while Table 4 shows seconds. Text uses missing ligatures (eective, workow); quotes are copied as in the extraction. The i01 claim about queue-wait reduction is a design rationale with no measurement. Treat the tier as B/C borderline."
+}

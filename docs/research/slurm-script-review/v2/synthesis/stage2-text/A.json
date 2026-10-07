@@ -1,0 +1,289 @@
+{
+ "AP-A03": {
+  "name": "Missing, malformed or unsuitable interpreter (shebang) line",
+  "symptom": "The first line of the batch script is not a single #!<shell> line: it is absent, preceded by other lines, duplicated at the top, names a shell that does not exist, or is #!/bin/sh; or a binary executable is submitted directly with sbatch.",
+  "description": "sbatch expects a script whose first line names the interpreter. LC states that a script without one is rejected and that binaries submitted directly fail, and Grid Engine accounting shows jobs failing at start because the requested shell was not found, a fault typical of new users. Linters flag a missing interpreter line (one rates it as an error), Q&A advice warns against duplicate shebang lines, and MSU ARC documentation warns against #!/bin/sh and recommends #!/bin/bash.",
+  "conditions": "LC, SDumont and TRUBA (Slurm) documentation; Grid Engine failure code for a wrongly specified shell path; easchmann slurm-lint (severity ERROR, the first line must start with #!); duplicate shebangs reported on Stack Overflow with no stated consequence; #!/bin/sh warned against on MSU ARC clusters (Orion, Hercules, Ptolemy, Atlas, Morrill).",
+  "benign_cases": "not stated",
+  "mechanism": "The scheduler runs the stored script with the interpreter named on its first line; without it the job is rejected, and a binary is not a batch script. The duplicate-shebang and #!/bin/sh members state no mechanism.",
+  "best_practice": "Start every batch script with exactly one interpreter line, #!/bin/bash, on line 1, and wrap executables in a batch script instead of submitting them directly.",
+  "consequences": [
+   "F1",
+   "F7"
+  ],
+  "detectability_tier": "T1",
+  "detectability_rationale": "All variants are visible in the first lines of the script text; validating that the named shell exists needs the cluster filesystem (T3).",
+  "notes": "I1578 (binary submitted directly) is a closely related variant from the LC page; the reviewer may split it. The duplicate-shebang and #!/bin/sh members do not say what fails; #!/bin/sh is a single site source with F1 stated but no failure mode. slurm-lint's suggested fix is misspelled ('#!bin/bash/'). Related: AP-J02 (I1179, no pre-submission syntax check)."
+ },
+ "AP-A05": {
+  "name": "Option value in a form Slurm rejects or misreads",
+  "symptom": "A directive or input-variable value that does not match the option's grammar: non-integer memory such as --mem=1.5G; a runtime not in an accepted time format; an unparseable GRES string or a zero or negative GPU count; an --array value that is not a valid range, list, step or throttled range; a --dependency value not of the form <type>:<jobid>[,<jobid>...] with a recognized type; prose leaking into a directive value; wrongly typed arguments; a flag-style SLURM_* input variable set to true or on.",
+  "description": "Values that do not match the option's syntax are rejected at submission or silently not applied. Checkers and submit filters reject malformed runtimes, GRES strings, array and dependency specifications and wrongly typed arguments, and LLM-generated scripts show prose in values and values the scheduler rejects. A malformed --array or --dependency means the array or the intended ordering is not established. For flag options set through input environment variables, any value other than empty, yes or a non-zero number leaves the option unset.",
+  "conditions": "NOAA RDHPCS (--mem accepts integers with an M or G suffix); Grid Engine runtime format (Texas Tech); GPU/CPU-ratio submit filter; HepJob plugin; Anvil LLM benchmark; Slurm srun input environment variables; static checker rules for --array (ranges, steps and % throttles) and --dependency (slurm-lint accepts afterok, afterany, singleton, afternotok and aftercorr followed by job IDs).",
+  "benign_cases": "not stated",
+  "mechanism": "Slurm and site filters parse option values strictly; unparseable values cause rejection or misreading at submission, and unrecognized flag-variable values mean the option is not set. For --array and --dependency this consequence is inferred by the coder.",
+  "best_practice": "Write every option value in its documented format (for example integer memory with a unit suffix, standard time formats, gpu:<type>:<count> or gpu:<count>, --array as a range, list, step or throttled range such as 1-100:2 or 1-100%4, --dependency as <type>:<jobid>[,<jobid>...] with a valid Slurm dependency type), and set flag variables to an empty value, yes or a non-zero number.",
+  "consequences": [
+   "F1"
+  ],
+  "detectability_tier": "T1",
+  "detectability_rationale": "Detectable from the script text and submission environment by validating each value against the option's grammar.",
+  "notes": "I1176 is a grab-bag of injected fault classes (it also mentions absent directives, cf. AP-A10). I2304 concerns input environment variables rather than #SBATCH text. The --array and --dependency members are single tool rules with inferred consequences; check slurm-lint's dependency type list against current Slurm. Memory-unit and time-format values that are accepted but misread stay in B and C."
+ },
+ "AP-A07": {
+  "name": "Feature constraint expression that does not select the intended nodes",
+  "symptom": "Required features split over several --constraint options; & and | mixed without parentheses; a plain | (OR) in a multi-node job that needs identical nodes, without the square-bracket matching OR; a multiple-counts form (for example [rack1*2&rack2*4]) where the site's NodeFeatures plugin does not support it; a --constraint value outside the site's documented set.",
+  "description": "Multiple features must be combined in one --constraint expression, and without parentheses features are parsed strictly left to right, so an expression may select different nodes than intended. A plain OR can give a multi-node job nodes with different features, whereas matching OR in square brackets forces all nodes to share the same feature. Slurm docs caution against the multiple-counts form, which the helpers NodeFeatures plugin does not support. On Adastra the constraint also decides the kind of resource requested and charged.",
+  "conditions": "RRZE clusters (single --constraint joined with &); Slurm docs (left-to-right parsing, grouping with parentheses); plain OR in multi-node jobs without changeable features (with changeable features, OR is treated as matching OR); multiple counts with the helpers NodeFeatures plugin; CINES Adastra (the constraint selects the charged resource kind).",
+  "benign_cases": "not stated",
+  "mechanism": "Slurm evaluates one constraint expression, left to right unless grouped, and repeated options do not combine; a plain OR is satisfied node by node. For the multiple-counts form no mechanism is stated beyond the lack of support in the helpers plugin.",
+  "best_practice": "Write a single --constraint expression from the site's documented feature names, joining features with & and grouping mixed operators with parentheses (for example foo&(bar|baz)), using matching OR ([a|b]) when all nodes must be identical, and checking that the site's NodeFeatures plugin supports multiple counts before using them.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3"
+  ],
+  "detectability_tier": "T1",
+  "detectability_rationale": "Split options, operator grouping and a plain OR with a multi-node count are visible in the directives; valid feature names and plugin support for multiple counts need the site description (T3).",
+  "notes": "I2261 and all three E members are derived from Slurm docs (prov D, singletons); the parentheses member does not describe the failure mode. I2515 does not say what happens to the earlier options. The multiple-counts member states neither a consequence nor an alternative; the reviewer may unassign it as Slurm-semantics explanation."
+ },
+ "AP-A10": {
+  "name": "Core resource directives omitted so that silent site defaults apply",
+  "symptom": "Few or no resource directives: no --nodes, --ntasks/--cpus-per-task, --mem, --time, --partition or GPU type (or no Grid Engine parallel environment); only nodes or tasks specified on a node-sharing system; or a directive that the cluster requires on every job missing.",
+  "description": "When node count, tasks, CPUs, memory, GPUs, walltime or partition are omitted, the site or partition defaults apply without warning. Defaults are often deliberately low or a 'reasonable minimum' (short default walltimes, a single core), so real jobs are killed, fail, run slowly or are misconfigured; elsewhere defaults are large and waste resources or lengthen waits, and an unspecified GPU type gets a low-end GPU. A checker that tests only for directive strings cannot tell whether the defaults fit the job.",
+  "conditions": "Site defaults vary: short default walltimes (JURECA, Spartan), deliberately low defaults (DelftBlue), a long default runtime (Quanah), a large standard core request (Alibaba PAI trace, association only); also Clemson Palmetto 2, Pawsey Setonix, NOAA, Perun and the HPC Carpentry lesson; forced node sharing (RPI DCS). A Grid Engine verifier silently assigned a single-core shared-memory environment when the PE was omitted. Some sites require certain directives on every job (hpclint cluster configuration).",
+  "benign_cases": "Omission is correct when the documented default equals the intended request, for example a serial script that omits --nodes and gets one node (I1170).",
+  "mechanism": "The scheduler fills unspecified options from site or partition defaults at submission without telling the user, and these defaults are not sized for the job.",
+  "best_practice": "State nodes, tasks, CPUs per task, memory, time, partition and, for GPU jobs, the GPU type explicitly in #SBATCH lines, or check that the documented defaults match the intended request.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F3",
+   "F5"
+  ],
+  "detectability_tier": "T1",
+  "detectability_rationale": "Missing resource directives are visible in the script text; computing the effective request and whether it harms the job needs the site defaults (T3), and judging whether it matches the intent may need the job specification (T5).",
+  "notes": "Multi-resource variant; single-resource omissions keep their own entries (AP-B01 memory, AP-B02 task/CPU count, C time, A partition, the last because site advice on it conflicts). Most G1 instances state the rule without a consequence. Stage-1 tiers differed (T3 for the effective request, T1 for the omission); the time part overlaps element C."
+ },
+ "AP-A15": {
+  "name": "Mutually exclusive or overlapping options combined in one request",
+  "symptom": "More than one of --mem, --mem-per-cpu and --mem-per-gpu; both --gpus-per-node and --gres=gpu; --cpus-per-gpu together with --cpus-per-task; --ntasks-per-gpu together with --gpus-per-task, --gpus-per-socket or --ntasks-per-node; GPU and MPS GRES in one job; --gpu-freq with --gres=mps or --gres=shard; a typed GRES for the job but an untyped one for its steps (or the reverse); other overlapping task, CPU, node and memory options, or a GPU count combined with a core count the site does not allow. The options may come from directives, the command line or SBATCH_* environment variables.",
+  "description": "Slurm offers alternative ways to request memory, CPUs per unit and GPUs that are meant to be used one at a time; some are mutually exclusive and others overlap, so that some settings quietly overwrite others. Slurm also does not allow GPU and MPS GRES in one job, MPS and shard requests cannot specify a GPU frequency, and typed and untyped GRES requests must be consistent between the allocation and its steps. Conflicting combinations lead to rejected submissions, job failures or an allocation different from what the script shows.",
+  "conditions": "Any Slurm submission (ENEA, ACES, Berzelius, Slurm docs). When values come from both the command line and the environment, the command line wins (I2213). --ntasks-per-gpu requires SelectType=cons_tres. The GRES combinations apply on clusters with MPS or shard GRES configured.",
+  "benign_cases": "not stated",
+  "mechanism": "Slurm rejects mutually exclusive options and resolves overlapping ones by overriding some values (command-line values take precedence over environment values), so one of the combined options silently decides the allocation; the two GPU options request the same resource; GRES plugins enforce the allowed combinations and do not satisfy inconsistent requests. For --ntasks-per-gpu no mechanism is stated beyond the documented incompatibility.",
+  "best_practice": "Use one consistent request style per resource (one memory option, one GPU request form, either --cpus-per-gpu or --cpus-per-task, one task-to-GPU mapping option, either whole GPUs or MPS without --gpu-freq, and the same GRES typing in the job and its steps) and inspect the granted allocation before long runs.",
+  "consequences": [
+   "F1"
+  ],
+  "detectability_tier": "T1",
+  "detectability_rationale": "Co-occurring options are visible in the directives with a table of mutually exclusive and overlapping options (plus SBATCH_* variables, if known); the job-versus-step GRES typing variant needs the allocation request compared with the srun step requests (T2).",
+  "notes": "Mostly from Slurm documentation (G2) with inferred consequences; the --ntasks-per-gpu member is a single Slurm-doc source. Overlaps other A entries when values come from SBATCH_* variables."
+ },
+ "AP-A18": {
+  "name": "Partition or QoS choice not matched to the site's selection model",
+  "symptom": "No --partition/-p on a site where a partition must be chosen or the default partition does not fit the job; or --partition or --qos set on a site where the scheduler chooses them from the request (Alliance, NYU Torch, RPI DCS, CINES Adastra).",
+  "description": "Sites differ in how partition and QoS are selected. Where a partition must be chosen, a job without one goes to the default queue, which may not suit its resources or may route it to fewer suitable nodes, so several centers and linters ask for an explicit partition that fits the job, for example a GPU partition for GPU jobs. Where the scheduler maps partitions to QoS or picks them from duration and size, forcing a choice narrows where the job can run or uses QoS names that are not publicized, which can delay or break the job.",
+  "conditions": "Explicit partition expected: Dardel, Rockfish, Setonix; linters flag a missing --partition and list partitions that can satisfy the GPU or memory request; where a site routes jobs by their parameters, users should understand which queue is chosen. Automatic selection, where forcing is harmful: Alliance (some tools insist on a partition), NYU Torch (partitions mapped to QoS, no physical nodes tied to them), RPI DCS (only debug may be set), CINES Adastra (QoS not publicized). The two positions conflict; which applies depends on the site.",
+  "benign_cases": "Omitting the partition is the advised practice on sites that select it automatically, and setting it is the advised practice where a partition must be chosen. Alliance: if software requires a partition, --partition=default is treated like none. RPI DCS: -p debug is allowed.",
+  "mechanism": "The scheduler uses the default partition when none is given; on sites that route jobs themselves, an explicit choice overrides that routing.",
+  "best_practice": "Follow the site's partition selection model: where a partition must be chosen, select one explicitly that matches the job's resources and purpose and learn which nodes belong to it; where the scheduler selects partition and QoS, omit --partition and --qos (or use the documented neutral value).",
+  "consequences": [
+   "F1",
+   "F3",
+   "F5"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "The presence or absence of --partition and --qos is visible in the text, but whether either is harmful needs the site's partition table and routing policy.",
+  "notes": "Merged from two directly conflicting entries; the right practice is site-specific. Also conflicts with the QoS advice in AP-A19 (slurm-lint flags a missing --qos). Consequences mostly inferred."
+ },
+ "AP-A20": {
+  "name": "Request above partition, QoS or account limits",
+  "symptom": "Requested walltime, cores, size or other resources above the limits of the chosen partition, queue, QoS or account association (for example --time above the partition MaxTime or MaxWallDurationPerJob, a core count outside the queue's allowed range); retry-scaled workflow requests (for example memory multiplied by task.attempt) that grow beyond the partition maximum; a pending job updated (scontrol update ... qos=) to a QoS whose limits it does not meet. Visible as pending reasons such as PartitionTimeLimit or AssocGrpCpuLimit, rejection, or a silently capped request.",
+  "description": "The scheduler checks each request against the limits of the target partition, QoS, queue class and account. A request above them does not give the job more resources or time: depending on the site the job is rejected at submission, stays pending (possibly indefinitely) or is capped to the maximum. A job changed to a QoS whose criteria it does not meet remains pending indefinitely, and in workflow managers requests that grow with each retry eventually exceed the partition's hard limits.",
+  "conditions": "Site-specific limits: queues defined by the system administrator (short, long, bigmem, GPU); NOAA RDHPCS QoS changes; TRUBA account core limit; Toubkal QoS limits per account; Torque queue core ranges and limits (NERSC); LoadLeveler job classes; SDumont (PartitionTimeLimit); a short partition with a multi-day request on Perun; LiDO3 partition limits; account association limits (MaxWallDurationPerJob); nf-core errorStrategy retry. Slurm documentation says a job above the time limit is left pending, possibly indefinitely; on one UGE system a job submission verifier silently capped the request to the project maximum.",
+  "benign_cases": "not stated",
+  "mechanism": "The scheduler checks requests against partition, QoS and association limits; a job that exceeds them is rejected at submission or never becomes eligible to start.",
+  "best_practice": "Check partition, QoS and account limits before submitting or changing a job (for example with scontrol show partition and sacctmgr show assoc), keep the request within them or choose a partition that allows it, and cap dynamically scaled requests at the partition's hard limits (for example nf-core check_max()).",
+  "consequences": [
+   "F1",
+   "F5"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "Needs the partition, QoS and association limits from a site description to compare with the request.",
+  "notes": "Members differ on the outcome (indefinite pending, rejection, silent capping) without explaining which site setting decides it. I2289 is semantics-derived (D) but corroborated by G2 (I2212) and G1 pages; I0265 is UGE, and its stated consequence is only the JSV correction. Node-shape capacity is a separate B entry."
+ },
+ "AP-A23": {
+  "name": "Partition or node class used for work that does not need its special resources",
+  "symptom": "Ordinary compute work on visualization, large-memory, special-purpose or undocumented partitions; regular applications on the most powerful partitions; special node features such as hwperf requested without need; CPU-only work on a GPU partition or node; a small GPU program on a node with large-memory GPUs; a job on a large-memory node or partition whose peak memory is far below the node's memory; --mem-per-cpu set higher than needed so that only the largest-memory nodes qualify; jobs flagged by monitoring as queued in the wrong partition.",
+  "description": "Sites reserve partitions, node classes and node features for particular uses, and specialized nodes (GPU, large-memory, large-memory GPU) are scarce and in demand. Ordinary work there blocks them for users who need them and lengthens those users' waits, wastes scarce hardware, may slow other users or breaks site policy (LUMI warns of account suspension for compute on visualization nodes). Requesting more memory per core than needed can also confine a job to the few largest-memory nodes and make it wait longer itself.",
+  "conditions": "LUMI-D (visualization and largemem); PCSS Eagle (standard partition for almost all work, other partitions for accounting, tests or training; bigmem nodes); RRZE hwperf constraint; Lomonosov-2 TASC wrong-partition rule; monitoring-based bad-job detection; Stampede/TACC largemem queue; Berzelius, where CPU-only jobs on the GPU system may be cancelled automatically; Rockfish GPU partitions; DelftBlue memory partition; MPCDF DRACO and COBRA heterogeneous systems; Princeton jobstats; UiO ML nodes with implicit allocation and no batch queue (Jobanalyzer; transfer to Slurm by analogy through partition and constraint choice).",
+  "benign_cases": "Special partitions are appropriate for their stated uses (largemem for data-intensive pre- and post-processing, test partitions for tests), and jobs that need large memory per node benefit from bigmem priority (PCSS Eagle). Not a problem when the special nodes would otherwise be idle; a user alone on the machine harms nobody, and a long single-CPU job is tolerated unless others need the resources (UiO).",
+  "mechanism": "Specialized nodes and features are few or configured for a specific purpose. Ordinary work on them holds resources (GPUs, large memory, large GPU memory) that other jobs need, and an inflated per-core memory request narrows the set of nodes the job can start on.",
+  "best_practice": "Use each partition, node class and node feature for its documented purpose: run ordinary, CPU-only and moderate-memory work on standard partitions and small GPU programs on nodes with smaller GPUs, and request special partitions, features and memory per core only as far as the job needs them.",
+  "consequences": [
+   "F2",
+   "F3",
+   "F4",
+   "F5",
+   "F8"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "Matching a request against the site's documented partition purposes needs the site description (T3); judging that a job does not use the GPUs or large memory it holds needs its measured GPU or memory use (T4), the basis of the B and E members.",
+  "notes": "Two members (I0743, I0869) give no criteria. I0285 and I2734 are administrator-side monitoring rules (hpcmd, TACC Stats). The Jobanalyzer member has no batch system, so transfer is by analogy. CPU-only work on GPU nodes overlaps AP-B26 (allocated GPUs left idle), which holds the GPU-specific members (I0282 also covers GPU nodes used without GPU support). Small jobs on multi-node partitions are a separate entry. Stage-1 tiers differed (T3 vs T4)."
+ },
+ "AP-A24": {
+  "name": "Production work in debug, test or development partitions or QoS",
+  "symptom": "Long, large-scale, production, chained or routine fast-turnaround jobs submitted to debug, test, fast or development partitions or QoS (for example pdebug, debug, dev-g, devel, gpu_debug, a dgx testing partition, the PCSS Eagle 'fast' partition).",
+  "description": "Debug and test partitions and QoS have short limits and raised priority and are reserved for short tests and development. Using them for production breaks site policy (on LUMI repeated abuse may lead to account suspension), lowers the project's fair share faster on NOAA systems, takes shared test resources from others, and the job can hit the short limit. AI agents were observed placing production workloads on a test partition.",
+  "conditions": "LC pdebug and pserial; LUMI debug and dev-g; PC2 dgx partition; VSC devel QoS; NOAA debug QoS; FASRC test partition; PCSS Eagle 'fast' partition (short limit, raised priority, meant for software testing); Texas A&M ACES gpu_debug queue (short limit, few concurrent jobs).",
+  "benign_cases": "Short software tests and genuine trial jobs are the intended use; debugging batch jobs are allowed in LC pdebug (I1560).",
+  "mechanism": "Site policy limits these partitions to short development use, with fair-share and job limits set accordingly; the short limit terminates longer runs.",
+  "best_practice": "Use debug, test and development partitions only for quick checks of a script, and submit production work to the regular partition or QoS (NOAA: run a longer interactive job in the default QoS for repeated restarts).",
+  "consequences": [
+   "F1",
+   "F4",
+   "F8"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "Recognizing a debug or test partition needs the site's partition roles (T3); telling production runs from tests needs accounting data or job history (T4), or the user's intent (T5, as rated for the C member).",
+  "notes": "Mostly site policy statements (F8/F4); evidence that the practice recurs comes from one observational L source (agents on FASRC). The C half is weak (two G1 pages) and its F1 is inferred."
+ },
+ "AP-A25": {
+  "name": "Test runs on production partitions or with production-length time requests",
+  "symptom": "Short trial, validation or debugging launches submitted to the main working partitions instead of the test or debug partition, or carrying the same long --time as production runs.",
+  "description": "Users run test and debugging launches on the main working partitions; in one survey users with many cancelled or failed jobs attributed them to such test launches, and the study recommends a special test partition. Test jobs that run for minutes are also submitted with conservative, production-sized time limits, so they wait longer in the queue than needed and skew walltime-efficiency metrics.",
+  "conditions": "Lomonosov-2 user survey; NERSC Hopper debug queue used to test small executions before larger runs; debugging cycles (Perun guidance); Monte Carlo campaigns whose test simulations were identified heuristically from metadata and expert input.",
+  "benign_cases": "Test launches are legitimate and necessary for validation and debugging; the issue is only where they run and how much time they request. A test partition with limits that suit users' needs is the suggested accommodation.",
+  "mechanism": "Failed or cancelled test launches occupy production resources (not stated beyond resource use); a long time request makes a short test job harder to schedule, and the unused requested time lowers walltime efficiency.",
+  "best_practice": "Submit test and debug runs to the test or debug partition or give them a short --time, and test small executions before large production runs.",
+  "consequences": [
+   "F1",
+   "F3",
+   "F5"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "Recognizing a test launch needs accounting data (cancelled or failed short jobs) or metadata heuristics (T4), otherwise the user's intent (T5, as rated for the C member).",
+  "notes": "Both halves are thin (two sources each). I2690 is observational and does not claim that skipping tests is harmful. The time half could instead be a condition of the C overlong-time entry."
+ },
+ "AP-A29": {
+  "name": "GPU request in a form or type the site, partition or Slurm version does not support",
+  "symptom": "#SBATCH --gpus-per-task or a total --gpus in multi-node jobs at Pawsey; --gpus*, --cpus-per-gpu, --mem-per-gpu or --gpu-bind on clusters without select/cons_tres; --gpus-per-task on Slurm before 19.05; only the generic --gpus flag; on Setonix GPU partitions, --gres=gpu:M without a matching --ntasks, --ntasks set to the number of srun tasks rather than the number of GPU allocation packs, or a whole GPU node requested through --gres=gpu, --gpus-per-node or --gpus without --exclusive; GPUs requested on a partition without GPUs; generic --gpus (no MIG profile) on a MIG partition.",
+  "description": "GPU request forms differ in support across sites, select plugins, Slurm versions and partitions. Without select/cons_tres the --gpus* family is rejected, --gpus-per-task did not exist before 19.05, and Pawsey reports that per-task requests in #SBATCH do not reliably allocate the right resources for multi-node jobs. On Setonix a site CLI filter interprets --ntasks as the number of GPU allocation packs (chiplets), so the standard way of writing a GPU request grants fewer packs or no full-node access for srun within the job. A request for GPUs where the partition has none, or for generic GPUs where only named MIG profiles exist, fails or does not give the intended device.",
+  "conditions": "Pawsey Setonix GPU partitions (after the upgrade to Slurm 25.11.7 the allocation syntax differs from standard Slurm and does not propagate to srun); clusters without select/cons_tres; Slurm before 19.05; site-specific GPU and MIG partition layouts (hpclint cluster YAML; slurm-lint partitions whose name contains 'mig'). Sources disagree on the preferred form: slurm-lint prefers --gpus-per-task, --gpus-per-node or --gres over the generic --gpus, whereas Pawsey discourages --gpus-per-task in #SBATCH; they agree only on avoiding the generic --gpus at allocation level.",
+  "benign_cases": "Pawsey: --gpus-per-task is fine on the srun command line. Setonix: --ntasks is not needed for single-GPU single-node jobs or jobs with --exclusive, and scripts that already use --exclusive need no change.",
+  "mechanism": "Option support depends on the select plugin and Slurm version; site filters may translate requests (the Setonix CLI filter maps --ntasks to allocation packs, which changes the meaning of standard GPU options); partitions define which GPU types or MIG profiles exist, and requests must use them.",
+  "best_practice": "Request GPUs only on GPU partitions and in the form and names the site documents (per-node --gres=gpu:N or --gpus-per-node at allocation, --gres=gpu:N where cons_tres is absent, the partition's GPU or MIG profile names, and on Setonix --ntasks as the number of GPU allocation packs with --exclusive for whole nodes), and keep --gpus-per-task for srun.",
+  "consequences": [
+   "F1",
+   "F2",
+   "F6",
+   "F7"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "Needs the site's Slurm version, select plugin, documented GPU request form and allocation model, and the partition's GPU configuration.",
+  "notes": "Conflict on the preferred form (slurm-lint vs Pawsey on --gpus-per-task at allocation level). The Setonix allocation-pack member is a single site and single source family. The partition-mismatch member's consequence is inferred."
+ },
+ "AP-A30": {
+  "name": "Licensed software used without a matching license request",
+  "symptom": "A script runs licensed software (Ansys, Fluent, CFX) or depends on particular file systems on a site that uses file-system licenses, with no -L/--licenses request; or -L <license>:N with N different from the job's total task count (--ntasks-per-node times --nodes).",
+  "description": "With declared licenses, the scheduler holds the job until the licenses or file systems are available. Without them, jobs start and then fail when licenses are unavailable or a file system is down; on Perlmutter an automatic best guess is applied when no licenses are given, and it may hold a job that could have run. For Ansys jobs at ENEA the license reservation must also equal the total task count, otherwise the reserved licenses and cores are out of step.",
+  "conditions": "ENEA CRESCO (Ansys licenses; the LSF equivalent is an rusage reservation; license count equal to the task count for Slurm Ansys jobs); NERSC Perlmutter file-system licenses.",
+  "benign_cases": "not stated",
+  "mechanism": "Slurm licenses act as consumable resources checked before the job starts. No mechanism is stated for the count mismatch.",
+  "best_practice": "Declare the licenses the job needs with -L/--licenses, with software license counts equal to the total task count (SLURM_NTASKS) where the site requires it and, on Perlmutter, only the file systems the job uses.",
+  "consequences": [
+   "F1",
+   "F3",
+   "F5"
+  ],
+  "detectability_tier": "T3",
+  "detectability_rationale": "A missing declaration needs the site's license names and the mapping from software or file systems to licenses (T3); the count variant is detectable at T2 by comparing the license count with the resolved task count in the script.",
+  "notes": "The count variant is a single ENEA source with F3 inferred."
+ },
+ "AP-A34": {
+  "name": "--export variable list used without regard to ALL semantics",
+  "symptom": "sbatch --export=VAR1=...,VAR2=... with neither ALL nor NONE; or --export=ALL,VAR=value where VAR is also set in the submitting shell.",
+  "description": "An --export list without ALL propagates only the listed variables and silently drops the rest of the environment, so srun steps lack PATH and other variables; in a reported case the single-node branch without srun still ran, because --export does not change the batch script's own environment, while the multi-node srun branch failed. Conversely, according to the sbatch and srun documentation, with ALL all user environment variables are loaded and take precedence over explicitly given ones, so an explicit VAR=value does not win when VAR already exists in the submission environment.",
+  "conditions": "List without ALL: NOAA MSU-HPC; Q&A report from a wrapper submit script. ALL with explicit values: derived from the sbatch and srun documentation, relevant only when VAR is already set in the submitting environment. The members' remedies conflict: one recommends --export=ALL,VAR=value, the other omitting ALL when an explicit value must win.",
+  "benign_cases": "According to one member, --export=ALL,VAR=value is the remedy when the rest of the environment is needed; according to the other, it does not apply the explicit value when VAR is already set in the submitting shell.",
+  "mechanism": "Without ALL, only the listed variables are exported to the job's tasks; with ALL, user environment variables take precedence over explicitly given values.",
+  "best_practice": "Choose the --export form for the environment the job needs: use --export=ALL,VAR=value (or export the variables before submitting) when the rest of the environment is needed, but omit ALL (an explicit list or --export=NONE) and set the variable inside the script, or build the environment explicitly in the script, when an explicit value must win.",
+  "consequences": [
+   "F1",
+   "F6"
+  ],
+  "detectability_tier": "T1",
+  "detectability_rationale": "A list without ALL is visible in the --export value of the script or submission command (T1); whether ALL,VAR=value is overridden needs the submission environment (T4).",
+  "notes": "Conflicting remedies (ALL,VAR=value recommended by one member, unreliable per the other). The ALL-override half is derived from Slurm documentation only (prov D) with no problem report; verify the precedence wording against the current sbatch/srun man page."
+ },
+ "AP-A36": {
+  "name": "Files read by a queued job edited after submission",
+  "symptom": "Scripts, configuration or parameter files, or code that the batch script calls or reads at run time (for example an R script run by every array task, a main.py in a shared git clone or working directory) are modified between submission and the start of the job or of all its array tasks, including a submission loop that rewrites a shared parameter file and then calls sbatch, separated only by a fixed sleep. Also the reverse error: expecting edits to the batch script itself to reach a queued job.",
+  "description": "Slurm copies the batch script at submission but not the files it invokes or reads, which are read only when the job or array task starts. Edits to those files while the job waits are picked up, so the job runs different code, parameters or settings than when it was submitted; a submission loop that edits a shared parameter file before each sbatch gives queued jobs a later version. Conversely, later edits to the batch script itself have no effect on the queued job. LSF jobs submitted as \"bsub myjob.lsf\" (without \"<\") are not spooled and are affected by later edits.",
+  "conditions": "Slurm (LC: the script is spooled) with files invoked or read from inside the script; job arrays reading external scripts at task start; mutable external configuration files; shared git clones that others may update; submission loops that edit a parameter file between sbatch calls; LSF without input redirection.",
+  "benign_cases": "Editing the batch script after submission, and resubmitting it with different arguments, is safe in Slurm because the script is stored at submission (I2786, I2806, I2837, I2865). Tasks already running are not affected by later edits.",
+  "mechanism": "Only the batch script is captured at submission; everything it references is read at run time, and a fixed sleep does not guarantee that the previous job has started.",
+  "best_practice": "Keep everything a queued job reads unchanged until all its tasks have started: put configuration into the batch script, give each job its own parameters (for example an argument or the array index) or its own copy, pin the code version (for example by cloning a specific commit inside the job), resubmit after editing the batch script, and in LSF submit with \"bsub < script\".",
+  "consequences": [
+   "F1",
+   "F6"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "Data flow shows which external scripts and configs a job reads at run time and, in the submission-loop variant, that the file written in the loop is the one read by the job (T2); whether files actually change between submission and start needs modification times and queue state (T4), and whether referenced code may change depends on the user's workflow (T5).",
+  "notes": "Two directions of error in one entry (expecting edits to apply versus not expecting them to). Members are mostly Q&A threads (I2785 and I2786 from the same answer). Per-submission copies and per-job parameters are the analysts' synthesis or inverse (I3033, I0626, loop member), not verbatim member advice; the loop member's own remedy (poll squeue until the previous job is running) conflicts with AP-G19. The mutable-git-working-copy member (H) is borderline and could also sit under element J."
+ },
+ "AP-A37": {
+  "name": "Power or frequency settings not matched to the job's performance profile",
+  "symptom": "Fugaku #PJM frequency, eco or retention settings left at the normal default or set the same way for all jobs; GPU jobs run at the default uncapped power limit; --power-cap set on CSCS GH200 nodes for a job whose CPU and GPU do not compute at the same time.",
+  "description": "Users often leave power-management settings unconfigured or choose them without understanding their job, which wastes energy or costs performance. Boost helps compute-bound jobs, eco and retention modes save energy for jobs with a low FLOP rate, and power-restraining modes applied to every job can raise both energy use and duration for some jobs; a GPU power cap cut energy for one training benchmark at some cost in run time. On CSCS Santis and Starlex, GH200 modules share a power cap with CPU priority, and a CPU power cap helps applications that overlap CPU and GPU computation but slows those that do not.",
+  "conditions": "Fugaku (PJM; performance classes predicted from the job script); A100 GPUs on a Slurm cluster, where the cap is mainly proposed as a site default (PowerParameters or sbatch --power); GH200 modules on CSCS Santis and Starlex only.",
+  "benign_cases": "Jobs that already use compute and memory efficiently should be left unchanged. Energy-saving modes that lengthen runs are acceptable when energy is the goal, and boost when duration is. Memory- or CPU-bound GPU jobs may not reach a cap. Applications that overlap CPU and GPU computation can benefit from a CPU power cap on GH200.",
+  "mechanism": "The effect of each power mode depends on whether the job is compute-, memory- or otherwise bound. For the GH200 CPU power cap no mechanism is stated beyond the shared power cap with CPU priority.",
+  "best_practice": "Choose power and frequency settings per job performance class (for example boost for compute-bound jobs, eco or retention for low FLOP-rate jobs, a balanced policy as a compromise, GPU power caps where the workload allows, and --power-cap only selectively after experimenting with the application).",
+  "consequences": [
+   "F2",
+   "F3"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "Needs the job's performance characteristics (FLOP rate, memory bandwidth, power draw) from runtime data or a predictor; for the GH200 variant, whether the application overlaps CPU and GPU work needs application knowledge (T5).",
+  "notes": "Mostly one Fugaku paper (single family) plus one NAIC report; Slurm transfer through --cpu-freq, --gpu-freq or --power is discussed only in the NAIC checklist. I1005 and I1006 measure trade-offs rather than a single harmful practice. The CSCS variant is site-specific and single-source."
+ },
+ "AP-A42": {
+  "name": "Computation on login nodes or outside a scheduled job",
+  "symptom": "Not in any job script: compute-, memory- or I/O-intensive or long-running processes (applications, data processing such as wgrib2, workflow computation, interactive mpirun/poe runs) on login, front-end or gateway nodes; a job script run with bash on the login node; applications run directly in an salloc shell without srun; accelerator (IPU) programs started directly rather than with srun or sbatch; users logging into compute nodes to run work.",
+  "description": "Login nodes are shared, lightweight front ends. Heavy processes there slow them for all users, delay logins, use resources meant for compute nodes, may be killed by enforced limits and break site policy. On some systems the salloc shell stays on the login node and only srun commands run on the allocated nodes, so applications run directly in it execute on the login node. Logging into compute nodes bypasses the scheduler's load balancing.",
+  "conditions": "Stated by many centers (CSCS, Pawsey, YCRC, Rockfish, DelftBlue, PARAM Utkarsh, RPI CCI, LiDO3, Texas A&M HPRC, NOAA RDHPCS, NYU Torch) and HPC Carpentry; TRUBA kills long-running or system-slowing processes and suspends accounts of persistent offenders; SDumont limits the run time of continuous processes; on CRESCO8 compute nodes are reachable only through Slurm; SuperMUC/SuperMIG rules require test and production runs to go through the batch system; ALCF Graphcore POD64 requires IPU programs to be launched with srun or sbatch; JURECA (salloc shell on the login node); observed for AI agents on FASRC; monitored by an operations system.",
+  "benign_cases": "Lightweight tasks such as editing, file management (mkdir, tar), data staging, building software (some sites) and job submission are intended uses; a lightweight workflow-manager script may run on the front end while all computation and I/O go to batch jobs (I0704).",
+  "mechanism": "Login nodes are shared by many users and are not scheduled, so resources used there are outside the scheduler's control and heavy processes slow the system for others; the salloc shell runs on the login node, and only srun places work on the allocated compute nodes (JURECA).",
+  "best_practice": "Submit computation and I/O as batch jobs (sbatch, or sbatch --wrap for a single command) or launch it with srun inside an interactive allocation, and keep only lightweight management work on the login node.",
+  "consequences": [
+   "F1",
+   "F3",
+   "F4",
+   "F8"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "No job script exists, so detection needs process or node monitoring of login nodes; the D member rates its salloc-shell variant T3 (knowing where the salloc shell runs and which nodes are login nodes).",
+  "notes": "Borderline scope: the absence of a job script rather than a construct in one (I1071 calls it submission-level); kept because F4 explicitly lists login-node abuse, reviewer to confirm. Many G1 policy statements; consequences mostly inferred (JURECA case inferred). I1945 (salloc shell) and I1117 (direct compute-node login) are variants. The SuperMUC guide is internally inconsistent (it also documents interactive runs from the login node)."
+ },
+ "AP-A43": {
+  "name": "Long, heavy or routine work in interactive sessions instead of a batch job",
+  "symptom": "A standalone srun outside any allocation, srun --pty or salloc session, often started from an SSH login shell or backgrounded with &, used for long, unattended, heavy or routine production computation.",
+  "description": "srun outside a batch job is designed for interactive use with someone watching the output, and the job is killed when the terminal closes or the network drops. Centers also discourage heavy interactive jobs, which queue like other jobs on systems not meant for interactive production; because the start time of an interactive job is not known in advance, the user must wait for the allocation, which a batch job avoids. Ad hoc commands also leave no self-documenting script.",
+  "conditions": "Slurm FAQ; LiDO3; PARAM Utkarsh; ROMEO; PC2 guidance; Q&A reports; training slides.",
+  "benign_cases": "Short or quick jobs, development, and a quick interactive check before submitting a large batch job.",
+  "mechanism": "The interactive step is tied to the user's terminal session and its output goes to the terminal rather than to a file; the start time of an interactive allocation is not known beforehand, so the user waits for it instead of letting the batch system run the work unattended.",
+  "best_practice": "Submit long, heavy or routine work as an sbatch batch script, and keep srun --pty and salloc for short development and tests (a terminal multiplexer such as tmux or screen is a fallback for interactive sessions).",
+  "consequences": [
+   "F1",
+   "F4",
+   "F5",
+   "F6",
+   "F7"
+  ],
+  "detectability_tier": "T4",
+  "detectability_rationale": "Needs accounting data to tell interactive from batch allocations and to see steps created outside batch jobs and how long they ran.",
+  "notes": "Not a batch-script construct, so scope is borderline. I2828 recommends tmux or screen rather than sbatch. The PC2 member is a single site source with an inferred consequence."
+ }
+}

@@ -1,0 +1,106 @@
+{
+  "source_id": "W1544142263",
+  "title": "Using Inaccurate Estimates Accurately",
+  "year": 2010,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W1544142263.md",
+  "lines_read": 254,
+  "total_lines": 254,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Although it is a scheduler-evaluation methodology paper, it reports how real users set runtime estimates (few round values, often the maximum) and what that costs under backfilling, which is evidence about a user-set submission parameter."
+  },
+  "tier": "B",
+  "summary": "Methodological paper on how to simulate inaccurate user runtime estimates for backfilling schedulers. It shows that the common F-model (estimate = runtime x badness factor) conveys too much information and induces a 'heel-and-toe' favouring of short jobs, which explains why earlier simulations found inaccuracy harmless or helpful. Using four workload logs (CTC, KTH, SDSC, BLUE) it states that real users pick estimates from very few round values (20 values cover 90% of jobs), often the maximal allowed runtime (25% of CTC jobs), and that such modal estimates hamper backfilling: jobs with the maximal estimate are never backfilled. It recommends modal estimate models for simulation. No user-side remedy is given.",
+  "instances": [
+    {
+      "instance_id": "W1544142263-i01",
+      "practice": "Requesting the maximum allowed walltime as the runtime estimate",
+      "quote": "CTC, 25% of the jobs utilized this value as estimate; see Figure 8).",
+      "locator": "4 Studying the Impact of User Inaccuracy: Right Way; Fig. 8",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "The maximal allowed runtime (Emax) is always a popular estimate in the four logs; in SDSC and CTC Emax is 18 h, and 4 h and 2 h act as effective Emax in KTH and BLUE. Logs are from 1996-2003 (CTC, KTH, SDSC, BLUE) on backfilling systems.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "25% of CTC jobs used Emax as estimate; the other logs' percentages are only in Fig. 8."
+    },
+    {
+      "instance_id": "W1544142263-i02",
+      "practice": "Giving the maximum allowed walltime as the estimate, which makes the job ineligible for backfilling",
+      "quote": "jobs with the maximal runtime as estimate would never be backfilled",
+      "locator": "5 Conclusions; 4 (Right Way)",
+      "element": "C",
+      "consequences": ["F5", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Backfilling schedulers (reservation for the first queued job, small jobs jump ahead only if they do not delay it). The source states it as harmful because such jobs are never backfilled, and that if all jobs chose the maximum there would be no backfilling and the schedule would revert to plain FCFS. The effect is framed as system performance, not the user's own wait.",
+      "benign_cases": "not stated",
+      "remedy": "not stated for users; for researchers, model estimate modality rather than multiples of runtime.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W1544142263-i03",
+      "practice": "Choosing walltime estimates from a handful of round values (for example 15 minutes, 1 hour, the maximum) instead of an estimate based on the expected runtime",
+      "quote": "inaccuracy of human users takes the form of utilizing very few “round” values, such as 15 minutes, 1 hour, and oftentimes the maximal runtime allowed. In fact, in all of our logs, merely 20 such canonical values are used by 90% of the jobs as estimates.",
+      "locator": "4 Studying the Impact of User Inaccuracy: Right Way",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Four parallel-workload-archive logs (CTC, KTH, SDSC, BLUE); estimate CDFs form staircase-like structures while runtimes are smooth.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "20 canonical estimate values cover 90% of jobs in every log."
+    },
+    {
+      "instance_id": "W1544142263-i04",
+      "practice": "Modal (round-number) walltime estimates that make jobs of different runtimes indistinguishable to the backfill scheduler",
+      "quote": "Importantly, the modality of estimates hampers backfilling systems, because jobs with different runtimes all look the same to the scheduler, preventing it from distinguishing between short and long jobs and limiting its ability to utilize existing holes in the schedule.",
+      "locator": "4 Studying the Impact of User Inaccuracy: Right Way",
+      "element": "C",
+      "consequences": ["F5", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Backfilling schedulers. The source states that in reality less accurate estimates worsen scheduler performance, in contrast to simulated F-model inaccuracy, which gave artificial improvements; the stated consequence is reduced backfilling and utilization of holes, not an individual user's queue time.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W1544142263-i05",
+      "practice": "Requesting a walltime shorter than the job's actual runtime",
+      "quote": "And jobs that attempt to exceed their estimates are killed by the system so as not to violate subsequent commitments.",
+      "locator": "2.2 Cons of Backfilling: Mandating User Runtime Estimates",
+      "element": "C",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Backfilling schedulers that need user runtime estimates; the estimate is also the maximum runtime. Official-semantics statement; the source does not discuss user padding as a response.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "Tsafrir/Etsion/Feitelson model of user runtime estimates (workload archive m_tsafrir05): generates modal estimates and lets simulations control the amount of modality, recommended instead of the F-model."
+  ],
+  "figure_dependent_claims": [
+    "Fig. 8: CDFs of runtimes and estimates, and the share of jobs using Emax in each log (only CTC's 25% is stated in text).",
+    "Figs. 2-7: F-model simulation results (wait time, bounded slowdown, backfilling rate, wild backfilling, stolen time)."
+  ],
+  "snowball_leads": [
+    "Tsafrir, Etsion, Feitelson 2005, Modeling user runtime estimates",
+    "Bailey Lee, Schwartzman, Hardy, Snavely 2004, Are user runtime estimates inherently inaccurate?",
+    "Mu'alem and Feitelson 2001, Utilization, predictability, workloads, and user runtime estimates in scheduling the IBM SP2 with backfilling"
+  ],
+  "notes": "Mostly a simulation-methodology paper (the central claim is that the F-model used by 15 years of studies is invalid); only Section 4 gives user-practice evidence, and it is brief and partly deferred to Tsafrir et al. 2005 [23]. The older simulation results that inaccurate estimates help or do not matter are refuted by the source as an artifact of the F-model (heel-and-toe backfilling favouring short jobs), so they should not be recorded as counterexamples to over-estimating walltime. Logs are old (1996-2003) and no Slurm systems; the stated harm of the maximum-walltime request is to backfilling effectiveness overall."
+}

@@ -1,0 +1,203 @@
+{
+  "source_id": "W1983430314",
+  "title": "Benefits and Drawbacks of Redundant Batch Requests",
+  "year": 2007,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W1983430314.md",
+  "lines_read": 333,
+  "total_lines": 333,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Evaluates a user-controlled submission practice (sending redundant requests for one job to several batch queues and cancelling the rest) and measures its effect on job turnaround, fairness, scheduler load and queue-time predictability."
+  },
+  "tier": "A",
+  "summary": "Simulation (SimGrid, Lublin workload model, EASY/CBF/FCFS) plus a throughput experiment on OpenPBS/Maui evaluate redundant requests: a job is submitted to several clusters and the other requests are cancelled when one starts. If all users do it, average stretch improves, mainly through load balancing. Users who do not do it are penalized, and the penalty grows with the fraction of users and redundancy. Scheduler load is judged tolerable (up to about 30 requests per job) but Grid middleware (WS-GRAM) bottlenecks at about three. Queue-wait predictions get worse by close to an order of magnitude. Also notes that users request grossly over-estimated run times.",
+  "instances": [
+    {
+      "instance_id": "W1983430314-i01",
+      "practice": "Submitting redundant requests for one job to several clusters and cancelling the others when one starts",
+      "quote": "When all jobs use redundant requests their average performance is improved, including cases in which redundant requests are sent to all available platforms.",
+      "locator": "Section 7 Conclusion, finding (1); Section 3.3 Simulation Results",
+      "element": "G",
+      "consequences": [
+        "F5"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Simulated clusters (128 nodes each, N = 2 to 20) with EASY, CBF or FCFS, exact or conservative run-time estimates, varied interarrival times, heterogeneous or non-uniform account distribution. Benefit on average stretch appears for N > 5; for N <= 5 a few short jobs lose backfilling opportunities. Users must have accounts on the clusters. Average relative stretch by user group depends on the share of users doing it (see the fairness instance).",
+      "benign_cases": "The practice is beneficial for the submitting user, and on average when everybody uses it; not tested on real production systems.",
+      "remedy": "not stated",
+      "magnitude": "Worst case average relative stretch 10% higher than without redundancy (small N); better in more than 95% of experiments for N = 20, and when better the stretch improves by 15 to 25% on average; heterogeneous clusters improve more (average relative stretch down to 0.63)."
+    },
+    {
+      "instance_id": "W1983430314-i02",
+      "practice": "Redundant requests by some users while other users submit to a single queue",
+      "quote": "Users who do not use redundant requests are penalized, and the more so when many other users use many redundant requests.",
+      "locator": "Section 4.2 and Section 7 Conclusion, finding (2)",
+      "element": "G",
+      "consequences": [
+        "F5"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "warns-against",
+      "conditions": "Only a fraction p of jobs uses redundant requests; the impact on other jobs grows roughly linearly with p and with the number of redundant requests per job. Fitted planar models: Gain(p,r) is about 0.467r - 0.175p + 0.500 and Loss(p,r) is about 0.620r + 0.294p + 0.875. The real values of p and r are unknown because redundant requests are hard to detect.",
+      "benign_cases": "Jobs that use redundant requests all benefit from using more of them and from fewer other users doing so.",
+      "remedy": "Limiting redundant requests at system level is called an open question and would need infrastructure such as a metascheduler.",
+      "magnitude": "If 40% of jobs send requests to all N clusters, their stretches are reduced on average by about a factor 2 while the stretches of the other jobs increase by over 40%."
+    },
+    {
+      "instance_id": "W1983430314-i03",
+      "practice": "Large numbers of redundant submissions and cancellations per job loading the batch scheduler",
+      "quote": "will likely not im- pose unacceptable load on the batch sched- ulers or the network",
+      "locator": "Section 5.1 Batch Scheduler; Section 7 Conclusion, finding (3)",
+      "element": "G",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Steady state, because redundant requests are cancelled at job start; simulation of N = 10 clusters shows maximum queue size under 2% larger with the ALL scheme. Scheduler measured: OpenPBS 2.3.16 with Maui 3.2.6p13 on a 1 GHz Pentium III with up to 20,000 pending jobs (version had memory leaks). Tolerable if r/iat <= 6 with mean interarrival time of 5 s. Administrators' concern about scheduler load is judged 'most likely unjustified'.",
+      "benign_cases": "Per the source, redundant requests are tolerable for the batch scheduler up to roughly 30 requests per job at peak submission rate.",
+      "remedy": "not stated",
+      "magnitude": "About 11 submissions and 11 cancellations per second with an empty queue, dropping to about 5 per second with 20,000 pending requests."
+    },
+    {
+      "instance_id": "W1983430314-i04",
+      "practice": "Submitting several redundant requests per job through Grid middleware (WS-GRAM) at peak rates",
+      "quote": "is the bottleneck of the system, tolerating under three redundant requests per job during peak hours of job submissions",
+      "locator": "Section 5.3 Discussion",
+      "element": "G",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "warns-against",
+      "conditions": "Based on a cited measurement of Globus GT4 WS-GRAM throughput (slightly under 60 transactions per minute) and a mean interarrival time of 5 s; expected to improve with newer implementations. The batch scheduler itself would only become the bottleneck at about 30 requests per job.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "r < 3 redundant requests per job for GRAM at 5 s interarrival time, versus r < 30 for the batch scheduler."
+    },
+    {
+      "instance_id": "W1983430314-i05",
+      "practice": "Redundant requests causing queue churn that degrades queue-wait predictions",
+      "quote": "The use of redundant requests reduces the accuracy of queue waiting time predictions based on the state of batch queues by close to one order of magnitude.",
+      "locator": "Section 6 Impact on Predictability; Section 7 Conclusion, finding (4)",
+      "element": "G",
+      "consequences": [
+        "F5"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Predictions derived from CBF reservations and requested compute times (simulation, N = 10 clusters, conservative estimates). Users who do not use redundant requests see higher and less predictable waits. The coefficient of variation does not increase, so predictions could be scaled down. The source notes this prediction method is known to be inaccurate to start with.",
+      "benign_cases": "Predictions are unaffected in variability; only the over-prediction factor grows.",
+      "remedy": "Scale down predictions to account for steady-state churn (suggested, not tested).",
+      "magnitude": "Average over-prediction of queue wait is 9.24 with no redundant requests; with 40% of jobs using the ALL scheme it grows about four times for jobs using them and about eight times for jobs not using them (average 36.28 and 77.54 in the table)."
+    },
+    {
+      "instance_id": "W1983430314-i06",
+      "practice": "Users sending redundant requests and being detected by many cancellations",
+      "quote": "consists of identify- ing users who use redundant requests (for instance because they cancel many requests) and of trying to discourage these users with methods ranging from an indignant e-mail to privilege removals",
+      "locator": "Section 7 Conclusion",
+      "element": "G",
+      "consequences": [
+        "F4"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "Administrators are described as concerned about increased load on the scheduler and increased queue sizes; the source argues those concerns are most likely unjustified.",
+      "benign_cases": "Source argues redundant requests do not harm the scheduler at moderate redundancy.",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W1983430314-i07",
+      "practice": "Requesting computation times far above the needed time",
+      "quote": "typical users are not sophisticated, request computation times that are gross over- estimations of needed computation times [21]",
+      "locator": "Section 2 Background and Related Work; Section 6 Impact on Predictability",
+      "element": "C",
+      "consequences": [
+        "F5"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Claim cited from Tsafrir et al. (reference 21); the paper's own simulations model over-estimation with the phi model (phi = 0.10, uniform overestimation factor with mean 2.16). The source says queue-wait forecasts from queue state are 'always conservative' because requested times are conservative, and that estimates ignoring backfilling are pessimistic.",
+      "benign_cases": "Redundant-request results hold for both exact and conservative estimates.",
+      "remedy": "not stated",
+      "magnitude": "In simulation, queue waits are over-predicted by a factor 9.24 on average, 'due in part' to requested times being over-estimated by about a factor 2.16 (modeled assumption)."
+    },
+    {
+      "instance_id": "W1983430314-i08",
+      "practice": "Cancelling the other redundant requests late, after a second request has already started",
+      "quote": "would only waste 0.08 h of CPU time, which is a minuscule fraction of typical user allocations",
+      "locator": "Section 3.4 Discussion",
+      "element": "F",
+      "consequences": [
+        "F3"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Race conditions where two requests start at about the same time and one is cancelled only after it starts; the quoted figure is for a 5-s cancel delay on a job on 64 processors. Wastage could grow with larger notification or cancel latencies; the submitter must be prepared to ignore stale notifications.",
+      "benign_cases": "Unless latencies are enormous, wastage is 'not significant'.",
+      "remedy": "Submitter ignores stale notifications from requests being cancelled.",
+      "magnitude": "Race conditions in less than 0.005% of jobs in simulation; 0.08 h of CPU time for a 5-s cancel delay on 64 processors."
+    },
+    {
+      "instance_id": "W1983430314-i09",
+      "practice": "Requesting extra run time in redundant requests to upload input data after allocation instead of pre-staging",
+      "quote": "The typical approach is then to request extra computation time that will be used to upload application input data to the cluster.",
+      "locator": "Section 3.1.2 Assumptions",
+      "element": "I",
+      "consequences": [
+        "F3"
+      ],
+      "consequence_basis": "inferred",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Users avoid pre-staging input data on all candidate clusters and wait until nodes are allocated on one. Tested by increasing requested duration of redundant requests in simulation.",
+      "benign_cases": "Raising the requested duration of redundant requests by 10% or 50% made no difference to the results.",
+      "remedy": "not stated",
+      "magnitude": "No difference in results for +10% and +50% requested duration (simulation)."
+    },
+    {
+      "instance_id": "W1983430314-i10",
+      "practice": "Choosing the node count of a moldable job without weighing queue wait against execution time",
+      "quote": "Typically, a larger number of nodes will lead to a longer queue waiting time and to a shorter execution time, while a smaller number of nodes will lead to a shorter queue waiting time and to a longer execution time.",
+      "locator": "Section 2 Background and Related Work",
+      "element": "B",
+      "consequences": [
+        "F5",
+        "F2"
+      ],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "reports-occurrence",
+      "conditions": "Moldable jobs that can run on various node counts. The source says requesting the optimal number of nodes is known to be difficult and that the answer 'strongly depends both on the expected application execution times and on the system load, forcing users to use heuristics'.",
+      "benign_cases": "not stated",
+      "remedy": "Send redundant requests for different node counts (not studied; left as future work).",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "Administrator heuristic described: identify redundant-request users by many cancelled requests and discourage them (e-mail to privilege removal)",
+    "Placeholder scheduling (cited): late binding of the application to allocated resources, with a callback to cancel redundant requests"
+  ],
+  "figure_dependent_claims": [
+    "Average relative stretch versus number of sites and interarrival time (Figures 1 and 2) and the p-versus-stretch curves (Figure 4); partly restated in the text",
+    "Maximum job stretch improves by 10 to 60% with redundant requests (stated as 'not shown on the figure')"
+  ],
+  "snowball_leads": [
+    "Tsafrir et al. 2005, Modeling User Runtime Estimates",
+    "Subramani et al. 2002, Distributed job scheduling on computational Grids using multiple simultaneous requests",
+    "Srinivasan et al. 2002, Effective selection of partition sizes for moldable scheduling of parallel jobs"
+  ],
+  "notes": "2007 paper on Grid batch systems (OpenPBS/Maui, GRAM), not Slurm; the transferable practice is submitting the same job to several clusters or queues and cancelling the losers (cf. Slurm multi-cluster submission). Results come from simulation with a synthetic workload (Lublin model) and one scheduler throughput experiment on an old front-end; no real-world prevalence of redundant requests is given ('This paper does not answer this question'). Only option (1) of the four redundant-request modes (several platforms) is studied; redundant requests to several queues of one platform or for several node counts are future work. Findings cut both ways (benefit to submitter, penalty to others), so deep review should treat the practice as conditional rather than as an unconditional anti-pattern."
+}

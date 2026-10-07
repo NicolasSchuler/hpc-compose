@@ -1,0 +1,69 @@
+{
+  "source_id": "W4389159477",
+  "title": "A Hybrid Classical-Quantum HPC Workload",
+  "year": 2023,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W4389159477.md",
+  "lines_read": 166,
+  "total_lines": 166,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: a quantum-HPC orchestration paper that compares a single MPMD srun job with Slurm heterogeneous jobs and names the idle-allocation consequence of the single job; the claim concerns a submission structure that transfers to any scarce-device allocation."
+  },
+  "tier": "B",
+  "summary": "HPE Labs paper on orchestrating hybrid classical-quantum workloads on a Cray EX system. A linear-system (HHL) application offloads circuits to a Qiskit Aer simulator that mimics a quantum device, both running as one Slurm MPMD job (srun --multi-prog). Time is dominated by circuit synthesis and state-vector extraction, while MPI communication is negligible. The authors then propose Slurm heterogeneous jobs so the scarce quantum node is released when its part ends and the next job can use it, shown only with squeue captures and example job scripts. The relevant job-script point is the qualitative claim that a single MPMD allocation holds the device idle. No measurements of idle time or of the heterogeneous-job scheme.",
+  "instances": [
+    {
+      "instance_id": "W4389159477-i01",
+      "practice": "Running classical and quantum-device components together in one MPMD job (srun --multi-prog) so the scarce device stays allocated for the whole job",
+      "quote": "This is an improvement over MPMD from the first part, where the quantum device is not released during a Slurm job and can be left idle.",
+      "locator": "I. Introduction; II.D Anatomy of an Improved Hybrid Workload",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "The quantum node is a scarce resource exposed as a regular compute node; the MPMD job allocates it together with the classical node for the full duration of the classical application. Section II.D states that the model 'blocks a quantum device for the whole duration of the classical application and so potentially wastes precious resources'. Only qualitative; no idle time is measured. The MPMD model is described as 'simple', and the example job script is a single sbatch -N 1 --exclusive with srun -n 2 -c 1 --multi-prog multi.conf.",
+      "benign_cases": "not stated",
+      "remedy": "Split the job with Slurm heterogeneous jobs (hetjobs) so the quantum part is released when finished.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4389159477-i02",
+      "practice": "Using one homogeneous allocation instead of a heterogeneous job (#SBATCH hetjob) when components need different hardware at different times",
+      "quote": "A reduction of this idle time can be achieved by using the Slurm support for heterogeneous jobs (hetjobs) to split a job across differing hardware.",
+      "locator": "II.D Anatomy of an Improved Hybrid Workload",
+      "element": "A",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "recommends",
+      "conditions": "Assumes the quantum device is the bottleneck because its availability is initially limited. The hetjob script has two #SBATCH blocks separated by '#SBATCH hetjob' (classical: -N2 -C classic -p HPC --exclusive; quantum: -N1 -C quantum -p Q -w qnode1 --exclusive). The paper shows squeue captures (Listings 1-4) where the second job's quantum part starts once the first job's quantum part is freed; the hetjob scheme is not yet profiled.",
+      "benign_cases": "not stated",
+      "remedy": "Use a Slurm heterogeneous job so the quantum component can be released while the classical component keeps running and the next job's quantum part starts.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W4389159477-i03",
+      "practice": "Allocating classical and quantum resources to start together although the two parts are consumed at different times",
+      "quote": "Usually, the consumption of classical and quantum resources does not start at the same time, however this can be achieved by splitting, checkpointing, and restarting the classical part appropriately.",
+      "locator": "II.D Anatomy of an Improved Hybrid Workload",
+      "element": "C",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "Applies to the hetjob scheme in which both parts of job1 start together; the sentence states how to make simultaneous starts workable, not what happens otherwise (the consequence code is inferred).",
+      "benign_cases": "not stated",
+      "remedy": "Split the classical part, checkpoint it and restart it appropriately.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [],
+  "figure_dependent_claims": [
+    "Fig. 4 schematic: the quantum device is released after the first heterogeneous job's quantum part while the classical part continues, and the second heterogeneous job then starts."
+  ],
+  "snowball_leads": [],
+  "notes": "No measurement of idle time for MPMD versus hetjob; the heterogeneous-job strategy was not yet executed or profiled (listed as the next step). The squeue listings use illustrative job names. Domain-specific (quantum simulator) but the allocation-holding point transfers. The Listing 7 script text is garbled in extraction ('#SBATCH-N2 ...')."
+}

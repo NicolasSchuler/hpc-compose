@@ -1,0 +1,120 @@
+{
+  "source_id": "W7160623231",
+  "title": "Safety-Aware Reinforcement Learning for Adaptive Resource Rightsizing in Slurm-Based High-Performance Computing Systems",
+  "year": 2026,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W7160623231.md",
+  "lines_read": 141,
+  "total_lines": 141,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Reports over-requesting and the share of under-sized CPU/memory requests in about 395,000 Slurm jobs of the MIT Supercloud traces, although the main contribution is an RL rightsizing tool."
+  },
+  "tier": "B",
+  "summary": "IEEE CSNT 2026 experimental study of a three-tier safety-aware reinforcement learning rightsizer for Slurm CPU and memory requests (telemetry, PPO optimisation, SHAP/RAG trust layer). Method: offline replay of about 395,000 MIT Supercloud Slurm jobs comparing production requests (B0), a p90 quantile heuristic, supervised regression, reduction-only RL and corrective RL. Practice-relevant content: users over-allocate to avoid termination (a cited claim, not measured here), about 11-12 percent of production jobs are under-sized for CPU and memory, so conservative requests are not necessarily safe, and under-sizing can cause failures. Corrective PPO lowers CPU under-sizing by about 72 percent and memory by about 38 percent. Results are mostly in figures.",
+  "instances": [
+    {
+      "instance_id": "W7160623231-i01",
+      "practice": "Systematically over-requesting CPU cores, memory and wall time",
+      "quote": "it has been demonstrated over an extended period of time that resource requests are systematically overestimated. This was a conservative behaviour resulting into resource fragmentation, increased time waiting in queues, and ineffective utilisation of a system.",
+      "locator": "Abstract",
+      "element": "B",
+      "consequences": ["F3", "F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Stated for Slurm-based and other HPC systems where the user specifies cores, memory and wall time; evidence is cited from prior work, not produced in this paper.",
+      "benign_cases": "not stated",
+      "remedy": "Automated rightsizing of requests by a learned policy (tool-side); no user-side fix stated.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7160623231-i02",
+      "practice": "Over-allocating CPU, memory and wall time to prevent termination",
+      "quote": "To prevent the job from being terminated, the user must over-allocate these resources, often by multiple orders of magnitude.",
+      "locator": "I. Introduction",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "reports-occurrence",
+      "conditions": "In Slurm-based systems the user must allocate CPU cores, memory and wall time when submitting a job; motive is avoiding termination. The 'multiple orders of magnitude' claim is not backed by data in this paper.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "often by multiple orders of magnitude (assertion without measurement)"
+    },
+    {
+      "instance_id": "W7160623231-i03",
+      "practice": "Over-requesting at a level that varies by user, application and partition",
+      "quote": "Trace-based studies have shown that over-requesting is not a homogenous phenomenon but differs greatly among users, applications, and partitions",
+      "locator": "II.A User-Specified Allocation and Structural Inefficiency",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Cited trace-based studies [7]; the paper says this heterogeneity makes fixed scheduling policies hard to apply. Related work also says the behaviour persists in highly experienced user communities and is worse with shared and multi-tenant workloads.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7160623231-i04",
+      "practice": "Submitting CPU and memory requests that are below what the job needs (under-sized requests in production)",
+      "quote": "The baseline analysis indicates latent safety risk: the CPU and memory of about 11-12 percent of jobs are under-sized prior to the implementation of any optimisation.",
+      "locator": "IV.A Performance of Baseline and Heuristic",
+      "element": "B",
+      "consequences": ["F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "MIT Supercloud Slurm traces (about 395,000 production jobs); the text does not define how 'under-sized' is computed. The discussion adds that even conservative user-specified allocations are not necessarily safe and that this contradicts the belief that keeping user requests ensures safety.",
+      "benign_cases": "not stated",
+      "remedy": "A corrective RL policy that can both lower and raise requests (tool-side); no user-side fix stated.",
+      "magnitude": "about 11-12 percent of jobs under-sized in the production baseline"
+    },
+    {
+      "instance_id": "W7160623231-i05",
+      "practice": "Under-estimating the resource request of memory-bound or long-running jobs",
+      "quote": "Any slight under-estimation may cause job failure, especially in memory-bound workloads and long-running jobs",
+      "locator": "II.B Supervised Learning in Resource Demand estimation",
+      "element": "B",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Especially in memory-bound workloads and long-running jobs; cited from prior work [1], [8].",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7160623231-i06",
+      "practice": "Under-allocating resources, which costs more than over-allocating",
+      "quote": "failure costs are asym- metric: over-allocation mostly leads to decreased efficiency, whereas under-allocation can cause wasted compute time, user dissatisfaction, and mistrust in the scheduling system.",
+      "locator": "II.C HPC Scheduling and Failure Signals and Safety Constraints",
+      "element": "B",
+      "consequences": ["F3", "F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "The cost asymmetry is the paper's stated premise for safety-aware rightsizing: over-allocation mostly reduces efficiency, under-allocation can waste compute time.",
+      "benign_cases": "Over-allocation is described as mostly causing decreased efficiency rather than failure (the milder of the two errors).",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "Three-tier rightsizing architecture: telemetry (Slurm accounting, TRES parsing), optimisation (PPO agent scaling CPU and memory requests), trust (SHAP and RAG explanations).",
+    "Baseline policies: B0 production requests unchanged, B1 90th-percentile of past similar jobs, B2 regression predictors, RL-R reduction-only, RL-C corrective; metrics: CPU and memory under-sizing rate, reclaim fraction."
+  ],
+  "figure_dependent_claims": [
+    "CPU and memory under-sizing rate comparison B0 versus RL-C (Fig. 3); distribution of learned scaling factors (Fig. 4); training convergence (Fig. 2). The text gives only the 72% and 38% reductions and the 11-12% baseline."
+  ],
+  "snowball_leads": [
+    "Tanash et al. 2021, Ensemble prediction of job resources to improve system performance for Slurm-based HPC systems",
+    "Daradkeh et al., HPC jobs classification and resource prediction to minimize job failures"
+  ],
+  "notes": "Garbled machine-translated style in places ('data security is ensured by maintaining user requests' is probably 'safety'). Evidence on over-requesting is cited from related work, not measured here. 'Under-sized' is not defined in the text. The 72% and 38% figures are the tool's effect on under-sizing in offline replay on the same traces, not a prevalence of a script practice. The paper is described as an extended version of work reported in a PhD report."
+}

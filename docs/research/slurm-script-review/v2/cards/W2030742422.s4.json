@@ -1,0 +1,170 @@
+{
+  "source_id": "W2030742422",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 162,
+  "total_lines": 162,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "SC'11 operator white paper from NCAR (Bluefire, AIX/POWER6, LSF). It identifies poorly performing jobs through node-level monitoring and traces them to job-script and submission choices: under-populated nodes from scripts copied from systems with fewer cores per node, serial jobs on exclusive nodes, missing binding, unused SMT and over-requested nodes. It also states a detection rule (node utilization below 50%, peak-flops share far below average). The practices transfer to Slurm by analogy.",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "experience-report",
+    "credibility_concerns": [
+      "This is operator experience with no prevalence counts. 'The most common cause of poor performance' is unquantified, and the abstract's 10-20% and 40-90% improvements are asserted without supporting data in the text.",
+      "The synthetic examples are single runs with no repetitions or variance. 'OPT' bundles several options: for POP it is compiler optimization, intermediate pages, SMT and binding, while for WRF it is not defined. Effects of individual factors cannot be separated.",
+      "Table 2 is internally questionable. The authors acknowledge the last row (8 nodes, NO SMT, 659 s) as a likely misdiagnosis caused by 10-minute sampling. The 4-node SMT gain (2869 s to 1435 s, 2x) exceeds the 20-40% per-node SMT range stated in Section 2 without comment. The Table 3 caption says 8 nodes but the rows list 4, 8 and 16.",
+      "The 25-node example's measured utilization is garbled in the extracted text ('12.9and only 0.06% of peak flops'). The job distributions and the utilization drop (Figs. 2 to 7) are not available in text."
+    ],
+    "applicability_to_current_slurm": "medium-low: AIX 5.3, POWER6, LSF, 2011. Node under-population from copied scripts, serial jobs on exclusive nodes, missing binding and over-requested nodes transfer conceptually to Slurm (--ntasks-per-node, --cpus-per-task, --exclusive, --cpu-bind). The SMT and large-page specifics, and their sizes, are architecture- and OS-specific."
+  },
+  "instance_review": [
+    {
+      "instance_id": "W2030742422-i01",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "Bluefire batch nodes are 32-way and allocated exclusively to one job. The logged batch command of the 25-node job requested only 4 of the 32 available MPI tasks per node, which the job scripts showed was not the user's intent. The monitor reported low utilization (shown as '12.9' in the garbled text, presumably percent) and 0.06% of peak flops, and the job pulled down whole-system utilization (Figs. 5 and 6). For context, most jobs use user time at 90% efficiency or more (Fig. 3, described in text). Transferability to Slurm (reviewer note, not stated by the source): the analogue is an #SBATCH --ntasks-per-node or --cpus-per-task setting copied from a cluster with fewer cores per node, run on exclusive-node allocations.",
+        "magnitude": "Described as 'the most common cause of poor performance' (no counts). In the example, 13 instead of 25 nodes sufficed, and later runs of the job showed 100% node utilization."
+      },
+      "reason": "Both quote fragments are verbatim (the ellipsis bridges a hyphenated 'sys- tem'), and F2 and F3 are supported. S3 said that unused cores are 'charged'; the source mentions charges only for serial jobs (i03), so that claim is removed. The example job's measured utilization and the Fig. 3 context were added, and a transferability note was added."
+    },
+    {
+      "instance_id": "W2030742422-i02",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "Stated as the motivation for the NCAR monitoring effort. Users find it difficult to understand the portability and performance issues of each system. Transferability to Slurm (reviewer note, not stated by the source): this is independent of the batch system. Typical carried-over settings are tasks or threads per node, binding and environment settings taken from another cluster."
+      },
+      "reason": "The fragments are verbatim and F2 is stated. Only a transferability note was added."
+    },
+    {
+      "instance_id": "W2030742422-i03",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "Bluefire batch nodes are exclusive per job. The source says users 'often wonder about high charges incurred in such situations', and the monitor flags such jobs as poorly performing 'reasonably early'. Bluefire also has two shared (non-exclusive use) nodes, but the source does not present them as the remedy. Transferability to Slurm (reviewer note, not stated by the source): this applies where partitions allocate whole nodes (exclusive node allocation or --exclusive). On Slurm partitions with consumable cores, a serial job is allocated only the cores it requests, so the waste does not arise."
+      },
+      "reason": "The quote is verbatim and F3 is stated through the charges and poor-performance flag. A transferability note was added; it records the condition (exclusive nodes) under which the practice is wasteful."
+    },
+    {
+      "instance_id": "W2030742422-i04",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "This is one of the three 'Big Three' steps (compiler optimization, 64 KB pages, binding). The effect is reported for the bundle, not for binding alone. On AIX, binding used a utility from IBM that makes bindprocessor calls. WRF performance is stated to be sensitive to SMT, binding and large pages. Transferability to Slurm (reviewer note, not stated by the source): the counterpart is the binding options of srun (--cpu-bind) or OpenMP affinity settings in the job script. Whether binding is on by default depends on the site's Slurm configuration."
+      },
+      "reason": "The fragments are verbatim and the bundle caveat is kept. Only a transferability note was added."
+    },
+    {
+      "instance_id": "W2030742422-i05",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "Uses AIX-specific link options, the ldedit command or run-time options. The effect is reported for the bundle of three steps. Transferability to Slurm (reviewer note, not stated by the source): weak. Only the run-time-option route would sit in a job script, and on Linux systems large or huge pages are configured differently (for example through site modules or environment settings), which the source does not cover."
+      },
+      "reason": "The fragments are verbatim and the bundle caveat is kept. The transferability note was expanded."
+    },
+    {
+      "instance_id": "W2030742422-i06",
+      "verdict": "reject",
+      "corrections": {},
+      "reason": "Faithful to the source (0.4% to about 1.5% of peak flops after moving the flags into the proper make variable), but this is a makefile or build-configuration error, not a construct in a job script or its submission configuration, so it is out of scope. The case's link to job configuration (the later ensemble packing) is kept in i12, whose conditions now record the compile-flag fix as a co-factor."
+    },
+    {
+      "instance_id": "W2030742422-i07",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "POWER6 nodes with SMT enabled. The scheduler spawns 32 processes per node by default, and users may choose 64. The gain holds only if applications and problem resolutions have enough compute load per process. Table 2 gives WRF 4-node times with and without SMT (see i08). Transferability to Slurm (reviewer note, not stated by the source): the counterpart is the tasks or threads per node together with --hint=multithread, --threads-per-core or --ntasks-per-core. The 20-40% gain is specific to POWER6 and may not hold on other architectures."
+      },
+      "reason": "The fragments are verbatim and the conditional ('enough compute load per process') is kept. Only a transferability note was added."
+    },
+    {
+      "instance_id": "W2030742422-i08",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "Synthetic WRF runs on Bluefire at 4 and 8 nodes, one run per configuration. The columns are % user time, % of peak flops and run time in seconds. The text names SMT, processor binding and large memory pages as the options WRF is sensitive to, but it does not define 'OPT' for WRF (for POP, OPT also includes compiler optimization), so the contents of OPT and their separate effects are not given. The 4-node SMT gain (2x) exceeds the 20-40% per-node range stated in Section 2. The 8-node rows (SMT 1340 s, NO SMT 659 s) go against the 4-node trend; the authors say limited sampling (every 10 minutes) can give an incorrect diagnosis for short jobs, which shows up in the last row. Transferability to Slurm (reviewer note, not stated by the source): SMT use maps to tasks per node with --hint=multithread or --threads-per-core, and binding maps to --cpu-bind. The size of the effect is POWER6-specific.",
+        "magnitude": "4 nodes: run time 4431 s (NO OPT, NO SMT), 2869 s (OPT, NO SMT) and 1435 s (OPT, SMT); % of peak flops 2.87, 5.2 and 5.56."
+      },
+      "reason": "The quote is verbatim and F2 is measured. However, S3 stated that OPT bundles compiler optimization, large pages and binding for WRF, while the source defines OPT only for POP. The flops values and the inconsistency with the stated SMT range were added, along with a transferability note."
+    },
+    {
+      "instance_id": "W2030742422-i09",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "POP at 0.1 degree (3600 by 2400, 440 steps per day), 3-day simulation. 'NO OPT' disables compiler optimization, intermediate-size pages, SMT and processor binding together, so no single factor is isolated. The table caption says 8 nodes but the rows list 4, 8 and 16 nodes; even NO OPT at 16 nodes (3.42%) stays below OPT at 4 nodes (4.32%). Transferability to Slurm (reviewer note, not stated by the source): binding and SMT map to --cpu-bind and --hint or --threads-per-core. Compiler optimization and page size are build or OS settings, not job-script settings."
+      },
+      "reason": "The quote is verbatim and the bundle caveat and caption mismatch are faithful. Only the 16-node comparison and a transferability note were added."
+    },
+    {
+      "instance_id": "W2030742422-i10",
+      "verdict": "accept",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "CESM on 8 Bluefire nodes (256 cores). Components do not scale linearly to 256 cores, so a concurrent layout helps. Table 1 gives user time of 92.0% and 1.25% of peak flops for the sequential layout versus 99.0% and 3.29% for the concurrent one, one run each. This is an application-level layout configuration, not a batch directive. Transferability to Slurm (reviewer note, not stated by the source): by analogy only. The closest job-script counterpart is running independent components as concurrent job steps or an MPMD layout instead of sequential steps that each span the whole allocation."
+      },
+      "reason": "The quote is verbatim and the Table 1 numbers match. Only a transferability note was added."
+    },
+    {
+      "instance_id": "W2030742422-i11",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Requesting more nodes than needed (here 25 instead of 13, because nodes were under-populated); large node requests make the scheduler drain the system",
+        "conditions": "The source states the drain mechanism for any large node request, not only for over-requests, and gives it as an aside to the 25-node job that needed 13 nodes. The drain lowers system utilization, and the center catches such drops through the node status returned by the scheduler. LSF scheduler with exclusive nodes. Transferability to Slurm (reviewer note, not stated by the source): Slurm likewise holds nodes idle for a large pending job unless backfill fills the gap, so needless node requests enlarge this cost."
+      },
+      "reason": "The quote is verbatim and F3 is stated through lower utilization. S3's practice ('many more nodes than the job can use') narrowed a general mechanism that the source states for any large node request. The connection to the over-request example is now explicit, and a transferability note was added."
+    },
+    {
+      "instance_id": "W2030742422-i12",
+      "verdict": "modify",
+      "corrections": {
+        "conditions": "This is a benchmark submitted with an allocation request; the project needed 15-member ensemble runs. Before the packing change, a makefile fix (optimizing flags moved into the proper make variable) had already raised efficiency from 0.4% to about 1.5% of peak flops, so the final 5% and the 90% reduction reflect both changes together. The authors call it 'one of the rare cases of such high levels of performance improvements'. Transferability to Slurm (reviewer note, not stated by the source): the counterpart is packing several small ensemble members into one allocation (concurrent srun steps or a multi-member launcher) instead of running one member that does not scale across a whole node or nodes.",
+        "magnitude": "About 5% of peak flops, above the system average (from about 1.5% after the compile fix, 0.4% before it). The estimated compute-time requirement fell by 90%, combining both changes."
+      },
+      "reason": "The fragments are verbatim and F2 and F3 are stated. However, S3 attributed the 5% peak and the 90% reduction to ensemble packing alone, while the source reports them after the preceding compile-flag fix. The co-factor and a transferability note were added."
+    }
+  ],
+  "added_instances": [
+    {
+      "instance_id": "W2030742422-o01",
+      "practice": "Running a job that leaves its allocated nodes under-utilized (node utilization below 50%, or a peak-flops share far below average)",
+      "quote": "If the percentage of node utilization by any job is less than 50. ... If the percentage of peak floating-point performance is too far below average, e.g., less than two percent.",
+      "locator": "4. Monitoring results and our process",
+      "element": "D",
+      "consequences": ["F2", "F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "An operator-side monitor on Bluefire with exclusive nodes: bjobs and sar every 5 minutes, and hpmstat every 10 minutes for 10 s, averaged per job and summed over nodes. Usually the first condition implies the second, but not the reverse. Flagged jobs lead to a user consultation that examines job scripts, compile options and, less often, source code. The stated aim is better value for users' compute time and better effective system utilization. Coarse sampling can misdiagnose short jobs and miss cases at the lower edge of the distribution. Transferability to Slurm (reviewer note, not stated by the source): the utilization part can be computed from per-job CPU efficiency in Slurm accounting or job monitoring on exclusive allocations. The flops part needs hardware-counter access (hpmstat is AIX-specific).",
+      "benign_cases": "not stated",
+      "remedy": "Contact the user and correct the job script (tasks or threads per node, binding, large pages) and compile options.",
+      "magnitude": "not stated (no counts of flagged jobs)."
+    },
+    {
+      "instance_id": "W2030742422-o02",
+      "practice": "Validating a job configuration only by a scaling plot, which hides a wrong tasks/threads-per-node count",
+      "quote": "A casual scaling plot will obscure whether they are using adequate compiler optimization flags or spawning the correct number of compute tasks/threads per node.",
+      "locator": "6. Some successful remedies",
+      "element": "D",
+      "consequences": ["F2"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Concerns benchmarks that users submit with allocation requests. Before granting large allocations, especially to less experienced users, NCAR compares the user-supplied benchmark results with system monitoring data. It is illustrated by the 0.4% peak-flops benchmark (makefile flags) and the later ensemble repacking (i12). The F2 code is inferred from the misconfigurations the plot hides. Transferability to Slurm (reviewer note, not stated by the source): independent of the batch system.",
+      "benign_cases": "not stated",
+      "remedy": "Compare benchmark results with system monitoring data (percent of peak flops, node utilization) before production runs.",
+      "magnitude": "not stated"
+    }
+  ],
+  "s3_quality": {
+    "missed_instances": 2,
+    "rejected_instances": 1,
+    "modified_instances": 4,
+    "comment": "S3 used faithful, verbatim quotes and kept the bundle caveats. However, it invented a charging claim for under-populated nodes and a WRF definition of OPT, attributed the combined 90% gain to ensemble packing alone, narrowed the node-drain mechanism, included an out-of-scope makefile instance, and missed the stated flagging rule and the scaling-plot warning."
+  }
+}

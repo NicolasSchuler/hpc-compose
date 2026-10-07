@@ -1,0 +1,57 @@
+{
+  "source_id": "W7110519166",
+  "title": "Many Tasks - Many Node Allocations using Slurm and GNU Parallel (ULHPC Tutorials)",
+  "year": 2023,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W7110519166.md",
+  "lines_read": 186,
+  "total_lines": 186,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: a how-to tutorial with no anti-pattern finding, kept as context because it describes concrete job-script patterns (GNU Parallel fan-out over ssh inside an sbatch allocation, ssh-keyscan host-key handling, per-node concurrency) that a deep reviewer may want to assess."
+  },
+  "tier": "C",
+  "summary": "ULHPC (University of Luxembourg) tutorial, copyright 2022-2023, on running many independent tasks inside one Slurm allocation with GNU Parallel. It gives example sbatch launchers using #SBATCH -c/-N/-t, builds a hosts file from SLURM_JOB_NODELIST, runs ssh-keyscan on every node and then uses parallel --sshloginfile with -j to control tasks per node, for a bash word-count case and a 1600-point Python grid search. There is no measurement and no discussion of risks or alternatives beyond a link list that includes job arrays. Its value to this review is as an example of a published script pattern.",
+  "instances": [
+    {
+      "instance_id": "W7110519166-i01",
+      "practice": "Job script blindly accepts every compute node's SSH host key by appending ssh-keyscan output to ~/.ssh/known_hosts",
+      "quote": "Collect public key and accept them while read -r node; do ssh-keyscan \"$node\" >> ~/.ssh/known_hosts done",
+      "locator": "Step 2: Multi-node Multi-core code (slurm_parallel_launcher.sh); repeated in the Word Count and Hyper-parameter Search case studies",
+      "element": "H",
+      "consequences": ["F8"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "reports-occurrence",
+      "conditions": "not stated; the step precedes the parallel --sshloginfile call so that ssh between the allocated nodes does not prompt for host-key confirmation.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7110519166-i02",
+      "practice": "Fans out tasks to the allocated nodes with GNU Parallel over ssh (--sshloginfile from a hosts file built with scontrol show hostname) instead of using srun steps",
+      "quote": "parallel --sshloginfile $hosts_file -j 2 $experiment {} ::: a b c d e f g h i j k l m n o p q r s t u v",
+      "locator": "Step 2: Multi-node Multi-core code (slurm_parallel_launcher.sh)",
+      "element": "D",
+      "consequences": ["F6", "F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "reports-occurrence",
+      "conditions": "not stated; the example sets #SBATCH -c 30, -N 3 and -t 1 and lets -j control how many experiments run in each node.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "GNU Parallel (parallel -j N, --sshloginfile, ::: and :::: input syntax): multiplexes many independent tasks over cores and nodes; presented as the tool for running a custom program on a pool of parameters"
+  ],
+  "figure_dependent_claims": [],
+  "snowball_leads": [
+    "ULHPC Tutorials, HPC Management of Sequential and Embarrassingly Parallel Jobs",
+    "NERSC documentation, scalability of parallel tasks with SSH login"
+  ],
+  "notes": "The tutorial makes no claim about anti-patterns, consequences or alternatives; both instances are patterns exhibited in its example scripts, and their consequence codes are inferred by the reviewer, not stated by the source. Patterns for a deep reviewer to judge: (1) the Word Count and Step 2 launchers request -c 30 per node but run only -j 2 tasks per node ('six tasks are done in parallel'), which leaves cores idle if the tasks are single-threaded; the source says the tasks 'share the 30 cores' without stating their thread count; (2) the launcher sets no --ntasks, --mem or --ntasks-per-node; (3) the tutorial says the first example can be run 'from any machine in iris or aion', which includes login nodes. Internal inconsistencies: the hyper-parameter example is not runnable as printed (parameters.py joins tuples instead of params_str; experiment.py uses an undefined b and a top-level return; PARAMS is never passed to parallel, whose command ends in a bare ':::'); sample output timestamps differ from the text (17:07:08 and 12:21:20 versus 14:16:59). The estimated runtime '(1600 tasks // 300 tasks in parallel) * 3 seconds' is stated as 18 seconds. The converted text lost 'ti' ligatures (for example 'ulizing', 'execung'). The page is a web print dated 09/12/2023."
+}

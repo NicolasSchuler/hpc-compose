@@ -1,0 +1,120 @@
+{
+  "source_id": "W2946396621",
+  "title": "Two stage cluster for resource optimization with Apache Mesos",
+  "year": 2019,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W2946396621.md",
+  "lines_read": 222,
+  "total_lines": 222,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: a Mesos/Aurora container-job profiling system rather than Slurm, but it states the utilization, wait-time and cost consequences of over-requesting and the kill risk of under-requesting, reports a single-day campus-cluster over-request snapshot, and measures the effect of right-sizing requests."
+  },
+  "tier": "B",
+  "summary": "Preprint from SUNY Binghamton and Northeastern proposing a two-stage 'little/big' cluster for Apache Mesos with Apache Aurora: each Dockerized job runs for a few seconds on a little cluster, its CPU and memory use are profiled (median plus a standard-deviation buffer), and the job is then submitted with the estimated request to the big cluster. Over-request is the motivating problem: user estimates are inaccurate and usually too high; a campus-cluster day showed 7,975 cores requested versus 4,415 used; secondary sources report 70% of users over-requesting. In experiments with PARSEC and DGEMM jobs (13 nodes), right-sizing improved CPU utilization by 53%, memory by 22% and throughput by up to 81% against default requests that were 50% above need.",
+  "instances": [
+    {
+      "instance_id": "W2946396621-i01",
+      "practice": "Over-requesting CPU and memory relative to what the job uses",
+      "quote": "overestimation, which is the widely prevailing case, hurts utilization, throughput, and cost.",
+      "locator": "II.A Problem Definition; I Introduction; Abstract",
+      "element": "B",
+      "consequences": ["F3", "F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "warns-against",
+      "conditions": "Stated for Mesos/Aurora and clouds, and by extension academic campus clusters. The introduction adds that inaccurate user estimates 'directly causes under-utilization of resources', affect throughput, 'increases wait times for jobs in the queue' and cost more because VMs are priced by configuration; it also says the advantages of co-scheduling in Mesos 'are limited when users request and reserve more resources than required'. 'As resource estimation for jobs is difficult, users often overestimate their requirements.'",
+      "benign_cases": "not stated",
+      "remedy": "Profile the job first and request the measured usage plus a buffer (the paper's optimizer); a user-side equivalent is not described beyond that.",
+      "magnitude": "See i03 and i04 for the quantified examples."
+    },
+    {
+      "instance_id": "W2946396621-i02",
+      "practice": "Under-requesting resources so that the resource manager kills the job when it exceeds its allocation",
+      "quote": "requesting fewer resources will get the application killed by Mesos when it tries to exceed allocation",
+      "locator": "II.A Problem Definition; I Introduction",
+      "element": "B",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Mesos isolates jobs with containers and cgroups and kills jobs that attempt to exceed their reserved resources; the source states that under-reserving is 'also a significant hurdle'.",
+      "benign_cases": "not stated",
+      "remedy": "Request measured usage plus a headroom buffer.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2946396621-i03",
+      "practice": "Requesting more CPU cores than the jobs actually use on a campus cluster",
+      "quote": "At SUNY Binghamton’s Spiedie campus cluster, the snap- shot of a single day’s data shows that overall users requested significantly more CPU resources than required-the number of cores requested was 7975 but the actual usage was 4415 cores.",
+      "locator": "I Introduction",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Single-day snapshot on one cluster, aggregate across users; scheduler and job types not described in this paper.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "7,975 cores requested versus 4,415 cores used on one day (aggregate)."
+    },
+    {
+      "instance_id": "W2946396621-i04",
+      "practice": "Reserving far more CPU and memory than used in shared clusters (secondary evidence cited from other studies)",
+      "quote": "It has been observed that in 70% of the cases, the users request significantly more than the required amount of resources [3].",
+      "locator": "I Introduction",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Cited from Delimitrou and Kozyrakis (Quasar) and from the Google trace analysis of Reiss et al.; cloud and datacenter workloads (12,000-node Google cluster, Twitter Mesos cluster), not Slurm job scripts.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "70% of cases over-request [3]; Google trace: CPU allocation about 70% versus usage about 25%, memory allocation 60-70% versus usage 30-35% (high-priority production jobs); Twitter: reservations reaching 80% with utilization consistently below 20%."
+    },
+    {
+      "instance_id": "W2946396621-i05",
+      "practice": "Submitting jobs with default requests that exceed the measured need instead of requests matched to profiled usage",
+      "quote": "we make better utilization of memory by an average of 22% and CPU by 53%, compared to the default job submission methods on Apache Aurora and Apache Mesos.",
+      "locator": "Abstract; VII Analysis; X Conclusion",
+      "element": "B",
+      "consequences": ["F3", "F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "13-node Chameleon Cloud testbed, Docker-based PARSEC and DGEMM jobs submitted through Apache Aurora to Mesos; the default Aurora experiments gave 'jobs ... 50% more resources allocated, than required' (set up by the experimenters, so the baseline over-allocation is synthetic). Average utilization under the default: CPU 30-35%, memory 68-72%. Estimation accuracy of the profiling approach is about 90% for memory and 94% for CPU, with errors above 10% for Canneal, Ferret and Swaptions memory and Bodytrack and DGEMM CPU.",
+      "benign_cases": "The approach assumes over-estimated requests: if jobs already request the right amount, the optimizer adds waiting overhead (Exclusive Access 103 s longer, Co-scheduled 4 s longer in Fig. 6).",
+      "remedy": "Profile for a few seconds on a little cluster and resubmit with median usage plus a standard-deviation buffer; best little:big ratio 1:6 to 1:8 (exclusive) or 1:10 (co-scheduled).",
+      "magnitude": "Co-scheduled vs default (10 nodes): CPU utilization +53%, memory utilization +22%, runtime about 67% lower; exclusive vs default (6 nodes, 1:6): throughput +81%, CPU utilization +32%, memory about +10%; exclusive vs default (10 nodes): throughput over 36%, CPU 35%, memory over 9%."
+    },
+    {
+      "instance_id": "W2946396621-i06",
+      "practice": "Sizing a request exactly to the measured median usage without a safety buffer",
+      "quote": "If we do not allocate ... the buffer, there might be cases where the application may fail/terminate.",
+      "locator": "III.A Exclusive Access Optimization Method",
+      "element": "B",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "recommends",
+      "conditions": "The optimizer takes the last observations of CPU and memory use until the majority are within a 95% confidence interval, then sets the optimal resource to the median of the observations plus a buffer computed from the standard deviation of the observations. Estimates come from a few-second run, which the source says 'can suffer errors in estimation'.",
+      "benign_cases": "not stated",
+      "remedy": "Add a buffer (standard deviation of the observations) to the median observed usage.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "Little/big cluster optimizer (Exclusive Access and Co-Scheduled variants): short profiling run on the little cluster (Docker Swarm, Performance Co-Pilot), then an Aurora job configuration with estimated CPU and memory for the big Mesos cluster."
+  ],
+  "figure_dependent_claims": [
+    "Figs. 1 and 2: unused CPU time and memory regions in red.",
+    "Figs. 6 to 15: runtimes, CPU and memory utilization for the little/big ratios and approaches; the percentage gains in text come from these figures."
+  ],
+  "snowball_leads": [
+    "Delimitrou and Kozyrakis 2014, Quasar: Resource-Efficient and QoS-Aware Cluster Management",
+    "Reiss et al. 2012, Heterogeneity and dynamicity of clouds at scale (Google trace analysis of allocation versus usage)"
+  ],
+  "notes": "Mesos/Aurora with Docker on a cloud testbed, not Slurm; transfer to --mem/--cpus-per-task is by analogy. The 50% default over-allocation is an experimental setting, so the 22% and 53% gains are not a prevalence of user over-request; the real-world over-request evidence is the one-day Spiedie snapshot and the secondary citations (70% [3], Google trace, Twitter). Profiling accuracy (Tables III and IV) is poor for several workloads (memory error 25.59% Ferret, 43.03% Swaptions; CPU error 33.33% Bodytrack, 20% DGEMM), and the approach requires restarting the application on the big cluster. The text mixes '53% CPU and 22% memory' (co-scheduled vs 10-node default) and '81% throughput' (exclusive vs 6-node default), so these figures come from different configurations."
+}

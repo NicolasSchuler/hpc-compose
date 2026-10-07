@@ -1,0 +1,84 @@
+{
+  "source_id": "W7170045064",
+  "reader": "claude-opus-5-5 (S4)",
+  "lines_read": 123,
+  "total_lines": 123,
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "PEARC 2026 short paper describing a production tool that detects over-allocation of --cpus-per-task and --mem from Slurm accounting data with explicit thresholds, reports (qualitatively) its prevalence over about 1.49 million jobs, and recommends a concrete resizing procedure. Short but substantive (I2), English (I3).",
+    "changed_from_s3": false
+  },
+  "tier": "A",
+  "tier_changed_from_s3": false,
+  "appraisal": {
+    "design": "tool-paper",
+    "credibility_concerns": [
+      "The evaluation reports no numbers: no tier proportions, no efficiency percentages, no queue-time or utilisation effect; 'a substantial proportion' is the only prevalence statement.",
+      "The claim that the system demonstrates 'its ability to improve resource utilization at scale' is unsupported, since the before/after impact study is explicitly future work.",
+      "Thresholds (60% and 40%) and the 10-25% reduction step are given without justification or evidence.",
+      "Efficiency is a per-user rolling average of CPU and memory utilisation combined into one score, so job-level prevalence cannot be derived and high efficiency on one resource can mask low efficiency on the other.",
+      "Reviewer note: CPU efficiency (CPU time over allocated CPU time) is not separated for the 34 GPU nodes, where low CPU utilisation can be expected; the source does not address this.",
+      "Citations look mismatched: routine over-requesting is attributed to the 2003 Slurm paper, seff limitations to Feitelson's workload-modelling book, and unit normalisation to an MPI performance-guidelines paper.",
+      "Single site (GMU ORC); data parsed from a site-specific 'showjob.txt' export rather than a described sacct query."
+    ],
+    "applicability_to_current_slurm": "high for the practice (oversized --cpus-per-task and --mem against sacct/seff usage is current Slurm behaviour), low for the evidence strength, which is qualitative."
+  },
+  "instance_review": [
+    {
+      "instance_id": "W7170045064-i01",
+      "verdict": "modify",
+      "corrections": {
+        "consequences": ["F3", "F5", "F4"]
+      },
+      "reason": "Quote verbatim. Besides waste and queue wait, the quote names reduced fair-share scheduling equity and the abstract names 'degraded cluster throughput', which are harms to other users of the shared system (F4), also stated. Asserted without data, as the conditions say."
+    },
+    {
+      "instance_id": "W7170045064-i02",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; job count, period, user count, inclusion/exclusion rules and the qualitative-only magnitude are faithful. F3 inferred is correct for this sentence."
+    },
+    {
+      "instance_id": "W7170045064-i03",
+      "verdict": "accept",
+      "corrections": {},
+      "reason": "Quote verbatim; causes are asserted, not measured, as recorded. The lack-of-feedback remark and the seff limitation are faithfully added to the conditions."
+    },
+    {
+      "instance_id": "W7170045064-i04",
+      "verdict": "modify",
+      "corrections": {
+        "practice": "Average CPU and memory utilisation below 60% of the requested --cpus-per-task and --mem across a user's jobs (Moderate 40-60%, Inefficient below 40%)",
+        "conditions": "The efficiency score is the mean of CPU utilisation (used over allocated CPU time) and memory utilisation (peak memory over allocated memory), each aggregated over a user's jobs with a rolling average. Efficient users get no notification, Moderate users an e-mail to review --cpus-per-task and --mem, Inefficient users an alert with concrete parameter adjustments. Thresholds are given without justification. Jobs with insufficient runtime (near-instant completions or failures, e.g. from misconfiguration or submission errors) may be excluded via a configurable threshold; jobs preempted or cancelled after meaningful runtime and OOM-terminated jobs are included.",
+        "benign_cases": "not stated"
+      },
+      "reason": "Quote verbatim modulo Markdown. The rule flags users below 60%, not only below 40% (Moderate users are e-mailed too). The short-job exclusion is a measurement scope rule, not a case where over-allocation is benign; moved to conditions."
+    },
+    {
+      "instance_id": "W7170045064-i05",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "The source says the iterative approach 'minimizes job failure risk while converging efficient allocations' but gives no evidence; the e-mail section adds that it lets users modify future submissions 'while minimizing the risk of under-allocation'. Recommendations are described as gradual and non-disruptive, and no specific values are mandated."
+      },
+      "reason": "Quote verbatim (dashes normalise). The source names the consequence of non-incremental resizing (job failure risk, under-allocation), so consequence_basis is stated, not inferred. Added the matching e-mail-section statement."
+    },
+    {
+      "instance_id": "W7170045064-i06",
+      "verdict": "modify",
+      "corrections": {
+        "consequence_basis": "stated",
+        "conditions": "OOM-terminated jobs are included in the efficiency evaluation; the source says they 'may indicate memory under-allocation rather than over-allocation'. Dedicated classification and recommendation strategies for under-allocation are future work. Reviewer note: the recommendation engine described only proposes reductions."
+      },
+      "reason": "Quote verbatim. Termination by OOM is named in the source, so F1 is stated. S3's conditions asserted that OOM jobs 'may be misread as inefficient or efficient' and that this 'limits recommendations', which the source does not say; rewritten and the remaining inference marked as a reviewer note."
+    }
+  ],
+  "added_instances": [],
+  "s3_quality": {
+    "missed_instances": 0,
+    "rejected_instances": 0,
+    "modified_instances": 4,
+    "comment": "Complete recall of a thin source, but the detection threshold was misstated, a scope rule was filed as a benign case, two consequence_basis values were wrong and one condition put reviewer inferences into the source's mouth."
+  }
+}

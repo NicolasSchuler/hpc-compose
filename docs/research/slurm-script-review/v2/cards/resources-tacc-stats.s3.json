@@ -1,0 +1,127 @@
+{
+  "source_id": "resources-tacc-stats",
+  "title": "Comprehensive Resource Use Monitoring for HPC Systems with TACC Stats",
+  "year": 2014,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/resources-tacc-stats.md",
+  "lines_read": 296,
+  "total_lines": 296,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Job-level monitoring package with nightly detection rules (idle nodes, compile activity on compute nodes, high CPI, imbalance) and case studies that identify user job practices such as multi-node requests for single-node applications and in-job file concatenation."
+  },
+  "tier": "A",
+  "summary": "HUST 2014 paper describing TACC Stats, a Python and C monitor run from the Slurm prolog/epilog and cron that records per-node hardware and OS counters for every job on Stampede and Lonestar. Nightly tests (Imbalance, High CPI, Idle, Catastrophe) flag jobs for consultant follow-up. Five case studies show what flagged jobs reveal: two application-code optimizations, a code compiled without optimization flags with in-job cat/rm concatenation of 512 files (26% faster after the fix), and two jobs requesting two and seven nodes while running on one node. Evidence is operator case studies, not a systematic prevalence study; several wasteful jobs are said to be found daily.",
+  "instances": [
+    {
+      "instance_id": "resources-tacc-stats-i01",
+      "practice": "Requesting multiple nodes for an application that only runs on a single node (shared-memory code)",
+      "quote": "The Genome_map user requested two nodes, however, their application was only capable of shared memory parallelization and was actually running on just one node. The SI_Screening user was requesting seven nodes but only running the application on one (Fig. 2).",
+      "locator": "IV.D Cases 4 & 5; Fig. 2; I Introduction",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Found by the Idle test on Stampede (node idle for most of a job's runtime, judged from several counters); in Fig. 2 only one of seven nodes was active. The source states that users regularly run applications inefficiently on purpose for various reasons, so a flagged job is first confirmed with the user. The Introduction names 'allocating multiple nodes to a single-node shared-memory parallelized application' as a typical user mistake these analyses catch; the Summary lists it, with neglected optimization flags, as the main gross user error in production.",
+      "benign_cases": "Intentional inefficient runs, checked with the user before action; not specified further.",
+      "remedy": "Users were notified and stopped submitting multi-node jobs for these applications.",
+      "magnitude": "Several such jobs consuming significant SUs are identified daily on Stampede; one case used 1 of 7 requested nodes."
+    },
+    {
+      "instance_id": "resources-tacc-stats-i02",
+      "practice": "Compiling the code inside the batch job on the compute nodes before running it (compile-and-execute workflow)",
+      "quote": "This test can also be used to test for compilation activity on compute nodes (often considered a waste of system resources), where low resource usage for most devices is followed suddenly by high activity.",
+      "locator": "III.C analysis (Catastrophe test); Fig. 4",
+      "element": "H",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "Detected by the Catastrophe test (step-function behaviour of LOAD_L1D_ALL on a node). Fig. 4 caption: the signature is a long idle period, then compile starting around 45 minutes, then execution, a workflow 'discouraged on TACC compute nodes'; Lustre traffic during compilation comes from reading the user's source code on the distributed filesystem.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "resources-tacc-stats-i03",
+      "practice": "Concatenating and removing per-rank output files from inside the production job (cat and rm issued by a single MPI process)",
+      "quote": "This requires an additional read and write to the Lustre storage servers and unnecessary operations on the Lustre metadata server. It is also work that can be done outside the job environment after it has completed.",
+      "locator": "IV.B Case 2: Singularity",
+      "element": "I",
+      "consequences": ["F2", "F4"],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "warns-against",
+      "conditions": "512 MPI processes each wrote a file; one process called cat and rm to merge them into one file and delete the 512 files. The user did this because it was necessary on a previous platform and assumed it was on Stampede. The application was also compiled without optimization flags (see i04); the runtime gain below combines the removal of the calls with -O3 and the xhost flag.",
+      "benign_cases": "not stated",
+      "remedy": "Remove the in-job cat/rm and do the concatenation outside the job after completion.",
+      "magnitude": "26% shorter runtime (19 to 14 hours for production runs of 11,000 iterations), combined with enabling icc -O3 and the xhost SIMD flag; the effect of removing cat and rm alone is not separated. The application was the third largest SU consumer flagged for high CPI (239,631 SUs, January to March 2014)."
+    },
+    {
+      "instance_id": "resources-tacc-stats-i04",
+      "practice": "Running production jobs on binaries compiled without optimization flags",
+      "quote": "Applications run in production mode on TACC’s systems, in our experience, rarely have very large inefficiencies that are straightforward to correct except in the case of gross user error such as completely neglecting optimization flags or running shared-memory code in a distributed memory fashion",
+      "locator": "VI Summary; IV.B Case 2",
+      "element": "H",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Operator experience across flagged production jobs; Case 2 found a code compiled with no optimization flags (CPI 1.15, typical). Build configuration rather than job-script content; no prevalence number.",
+      "benign_cases": "not stated",
+      "remedy": "Enable optimization (icc -O3, -xhost SIMD vectorization) as in Case 2.",
+      "magnitude": "26% runtime reduction in Case 2 (combined with i03); no prevalence figure."
+    },
+    {
+      "instance_id": "resources-tacc-stats-i05",
+      "practice": "Launching a hybrid MPI/OpenMP job with a different ranks-per-node by threads-per-rank layout than the best one",
+      "quote": "We did find the parallelization scheme of 2 MPI tasks per node and 8 OpenMP threads per task to result in the shortest run time. Other parallelization schemes were tried resulting in worse performance.",
+      "locator": "IV.A Case 1: Turbulence",
+      "element": "D",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "One application (Fortran Navier-Stokes solver, hybrid MPI/OpenMP) profiled with Intel VTune on 32 nodes; the other schemes and the size of the difference are not reported. The user confirmed and expected the result.",
+      "benign_cases": "not stated",
+      "remedy": "Use the layout found fastest by trying alternatives (2 tasks per node, 8 threads per task here).",
+      "magnitude": "not stated (other layouts gave worse performance)"
+    },
+    {
+      "instance_id": "resources-tacc-stats-i06",
+      "practice": "Intentionally leaving half the cores of each node idle to give each active core more memory",
+      "quote": "For example, if a user intentionally idles half the cores on each node in order to double the amount of memory available to each core that they do use, we should account for this when trying to detect an catastrophic drop in performance or a high CPI.",
+      "locator": "III.C analysis",
+      "element": "D",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "counterexample",
+      "conditions": "The intended core count per node is derived from Lariat data where possible, and jobs whose intended core count cannot be determined are ignored by the tests.",
+      "benign_cases": "Under-subscribing cores per node to increase memory per active core.",
+      "remedy": "Account for the intended cores per node when applying the Catastrophe, Idle and CPI tests.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "TACC Stats monitor/pickler/analysis/site: collects per-job, per-node counters in the scheduler prolog, every 10 minutes by cron and in the epilog; under 0.5 s per run, estimated overhead below 0.1%",
+    "Imbalance test: mean over time of std/mean of LOAD_L1D_ALL across cores, threshold 1.0",
+    "High CPI test: average cycles per instruction over all cores, threshold 1.0 (Stampede three-month average about 0.6)",
+    "Idle test: flags a node that is idle for most of a job's runtime (several counters)",
+    "Catastrophe test: finds step-function-like drops or starts of events such as LOAD_L1D_ALL; also used to find compilation activity on compute nodes",
+    "Lariat: records executables, libraries and modules per job and the intended core count",
+    "XDMoD/SUPReMM: framework into which the job metrics are fed"
+  ],
+  "figure_dependent_claims": [
+    "Fig. 2: only one of seven nodes active in the SI_Screening job (stated in the caption as well)",
+    "Figs. 3 and 4: counter signatures for node crash and for compile-then-run workflow (partly described in captions)",
+    "Fig. 1: histograms of vasp_std runs by run time, cores, CPI and memory bandwidth"
+  ],
+  "snowball_leads": [
+    "Del Vento 2011, System-level monitoring of floating-point performance to improve effective system utilization",
+    "Browne 2013, Enabling comprehensive data-driven system management for large computational facilities"
+  ],
+  "notes": "Operator case studies from 2013-2014 (Stampede, Lonestar); five cases, of which Case 1 and Case 3 (MILC SSE2 macros) are application-code optimizations with no link to job configuration (E2-like) and are not recorded as instances. Case 2 attributes one 26% gain jointly to compiler flags and removal of in-job cat/rm, so neither effect is separable. The statement that several multi-node-on-one-node jobs are found daily is the only prevalence indication. Thresholds of the nightly tests (1.0 for Imbalance and High CPI) are stated, but no precision or recall is reported. The paper restricts itself to describing the tool and does not give best-practice recommendations."
+}

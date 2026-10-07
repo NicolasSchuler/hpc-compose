@@ -1,0 +1,113 @@
+{
+  "source_id": "W2779904828",
+  "title": "Scaling bioinformatics applications on HPC",
+  "year": 2017,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W2779904828.md",
+  "lines_read": 181,
+  "total_lines": 181,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {"decision": "include", "criterion": "I1", "reason": "Reports and measures the effect of structuring BLAST work as a Grid Engine array of small tasks instead of one multithreaded or MPI job, including checkpointing and memory-fit effects; the practice transfers to Slurm arrays."},
+  "tier": "B",
+  "summary": "FDA/CDRH paper proposing a dual-segmentation method: split both the BLAST query and the reference database into subsets and run an SGE array job over all pairs (for example 152 x 27 = 4104 tasks, 8 CPUs each). It reports that wallclock time fell from 27 days on 40 CPUs to a single day, and that a 15 GB query against the 126 GB nt database (20,672 tasks) finished in 3 h 34 min on 3000 CPUs, where the sum of task times is over 55 days. It argues that arrays give free checkpointing (rerun only failed tasks) and that subsets must fit node memory. Much of the paper concerns a BLAST+ source change and is application specific.",
+  "instances": [
+    {
+      "instance_id": "W2779904828-i01",
+      "practice": "One long multithreaded or MPI job without checkpointing for an embarrassingly parallel workload",
+      "quote": "The other shortfalls of MPI include the lack of check- pointing to reduce the portion of a job that needs to be rerun in case of a system failure.",
+      "locator": "Background; Table 1",
+      "element": "C",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Long-running BLAST jobs using multithreading or MPI; Table 1 states that failures during long job runs can mean serious schedule setbacks.",
+      "benign_cases": "not stated",
+      "remedy": "Segment inputs and run an array job so each task is a natural checkpoint.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2779904828-i02",
+      "practice": "Rerunning a whole job after partial failure instead of only the failed array tasks",
+      "quote": "The SGE array job mechanism provides natural checkpoint- ing: if any tasks fail then only those tasks need to be rerun to recover failed partial results.",
+      "locator": "Result analysis and checkpointing",
+      "element": "G",
+      "consequences": ["F1", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "recommends",
+      "conditions": "Array of independent tasks that each write a uniquely named partial result file; task ID maps to a unique (query subset, database subset) pair via SGE_TASK_ID = (I2 - 1) * M + I1.",
+      "benign_cases": "not stated",
+      "remedy": "List expected result files (touch results.I1_I2 in a scratch run), list actual files, sdiff to find missing ones, write their task IDs to failed.lst and rerun the array for only those IDs.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2779904828-i03",
+      "practice": "Not verifying that every array task produced its partial result file",
+      "quote": "all the MxNpartial result files for the array job tasks must be checked for having been produced.",
+      "locator": "Result analysis and checkpointing",
+      "element": "F",
+      "consequences": ["F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "Array jobs whose tasks write uniformly named partial results that are merged afterwards.",
+      "benign_cases": "not stated",
+      "remedy": "Compare expected and actual result file lists (ls -1, sdiff) and rerun only missing pairs.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W2779904828-i04",
+      "practice": "Task inputs not sized to fit node memory",
+      "quote": "The extent of splitting of the databases must be sufficient so that the combined size of every M and N subset pair is small enough to be cached in the memory of any computing node that will be used during the job execution.",
+      "locator": "Proposed dual segmentation method, step 2",
+      "element": "B",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "recommends",
+      "conditions": "Table 1 states that performance degrades drastically if the query and database sequences cannot completely fit in the memory of the computing node (applies to multithreading and MPI as well).",
+      "benign_cases": "not stated",
+      "remedy": "Split query and database until each pair fits in memory (example: 100,000 KB query subsets; roughly 1000 MB database segments for nt).",
+      "magnitude": "performance degrades drastically (not quantified)"
+    },
+    {
+      "instance_id": "W2779904828-i05",
+      "practice": "Running BLAST as one multithreaded or MPI job instead of a segmented array of small tasks",
+      "quote": "BLAST jobs that hitherto failed or slogged inefficiently to completion now finish with speeds that characteristically reduce wallclock time from 27 days on 40 CPUs to a single day using 4104 tasks, each task utilizing eight CPUs and taking less than 7 minutes to complete.",
+      "locator": "Abstract; Search against nt database",
+      "element": "G",
+      "consequences": ["F2"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "measures-effect",
+      "conditions": "CDRH cluster with SGE; BLAST+ modified to accept dbseqnum; 4104 tasks with 8 CPUs each. For the nt search the 20,672 tasks finished in 3 h 33 min 41 s with at most 3000 CPUs available. The 55-day baseline is the sum of task completion times, not a measured monolithic run.",
+      "benign_cases": "not stated",
+      "remedy": "Dual segmentation with an array job.",
+      "magnitude": "27 days on 40 CPUs to 1 day (4104 tasks x 8 CPUs, slowest task under 7 min). nt search: sum of task times 1335 h 31 min (over 55 days) on 8 CPUs versus 3 h 33 min 41 s elapsed on up to 3000 CPUs (slowest task 28 min 51 s, mean 3 min 53 s)."
+    },
+    {
+      "instance_id": "W2779904828-i06",
+      "practice": "Submitting few large resource-heavy jobs instead of many small tasks that fit available capacity",
+      "quote": "“Trickling in” a swarm of individual small tasks tempers competition for CPU time in the shared HPC environment, and jobs submitted during quiet periods can complete in extraordinarily short time frames.",
+      "locator": "Abstract (Conclusions)",
+      "element": "G",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "recommends",
+      "conditions": "Shared cluster; benefit tied to quiet periods and space-available scheduling at CDRH; the paper also notes that small tasks tolerate older hardware (8-core CPUs with 24 GB RAM). Scheduler load from thousands of array tasks is not discussed.",
+      "benign_cases": "not stated",
+      "remedy": "Split work into many small array tasks.",
+      "magnitude": "not stated (the abstract says a job that used to take 24 days can now complete in under an hour or on a space-available basis at CDRH)"
+    }
+  ],
+  "tools_or_rules": [
+    "Dual-segmentation array method: split query and database (GNU Parallel --pipe or FASTA Splitter), launch an SGE array of M x N tasks, merge partial results, detect missing results with ls/sdiff and rerun only those task IDs"
+  ],
+  "figure_dependent_claims": [
+    "Linear speed-up as the number of available CPUs or concurrent tasks grows (Fig. 4)",
+    "Scalable architecture diagram (Fig. 3)"
+  ],
+  "snowball_leads": [],
+  "notes": "Grid Engine (SGE), not Slurm; the array and checkpoint-by-task ideas map to sbatch --array. Heavily application specific (BLAST+ source modification). The headline speed-up compares with a sum-of-task-times baseline (nt example) and an unspecified 40-CPU baseline (27 days example), so it is not a controlled comparison. Table cells are garbled in the extracted text, so the Table 1 drawbacks are cited from the surrounding prose."
+}

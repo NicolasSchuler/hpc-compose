@@ -1,0 +1,137 @@
+{
+  "source_id": "W1439637069",
+  "title": "Comprehensive Workload Analysis and Modeling of a Petascale Supercomputer",
+  "year": 2012,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W1439637069.md",
+  "lines_read": 189,
+  "total_lines": 189,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "A workload characterization of Kraken (PBS/Moab) that, besides statistical modelling, reports how users set walltime requests (walltime request accuracy about 33%), cancellation, early-quitting and bursty-submission behavior, which are user-controlled submission practices."
+  },
+  "tier": "B",
+  "summary": "Zhang and You characterize twelve months (Nov 2010 to Oct 2011) of Kraken traces: 693,829 jobs from over a thousand users on a PBS/Moab Cray XT5 with backfilling and 94.6% mean utilization. They model job counts, queue shares, inter-arrival times, queue time, runtime and memory with log-normal, Weibull and Gaussian mixture fits. Practice-relevant findings: overall walltime request accuracy (actual over requested) is about 33%; capability-class jobs request longer walltime and are cancelled more than 60% of the time; small-queue jobs quit within 30 s at least twice as often as other queues; users submit bursts of similar jobs seconds apart.",
+  "instances": [
+    {
+      "instance_id": "W1439637069-i01",
+      "practice": "Requested walltime far above actual runtime (low walltime request accuracy)",
+      "quote": "The last important observation is that the overall accuracy of the requested walltime was around 33%, which was typically estimated and provided by a user.",
+      "locator": "3.4 Cancellation/Termination Rate and Walltime Request Accuracy",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "WRA = actual walltime / requested walltime, computed only over 'correct' jobs (nonzero memory, runtime above 30 s, runtime below requested walltime), so jobs killed at the limit and canceled jobs are excluded; Kraken uses Moab with backfilling; walltime request is required from users. The source reads low accuracy as lack of user experience.",
+      "benign_cases": "Highest-capability queue users pad on purpose (see next instance).",
+      "remedy": "HPC centers should give users more support, such as a recommendation system to guide runtime prediction.",
+      "magnitude": "Overall WRA around 33%; per-queue values shown only in Fig. 4."
+    },
+    {
+      "instance_id": "W1439637069-i02",
+      "practice": "Padding the walltime request on large jobs to avoid being killed at the limit",
+      "quote": "they also tended to request longer walltime to decreased the probability that their jobs were forcefully killed by the system",
+      "locator": "3.4 Cancellation/Termination Rate and Walltime Request Accuracy",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Capability and Dedicated queues, which had the lowest walltime request accuracy, a termination rate under 5% and a 30-second quitting rate under 1%; the source gives this only as a partial explanation and says these users often have rich HPC experience.",
+      "benign_cases": "Padding is a deliberate trade-off by experienced users to lower the probability of forced termination.",
+      "remedy": "not stated",
+      "magnitude": "Lowest WRA among queues (value not given in text; Fig. 4); termination rate under 5%."
+    },
+    {
+      "instance_id": "W1439637069-i03",
+      "practice": "Submitting very large (capability-scale) jobs that users later cancel while still queued",
+      "quote": "had the highest cancellation rate of more than 60%, which might be resulted from the long queuing time",
+      "locator": "3.4 Cancellation/Termination Rate and Walltime Request Accuracy",
+      "element": "B",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Jobs requesting significant compute resources in the Capability (49,537 to 98,352 cores) and Dedicated queues; the explanation is hedged ('might be'); cancellation means the user canceled before the job started.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "More than 60% of jobs in the Capability and Dedicated queues were canceled; these classes are about 0.21% of all jobs."
+    },
+    {
+      "instance_id": "W1439637069-i04",
+      "practice": "Small test jobs by new users that quit within seconds while figuring out how to run",
+      "quote": "a high rate of the jobs quitting within 30 seconds in the queues of type Small and HPSS ... which at least doubled the same rate of other queues, indicates that new users of Kraken were more probable to submit small jobs",
+      "locator": "3.4 Cancellation/Termination Rate and Walltime Request Accuracy",
+      "element": "J",
+      "consequences": ["F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Small and HPSS queues; the source interprets quick exits as new users learning how to access compute and storage resources, and notes some jobs quit due to runtime errors; also 26.5% of jobs request one node, reportedly for learning HPC or debugging.",
+      "benign_cases": "Short exits are expected from new users learning the system and from debugging or 'hello world' jobs.",
+      "remedy": "not stated",
+      "magnitude": "Quitting rate within 30 s in Small and HPSS queues is at least double that of other queues (exact rates only in Fig. 4)."
+    },
+    {
+      "instance_id": "W1439637069-i05",
+      "practice": "Walltime request shorter than the actual need so the job is terminated at the limit",
+      "quote": "a job can be forcefully terminated by the HPC system if the job runs out of the requested walltime, in which case the job actual runtime is equal to the requested walltime",
+      "locator": "3.4 Cancellation/Termination Rate and Walltime Request Accuracy",
+      "element": "C",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Describes the termination mechanism; terminated jobs are excluded from the accuracy analysis. Termination rates per queue are shown only in Fig. 4 (Capability and Dedicated under 5%).",
+      "benign_cases": "not stated",
+      "remedy": "Request longer walltime (as capability-class users do), at the cost of lower accuracy.",
+      "magnitude": "Termination rate under 5% in Capability and Dedicated queues; other queues in figure only."
+    },
+    {
+      "instance_id": "W1439637069-i06",
+      "practice": "Shorter wall-clock limit and smaller core count lets a job start sooner through backfilling",
+      "quote": "to make jobs with short wall-clock limits and small core counts to start execution faster",
+      "locator": "5.1 Individual Attribute Characteristics",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "recommends",
+      "conditions": "Moab with backfilling on Kraken: the scheduler collects resources for larger jobs while small, short jobs fill idle resources; the first Gaussian component of the queue-time distribution is attributed to backfilled jobs. 80.1% of jobs were in the Small queue; average queue wait was 34.5 minutes.",
+      "benign_cases": "not stated",
+      "remedy": "Keep requests small and short where possible (implied); the statement is about scheduler policy rather than advice to users.",
+      "magnitude": "Mean wait 34.5 minutes overall; the backfilled component is faster (values not stated)."
+    },
+    {
+      "instance_id": "W1439637069-i07",
+      "practice": "Rapid-fire repeated submission of the same or similar jobs",
+      "quote": "The job burstiness was generally caused by the fact that users usually repeated submitting the same jobs or jobs with similar attributes in a short time span.",
+      "locator": "4.3 Inter-Arrival Time",
+      "element": "G",
+      "consequences": ["F4"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Per-user submission inter-arrival times on Kraken over one year; the source does not discuss scheduler load and models the inter-arrival times only.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "Per-user inter-arrival: about 25% under two seconds and 50% under five seconds; 10% of users submitted 79.2% of jobs; mean 624 jobs per user per year."
+    }
+  ],
+  "tools_or_rules": [
+    "Walltime request accuracy (WRA) metric: 100% x actual walltime / requested walltime over correct jobs.",
+    "'Correct job' filter: nonzero memory, runtime above 30 s, runtime below requested walltime."
+  ],
+  "figure_dependent_claims": [
+    "Per-queue cancellation, termination, 30-second quitting rates and WRA values (Fig. 4).",
+    "Distributions of job size, queue time, runtime and memory (Fig. 8) and monthly utilization (Fig. 5).",
+    "Lowest WRA in the Capability and Dedicated queues (value only in Fig. 4)."
+  ],
+  "snowball_leads": [
+    "Tsafrir, Etsion and Feitelson 2005, Modeling user runtime estimates",
+    "Wolter et al. 2006, What's working in HPC: Investigating HPC user behavior and productivity"
+  ],
+  "notes": "PBS/Moab Cray XT5 (2010-2011), not Slurm. WRA is biased because it excludes jobs terminated at the limit and jobs under 30 s. The text extraction dropped 'fi' and 'ff' ligatures (for example 'scientic', 'backlling'), so quotes keep the missing letters verbatim. The conclusion asserts that 'job runtime estimate is shown to be highly inaccurate' and that users with large submissions have more HPC knowledge; the latter is not directly shown in the text. Per-queue numbers appear only in figures."
+}

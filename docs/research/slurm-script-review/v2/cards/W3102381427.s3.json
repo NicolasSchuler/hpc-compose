@@ -1,0 +1,140 @@
+{
+  "source_id": "W3102381427",
+  "title": "Walltime Prediction and Its Impact on Job Scheduling Performance and Predictability",
+  "year": 2020,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W3102381427.md",
+  "lines_read": 209,
+  "total_lines": 209,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: reports how users set walltime estimates (overestimated, queue defaults) and what that costs in backfilling, wait time and predictability on four real traces, although the main contribution is a predictor and a scheduler study."
+  },
+  "tier": "B",
+  "summary": "JSSPP 2020 simulation study from CESNET and KIT. Using four Parallel Workloads Archive traces (KIT FH1 and FH2, CTC SP2, SDSC SP2) and the Alea simulator with conservative backfilling, it compares user walltime estimates, a simple per-user predictor (estimate times the maximum used fraction of the user's last five jobs) and exact runtimes. User estimates are described as very inaccurate and overestimated, partly to avoid being killed and partly through default queue limits. Better estimates give only slight gains in backfilling ratio and wait time, large gains in wait-time prediction accuracy, and little gain for node-allocation prediction. Most numbers appear only in figures.",
+  "instances": [
+    {
+      "instance_id": "W3102381427-i01",
+      "practice": "Requesting a walltime limit (--time) far above the actual runtime to avoid the job being killed",
+      "quote": "these walltime estimates are therefore very inaccurate and overestimated in order to prevent jobs from being killed",
+      "locator": "2 Job Walltimes, User Estimates and Predictor",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Shown by cumulative distribution functions of runtimes and user estimates in all four traces (Fig. 2). Cited from earlier work (refs 3, 8). The consequence code is inferred from the paper's study of scheduling impact.",
+      "benign_cases": "not stated",
+      "remedy": "Predict walltime from the user's recent jobs (per-user predictor).",
+      "magnitude": "not stated numerically; some users give estimates that are on average several hours or even days longer than necessary (per-user errors in Figs. 3-4)."
+    },
+    {
+      "instance_id": "W3102381427-i02",
+      "practice": "Inflated, inaccurate walltime requests that make jobs look too long for backfill gaps",
+      "quote": "user-based inaccurate estimates are associated with worse distribution of job wait times, i.e., more jobs fall into categories representing long waiting",
+      "locator": "3.2 Metrics and Results",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Simulated conservative backfilling on four traces. The authors stress that wait time can be influenced by job ordering, and the predictor may shuffle order because backfilling prefers shorter jobs, which is shortest-job-first-like and reduces average wait. The effect is absent for the CTC workload and wait time is not improved for FH1 (poor user estimates).",
+      "benign_cases": "CTC SP2 workload: the predictor did not produce a better wait-time distribution than user estimates.",
+      "remedy": "More accurate walltime estimates (predictor).",
+      "magnitude": "not stated numerically; wait-time distributions only in Figs. 6-7."
+    },
+    {
+      "instance_id": "W3102381427-i03",
+      "practice": "Overestimated walltime requests reducing the backfilling opportunities of the job",
+      "quote": "With the exception of FH1 workload, there is only slight improvement in the backfilling ratio when accurate or predictor-based walltimes are used.",
+      "locator": "3.2 Metrics and Results",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "counterexample",
+      "conditions": "Simulation with conservative backfilling. The paper states improved walltimes do not guarantee a higher backfill ratio because better estimates also make the available holes in the schedule shorter. The FH1 workload, with the worst user estimates, shows the largest improvement.",
+      "benign_cases": "Overestimation costs only slightly in backfilling ratio when user estimates are not extremely bad; the difference between exact, user and predicted estimates is 'not very dramatic'.",
+      "remedy": "not stated",
+      "magnitude": "Slight improvement, no numbers in text (Fig. 5)."
+    },
+    {
+      "instance_id": "W3102381427-i04",
+      "practice": "Submitting with the queue's default or maximum runtime limit instead of an estimate",
+      "quote": "are then used by many jobs due to users laziness",
+      "locator": "2 Job Walltimes, User Estimates and Predictor",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "problem-report",
+      "stance": "warns-against",
+      "conditions": "Scheduling systems classify jobs by queues with default maximum runtimes. As a result most jobs use only a few common estimates and 'look similar' to the scheduling algorithm. Consequence code inferred; the source gives no measurement.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3102381427-i05",
+      "practice": "Taking the requested walltime without checking it against the runtimes of the user's own recent jobs",
+      "quote": "We show that even a simple predictor can significantly decrease user-based errors in runtime estimates, while also slightly improving job wait times and backfilling ratio.",
+      "locator": "Abstract",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "measured",
+      "stance": "recommends",
+      "conditions": "Per-user predictor: predicted walltime = user estimate times the maximum of (runtime / estimate) over the user's last five jobs; the estimate is doubled when a job is underestimated, up to the original user estimate; users with fewer than five completed jobs keep the user estimate. Evaluated by simulation. It is a scheduler-side component, not something users run. Benefit is largest for workloads with the worst user estimates (FH1, FH2).",
+      "benign_cases": "not stated",
+      "remedy": "Derive the walltime from the user's recent used-time ratio (the predictor).",
+      "magnitude": "not stated numerically; error reductions only in Figs. 2-4."
+    },
+    {
+      "instance_id": "W3102381427-i06",
+      "practice": "Requesting a walltime shorter than the actual runtime",
+      "quote": "This walltime estimate is used as an upper bound by the resource manager, i.e., job is killed when its actual runtime exceeds the walltime estimate.",
+      "locator": "2 Job Walltimes, User Estimates and Predictor",
+      "element": "C",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Describes resource manager semantics in general; the walltime is not known in advance.",
+      "benign_cases": "not stated",
+      "remedy": "Overestimate (users do this in practice) or predict the walltime more accurately.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W3102381427-i07",
+      "practice": "Padded walltime requests that make the scheduler's start-time estimates inaccurate",
+      "quote": "predictor-based estimates can deliver much better predictions of job waiting times",
+      "locator": "4.1 Wait Time Predictions",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "measured",
+      "stance": "measures-effect",
+      "conditions": "Initial wait-time estimate at submission from the conservative-backfilling schedule, compared with actual wait. The largest reduction in absolute error is for FH1 and FH2, which have the worst user estimates. Predictability, not queue time, is the affected quantity.",
+      "benign_cases": "not stated",
+      "remedy": "More accurate walltime estimates.",
+      "magnitude": "not stated numerically; absolute errors in Fig. 9."
+    }
+  ],
+  "tools_or_rules": [
+    "Per-user walltime predictor (usage_wall formula using the maximum used fraction of the last five jobs); Alea scheduling simulator with conservative backfilling."
+  ],
+  "figure_dependent_claims": [
+    "User walltime estimates are very inaccurate and overestimated in all four traces (Fig. 2)",
+    "Per-user average absolute errors of estimates versus predictor (Figs. 3-4)",
+    "Backfilled-job percentage and wait-time distributions by estimate type (Figs. 5-7)",
+    "Absolute errors of predicted wait times (Fig. 9)"
+  ],
+  "snowball_leads": [
+    "Soysal 2019, On the quality of wall time estimates for resource allocation prediction",
+    "Klusacek 2018, Evaluating the impact of soft walltimes on job scheduling performance",
+    "Chiang 2002, The impact of more accurate requested runtimes on production job scheduling performance",
+    "Tsafrir 2010, Using inaccurate estimates accurately",
+    "Bailey Lee 2004, Are user runtime estimates inherently inaccurate?"
+  ],
+  "notes": "Simulation on old public traces (CTC SP2 and SDSC SP2 date from the 1990s, KIT FH1 and FH2 are older Karlsruhe clusters), not Slurm. Almost all quantitative results are in figures. The paper says wait-time results are confounded by job-ordering effects (SJF-like shuffle). The node-pinning and FCFS experiments (section 4.2) are scheduler design and were not used. The authors list the effect on backfilling and wait time as 'not dramatic' and 'slightly reduced'."
+}

@@ -1,0 +1,83 @@
+{
+ "AP-F01": {
+  "name": "Backgrounded steps or child processes without a final `wait`",
+  "symptom": "One or more `srun` (or other launch) commands end with `&` in the batch script, and no `wait` follows them before the script ends; or `srun` launches a wrapper that starts background or child processes and returns without waiting for them, with no `--wait-for-children`.",
+  "description": "Launching steps in the background with `&` lets several steps run side by side in one allocation, but the batch shell does not wait for them. Without a closing `wait` the script can reach its end while the steps are still running, which ends the job. Center documentation and Q&A answers repeat `srun ... &` followed by `wait` as the standard pattern for concurrent steps. The same holds one level down: when `srun` runs a wrapper that starts background or child processes, the step does not necessarily last until those children finish.",
+  "conditions": "Several `srun ... &` steps or background instances inside one allocation: loops of sub-jobs (ARCHER2), task sets split into separate steps (CALMIP), single-task steps on one node (GRNET ARIS), simultaneous steps (LLNL, SDumont, PDC), tasks sharing one GPU (RPI) and per-node steps (Q&A). For step wrappers, `--wait-for-children` requires proctrack/cgroup and cgroup v2.",
+  "benign_cases": "not stated",
+  "mechanism": "The batch script can finish while backgrounded steps are still running, and the end of the batch script ends the job (stated by two members; the others show the pattern in example scripts). For the wrapper variant no mechanism is stated beyond the remedy; it is inferred from Slurm semantics.",
+  "best_practice": "End the batch script with a single `wait` after the last backgrounded step (after the launch loop), and make step wrappers `wait` for their children or use `srun --wait-for-children` where proctrack/cgroup with cgroup v2 is available.",
+  "consequences": [
+   "F1"
+  ],
+  "detectability_tier": "T1",
+  "detectability_rationale": "For the batch-script variant the text suffices (a launch line ending in `&` with no later `wait`), though loops and conditionals make it a control-flow question (T2) in edge cases; the wrapper variant needs the wrapper's control flow (T2), which may live outside the job script.",
+  "notes": "Many independent center and Q&A families; most G1 instances are inferred from example scripts (consequence inferred). I1291 and I1417 also name the missing `wait` but are filed under AP-F02. The wrapper variant is a single derived (D) instance (I2293) with inferred consequence."
+ },
+ "AP-F02": {
+  "name": "Independent steps run one after another instead of concurrently",
+  "symptom": "A sequence or loop of `srun` steps (or clustered tasks), each sized to only part of the allocation or meant to run side by side, none ending with `&`, so each starts only after the previous one finishes.",
+  "description": "When independent steps that could share the allocation are launched without `&`, the batch shell runs them one after another. The steps then use only part of the allocation at a time, and time-to-solution grows. Centers, LC documentation and Q&A answers give `srun ... &` per step and a closing `wait` as the fix. A workflow paper reports the same for Pegasus label-based clusters, which execute their tasks in topological order inside one job; for large clusters the loss in parallelism may offset the gain from clustering.",
+  "conditions": "Independent steps intended to run side by side in one allocation: sub-jobs (ARCHER2); single-node jobs running as many programs as tasks (Snellius); exclusive allocations where steps run sequentially unless backgrounded (CINES Adastra); simultaneous steps (LLNL LC); consecutive foreground steps that each launch all tasks, reported as running one after another (Q&A); large task clusters (Pegasus).",
+  "benign_cases": "Steps that depend on each other's output must stay sequential (see AP-F03). Sequential execution greatly simplifies the wrapper and guarantees dependency order (Pegasus).",
+  "mechanism": "Without `&` the batch shell blocks on each `srun` until it finishes, so steps run sequentially and the rest of the allocation idles meanwhile (the idling is inferred by some members).",
+  "best_practice": "Launch each independent step with `srun` sized to its share of the allocation (for example `--exclusive -n 1 -c 1`) and a trailing `&`, then finish with `wait`, or run independent tasks in parallel through a task launcher.",
+  "consequences": [
+   "F2",
+   "F3"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "Needs control flow (no `&` between steps) and resolved step and allocation sizes to see that sequential foreground steps each use only part of the allocation; whether the steps are independent is partly user intent.",
+  "notes": "Same practice coded in F and D. Consequences are mostly inferred from example scripts. I1291 and I1417 combine the missing `&` with the missing `wait` and also code F1; they could alternatively sit in AP-F01."
+ },
+ "AP-F08": {
+  "name": "No pre-timeout warning signal or handler before the time limit",
+  "symptom": "A long or preemptible job with no `#SBATCH --signal` (for example `--signal=B:<sig>@<lead time>`) and no trap on the warning or termination signal that saves state or cleans up, and no early stop before the limit (for example with `timeout`); cleanup, checkpoint or copy-back commands placed after the main launch, or a trap that relies on the default termination signal.",
+  "description": "When a job reaches its time limit, Slurm cancels it: each task receives SIGTERM and, shortly afterwards, SIGKILL. Commands placed after the main loop never run, and the default signal leaves only a short grace period before the hard kill. A job that neither requests an earlier warning signal nor handles the signal cannot save its state, so the work since the last save is lost and the job can end mid-write with partial outputs and no checkpoint. Users repeatedly ask how to save data before a job is terminated at its limit.",
+  "conditions": "Matters for programs that need longer than the SIGTERM-to-SIGKILL delay (`KillWait`) to terminate or that do not stop on the first SIGTERM (DelftBlue); LiDO3 has a short `KillWait`. Applies to work that can run up to the time limit: scripts that loop over tasks until the wallclock is reached, and per-task jobs in many-task workflows; one study's System B allows trapping the walltime signal, and its authors ask providers for extra cycles to checkpoint at walltime. The `B:` prefix sends the signal to the batch shell and may have to be dropped depending on how the program is started. slurm-lint fires for a long `--time` or a preemptible QoS without a SIGTERM/SIGINT trap. On LC standby QOS, preemption is immediate and sends no signal, so this remedy does not cover preemption there.",
+  "benign_cases": "not stated",
+  "mechanism": "Without a requested warning, the job only receives the end-of-limit SIGTERM followed by SIGKILL after `KillWait` seconds, and commands later in the script do not run. If that signal is not handled, or the delay is too short for the cleanup, no checkpoint is written and partial outputs remain.",
+  "best_practice": "Request a warning signal ahead of the limit (for example `#SBATCH --signal=B:USR1@<lead time>`, with a lead time longer than the cleanup needs) and trap it in the script or program to write a checkpoint or remove partial outputs and stop, exiting non-zero so that retry logic sees the failure; alternatively, stop the program before the limit (for example with `timeout`) and requeue or resubmit.",
+  "consequences": [
+   "F1",
+   "F3"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "Needs the directives (`--time`, `--signal`) and the script's control flow: whether a matching trap exists, whether cleanup sits after the main launch and whether the signal reaches the program; whether the lead time suffices needs the site's `KillWait` (T3).",
+  "notes": "Same omission coded in C (no `--signal` or trap to checkpoint) and F (end-of-walltime cleanup relying on the normal end or the default kill signal). Mostly G1 and Stack Exchange; slurm-lint (I2331) implements a text-level heuristic. I0377 and I3207 are not Opus-verified, and their consequences are inferred. LC standby preemption without a signal (I1598) limits the remedy. Related to AP-C16 (checkpoints not aligned with the time limit) and AP-C12 (long run without checkpoint/restart)."
+ },
+ "AP-F13": {
+  "name": "No exit trap to clean up job-created state",
+  "symptom": "The script creates temporary state, for example files staged to node-local `/scratch`, `/tmp` or `/dev/shm`, but has no `trap` on EXIT/ERR/TERM and does not remove the files at normal exit and from a signal trap for aborts and time limits.",
+  "description": "Files staged to node-local storage remain after the job if nothing removes them, in particular when jobs abort or hit their time limit, until a site cleanup runs; a script without any exit trap has no place for that cleanup. Where local storage persists between jobs, leftover files can block or be overwritten by later users, and one tool marks staged files globally writable to work around this. A literature source recommends an exit handler that purges local files, and a linter flags scripts that have no cleanup trap.",
+  "conditions": "Systems where node-local storage such as `/dev/shm` is not cleaned after the job or persists between jobs (python-mpi-bcast); LiDO3 node-local `/scratch`, cleaned by an automatic site script. The linter fires when a script has neither `srun ... --bkill-on-exit` nor a `trap` mentioning EXIT, ERR or TERM.",
+  "benign_cases": "Not needed on systems that purge local storage after the job. The python-mpi-bcast authors deliberately make staged files globally writable so that leftover files on an improperly purged node do not block a later user.",
+  "mechanism": "Node-local files are not removed at job end unless the system or the script removes them; they persist on the node and affect later jobs allocated the same node.",
+  "best_practice": "Register a `trap` on EXIT (and on ERR/TERM) in the job script that removes node-local and temporary files, so that cleanup also runs on abort or time limit.",
+  "consequences": [
+   "F3",
+   "F4",
+   "F7",
+   "F8"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "Node-local paths created without a matching removal on exit and in a trap is a control-flow question (T2); a missing trap is visible in the text, but whether cleanup is needed depends on whether the site purges node-local storage (T3).",
+  "notes": "Same omission coded in F (general job-created state) and I (staged node-local files). Consequences inferred for the F members (I0143, I2374). The linter's wording `srun --bkill-on-exit` should be checked against the Slurm documentation. I0142 warns about globally writable staged files (F8), a consequence of leftover files; the reviewer should check whether it deserves its own entry."
+ },
+ "AP-F14": {
+  "name": "Script exit status that masks a failed step or tool",
+  "symptom": "A failing `srun` step or wrapped tool is followed by further commands whose success becomes the script's exit status, or a wrapper ignores a tool's return code and exits 0, with no `set -e`, return-code check or explicit `exit` with the failing status; or a wrapper inside one job or workflow task runs several tools with one stdout/stderr pair and one exit status for all of them.",
+  "description": "The job's reported exit code comes from the last command in the batch script. When a later command succeeds after a failed step, or a wrapper ignores a non-zero return code, the scheduler and any workflow layer record the job as successful; exit-code-based failure analysis then misses the failure, and workflow retry settings never trigger. Similarly, when one task dispatches several tools, their output mixes in one stdout/stderr pair and only one exit status is recorded, so it is hard to see which tool failed.",
+  "conditions": "TORQUE reports the exit code of the last executed command when the user code sets none. In Slurm the job exit code reflects the last process in the batch script, and the derived exit code starts as the highest step exit code. Nextflow records success when the wrapper exits zero, and `optional: true` permits the missing output. Exit-code analyses count only non-zero codes as failures. The shared-status variant concerns a Python wrapper dispatching multiple tools inside one Nextflow task, where per-task tracing helps only if error and output checks are enforced.",
+  "benign_cases": "Propagating the last executable's exit code is described as the usual practice and gives a standardized status when that executable is the main computation. Reserve `optional: true` for outputs that are genuinely optional.",
+  "mechanism": "The script's final status is taken as the job's status, so a succeeding last command or a zero-exiting wrapper hides an earlier failure from the scheduler, accounting and workflow retry logic. A task that runs several tools records one stdout/stderr pair and one exit status, so the failing tool cannot easily be identified.",
+  "best_practice": "Check the return code of every step and wrapped tool and propagate failures to the script's exit status, giving each tool its own job step or workflow process with its own logs and exit code, and inspect step exit codes and the derived exit code with `sacct` (or annotate with `sjobexitmod`).",
+  "consequences": [
+   "F1",
+   "F7"
+  ],
+  "detectability_tier": "T2",
+  "detectability_rationale": "Needs control flow: which command's status reaches the end of the script, whether earlier step statuses are checked and, for the shared-status variant, whether a wrapper runs several tools under one task.",
+  "notes": "Includes the single-source variant (I1052) of several tools sharing one exit status and log pair in one Nextflow task; it overlaps element G (task granularity), and the source measures a trade-off for the per-tool refactor. I0164, I0384, I2550 and I2695 come from failure-analysis papers that discuss the limits of exit codes rather than advising users. I0384 is mixed: it reports the practice and also calls propagation the usual practice. I1049 also concerns retry limits (strict errorStrategy with bounded maxRetries)."
+ }
+}

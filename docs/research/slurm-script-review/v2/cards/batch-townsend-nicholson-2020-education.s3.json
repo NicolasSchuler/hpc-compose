@@ -1,0 +1,116 @@
+{
+  "source_id": "batch-townsend-nicholson-2020-education",
+  "title": "Educating and engaging new communities of practice with high performance computing through the integration of teaching and research",
+  "year": 2020,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/batch-townsend-nicholson-2020-education.md",
+  "lines_read": 264,
+  "total_lines": 264,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Education report whose lessons learned contain incident reports of novice batch-script mistakes and their resource cost (continuation-character misuse, raising walltime and cores to cure hanging jobs, TMPDIR bugs, conda install breaking accounts); evidence is anecdotal."
+  },
+  "tier": "B",
+  "summary": "Describes a credit-bearing UCL course in which medical and bioscience students (about 350 over three years) ran QIIME microbiome analyses on HPC (Cirrus at EPCC, Cartesius at SURFsara, MareNostrum at BSC) with three instructor-supplied job scripts. The paper reports core-hour accounting (consumption 1.66 to 9 times the allocation), monitoring of student jobs, and a lessons-learned list. No controlled measurement. Job-script relevant content is a handful of incident reports: misuse of a continuation character causing excessive resource use, students answering hanging jobs by raising walltime and core count, TMPDIR bugs found at untested scale, a miniconda3 install that broke accounts, and per-step core counts (1 core, then 16 cores) tuned for the pipeline.",
+  "instances": [
+    {
+      "instance_id": "batch-townsend-nicholson-2020-education-i01",
+      "practice": "Misusing the line-continuation character in a batch script",
+      "quote": "this enabled the identification of an issue with misuse of the continuation character that was leading to excessive consumption of HPC resource by a number of students",
+      "locator": "Results and Discussion, The successful introduction of medical and Molecular Biosciences students to HPC",
+      "element": "J",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "Student users with no prior HPC experience; found through monitoring of a slow-running batch script on Cirrus; the paper does not describe what the misuse looked like or which script it appeared in.",
+      "benign_cases": "not stated",
+      "remedy": "The HPC course was updated to illuminate common script errors (Lessons Learned, challenge 3).",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-townsend-nicholson-2020-education-i02",
+      "practice": "Responding to a hanging job by raising walltime and core count instead of fixing the script",
+      "quote": "Jobs were hanging due to their batch script bug: rather than seeking help, the students tried increasing wall clock time AND core count and burned a lot of the budget.",
+      "locator": "Lessons Learned, Challenges 3",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "Student users with a fixed core-hour allocation (50 core hours per medical student, 100 per bioscience student); the exact script bug is not described.",
+      "benign_cases": "not stated",
+      "remedy": "Students are asked to email for help when they exceed expected disk use or wallclock time; course updated to illuminate common script errors.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-townsend-nicholson-2020-education-i03",
+      "practice": "Job scripts using TMPDIR (or similar paths) that only break at scale",
+      "quote": "Bugs in scripts were discovered, e.g. in TMPDIR, when running at a previously untested scale of usage",
+      "locator": "Lessons Learned, Challenges 4",
+      "element": "J",
+      "consequences": ["F1"],
+      "consequence_basis": "inferred",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "Course scripts first tested at small scale; the paper does not state what the TMPDIR bug was or what failed.",
+      "benign_cases": "not stated",
+      "remedy": "Centres ported and profiled the QIIME code and tested before the students arrived (stated as a success); no specific fix for TMPDIR given.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-townsend-nicholson-2020-education-i04",
+      "practice": "Installing conda (miniconda3) into the user account on a shared HPC system, which then broke job output and file copy",
+      "quote": "This installation broke the Cirrus accounts (stdout and stderr did not appear and remote scp failed).",
+      "locator": "Methods, Installation of QIIME1 on Cirrus",
+      "element": "H",
+      "consequences": ["F1"],
+      "consequence_basis": "stated",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "QIIME1 (Python 2) installed on Cirrus with miniconda3; the cause is not stated. QIIME1 worked with the centrally installed miniconda2; a central QIIME1 install was deemed inappropriate.",
+      "benign_cases": "Installation with centrally provided miniconda2 worked.",
+      "remedy": "Students load miniconda2 from the site, create their QIIME environment, install QIIME, activate and test the installation.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "batch-townsend-nicholson-2020-education-i05",
+      "practice": "Requesting the same core count for the serial first pipeline step and the parallel later steps instead of per-step core counts",
+      "quote": "The first script is run in serial and employs just one single core; the second and third currently run on Cirrus using the most efficient core count for this amount of data for these particular QIIME1 python routines, namely 16 cores.",
+      "locator": "Methods, Running QIIME on HPC",
+      "element": "B",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "advice",
+      "stance": "recommends",
+      "conditions": "Three chained QIIME1 job scripts on Cirrus (demultiplexing, OTU picking, core diversity); core count of 16 was determined by the UCL bioscientists for this dataset; benchmarking data not shown.",
+      "benign_cases": "not stated",
+      "remedy": "Use one job script per step with a core count tuned to that step.",
+      "magnitude": "Whole run takes about 78 minutes within 20 core hours; initial benchmarking indicated a minimum of 6 hours per complete execution before a better condition set was found (the change is not described)."
+    },
+    {
+      "instance_id": "batch-townsend-nicholson-2020-education-i06",
+      "practice": "Treating a slow-running or oddly named batch job as a runaway or buggy script",
+      "quote": "it flagged up a slow running and oddly named batch script (KFC_fried_chicken) that turned out to be a student who was trying something very sophisticated in terms of analysis",
+      "locator": "Results and Discussion, The successful introduction of medical and Molecular Biosciences students to HPC",
+      "element": "J",
+      "consequences": ["F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "problem-report",
+      "stance": "counterexample",
+      "conditions": "Monitoring flagged jobs running longer than the expected 78 minutes; consumption above allocation (1.66 and 4.53 times in 2017-18 and 2018-19) was largely attributed to legitimate reruns with new parameters, data sets or metadata.",
+      "benign_cases": "Long-running or heavy jobs from students exploring different conditions and parameters; the allocations were extended in response.",
+      "remedy": "Monitor and give help on parameters rather than terminate.",
+      "magnitude": "Top user consumed 2435 core hours in 2017-18 (24 times the per-student allocation) and 9090 core hours in 2018-19 (91 times)."
+    }
+  ],
+  "tools_or_rules": [
+    "EPCC SAFE: accounting and reporting site used to set a reserve and sub-groups on the project budget and to monitor student core-hour use; activity on Cirrus monitored to flag anomalies and jobs running too long."
+  ],
+  "figure_dependent_claims": [
+    "Top 10 student users per year with the 20 core-hour reference line for one full QIIME execution (Figure 1)"
+  ],
+  "snowball_leads": [],
+  "notes": "Anecdotal education report; no controlled data and no script listings. The batch system is not named in the text (jobs run via queues on Cirrus, Cartesius, MareNostrum). Core-hour table: consumption exceeded allocation by 1.66 (2017-18) and 4.53 (2018-19), 2019-20 partial figure 97,919 core hours (9.04) while the text anticipates over 20-fold, an internal inconsistency in the paper. Most lessons are about training, accounts and fail2ban rather than job scripts. The article is a useful pointer to novice-user script mistakes but gives no mechanism for the continuation-character problem."
+}

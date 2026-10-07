@@ -1,0 +1,5695 @@
+{
+ "themes": [
+  {
+   "id": "TH-A1",
+   "element": "A",
+   "name": "directive placement and syntax",
+   "description": "How #SBATCH lines, the interpreter line and option values are written so that sbatch reads them as intended."
+  },
+  {
+   "id": "TH-A2",
+   "element": "A",
+   "name": "option precedence, scope and consistency",
+   "description": "Which value takes effect when options are omitted, overridden, combined or given at the wrong level."
+  },
+  {
+   "id": "TH-A3",
+   "element": "A",
+   "name": "partition, QoS and account selection",
+   "description": "Choosing the account, partition, QoS and reservation the job runs under, within their limits and intended use."
+  },
+  {
+   "id": "TH-A4",
+   "element": "A",
+   "name": "site-specific GPU, license and facility requests",
+   "description": "Submission options a site requires for GPUs, licenses, notifications and special facilities."
+  },
+  {
+   "id": "TH-A5",
+   "element": "A",
+   "name": "submission environment and captured state",
+   "description": "What the job inherits from the submitting shell and what sbatch captures at submission time."
+  },
+  {
+   "id": "TH-A6",
+   "element": "A",
+   "name": "power, frequency and node-mode settings",
+   "description": "Requests that change CPU power caps, frequency, accounting sampling or node configuration."
+  },
+  {
+   "id": "TH-A7",
+   "element": "A",
+   "name": "work outside batch jobs",
+   "description": "Computation started on login nodes, in an salloc shell or in interactive sessions instead of through a batch job."
+  },
+  {
+   "id": "TH-B1",
+   "element": "B",
+   "name": "requests left to defaults",
+   "description": "Resource requests omitted so that site defaults apply."
+  },
+  {
+   "id": "TH-B2",
+   "element": "B",
+   "name": "option units, scope and coupling",
+   "description": "How memory, CPU and GPU option values are interpreted: units, per-node versus per-task scope, and site coupling of memory to cores."
+  },
+  {
+   "id": "TH-B3",
+   "element": "B",
+   "name": "memory sizing",
+   "description": "How much memory is requested relative to the job's measured peak."
+  },
+  {
+   "id": "TH-B4",
+   "element": "B",
+   "name": "node count, node shape and exclusivity",
+   "description": "Requests whose per-node shape, node count or exclusivity does not fit the nodes or the work."
+  },
+  {
+   "id": "TH-B5",
+   "element": "B",
+   "name": "CPU and node over-request",
+   "description": "Cores and nodes requested beyond what the program uses or scales to."
+  },
+  {
+   "id": "TH-B6",
+   "element": "B",
+   "name": "GPU sizing",
+   "description": "Number, size and CPU share of requested GPUs relative to their use."
+  },
+  {
+   "id": "TH-B7",
+   "element": "B",
+   "name": "deriving requests from measurement",
+   "description": "How request values are obtained and adjusted across runs."
+  },
+  {
+   "id": "TH-C1",
+   "element": "C",
+   "name": "time limit sizing",
+   "description": "How the --time value relates to the job's runtime."
+  },
+  {
+   "id": "TH-C2",
+   "element": "C",
+   "name": "time limits and scheduling policy",
+   "description": "Interaction of the time request with site time classes, maintenance and flexible limits."
+  },
+  {
+   "id": "TH-C3",
+   "element": "C",
+   "name": "checkpoint, restart and requeue",
+   "description": "Whether long or preemptible work can resume after the time limit, preemption or requeue."
+  },
+  {
+   "id": "TH-D1",
+   "element": "D",
+   "name": "launcher choice and MPI integration",
+   "description": "Which launcher starts the parallel work and whether it integrates with Slurm and the MPI library."
+  },
+  {
+   "id": "TH-D2",
+   "element": "D",
+   "name": "srun command line and step semantics",
+   "description": "How srun options, task layout and per-task evaluation are interpreted for job steps."
+  },
+  {
+   "id": "TH-D3",
+   "element": "D",
+   "name": "concurrent steps in one allocation",
+   "description": "Sizing and placement of several srun steps running side by side."
+  },
+  {
+   "id": "TH-D4",
+   "element": "D",
+   "name": "thread and worker counts",
+   "description": "How many threads or workers each task runs relative to its CPUs."
+  },
+  {
+   "id": "TH-D5",
+   "element": "D",
+   "name": "process counts and per-node layout",
+   "description": "How many processes the program runs and how ranks and threads are laid out per node."
+  },
+  {
+   "id": "TH-D6",
+   "element": "D",
+   "name": "SMT and hardware threads",
+   "description": "How Slurm CPUs map to hardware threads and whether SMT siblings run compute work."
+  },
+  {
+   "id": "TH-D7",
+   "element": "D",
+   "name": "distributed training frameworks",
+   "description": "Launch of PyTorch, Horovod and similar frameworks under Slurm."
+  },
+  {
+   "id": "TH-D8",
+   "element": "D",
+   "name": "heterogeneous jobs",
+   "description": "Launching heterogeneous (multi-component) jobs."
+  },
+  {
+   "id": "TH-E1",
+   "element": "E",
+   "name": "task CPU binding",
+   "description": "Whether and how tasks are bound to CPUs, and whether the binding is verified."
+  },
+  {
+   "id": "TH-E2",
+   "element": "E",
+   "name": "thread pinning and explicit CPU lists",
+   "description": "OpenMP thread placement and hand-written CPU lists."
+  },
+  {
+   "id": "TH-E3",
+   "element": "E",
+   "name": "memory placement",
+   "description": "NUMA and high-bandwidth memory placement policies."
+  },
+  {
+   "id": "TH-E4",
+   "element": "E",
+   "name": "GPU binding and visibility",
+   "description": "How ranks are mapped to GPUs and to the CPUs near them, and how GPUs are named."
+  },
+  {
+   "id": "TH-E5",
+   "element": "E",
+   "name": "GPU sharing",
+   "description": "Running several processes on one GPU."
+  },
+  {
+   "id": "TH-E6",
+   "element": "E",
+   "name": "node sharing and measurement isolation",
+   "description": "Effects of sharing nodes with other jobs on performance-sensitive runs and measurements."
+  },
+  {
+   "id": "TH-E7",
+   "element": "E",
+   "name": "node selection, topology and rank placement",
+   "description": "Which nodes the job gets and how ranks are placed across them."
+  },
+  {
+   "id": "TH-F1",
+   "element": "F",
+   "name": "background steps and wait",
+   "description": "Backgrounding of steps and processes in the batch script and waiting for them."
+  },
+  {
+   "id": "TH-F2",
+   "element": "F",
+   "name": "pre-timeout signals, traps and cleanup",
+   "description": "Signalling the job before the time limit and handling it in the script."
+  },
+  {
+   "id": "TH-F3",
+   "element": "F",
+   "name": "exit status and failure propagation",
+   "description": "Whether failures reach the job's exit status and how task failures affect each other."
+  },
+  {
+   "id": "TH-F4",
+   "element": "F",
+   "name": "readiness, hangs and runtime state",
+   "description": "Detecting stalls and hangs and using in-job services and job state correctly."
+  },
+  {
+   "id": "TH-F5",
+   "element": "F",
+   "name": "idle allocations and interactive sessions",
+   "description": "Allocations held without work, and interactive sessions."
+  },
+  {
+   "id": "TH-G1",
+   "element": "G",
+   "name": "submission volume and rate",
+   "description": "How many jobs are submitted, how fast and when."
+  },
+  {
+   "id": "TH-G2",
+   "element": "G",
+   "name": "job arrays",
+   "description": "Construction of job arrays."
+  },
+  {
+   "id": "TH-G3",
+   "element": "G",
+   "name": "dependencies and job IDs",
+   "description": "Ordering jobs with scheduler dependencies and capturing job IDs."
+  },
+  {
+   "id": "TH-G4",
+   "element": "G",
+   "name": "polling and workflow drivers",
+   "description": "Querying the scheduler and running the processes that drive workflows."
+  },
+  {
+   "id": "TH-G5",
+   "element": "G",
+   "name": "chains and resubmission",
+   "description": "Chaining job segments and resubmitting jobs."
+  },
+  {
+   "id": "TH-G6",
+   "element": "G",
+   "name": "task granularity",
+   "description": "How work is divided into scheduler jobs."
+  },
+  {
+   "id": "TH-G7",
+   "element": "G",
+   "name": "bundling work inside one allocation",
+   "description": "Running many tasks or phases inside one allocation."
+  },
+  {
+   "id": "TH-G8",
+   "element": "G",
+   "name": "fair use and queue gaming",
+   "description": "Submission behaviour that games priority or limits."
+  },
+  {
+   "id": "TH-H1",
+   "element": "H",
+   "name": "environment setup in the job script",
+   "description": "Loading modules and environments inside the script, in the right order and without leftovers."
+  },
+  {
+   "id": "TH-H2",
+   "element": "H",
+   "name": "version pinning and package management",
+   "description": "Recording and isolating software versions."
+  },
+  {
+   "id": "TH-H3",
+   "element": "H",
+   "name": "building for the target system",
+   "description": "Where and how software is built relative to the nodes that run it."
+  },
+  {
+   "id": "TH-H4",
+   "element": "H",
+   "name": "runtime library and communication settings",
+   "description": "Environment variables and modules that configure MPI, communication libraries, memory pages and GPU runtimes."
+  },
+  {
+   "id": "TH-H5",
+   "element": "H",
+   "name": "software stack location and start-up load",
+   "description": "Where environments live and how they load at scale."
+  },
+  {
+   "id": "TH-H6",
+   "element": "H",
+   "name": "container runtime use",
+   "description": "Starting containers in jobs: runtime choice, privileges, mounts and environment."
+  },
+  {
+   "id": "TH-H7",
+   "element": "H",
+   "name": "container MPI and host libraries",
+   "description": "Combining containerized applications with the host MPI and interconnect stack."
+  },
+  {
+   "id": "TH-H8",
+   "element": "H",
+   "name": "container image provisioning",
+   "description": "How images are obtained, set up and sized for jobs."
+  },
+  {
+   "id": "TH-I1",
+   "element": "I",
+   "name": "file system choice",
+   "description": "Which file system job data, temporary files and caches go to."
+  },
+  {
+   "id": "TH-I2",
+   "element": "I",
+   "name": "node-local storage and data staging",
+   "description": "Using node-local storage and moving data in and out of jobs."
+  },
+  {
+   "id": "TH-I3",
+   "element": "I",
+   "name": "data retention on purged storage",
+   "description": "Keeping and cleaning up data on purged or scratch storage."
+  },
+  {
+   "id": "TH-I4",
+   "element": "I",
+   "name": "file and metadata patterns on shared file systems",
+   "description": "File counts, file layouts and operation patterns that load shared file systems."
+  },
+  {
+   "id": "TH-I5",
+   "element": "I",
+   "name": "concurrent access to shared storage",
+   "description": "Many tasks or jobs hitting shared storage at the same time."
+  },
+  {
+   "id": "TH-I6",
+   "element": "I",
+   "name": "striping and job-scoped storage",
+   "description": "Lustre striping and job-scoped storage such as burst buffers and BeeOND."
+  },
+  {
+   "id": "TH-J1",
+   "element": "J",
+   "name": "testing and portability before submission",
+   "description": "Validating a script and adapting it to the target cluster before running at scale."
+  },
+  {
+   "id": "TH-J2",
+   "element": "J",
+   "name": "shell robustness",
+   "description": "Error handling and shell constructs in the script body."
+  },
+  {
+   "id": "TH-J3",
+   "element": "J",
+   "name": "paths and working directory",
+   "description": "How the script locates its files and directories."
+  },
+  {
+   "id": "TH-J4",
+   "element": "J",
+   "name": "job output and logging",
+   "description": "Output files and the run information a job records."
+  },
+  {
+   "id": "TH-J5",
+   "element": "J",
+   "name": "security on shared systems",
+   "description": "Secrets, network services and policy evasion in jobs."
+  },
+  {
+   "id": "TH-J6",
+   "element": "J",
+   "name": "process limits and diagnostic settings",
+   "description": "Shell resource limits and diagnostic or tracing settings."
+  },
+  {
+   "id": "TH-J7",
+   "element": "J",
+   "name": "script organisation",
+   "description": "How job scripts and their parameters are kept and reused."
+  }
+ ],
+ "final": [
+  {
+   "id": "AP-A01",
+   "element": "A",
+   "theme": "TH-A1",
+   "merged_keys": [
+    "A-directive-after-first-command"
+   ],
+   "working_name": "#SBATCH directive after the first executable command",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A02",
+   "element": "A",
+   "theme": "TH-A1",
+   "merged_keys": [
+    "A-malformed-directive-prefix"
+   ],
+   "working_name": "malformed #SBATCH prefix",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A03",
+   "element": "A",
+   "theme": "TH-A1",
+   "merged_keys": [
+    "A-missing-or-invalid-interpreter-line",
+    "J-missing-or-malformed-shebang",
+    "J-bin-sh-interpreter"
+   ],
+   "working_name": "missing, malformed or unsuitable interpreter line",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Covers a missing, misplaced, duplicated or invalid shebang (sbatch rejects or the shell is not found), a binary submitted directly, and #!/bin/sh used where the script needs bash; the /bin/sh variant is a single site source and its failure mode is not described."
+  },
+  {
+   "id": "AP-A04",
+   "element": "A",
+   "theme": "TH-A1",
+   "merged_keys": [
+    "A-shell-expansion-in-directive"
+   ],
+   "working_name": "shell expansion inside #SBATCH lines",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A05",
+   "element": "A",
+   "theme": "TH-A1",
+   "merged_keys": [
+    "A-option-value-malformed",
+    "G-malformed-array-spec",
+    "G-malformed-dependency-spec"
+   ],
+   "working_name": "option value in a form Slurm rejects or misreads",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Generic option-syntax rule; malformed --array and --dependency values (single checker rules) are folded in as option-specific cases. Memory unit and time format gotchas stay separate (B, C) because they are accepted but misread."
+  },
+  {
+   "id": "AP-A06",
+   "element": "A",
+   "theme": "TH-A1",
+   "merged_keys": [
+    "A-filename-pattern-misuse"
+   ],
+   "working_name": "Slurm filename pattern used where it is not expanded",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A07",
+   "element": "A",
+   "theme": "TH-A1",
+   "merged_keys": [
+    "A-constraint-expression-misspecified",
+    "E-constraint-no-parentheses",
+    "E-constraint-or-multinode",
+    "E-constraint-multiple-counts"
+   ],
+   "working_name": "feature constraint expression that does not select the intended nodes",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "One --constraint syntax rule: features split over several options, & and | mixed without parentheses, plain | in multi-node jobs needing matching OR ([a|b]), and the multiple-counts form unsupported by the site plugin. The E members are Slurm-derived singletons; multiple-counts states no consequence."
+  },
+  {
+   "id": "AP-A08",
+   "element": "A",
+   "theme": "TH-A1",
+   "merged_keys": [
+    "A-begin-bare-clock-time"
+   ],
+   "working_name": "--begin with a bare clock time",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A09",
+   "element": "A",
+   "theme": "TH-A1",
+   "merged_keys": [
+    "A-pbs-directives-in-slurm-script"
+   ],
+   "working_name": "foreign-scheduler directives left in a Slurm script",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A10",
+   "element": "A",
+   "theme": "TH-A2",
+   "merged_keys": [
+    "A-relying-on-silent-defaults",
+    "B-resource-requests-left-to-site-defaults"
+   ],
+   "working_name": "core directives omitted so silent site defaults apply",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Multi-resource omission (nodes, tasks, CPUs, memory, GPUs, time, partition) as one entry; single-resource omissions keep their own entries (B memory, B CPU/task count, C time, A partition)."
+  },
+  {
+   "id": "AP-A11",
+   "element": "A",
+   "theme": "TH-A2",
+   "merged_keys": [
+    "A-hidden-option-override"
+   ],
+   "working_name": "#SBATCH values silently overridden by SBATCH_* variables or command-line options",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A12",
+   "element": "A",
+   "theme": "TH-A2",
+   "merged_keys": [
+    "A-options-outside-script"
+   ],
+   "working_name": "job options kept only on the command line or in the environment",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A13",
+   "element": "A",
+   "theme": "TH-A2",
+   "merged_keys": [
+    "A-option-at-wrong-level"
+   ],
+   "working_name": "option given at the wrong level (allocation vs step, sbatch vs salloc)",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A14",
+   "element": "A",
+   "theme": "TH-A2",
+   "merged_keys": [
+    "A-heterogeneous-component-options"
+   ],
+   "working_name": "job-level options expected to carry over to heterogeneous components or steps",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A15",
+   "element": "A",
+   "theme": "TH-A2",
+   "merged_keys": [
+    "A-overlapping-resource-options",
+    "B-alternative-resource-options-combined",
+    "B-mutually-exclusive-resource-options",
+    "A-incompatible-gres-combination",
+    "E-ntasks-per-gpu-conflict"
+   ],
+   "working_name": "mutually exclusive or overlapping options combined in one request",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "One option-compatibility rule: several memory options (--mem/--mem-per-cpu/--mem-per-gpu), two GPU request forms, --cpus-per-gpu with --cpus-per-task, --ntasks-per-gpu with other task-to-GPU mapping options, and incompatible GRES (gpu with mps or shard, --gpu-freq with mps, typed vs untyped GRES between job and steps)."
+  },
+  {
+   "id": "AP-A16",
+   "element": "A",
+   "theme": "TH-A2",
+   "merged_keys": [
+    "A-overriding-site-managed-options"
+   ],
+   "working_name": "directives that duplicate or override site-managed settings",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A17",
+   "element": "A",
+   "theme": "TH-A3",
+   "merged_keys": [
+    "A-account-not-specified"
+   ],
+   "working_name": "account not specified where required or ambiguous",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A18",
+   "element": "A",
+   "theme": "TH-A3",
+   "merged_keys": [
+    "A-partition-not-specified",
+    "A-forcing-partition-or-qos"
+   ],
+   "working_name": "partition or QoS choice not matched to the site's selection model",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "Paired inverse entries merged: some sites require an explicit, fitting partition (and linters flag its absence), others select partition and QoS automatically and break or narrow forced choices. Conditions must state the site dependence."
+  },
+  {
+   "id": "AP-A19",
+   "element": "A",
+   "theme": "TH-A3",
+   "merged_keys": [
+    "A-qos-class-mismatch"
+   ],
+   "working_name": "QoS or queue class that does not fit the job",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A20",
+   "element": "A",
+   "theme": "TH-A3",
+   "merged_keys": [
+    "A-request-exceeds-queue-limits",
+    "B-request-exceeds-partition-qos-account-limits",
+    "C-time-above-partition-limit"
+   ],
+   "working_name": "request above partition, QoS or account limits",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Request compared with partition/QoS/association limits in any dimension; the time-limit variant (C, 8 members: rejected, pending indefinitely or capped) is the most common case and the retry-scaled workflow requests (nf-core check_max) a variant. Node-shape capacity is a separate B entry."
+  },
+  {
+   "id": "AP-A21",
+   "element": "A",
+   "theme": "TH-A3",
+   "merged_keys": [
+    "A-invalid-account-partition-qos-combination"
+   ],
+   "working_name": "account, partition and QoS combination the job is not entitled to",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A22",
+   "element": "A",
+   "theme": "TH-A3",
+   "merged_keys": [
+    "A-names-invalid-on-target-cluster"
+   ],
+   "working_name": "partition, queue or feature names that do not exist on the target cluster",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A23",
+   "element": "A",
+   "theme": "TH-A3",
+   "merged_keys": [
+    "A-partition-purpose-mismatch",
+    "B-specialized-nodes-without-need",
+    "E-scarce-node-class-misuse",
+    "B-large-memory-node-for-modest-memory-job"
+   ],
+   "working_name": "partition or node class used for work that does not need its special resources",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Special-purpose, visualization, large-memory or high-end GPU partitions and node features used by ordinary or modest jobs. CPU-only work on GPU nodes overlaps the B GPU-idle entry, which holds the GPU-specific members; E-scarce-node-class-misuse transfers by analogy."
+  },
+  {
+   "id": "AP-A24",
+   "element": "A",
+   "theme": "TH-A3",
+   "merged_keys": [
+    "A-production-in-debug-partition",
+    "C-production-in-debug-partition"
+   ],
+   "working_name": "production work in debug or test partitions",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same practice coded in A (policy) and C (short limits); the C half adds the risk of hitting the short limit."
+  },
+  {
+   "id": "AP-A25",
+   "element": "A",
+   "theme": "TH-A3",
+   "merged_keys": [
+    "A-tests-on-production-partitions",
+    "C-test-runs-with-production-time"
+   ],
+   "working_name": "test runs on production partitions or with production-length time",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Test and debug launches not using the test/debug partition or a short --time; both halves are thin (two sources each)."
+  },
+  {
+   "id": "AP-A26",
+   "element": "A",
+   "theme": "TH-A3",
+   "merged_keys": [
+    "A-partition-choice-ignores-availability"
+   ],
+   "working_name": "single partition chosen without regard to load or alternatives",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A27",
+   "element": "A",
+   "theme": "TH-A3",
+   "merged_keys": [
+    "A-multi-partition-list-misread"
+   ],
+   "working_name": "comma-separated partition list used without regard to its semantics",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A28",
+   "element": "A",
+   "theme": "TH-A3",
+   "merged_keys": [
+    "A-reservation-unused"
+   ],
+   "working_name": "reservation left unused because jobs are not submitted into it",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A29",
+   "element": "A",
+   "theme": "TH-A4",
+   "merged_keys": [
+    "A-gpu-request-option-form",
+    "A-site-gpu-allocation-model-ignored",
+    "B-gpu-request-mismatches-partition"
+   ],
+   "working_name": "GPU request form or type the site, partition or Slurm version does not support",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "Allocation-level GPU request forms that the site, plugin (cons_tres) or version does not support, Setonix allocation-pack semantics, GPUs requested on non-GPU partitions and generic --gpus on MIG partitions. Sources disagree on preferred forms (slurm-lint vs Pawsey on --gpus-per-task)."
+  },
+  {
+   "id": "AP-A30",
+   "element": "A",
+   "theme": "TH-A4",
+   "merged_keys": [
+    "A-licenses-not-declared",
+    "B-license-count-not-matching-core-count"
+   ],
+   "working_name": "licensed software used without a matching license request",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Covers licenses not declared at all (A) and a license count not matched to the task count (B, single ENEA source, F3 inferred)."
+  },
+  {
+   "id": "AP-A31",
+   "element": "A",
+   "theme": "TH-A4",
+   "merged_keys": [
+    "A-facility-without-submission-request"
+   ],
+   "working_name": "site facility used without its required submission option",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A32",
+   "element": "A",
+   "theme": "TH-A4",
+   "merged_keys": [
+    "A-mail-user-omitted"
+   ],
+   "working_name": "mail notifications without --mail-user where accounts differ",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A33",
+   "element": "A",
+   "theme": "TH-A5",
+   "merged_keys": [
+    "A-export-none-without-environment"
+   ],
+   "working_name": "--export=NONE without rebuilding the environment for the job and its steps",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A34",
+   "element": "A",
+   "theme": "TH-A5",
+   "merged_keys": [
+    "A-export-list-without-all",
+    "A-export-all-override"
+   ],
+   "working_name": "--export variable list used without regard to ALL semantics",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "Paired --export variants merged: a list without ALL drops the rest of the environment, while ALL,VAR=value lets submission-environment values take precedence over explicit ones (sbatch man page wording: with ALL, user environment variables take precedence over explicitly given ones). The remedies conflict; the D-derived half needs a man-page check."
+  },
+  {
+   "id": "AP-A35",
+   "element": "A",
+   "theme": "TH-A5",
+   "merged_keys": [
+    "A-submit-host-rlimits-propagated"
+   ],
+   "working_name": "compute-node limits assumed while submit-host resource limits propagate",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A36",
+   "element": "A",
+   "theme": "TH-A5",
+   "merged_keys": [
+    "A-edit-files-after-submission",
+    "J-editing-files-read-by-queued-job",
+    "G-shared-parameter-file-edited-between-submissions",
+    "H-code-from-mutable-working-copy"
+   ],
+   "working_name": "files read by a queued job edited after submission",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same mechanism: sbatch copies only the batch script, so edits to called scripts, parameter files or a working copy of the code between submission and start change what the job runs. Includes the submission-loop variant (shared parameter file rewritten between sbatch calls) and running code from a mutable git working copy (H, borderline). Counterexamples: editing the batch script itself after submission is safe."
+  },
+  {
+   "id": "AP-A37",
+   "element": "A",
+   "theme": "TH-A6",
+   "merged_keys": [
+    "A-power-settings-mismatched",
+    "B-cpu-power-cap-for-non-overlapping-workload"
+   ],
+   "working_name": "power or frequency settings not matched to the job's performance profile",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Generic power/frequency mismatch plus the CSCS CPU power cap for codes that do not overlap CPU and GPU work as a site-specific case (single source)."
+  },
+  {
+   "id": "AP-A38",
+   "element": "A",
+   "theme": "TH-A6",
+   "merged_keys": [
+    "A-cpu-freq-assumed-applied"
+   ],
+   "working_name": "requested --cpu-freq assumed to be applied",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A39",
+   "element": "A",
+   "theme": "TH-A6",
+   "merged_keys": [
+    "D-concurrent-steps-different-power-cap"
+   ],
+   "working_name": "concurrent srun steps with different --power-cap values",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A40",
+   "element": "A",
+   "theme": "TH-A6",
+   "merged_keys": [
+    "A-non-default-node-mode-reboot"
+   ],
+   "working_name": "non-default node memory or cluster mode that forces reboots",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A41",
+   "element": "A",
+   "theme": "TH-A6",
+   "merged_keys": [
+    "A-short-accounting-interval"
+   ],
+   "working_name": "small non-zero --acctg-freq sampling interval",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-A42",
+   "element": "A",
+   "theme": "TH-A7",
+   "merged_keys": [
+    "A-computation-outside-scheduler",
+    "J-compute-on-login-nodes",
+    "D-work-outside-allocation"
+   ],
+   "working_name": "computation on login nodes or outside a scheduled job",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": "Login-node computation coded in A, J and D: heavy processes on login or front-end nodes, scripts run with bash on the login node, applications run directly in an salloc shell without srun, and direct logins to compute nodes. No job script is involved, hence borderline scope."
+  },
+  {
+   "id": "AP-A43",
+   "element": "A",
+   "theme": "TH-A7",
+   "merged_keys": [
+    "A-long-work-in-interactive-srun",
+    "G-interactive-jobs-for-production"
+   ],
+   "working_name": "long or heavy work in interactive sessions instead of a batch job",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": "Standalone or --pty srun and salloc sessions used for long, unattended or routine production work; G adds a single-site statement. One source recommends tmux/screen rather than sbatch."
+  },
+  {
+   "id": "AP-B01",
+   "element": "B",
+   "theme": "TH-B1",
+   "merged_keys": [
+    "B-no-explicit-memory-request",
+    "B-memory-request-omitted",
+    "B-memory-option-where-site-forbids-it",
+    "B-memory-option-on-node-exclusive-queue"
+   ],
+   "working_name": "memory request omitted, or set where the site's convention forbids it",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "B1/B2 halves of 'no explicit memory request' merged with their inverse: sites (RRZE, RWTH, ohtaka, whole-node or fractional queues) that forbid --mem or --mem-per-cpu on sbatch. Conditions must state the site dependence; I1500/I1499 belong together here."
+  },
+  {
+   "id": "AP-B02",
+   "element": "B",
+   "theme": "TH-B1",
+   "merged_keys": [
+    "B-cpu-or-task-count-omitted"
+   ],
+   "working_name": "no explicit task or CPU count",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-B03",
+   "element": "B",
+   "theme": "TH-B1",
+   "merged_keys": [
+    "E-gpu-work-without-gpu-request",
+    "A-gpu-job-without-gpu-request",
+    "B-accelerator-workload-without-accelerator-request",
+    "B-gpu-request-missing-or-without-count"
+   ],
+   "working_name": "GPU work without an explicit GPU request",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same omission coded in A, B and E: GPU partition, GPU feature constraint or GPU code without --gres=gpu/--gpus*, constraints used as if they requested GPUs, IPU equivalents, and --gres=gpu without a count where several GPUs are expected."
+  },
+  {
+   "id": "AP-B04",
+   "element": "B",
+   "theme": "TH-B2",
+   "merged_keys": [
+    "B-resource-option-scope-or-unit-misread",
+    "B-gres-gpu-count-read-as-job-total",
+    "B-memory-option-scope-mismatch",
+    "B-mps-shard-request-exceeds-one-gpu"
+   ],
+   "working_name": "resource option scope or unit misread",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "One scope rule: --gres=gpu:N read as a job total, --mem read as job total or GB, --mem vs --mem-per-cpu not matched to the task layout, --cores-per-socket set to cores per node, and MPS/shard counts treated as percentages or spread over several GPUs."
+  },
+  {
+   "id": "AP-B05",
+   "element": "B",
+   "theme": "TH-B2",
+   "merged_keys": [
+    "B-memory-value-without-unit-suffix",
+    "B-memory-value-without-unit"
+   ],
+   "working_name": "memory value without a unit suffix",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "B1/B2 halves of the same rule."
+  },
+  {
+   "id": "AP-B06",
+   "element": "B",
+   "theme": "TH-B2",
+   "merged_keys": [
+    "B-mem-zero-all-node-memory-by-default",
+    "B-whole-node-request-without-all-memory"
+   ],
+   "working_name": "--mem=0 not matched to whole-node use",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Two sides of one consistency rule: --mem=0 (all node memory) used by default on shared or heterogeneous nodes, and whole-node (--exclusive or all-core) requests that omit --mem=0 or a full-node --mem. Advice is consistent (all memory only for whole nodes)."
+  },
+  {
+   "id": "AP-B07",
+   "element": "B",
+   "theme": "TH-B2",
+   "merged_keys": [
+    "B-memory-and-cpus-sized-independently-where-coupled",
+    "B-memory-per-cpu-above-node-share"
+   ],
+   "working_name": "memory and cores sized independently where the site couples them",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same mechanism from both halves: memory per CPU above MaxMemPerCPU or the node's per-core share makes memory drive extra cores and charges."
+  },
+  {
+   "id": "AP-B08",
+   "element": "B",
+   "theme": "TH-B2",
+   "merged_keys": [
+    "B-tool-memory-option-hard-coded"
+   ],
+   "working_name": "tool memory option hard-coded instead of taken from the allocation",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-B09",
+   "element": "B",
+   "theme": "TH-B3",
+   "merged_keys": [
+    "B-memory-request-below-peak-usage",
+    "B-memory-request-below-peak"
+   ],
+   "working_name": "memory request below peak use",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "B1/B2 halves of the same entry."
+  },
+  {
+   "id": "AP-B10",
+   "element": "B",
+   "theme": "TH-B3",
+   "merged_keys": [
+    "B-memory-request-without-headroom",
+    "B-request-without-safety-margin",
+    "C-no-time-margin"
+   ],
+   "working_name": "memory or time request set at expected usage without a margin",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "No-margin sizing across memory and time: memory set at the expected peak (B1), memory and time at expected or median usage (B2), and --time equal to past runtimes (C, folded in per the C agent's flag). Distinct from the under-request entries in that the request matches the estimate but leaves no room for variation."
+  },
+  {
+   "id": "AP-B11",
+   "element": "B",
+   "theme": "TH-B3",
+   "merged_keys": [
+    "B-memory-request-far-above-peak-usage",
+    "B-memory-request-far-above-peak"
+   ],
+   "working_name": "memory request far above peak use",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "B1/B2 halves of the same entry; counterexamples argue for a modest margin."
+  },
+  {
+   "id": "AP-B12",
+   "element": "B",
+   "theme": "TH-B3",
+   "merged_keys": [
+    "B-memory-sized-from-misleading-measurement",
+    "B-memory-sized-from-unreliable-peak-measurement",
+    "B-memory-request-as-virtual-memory"
+   ],
+   "working_name": "memory request sized from a misleading measurement",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "Sizing from virtual memory, summed RSS, page cache, mid-run snapshots, coarse-sampled MaxRSS or the MaxRSS of an OOM-killed job. Sources conflict on virtual memory as a sizing basis (I0181 vs I2718)."
+  },
+  {
+   "id": "AP-B13",
+   "element": "B",
+   "theme": "TH-B3",
+   "merged_keys": [
+    "B-per-node-memory-footprint-exceeds-node",
+    "B-too-many-tasks-per-node-for-node-memory",
+    "D-ranks-per-node-exceed-memory"
+   ],
+   "working_name": "per-node memory footprint above node memory (too many memory-heavy tasks per node)",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same practice coded in B1, B2 and D: ranks or processes per node times memory per process above node memory (or swap assumed); remedy is fewer tasks per node."
+  },
+  {
+   "id": "AP-B14",
+   "element": "B",
+   "theme": "TH-B4",
+   "merged_keys": [
+    "B-request-exceeds-node-or-partition-capacity",
+    "B-cpu-request-exceeds-node",
+    "B-memory-request-exceeds-node-capacity",
+    "D-task-geometry-exceeds-node"
+   ],
+   "working_name": "per-node request larger than the target nodes provide",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "One node-shape capacity rule across CPUs (cpus-per-task, ntasks-per-node x cpus-per-task), memory (nominal vs usable RAM, OS reservation) and GPUs per node; D adds checker rules for task geometry."
+  },
+  {
+   "id": "AP-B15",
+   "element": "B",
+   "theme": "TH-B4",
+   "merged_keys": [
+    "B-whole-node-for-small-job",
+    "B-exclusive-for-small-job",
+    "A-exclusive-without-need"
+   ],
+   "working_name": "whole node or --exclusive for a job that needs part of a node",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "Explicit --exclusive or full-node requests for small jobs where node sharing exists. Opposite advice from CINES (full nodes in exclusive mode) and the performance-sensitive sharing entry (E) must appear as conditions."
+  },
+  {
+   "id": "AP-B16",
+   "element": "B",
+   "theme": "TH-B4",
+   "merged_keys": [
+    "B-sub-node-workload-on-whole-node-allocation",
+    "B-partial-node-use-on-node-exclusive-allocation",
+    "A-small-job-on-multinode-partition",
+    "G-subnode-tasks-as-whole-node-jobs"
+   ],
+   "working_name": "sub-node job on a whole-node allocation or partition",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Serial or few-core jobs (or many such jobs/array tasks) on partitions or systems that allocate and charge whole nodes, leaving cores or GPUs idle; remedy is a shared partition or packing tasks into node-sized allocations. Multi-node under-population is a separate D entry."
+  },
+  {
+   "id": "AP-B17",
+   "element": "B",
+   "theme": "TH-B4",
+   "merged_keys": [
+    "B-rigid-node-shape-constraint"
+   ],
+   "working_name": "rigid node-shape constraint on a job that could run flexibly",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-B18",
+   "element": "B",
+   "theme": "TH-B4",
+   "merged_keys": [
+    "B-node-range-when-minimum-wanted"
+   ],
+   "working_name": "node range when only the minimum is wanted",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-B19",
+   "element": "B",
+   "theme": "TH-B4",
+   "merged_keys": [
+    "B-dedicated-node-for-auxiliary-service"
+   ],
+   "working_name": "whole node dedicated to a lightweight auxiliary service",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-B20",
+   "element": "B",
+   "theme": "TH-B5",
+   "merged_keys": [
+    "B-general-over-request",
+    "B-resources-requested-far-beyond-use"
+   ],
+   "working_name": "resources requested far beyond use (multi-dimensional)",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "B1/B2 umbrella entries for over-request across several resources at once, kept as one parent entry next to the per-resource entries."
+  },
+  {
+   "id": "AP-B21",
+   "element": "B",
+   "theme": "TH-B5",
+   "merged_keys": [
+    "B-cpu-cores-requested-but-idle",
+    "B-cpu-cores-allocated-but-idle"
+   ],
+   "working_name": "allocated CPU cores left idle",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "B1/B2 halves of the low-CPU-efficiency entry."
+  },
+  {
+   "id": "AP-B22",
+   "element": "B",
+   "theme": "TH-B5",
+   "merged_keys": [
+    "B-serial-code-on-multiple-cores",
+    "B-multiple-cores-for-serial-program"
+   ],
+   "working_name": "several cores for a serial program",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "B1/B2 halves of the same entry."
+  },
+  {
+   "id": "AP-B23",
+   "element": "B",
+   "theme": "TH-B5",
+   "merged_keys": [
+    "B-cores-or-nodes-beyond-efficient-scaling",
+    "B-cores-beyond-scaling-limit",
+    "B-more-nodes-than-needed",
+    "D-parallelism-beyond-application-scaling"
+   ],
+   "working_name": "cores or nodes beyond the application's efficient scaling",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Scaling-limit entries from B1, B2 and D, including B2's node-count variant (beyond the scaling sweet spot or the memory footprint); the fragmentation part of B-more-nodes-than-needed overlaps the D under-population entry."
+  },
+  {
+   "id": "AP-B24",
+   "element": "B",
+   "theme": "TH-B5",
+   "merged_keys": [
+    "B-allocation-with-imbalanced-load"
+   ],
+   "working_name": "uniform allocation for unevenly distributed work",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-B25",
+   "element": "B",
+   "theme": "TH-B5",
+   "merged_keys": [
+    "B-job-size-chosen-ignoring-queue-wait",
+    "B-job-width-chosen-without-regard-to-queue-wait"
+   ],
+   "working_name": "job size chosen for run time without weighing queue wait",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "B1/B2 halves of the same entry; queue effects are hedged and two sources contradict a simple size-to-wait relation."
+  },
+  {
+   "id": "AP-B26",
+   "element": "B",
+   "theme": "TH-B6",
+   "merged_keys": [
+    "B-allocated-gpus-left-idle",
+    "B-gpu-allocated-but-unused",
+    "B-gpu-requested-for-cpu-only-workload",
+    "A-gpu-partition-without-gpu-use"
+   ],
+   "working_name": "allocated GPUs left idle",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "B1/B2 halves of the idle-GPU entry plus GPUs or GPU partitions used by CPU-only work (B1, A); all are detected by near-zero GPU utilization."
+  },
+  {
+   "id": "AP-B27",
+   "element": "B",
+   "theme": "TH-B6",
+   "merged_keys": [
+    "B-gpu-larger-than-needed",
+    "B-full-gpu-where-mig-slice-suffices",
+    "B-gpu-low-utilization",
+    "D-small-tasks-one-per-gpu",
+    "E-gpu-underutilized-exclusive"
+   ],
+   "working_name": "whole or large GPU for work that cannot saturate it",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Low-utilization GPU use: a full or high-end GPU where a MIG slice or smaller GPU fits, and one lightweight task or run per GPU where several could share it (MPS, packing). B-gpu-low-utilization contributes the monitoring threshold rules."
+  },
+  {
+   "id": "AP-B28",
+   "element": "B",
+   "theme": "TH-B6",
+   "merged_keys": [
+    "B-mig-slice-too-small"
+   ],
+   "working_name": "MIG slice too small for the job",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-B29",
+   "element": "B",
+   "theme": "TH-B6",
+   "merged_keys": [
+    "B-multiple-gpus-for-single-gpu-code"
+   ],
+   "working_name": "several GPUs for code without multi-GPU support",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-B30",
+   "element": "B",
+   "theme": "TH-B6",
+   "merged_keys": [
+    "B-gpus-beyond-scaling-limit",
+    "B-multiple-gpus-before-single-gpu-efficiency"
+   ],
+   "working_name": "more GPUs than the application scales to",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "GPU scaling limit (B2) and the process advice to show single-GPU efficiency before requesting several (B1)."
+  },
+  {
+   "id": "AP-B31",
+   "element": "B",
+   "theme": "TH-B6",
+   "merged_keys": [
+    "B-too-many-cpu-cores-per-gpu",
+    "B-excess-cpu-or-memory-per-gpu"
+   ],
+   "working_name": "more CPU cores or memory per GPU than the node's per-GPU share",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "B1/B2 halves of the same entry."
+  },
+  {
+   "id": "AP-B32",
+   "element": "B",
+   "theme": "TH-B6",
+   "merged_keys": [
+    "B-too-few-cpu-cores-per-gpu",
+    "B-gpu-request-without-cpu-memory-sizing"
+   ],
+   "working_name": "too few CPU cores per GPU, or none requested",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "GPU jobs with one or too few CPU cores, including GPU or MIG requests without any --cpus-per-task/--cpus-per-gpu (and --mem for MIG); both halves come from slurm-lint (one family)."
+  },
+  {
+   "id": "AP-B33",
+   "element": "B",
+   "theme": "TH-B7",
+   "merged_keys": [
+    "B-requests-not-derived-from-measured-usage",
+    "B-sizing-without-measurement",
+    "D-concurrency-chosen-without-measurement"
+   ],
+   "working_name": "requests or layouts guessed instead of measured",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Process anti-pattern from B1, B2 and D: requests not derived from a test run or accounting, and ranks/threads/concurrent tasks per node fixed without benchmarking or monitoring (D's process omission)."
+  },
+  {
+   "id": "AP-B34",
+   "element": "B",
+   "theme": "TH-B7",
+   "merged_keys": [
+    "B-sizing-by-failure-and-resubmission",
+    "B-oom-resubmission-without-calibrated-increase"
+   ],
+   "working_name": "resource needs discovered by failing and resubmitting",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "Trial-and-error sizing: B2 warns against retry escalation as a substitute for estimation, while B1 (I1065) recommends a calibrated multiplicative increase after OOM and warns against unchanged resubmission. The two disagree on whether escalation is the remedy."
+  },
+  {
+   "id": "AP-B35",
+   "element": "B",
+   "theme": "TH-B7",
+   "merged_keys": [
+    "B-uniform-request-across-heterogeneous-tasks"
+   ],
+   "working_name": "one fixed request reused across jobs or tasks with different needs",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-C01",
+   "element": "C",
+   "theme": "TH-C1",
+   "merged_keys": [
+    "C-overlong-time-request"
+   ],
+   "working_name": "time limit far above the job's runtime",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-C02",
+   "element": "C",
+   "theme": "TH-C1",
+   "merged_keys": [
+    "C-underestimated-time-limit"
+   ],
+   "working_name": "time limit shorter than the job's runtime",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-C03",
+   "element": "C",
+   "theme": "TH-C1",
+   "merged_keys": [
+    "C-omitted-time-limit"
+   ],
+   "working_name": "no --time, relying on the partition default",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-C04",
+   "element": "C",
+   "theme": "TH-C1",
+   "merged_keys": [
+    "C-time-at-partition-maximum"
+   ],
+   "working_name": "time limit set to the partition maximum or a class default",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-C05",
+   "element": "C",
+   "theme": "TH-C1",
+   "merged_keys": [
+    "C-coarse-uniform-time-value"
+   ],
+   "working_name": "one coarse round time value reused for jobs of differing runtime",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-C06",
+   "element": "C",
+   "theme": "TH-C1",
+   "merged_keys": [
+    "C-ambiguous-time-format"
+   ],
+   "working_name": "--time written in an unintended format",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-C07",
+   "element": "C",
+   "theme": "TH-C1",
+   "merged_keys": [
+    "C-in-job-time-budget-not-from-allocation"
+   ],
+   "working_name": "in-job time budget set separately from the allocation's limit",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-C08",
+   "element": "C",
+   "theme": "TH-C2",
+   "merged_keys": [
+    "C-time-crosses-policy-threshold"
+   ],
+   "working_name": "time request crossing a site time boundary without need",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-C09",
+   "element": "C",
+   "theme": "TH-C2",
+   "merged_keys": [
+    "C-fixed-time-without-time-min"
+   ],
+   "working_name": "fixed long time limit where --time-min would fit",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-C10",
+   "element": "C",
+   "theme": "TH-C2",
+   "merged_keys": [
+    "C-time-min-assumes-full-time"
+   ],
+   "working_name": "--time-min used while the job assumes the full --time",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-C11",
+   "element": "C",
+   "theme": "TH-C2",
+   "merged_keys": [
+    "C-time-crosses-maintenance"
+   ],
+   "working_name": "time limit extending into scheduled maintenance",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-C12",
+   "element": "C",
+   "theme": "TH-C3",
+   "merged_keys": [
+    "C-no-checkpoint-long-run"
+   ],
+   "working_name": "long run without checkpoint/restart",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-C13",
+   "element": "C",
+   "theme": "TH-C3",
+   "merged_keys": [
+    "C-monolithic-long-job",
+    "C-over-fragmented-chained-jobs"
+   ],
+   "working_name": "checkpoint chain segment length not matched to queue and restart overhead",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Paired inverse entries merged: one long job instead of chained shorter segments, and the single-source counterweight of too many short segments paying checkpoint/startup overhead."
+  },
+  {
+   "id": "AP-C14",
+   "element": "C",
+   "theme": "TH-C3",
+   "merged_keys": [
+    "C-preemptible-without-restart"
+   ],
+   "working_name": "preemptible jobs without checkpoint and requeue handling",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-C15",
+   "element": "C",
+   "theme": "TH-C3",
+   "merged_keys": [
+    "C-requeue-not-restart-safe",
+    "F-requeue-enabled-not-restart-safe",
+    "F-no-requeue-on-restartable-job"
+   ],
+   "working_name": "requeue setting not matched to the script's restart safety",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "C and F entries for requeue on non-restart-safe scripts (append/overwrite/delete, no SLURM_RESTART_COUNT branch, no --open-mode=append) merged with the inverse (--no-requeue on restartable jobs); the sources agree once restart safety is considered."
+  },
+  {
+   "id": "AP-C16",
+   "element": "C",
+   "theme": "TH-C3",
+   "merged_keys": [
+    "C-checkpoint-unaligned-with-time-limit"
+   ],
+   "working_name": "fixed-interval checkpoints not aligned with the time limit",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-C17",
+   "element": "C",
+   "theme": "TH-C3",
+   "merged_keys": [
+    "C-untuned-checkpoint-interval"
+   ],
+   "working_name": "checkpoint interval chosen without regard to cost and failure rate",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D01",
+   "element": "D",
+   "theme": "TH-D1",
+   "merged_keys": [
+    "D-parallel-work-without-launcher"
+   ],
+   "working_name": "parallel work started without srun or an MPI launcher",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D02",
+   "element": "D",
+   "theme": "TH-D1",
+   "merged_keys": [
+    "D-steps-not-launched-with-srun"
+   ],
+   "working_name": "commands run directly in the batch script instead of as srun steps",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D03",
+   "element": "D",
+   "theme": "TH-D1",
+   "merged_keys": [
+    "D-mpirun-instead-of-site-launcher"
+   ],
+   "working_name": "launcher the site does not support (mpirun/mpiexec vs srun)",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D04",
+   "element": "D",
+   "theme": "TH-D1",
+   "merged_keys": [
+    "D-srun-pmi-mismatch",
+    "H-mpich-without-slurm-integration"
+   ],
+   "working_name": "srun launch without a PMI interface matching the MPI library",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Launch-side PMI mismatch plus the build-side variant (MPICH built without --with-slurm/PMI), which the D entry's symptom already names."
+  },
+  {
+   "id": "AP-D05",
+   "element": "D",
+   "theme": "TH-D1",
+   "merged_keys": [
+    "D-launcher-mpi-implementation-mismatch"
+   ],
+   "working_name": "launcher from a different MPI implementation than the executable",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D06",
+   "element": "D",
+   "theme": "TH-D1",
+   "merged_keys": [
+    "H-pmix-security-mismatch"
+   ],
+   "working_name": "PMIx security domain of application or container differs from Slurm's",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D07",
+   "element": "D",
+   "theme": "TH-D1",
+   "merged_keys": [
+    "D-remote-launch-over-ssh"
+   ],
+   "working_name": "remote processes started over SSH instead of through Slurm",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D08",
+   "element": "D",
+   "theme": "TH-D1",
+   "merged_keys": [
+    "D-hostfile-inside-allocation"
+   ],
+   "working_name": "explicit hostfile passed to mpirun inside an allocation",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D09",
+   "element": "D",
+   "theme": "TH-D1",
+   "merged_keys": [
+    "D-hardcoded-rank-count"
+   ],
+   "working_name": "MPI rank count hard-coded on the launch line",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D10",
+   "element": "D",
+   "theme": "TH-D1",
+   "merged_keys": [
+    "H-slurm-gtids-left-for-third-party"
+   ],
+   "working_name": "SLURM_GTIDS left set when starting third-party packages",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D11",
+   "element": "D",
+   "theme": "TH-D2",
+   "merged_keys": [
+    "D-per-node-task-count-implicit",
+    "A-ntasks-with-ntasks-per-node"
+   ],
+   "working_name": "task layout without an explicit per-node task count",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "D entry already lists --ntasks combined with --ntasks-per-node; A's mixing of total and per-node task counts (incl. LoadLeveler) is the same rule."
+  },
+  {
+   "id": "AP-D12",
+   "element": "D",
+   "theme": "TH-D2",
+   "merged_keys": [
+    "D-step-exceeds-allocation",
+    "B-allocation-smaller-than-concurrent-steps"
+   ],
+   "working_name": "step requests exceeding the job allocation",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Single steps larger than the allocation (D) and concurrent steps whose sum exceeds it (B1, single source)."
+  },
+  {
+   "id": "AP-D13",
+   "element": "D",
+   "theme": "TH-D2",
+   "merged_keys": [
+    "D-steps-inherit-job-geometry"
+   ],
+   "working_name": "steps of other sizes relying on inherited job geometry",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D14",
+   "element": "D",
+   "theme": "TH-D2",
+   "merged_keys": [
+    "D-srun-cpus-per-task-not-propagated"
+   ],
+   "working_name": "#SBATCH --cpus-per-task not passed on to srun",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D15",
+   "element": "D",
+   "theme": "TH-D2",
+   "merged_keys": [
+    "D-srun-exclusive-misread"
+   ],
+   "working_name": "srun --exclusive read as whole-node exclusivity",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D16",
+   "element": "D",
+   "theme": "TH-D2",
+   "merged_keys": [
+    "D-overcommit-misused"
+   ],
+   "working_name": "--overcommit misused",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D17",
+   "element": "D",
+   "theme": "TH-D2",
+   "merged_keys": [
+    "A-srun-option-misparsed",
+    "D-srun-options-after-executable"
+   ],
+   "working_name": "srun options placed after the executable or misparsed",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same srun parsing rule from A (Slurm docs, also optional-argument short options) and D (LC docs)."
+  },
+  {
+   "id": "AP-D18",
+   "element": "D",
+   "theme": "TH-D2",
+   "merged_keys": [
+    "J-redirection-outside-srun",
+    "E-gpu-vars-in-batch-shell"
+   ],
+   "working_name": "per-task variables, redirections or stdin handled in the batch shell",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same mechanism: expressions on the srun line ($CUDA_VISIBLE_DEVICES, >> file, command substitution) are expanded once by the batch shell instead of per task; fix is escaping or srun bash -c."
+  },
+  {
+   "id": "AP-D19",
+   "element": "D",
+   "theme": "TH-D2",
+   "merged_keys": [
+    "D-slurm-variable-unset"
+   ],
+   "working_name": "thread or task count taken from a Slurm variable whose option was not requested",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D20",
+   "element": "D",
+   "theme": "TH-D2",
+   "merged_keys": [
+    "D-slurm-cpus-per-node-as-integer"
+   ],
+   "working_name": "SLURM_JOB_CPUS_PER_NODE used as a plain integer",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D21",
+   "element": "D",
+   "theme": "TH-D2",
+   "merged_keys": [
+    "D-nested-srun-in-interactive-step"
+   ],
+   "working_name": "srun or mpirun inside an interactive srun --pty shell without --overlap",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D22",
+   "element": "D",
+   "theme": "TH-D3",
+   "merged_keys": [
+    "D-concurrent-steps-without-exact",
+    "F-background-steps-unsized"
+   ],
+   "working_name": "concurrent steps without per-step CPU and task limits",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same practice coded in D and F (backgrounded srun steps without --exact/--exclusive, -n, -c)."
+  },
+  {
+   "id": "AP-D23",
+   "element": "D",
+   "theme": "TH-D3",
+   "merged_keys": [
+    "D-concurrent-steps-without-memory",
+    "B-concurrent-steps-without-per-step-memory"
+   ],
+   "working_name": "concurrent steps without per-step memory",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same practice coded in D and B2."
+  },
+  {
+   "id": "AP-D24",
+   "element": "D",
+   "theme": "TH-D3",
+   "merged_keys": [
+    "E-concurrent-steps-all-gpus"
+   ],
+   "working_name": "concurrent steps in a GPU job without per-step GPU requests",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D25",
+   "element": "D",
+   "theme": "TH-D3",
+   "merged_keys": [
+    "D-steps-without-node-count",
+    "E-concurrent-sublaunches-no-placement"
+   ],
+   "working_name": "concurrent steps or sub-launches without node count or placement",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Concurrent srun, ibrun or mpirun launches in a multi-node allocation without -N, a node list or host offsets; E adds locality grouping of sub-launches."
+  },
+  {
+   "id": "AP-D26",
+   "element": "D",
+   "theme": "TH-D3",
+   "merged_keys": [
+    "D-helper-step-takes-job-resources"
+   ],
+   "working_name": "auxiliary step taking CPUs or memory from the main job",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D27",
+   "element": "D",
+   "theme": "TH-D4",
+   "merged_keys": [
+    "D-thread-count-not-tied-to-cpus-per-task",
+    "B-cpu-request-mismatches-program-concurrency"
+   ],
+   "working_name": "thread or worker count not tied to --cpus-per-task",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same mismatch from both sides: thread options hard-coded instead of derived from SLURM_CPUS_PER_TASK (D), and --cpus-per-task not set to the program's thread count (B1)."
+  },
+  {
+   "id": "AP-D28",
+   "element": "D",
+   "theme": "TH-D4",
+   "merged_keys": [
+    "D-omp-num-threads-unset"
+   ],
+   "working_name": "OMP_NUM_THREADS not set for threaded programs",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D29",
+   "element": "D",
+   "theme": "TH-D4",
+   "merged_keys": [
+    "D-threads-without-cpus-per-task",
+    "B-threaded-tasks-requested-as-total-cpus"
+   ],
+   "working_name": "threaded tasks without --cpus-per-task covering the threads",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Includes B2's variant of requesting multi-CPU tasks as a total --ntasks without --cpus-per-task."
+  },
+  {
+   "id": "AP-D30",
+   "element": "D",
+   "theme": "TH-D4",
+   "merged_keys": [
+    "D-threads-oversubscribe-cores",
+    "B-cpu-request-below-actual-parallelism"
+   ],
+   "working_name": "more threads or processes than allocated cores",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same oversubscription coded in D and B2."
+  },
+  {
+   "id": "AP-D31",
+   "element": "D",
+   "theme": "TH-D4",
+   "merged_keys": [
+    "D-library-threading-uncapped"
+   ],
+   "working_name": "implicit library threading left uncapped",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D32",
+   "element": "D",
+   "theme": "TH-D4",
+   "merged_keys": [
+    "D-worker-pool-sized-from-node"
+   ],
+   "working_name": "worker pool sized from the node's CPU count instead of the allocation",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D33",
+   "element": "D",
+   "theme": "TH-D4",
+   "merged_keys": [
+    "D-requested-cores-unused-by-program"
+   ],
+   "working_name": "several CPUs requested but the program's thread option not passed",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D34",
+   "element": "D",
+   "theme": "TH-D4",
+   "merged_keys": [
+    "D-parallel-capable-tool-run-serially"
+   ],
+   "working_name": "multithreading-capable tool run on a single core",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D35",
+   "element": "D",
+   "theme": "TH-D5",
+   "merged_keys": [
+    "D-nonmpi-program-given-many-tasks",
+    "B-multi-node-request-for-single-node-program",
+    "B2:B-multi-node-request-for-single-node-program",
+    "A-nonmpi-job-spread-over-nodes"
+   ],
+   "working_name": "multiple tasks or nodes for a non-MPI program",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Shared-memory, serial or single-process programs given --ntasks>1 or --nodes>1 (D), the B1/B2 multi-node-for-single-node-program halves, and A's threaded job without --nodes=1."
+  },
+  {
+   "id": "AP-D36",
+   "element": "D",
+   "theme": "TH-D5",
+   "merged_keys": [
+    "D-gpu-process-count-mismatch"
+   ],
+   "working_name": "GPU-driving process count not matched to allocated GPUs",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D37",
+   "element": "D",
+   "theme": "TH-D5",
+   "merged_keys": [
+    "D-node-underpopulated",
+    "E-thin-spread-comm-job",
+    "B-tasks-spread-over-more-nodes-than-needed",
+    "E-gpu-job-few-gpus-per-node",
+    "B-task-count-not-multiple-of-cores-per-node-on-whole-node-systems"
+   ],
+   "working_name": "nodes under-populated or job spread over more nodes than needed",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "Same layout symptom (tasks x threads per node below cores, or few GPUs per node) coded for waste on whole-node systems (D, B1), communication performance (E) and multi-node GPU jobs (E). Deliberate under-population for memory bandwidth is a benign case; machines disagree on spreading vs packing (Stampede vs Helios/Eagle)."
+  },
+  {
+   "id": "AP-D38",
+   "element": "D",
+   "theme": "TH-D5",
+   "merged_keys": [
+    "D-flat-mpi-for-hybrid-code"
+   ],
+   "working_name": "pure MPI for a hybrid-capable code",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D39",
+   "element": "D",
+   "theme": "TH-D5",
+   "merged_keys": [
+    "D-few-ranks-many-threads",
+    "E-rank-threads-not-numa-aligned"
+   ],
+   "working_name": "ranks whose threads span NUMA domains (few ranks, many threads)",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same remedy (one or more ranks per NUMA domain with threads kept inside it): D's extreme case of one or two ranks per node with all cores as threads, and E's general NUMA misalignment of threads per rank."
+  },
+  {
+   "id": "AP-D40",
+   "element": "D",
+   "theme": "TH-D5",
+   "merged_keys": [
+    "D-layout-copied-from-other-node-type",
+    "B-node-shape-counts-hard-coded"
+   ],
+   "working_name": "per-node task and thread counts hard-coded to another node type",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same practice coded in D and B1."
+  },
+  {
+   "id": "AP-D41",
+   "element": "D",
+   "theme": "TH-D5",
+   "merged_keys": [
+    "D-coupled-components-core-split"
+   ],
+   "working_name": "coupled components given a core split not matched to their scaling",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D42",
+   "element": "D",
+   "theme": "TH-D6",
+   "merged_keys": [
+    "B-smt-cpu-count-confusion",
+    "D-cpus-per-task-counts-hardware-threads"
+   ],
+   "working_name": "Slurm CPUs treated as physical cores on SMT nodes",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same CPU-counting confusion coded in B2 and D."
+  },
+  {
+   "id": "AP-D43",
+   "element": "D",
+   "theme": "TH-D6",
+   "merged_keys": [
+    "E-smt-use-unmatched"
+   ],
+   "working_name": "SMT use left at the site default instead of chosen per application",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D44",
+   "element": "D",
+   "theme": "TH-D6",
+   "merged_keys": [
+    "D-smt-threads-as-cores"
+   ],
+   "working_name": "hardware threads used as full cores without checking the benefit",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D45",
+   "element": "D",
+   "theme": "TH-D6",
+   "merged_keys": [
+    "D-smt-unused"
+   ],
+   "working_name": "SMT threads left unused for codes that benefit from them",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D46",
+   "element": "D",
+   "theme": "TH-D7",
+   "merged_keys": [
+    "D-distributed-training-rendezvous-unset"
+   ],
+   "working_name": "distributed-training rendezvous variables missing, hard-coded or set after launch",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D47",
+   "element": "D",
+   "theme": "TH-D7",
+   "merged_keys": [
+    "D-framework-launcher-double-spawn"
+   ],
+   "working_name": "framework launcher combined with srun task spawning",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D48",
+   "element": "D",
+   "theme": "TH-D7",
+   "merged_keys": [
+    "D-torchrun-instead-of-srun-mapping"
+   ],
+   "working_name": "torchrun instead of srun task mapping on NUMA-complex GPU nodes",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D49",
+   "element": "D",
+   "theme": "TH-D8",
+   "merged_keys": [
+    "D-hetjob-mpi-unsupported"
+   ],
+   "working_name": "heterogeneous MPI run with a library or launcher that does not support it",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D50",
+   "element": "D",
+   "theme": "TH-D8",
+   "merged_keys": [
+    "D-hetjob-srun-without-het-group"
+   ],
+   "working_name": "heterogeneous components launched without --het-group",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-D51",
+   "element": "D",
+   "theme": "TH-D8",
+   "merged_keys": [
+    "D-hetjob-job-wide-variables"
+   ],
+   "working_name": "job-wide variables used where components need per-component values",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E01",
+   "element": "E",
+   "theme": "TH-E1",
+   "merged_keys": [
+    "E-tasks-without-cpu-binding"
+   ],
+   "working_name": "tasks launched without CPU binding",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E02",
+   "element": "E",
+   "theme": "TH-E1",
+   "merged_keys": [
+    "E-task-mask-narrower-than-threads"
+   ],
+   "working_name": "per-task binding domain smaller than the task's threads",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E03",
+   "element": "E",
+   "theme": "TH-E1",
+   "merged_keys": [
+    "E-binding-layer-conflict"
+   ],
+   "working_name": "Slurm task binding left on while the launcher or application pins itself",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E04",
+   "element": "E",
+   "theme": "TH-E1",
+   "merged_keys": [
+    "E-srun-cpus-per-task-implicit-exact"
+   ],
+   "working_name": "srun --cpus-per-task changing the affinity mask through implicit step semantics",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E05",
+   "element": "E",
+   "theme": "TH-E1",
+   "merged_keys": [
+    "E-hint-for-pinning-or-mixed"
+   ],
+   "working_name": "--hint used for pinning or mixed with explicit layout options",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E06",
+   "element": "E",
+   "theme": "TH-E1",
+   "merged_keys": [
+    "E-layout-options-unsupported"
+   ],
+   "working_name": "multi-core layout options the nodes or configuration do not support",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E07",
+   "element": "E",
+   "theme": "TH-E1",
+   "merged_keys": [
+    "E-default-binding-partial-shared-node"
+   ],
+   "working_name": "default binding relied on in partial-node allocations on shared nodes",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E08",
+   "element": "E",
+   "theme": "TH-E1",
+   "merged_keys": [
+    "E-binding-not-verified"
+   ],
+   "working_name": "binding and placement assumed rather than verified",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E09",
+   "element": "E",
+   "theme": "TH-E1",
+   "merged_keys": [
+    "E-binding-reused-across-systems"
+   ],
+   "working_name": "binding settings carried over across systems without re-testing",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E10",
+   "element": "E",
+   "theme": "TH-E2",
+   "merged_keys": [
+    "E-openmp-threads-unbound"
+   ],
+   "working_name": "OpenMP threads left unpinned",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E11",
+   "element": "E",
+   "theme": "TH-E2",
+   "merged_keys": [
+    "E-thread-affinity-runtime-mismatch",
+    "E-vendor-thread-affinity-vars"
+   ],
+   "working_name": "thread-affinity settings not matched to the threading runtime",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Runtime-specific affinity settings: OMP_* for non-OpenMP runtimes, generic pin lists for Intel OpenMP, and vendor variables (KMP_AFFINITY, GOMP_CPU_AFFINITY) instead of OMP_PLACES/OMP_PROC_BIND."
+  },
+  {
+   "id": "AP-E12",
+   "element": "E",
+   "theme": "TH-E2",
+   "merged_keys": [
+    "E-hardcoded-cpu-numbering",
+    "E-cpu-map-on-partial-node",
+    "E-static-pinning-not-task-aware"
+   ],
+   "working_name": "hard-coded CPU IDs or maps for pinning",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Literal CPU lists in map_cpu/mask_cpu, numactl, taskset or likwid that assume a numbering scheme, are used in steps that do not own the whole node, or give every task the same CPU set; remedy is topology-based binding or deriving the set from SLURM_LOCALID."
+  },
+  {
+   "id": "AP-E13",
+   "element": "E",
+   "theme": "TH-E2",
+   "merged_keys": [
+    "E-underpopulated-node-packed-placement"
+   ],
+   "working_name": "under-populated node with work packed onto one socket or cache domain",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E14",
+   "element": "E",
+   "theme": "TH-E2",
+   "merged_keys": [
+    "E-no-system-noise-isolation"
+   ],
+   "working_name": "all cores loaded with compute and none left for system activity",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E15",
+   "element": "E",
+   "theme": "TH-E3",
+   "merged_keys": [
+    "E-no-memory-placement-numa"
+   ],
+   "working_name": "no memory placement policy for memory-bound jobs on multi-NUMA nodes",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E16",
+   "element": "E",
+   "theme": "TH-E3",
+   "merged_keys": [
+    "E-mem-bind-nonlocal"
+   ],
+   "working_name": "--mem-bind types other than none or local",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E17",
+   "element": "E",
+   "theme": "TH-E3",
+   "merged_keys": [
+    "E-hbm-placement-unmanaged"
+   ],
+   "working_name": "high-bandwidth memory placement left unmanaged or made mandatory",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E18",
+   "element": "E",
+   "theme": "TH-E4",
+   "merged_keys": [
+    "E-gpu-no-per-rank-assignment"
+   ],
+   "working_name": "multi-rank GPU job without per-rank GPU assignment",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E19",
+   "element": "E",
+   "theme": "TH-E4",
+   "merged_keys": [
+    "E-gpu-bind-with-gpu-aware-mpi"
+   ],
+   "working_name": "Slurm per-task GPU binding where GPU-aware MPI or another launcher needs all GPUs visible",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E20",
+   "element": "E",
+   "theme": "TH-E4",
+   "merged_keys": [
+    "E-gpu-cpu-affinity-missing"
+   ],
+   "working_name": "GPU ranks not bound to the CPU cores local to their GPU",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E21",
+   "element": "E",
+   "theme": "TH-E4",
+   "merged_keys": [
+    "E-gpus-per-task-without-ntasks",
+    "B-gpus-per-task-without-task-count"
+   ],
+   "working_name": "--gpus-per-task without a task count",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same Slurm rule coded in E and B2 (B2 adds --gpus-per-socket without socket-level tasks)."
+  },
+  {
+   "id": "AP-E22",
+   "element": "E",
+   "theme": "TH-E4",
+   "merged_keys": [
+    "E-gpu-physical-indices",
+    "E-gpu-numbering-order"
+   ],
+   "working_name": "GPU indices assumed to be physical or consistent across tools",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Physical device indices used for visibility (literal CUDA_VISIBLE_DEVICES, SLURM_JOB_GPUS, /dev/nvidiaN) and nvidia-smi/NVML vs CUDA enumeration order (CUDA_DEVICE_ORDER)."
+  },
+  {
+   "id": "AP-E23",
+   "element": "E",
+   "theme": "TH-E4",
+   "merged_keys": [
+    "E-gpu-selection-in-application"
+   ],
+   "working_name": "GPU selection hard-wired in application code",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E24",
+   "element": "E",
+   "theme": "TH-E4",
+   "merged_keys": [
+    "E-hip-visible-devices"
+   ],
+   "working_name": "AMD GPUs masked with HIP_VISIBLE_DEVICES instead of ROCR_VISIBLE_DEVICES",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E25",
+   "element": "E",
+   "theme": "TH-E5",
+   "merged_keys": [
+    "E-too-many-procs-per-gpu",
+    "D-gpu-oversubscribed-by-tasks"
+   ],
+   "working_name": "too many processes sharing one GPU",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same practice coded in E and D (counterpart of the one-small-task-per-GPU entry in B)."
+  },
+  {
+   "id": "AP-E26",
+   "element": "E",
+   "theme": "TH-E5",
+   "merged_keys": [
+    "E-gpu-timeslice-without-mps"
+   ],
+   "working_name": "GPU shared by time-slicing without MPS",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E27",
+   "element": "E",
+   "theme": "TH-E5",
+   "merged_keys": [
+    "E-gpu-sharing-without-isolation"
+   ],
+   "working_name": "GPU sharing used where isolation or predictable performance is needed",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E28",
+   "element": "E",
+   "theme": "TH-E5",
+   "merged_keys": [
+    "E-mps-daemon-not-scoped"
+   ],
+   "working_name": "user-managed MPS not scoped per job",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E29",
+   "element": "E",
+   "theme": "TH-E6",
+   "merged_keys": [
+    "E-shared-node-perf-sensitive",
+    "A-unprotected-node-sharing",
+    "B-small-job-in-shared-node-mode"
+   ],
+   "working_name": "performance- or memory-sensitive job on shared nodes",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "Same practice coded in E, A and B1 (benchmark, bandwidth-, memory- or I/O-sensitive work sharing nodes, including legacy sharing settings and CINES' shared mode). It is the opposite of the whole-node-for-small-job entry (B); sources disagree by site and job size."
+  },
+  {
+   "id": "AP-E30",
+   "element": "E",
+   "theme": "TH-E6",
+   "merged_keys": [
+    "E-oversubscribe-perf"
+   ],
+   "working_name": "--oversubscribe on performance-sensitive work",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E31",
+   "element": "E",
+   "theme": "TH-E6",
+   "merged_keys": [
+    "E-shared-node-mpi-race"
+   ],
+   "working_name": "MPI jobs of different users sharing a node without exclusive use",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E32",
+   "element": "E",
+   "theme": "TH-E6",
+   "merged_keys": [
+    "E-measurement-without-exclusive-pinning",
+    "B-profiling-on-shared-node-with-node-metrics",
+    "H-profiling-under-site-monitoring"
+   ],
+   "working_name": "profiling with node- or core-level counters without exclusive, pinned, monitoring-free placement",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Counter-based profiling and diagnosis: unpinned likwid/GPU counter measurements, node-level metrics on shared nodes (B1), and hardware-counter profiling while the site monitoring daemon samples the counters (H, single site)."
+  },
+  {
+   "id": "AP-E33",
+   "element": "E",
+   "theme": "TH-E7",
+   "merged_keys": [
+    "E-no-topology-constraint"
+   ],
+   "working_name": "communication-sensitive multi-node job without a topology request",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E34",
+   "element": "E",
+   "theme": "TH-E7",
+   "merged_keys": [
+    "E-overconstrained-placement"
+   ],
+   "working_name": "placement constraint without slack that delays the start",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E35",
+   "element": "E",
+   "theme": "TH-E7",
+   "merged_keys": [
+    "E-hardcoded-node-lists",
+    "A-nodelist-for-subset"
+   ],
+   "working_name": "hard-coded node inclusion or exclusion lists",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "--nodelist/--exclude restricting jobs to node subsets (A and E). Conflicts: a node list suggested for network locality (I0742) and LC's advice to exclude faulty nodes (I1574)."
+  },
+  {
+   "id": "AP-E36",
+   "element": "E",
+   "theme": "TH-E7",
+   "merged_keys": [
+    "E-heterogeneous-partition-no-model",
+    "E-no-interconnect-constraint"
+   ],
+   "working_name": "node-type-sensitive job in a heterogeneous partition without a feature or model constraint",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "GPU model or node type not constrained in mixed partitions, and interconnect features (InfiniBand, NVLink, NVSwitch) not requested where defined; the interconnect half is one linter with site-specific feature names."
+  },
+  {
+   "id": "AP-E37",
+   "element": "E",
+   "theme": "TH-E7",
+   "merged_keys": [
+    "E-rank-order-default"
+   ],
+   "working_name": "rank order left at the default instead of matched to communication",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E38",
+   "element": "E",
+   "theme": "TH-E7",
+   "merged_keys": [
+    "E-coupled-components-separated"
+   ],
+   "working_name": "coupled components placed on different nodes",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-E39",
+   "element": "E",
+   "theme": "TH-E7",
+   "merged_keys": [
+    "E-overpacked-components"
+   ],
+   "working_name": "many memory-intensive or non-communicating components packed on one node",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F01",
+   "element": "F",
+   "theme": "TH-F1",
+   "merged_keys": [
+    "F-background-steps-no-final-wait",
+    "F-wrapper-children-outlive-step"
+   ],
+   "working_name": "backgrounded steps or children without a final wait",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Batch-script variant (srun ... & without wait) plus the derived step-wrapper variant (children not waited for, --wait-for-children)."
+  },
+  {
+   "id": "AP-F02",
+   "element": "F",
+   "theme": "TH-F1",
+   "merged_keys": [
+    "F-concurrent-steps-not-backgrounded",
+    "D-independent-steps-run-serially"
+   ],
+   "working_name": "independent steps run one after another instead of concurrently",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same practice coded in F and D."
+  },
+  {
+   "id": "AP-F03",
+   "element": "F",
+   "theme": "TH-F1",
+   "merged_keys": [
+    "F-dependent-stages-backgrounded-separately"
+   ],
+   "working_name": "dependent stages backgrounded separately",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F04",
+   "element": "F",
+   "theme": "TH-F1",
+   "merged_keys": [
+    "F-helper-process-in-foreground"
+   ],
+   "working_name": "helper or monitoring process started in the foreground",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F05",
+   "element": "F",
+   "theme": "TH-F1",
+   "merged_keys": [
+    "F-step-launches-throttled-to-capacity"
+   ],
+   "working_name": "concurrent step launches throttled to exactly the allocation's capacity",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F06",
+   "element": "F",
+   "theme": "TH-F1",
+   "merged_keys": [
+    "F-wait-used-as-delay"
+   ],
+   "working_name": "wait <duration> used as a delay",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F07",
+   "element": "F",
+   "theme": "TH-F1",
+   "merged_keys": [
+    "F-nohup-disown-in-batch-script"
+   ],
+   "working_name": "nohup or disown in a batch script",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F08",
+   "element": "F",
+   "theme": "TH-F2",
+   "merged_keys": [
+    "C-no-pre-timeout-signal",
+    "F-walltime-end-without-early-signal"
+   ],
+   "working_name": "no pre-timeout signal or handler before the time limit",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same omission coded in C (no --signal/trap to checkpoint) and F (end-of-walltime cleanup relying on normal end or the default kill signal)."
+  },
+  {
+   "id": "AP-F09",
+   "element": "F",
+   "theme": "TH-F2",
+   "merged_keys": [
+    "F-signal-without-handler"
+   ],
+   "working_name": "pre-timeout signal requested with no handler",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F10",
+   "element": "F",
+   "theme": "TH-F2",
+   "merged_keys": [
+    "F-signal-without-batch-prefix"
+   ],
+   "working_name": "--signal without B: while the trap is in the batch script",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F11",
+   "element": "F",
+   "theme": "TH-F2",
+   "merged_keys": [
+    "F-trap-with-foreground-work"
+   ],
+   "working_name": "trap in the batch script while the main work runs in the foreground",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F12",
+   "element": "F",
+   "theme": "TH-F2",
+   "merged_keys": [
+    "A-repeated-signal-directive"
+   ],
+   "working_name": "more than one --signal directive",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F13",
+   "element": "F",
+   "theme": "TH-F2",
+   "merged_keys": [
+    "F-no-cleanup-trap",
+    "I-node-local-files-not-cleaned-on-exit"
+   ],
+   "working_name": "no exit trap to clean up job-created state",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same omission coded in F (general job-created state) and I (staged or temporary node-local files; I0142 adds world-writable leftovers)."
+  },
+  {
+   "id": "AP-F14",
+   "element": "F",
+   "theme": "TH-F3",
+   "merged_keys": [
+    "F-exit-status-masks-failure",
+    "F-several-tools-one-task-exit-status"
+   ],
+   "working_name": "script exit status that masks a failed step or tool",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Includes the single-source variant of several tools sharing one exit status and log pair in one task."
+  },
+  {
+   "id": "AP-F15",
+   "element": "F",
+   "theme": "TH-F3",
+   "merged_keys": [
+    "F-exit-status-reports-false-failure"
+   ],
+   "working_name": "non-zero or ad hoc exit status after a normal run",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F16",
+   "element": "F",
+   "theme": "TH-F3",
+   "merged_keys": [
+    "F-exit-zero-taken-as-correct-output"
+   ],
+   "working_name": "exit code 0 taken as proof of correct results",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F17",
+   "element": "F",
+   "theme": "TH-F3",
+   "merged_keys": [
+    "F-srun-async-exit-status"
+   ],
+   "working_name": "exit status checked after srun --async",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F18",
+   "element": "F",
+   "theme": "TH-F3",
+   "merged_keys": [
+    "F-multitask-step-without-kill-on-bad-exit"
+   ],
+   "working_name": "multi-task step without --kill-on-bad-exit",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F19",
+   "element": "F",
+   "theme": "TH-F3",
+   "merged_keys": [
+    "F-uneven-task-runtimes-without-srun-wait"
+   ],
+   "working_name": "uneven task runtimes without adjusting srun --wait",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F20",
+   "element": "F",
+   "theme": "TH-F3",
+   "merged_keys": [
+    "F-independent-tasks-shared-failure-domain"
+   ],
+   "working_name": "independent tasks in one shared failure domain",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F21",
+   "element": "F",
+   "theme": "TH-F3",
+   "merged_keys": [
+    "F-node-failure-no-kill-assumption"
+   ],
+   "working_name": "node-failure behaviour around --no-kill misjudged",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F22",
+   "element": "F",
+   "theme": "TH-F4",
+   "merged_keys": [
+    "F-no-stall-detection"
+   ],
+   "working_name": "long-running job without stall detection",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F23",
+   "element": "F",
+   "theme": "TH-F4",
+   "merged_keys": [
+    "F-distributed-hang-without-timeout"
+   ],
+   "working_name": "distributed job without a collective timeout",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F24",
+   "element": "F",
+   "theme": "TH-F4",
+   "merged_keys": [
+    "F-workflow-driver-without-watchdog"
+   ],
+   "working_name": "workflow driver without a watchdog",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F25",
+   "element": "F",
+   "theme": "TH-F4",
+   "merged_keys": [
+    "F-service-used-before-ready"
+   ],
+   "working_name": "in-job service used before it is ready",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F26",
+   "element": "F",
+   "theme": "TH-F4",
+   "merged_keys": [
+    "F-rendezvous-file-without-sync"
+   ],
+   "working_name": "service address passed through a shared file without sync",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F27",
+   "element": "F",
+   "theme": "TH-F4",
+   "merged_keys": [
+    "F-debug-run-without-nccl-debug"
+   ],
+   "working_name": "debug distributed run without NCCL debug logging",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F28",
+   "element": "F",
+   "theme": "TH-F4",
+   "merged_keys": [
+    "F-shrink-with-stale-slurm-env"
+   ],
+   "working_name": "stale Slurm variables after shrinking a running job",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F29",
+   "element": "F",
+   "theme": "TH-F4",
+   "merged_keys": [
+    "F-batch-shell-work-under-inactive-limit"
+   ],
+   "working_name": "long batch-shell work with no step under an InactiveLimit",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F30",
+   "element": "F",
+   "theme": "TH-F5",
+   "merged_keys": [
+    "F-interactive-allocation-left-idle"
+   ],
+   "working_name": "interactive allocation left running or idle",
+   "scope": "borderline",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F31",
+   "element": "F",
+   "theme": "TH-F5",
+   "merged_keys": [
+    "F-interactive-srun-tied-to-ssh"
+   ],
+   "working_name": "interactive srun tied to an SSH session",
+   "scope": "borderline",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F32",
+   "element": "F",
+   "theme": "TH-F5",
+   "merged_keys": [
+    "F-interactive-tool-in-batch-job"
+   ],
+   "working_name": "interactive tool run as a batch job",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-F33",
+   "element": "F",
+   "theme": "TH-F5",
+   "merged_keys": [
+    "F-gpu-job-long-sleep"
+   ],
+   "working_name": "long sleep in a GPU job",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G01",
+   "element": "G",
+   "theme": "TH-G1",
+   "merged_keys": [
+    "G-individual-jobs-instead-of-array"
+   ],
+   "working_name": "many similar jobs submitted one by one instead of as an array",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G02",
+   "element": "G",
+   "theme": "TH-G1",
+   "merged_keys": [
+    "G-burst-submission"
+   ],
+   "working_name": "burst submission of many jobs",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G03",
+   "element": "G",
+   "theme": "TH-G1",
+   "merged_keys": [
+    "G-exceeding-job-count-limits"
+   ],
+   "working_name": "more jobs than per-user or per-project limits allow",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G04",
+   "element": "G",
+   "theme": "TH-G1",
+   "merged_keys": [
+    "G-peak-time-large-submission"
+   ],
+   "working_name": "large submissions timed for peak load",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G05",
+   "element": "G",
+   "theme": "TH-G2",
+   "merged_keys": [
+    "G-array-index-unused"
+   ],
+   "working_name": "array task index unused or not mapped to inputs",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G06",
+   "element": "G",
+   "theme": "TH-G2",
+   "merged_keys": [
+    "G-unthrottled-large-array"
+   ],
+   "working_name": "large array without a concurrency throttle",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G07",
+   "element": "G",
+   "theme": "TH-G2",
+   "merged_keys": [
+    "G-array-exceeds-maxarraysize"
+   ],
+   "working_name": "array index range above MaxArraySize",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G08",
+   "element": "G",
+   "theme": "TH-G2",
+   "merged_keys": [
+    "A-array-shared-output-file",
+    "G-array-output-without-task-index"
+   ],
+   "working_name": "array output files without the task index",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Array --output/--error without %a: one shared file for all tasks (A) and per-job-ID names that are not index-addressable (G). I2321's overwrite claim needs checking."
+  },
+  {
+   "id": "AP-G09",
+   "element": "G",
+   "theme": "TH-G2",
+   "merged_keys": [
+    "G-heterogeneous-job-array"
+   ],
+   "working_name": "job array of heterogeneous jobs",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G10",
+   "element": "G",
+   "theme": "TH-G3",
+   "merged_keys": [
+    "G-ordering-without-dependency"
+   ],
+   "working_name": "dependent stages sequenced without scheduler dependencies",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G11",
+   "element": "G",
+   "theme": "TH-G3",
+   "merged_keys": [
+    "G-afterok-orphans-on-failure"
+   ],
+   "working_name": "afterok dependency with no handling of a failing predecessor",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G12",
+   "element": "G",
+   "theme": "TH-G3",
+   "merged_keys": [
+    "G-fragile-job-id-capture"
+   ],
+   "working_name": "fragile job ID capture in submission chains",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G13",
+   "element": "G",
+   "theme": "TH-G3",
+   "merged_keys": [
+    "G-dependency-on-requeued-predecessor"
+   ],
+   "working_name": "dependency expecting a requeued predecessor to release dependents",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G14",
+   "element": "G",
+   "theme": "TH-G3",
+   "merged_keys": [
+    "G-stale-dependency-after-minjobage"
+   ],
+   "working_name": "dependent job submitted long after its predecessor finished",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G15",
+   "element": "G",
+   "theme": "TH-G3",
+   "merged_keys": [
+    "G-whole-array-dependency-for-paired-tasks"
+   ],
+   "working_name": "whole-array dependency where per-task pairing is intended",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G16",
+   "element": "G",
+   "theme": "TH-G3",
+   "merged_keys": [
+    "G-srun-dependency-for-step-ordering"
+   ],
+   "working_name": "--dependency on srun steps",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G17",
+   "element": "G",
+   "theme": "TH-G3",
+   "merged_keys": [
+    "G-cyclic-dependencies"
+   ],
+   "working_name": "cyclic job dependencies",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G18",
+   "element": "G",
+   "theme": "TH-G3",
+   "merged_keys": [
+    "G-non-convex-task-grouping"
+   ],
+   "working_name": "non-convex grouping of dependent tasks into jobs",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G19",
+   "element": "G",
+   "theme": "TH-G4",
+   "merged_keys": [
+    "G-tight-polling-loop"
+   ],
+   "working_name": "Slurm commands polled in a tight loop",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G20",
+   "element": "G",
+   "theme": "TH-G4",
+   "merged_keys": [
+    "G-in-job-scheduler-queries",
+    "F-sacct-polling-instead-of-wait",
+    "J-sacct-on-compute-node"
+   ],
+   "working_name": "Slurm queries issued from inside jobs",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "squeue/scontrol/sacct calls in job bodies: load from every job (G), sacct sleep loops on the job's own steps instead of wait (F), and sacct failing where it works only on login nodes (J, single site). TRUBA recommends sstat inside the script."
+  },
+  {
+   "id": "AP-G21",
+   "element": "G",
+   "theme": "TH-G4",
+   "merged_keys": [
+    "G-untuned-workflow-engine-rates"
+   ],
+   "working_name": "workflow engine left at aggressive submission and polling rates",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G22",
+   "element": "G",
+   "theme": "TH-G4",
+   "merged_keys": [
+    "G-fragile-completion-detection"
+   ],
+   "working_name": "fragile completion detection",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G23",
+   "element": "G",
+   "theme": "TH-G4",
+   "merged_keys": [
+    "G-submission-driver-run-as-job",
+    "G-workflow-driver-on-login-cron",
+    "G-workflow-controller-in-walltime-job"
+   ],
+   "working_name": "workflow driver run where the site does not allow it or where it cannot outlive the pipeline",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "Paired opposite entries merged into one site-dependent decision: drivers run from cron on login/service nodes (forbidden at some sites), submission loops run as batch jobs calling sbatch from compute nodes (forbidden at Stampede3, documented at ARCHER2/Alliance), and controllers inside walltime-limited jobs that end before the pipeline."
+  },
+  {
+   "id": "AP-G24",
+   "element": "G",
+   "theme": "TH-G4",
+   "merged_keys": [
+    "G-nested-sbatch-for-subwork"
+   ],
+   "working_name": "nested sbatch for sub-work that should be job steps",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G25",
+   "element": "G",
+   "theme": "TH-G4",
+   "merged_keys": [
+    "G-ad-hoc-workflow-orchestration"
+   ],
+   "working_name": "workflow orchestrated by hand or with ad hoc scripts",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G26",
+   "element": "G",
+   "theme": "TH-G5",
+   "merged_keys": [
+    "G-reactive-restart-chain"
+   ],
+   "working_name": "restart chain whose next segment queues only when the previous ends",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G27",
+   "element": "G",
+   "theme": "TH-G5",
+   "merged_keys": [
+    "G-premature-successor-overlap"
+   ],
+   "working_name": "chain successor overlapping the running predecessor",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G28",
+   "element": "G",
+   "theme": "TH-G5",
+   "merged_keys": [
+    "G-unbounded-automatic-resubmission",
+    "F-unbounded-retry-or-requeue"
+   ],
+   "working_name": "unbounded automatic retry, requeue or self-resubmission",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Self-resubmitting chains and controllers (G) and in-script requeue/retry on failure (F), both without an attempt cap or a check that the failure is transient."
+  },
+  {
+   "id": "AP-G29",
+   "element": "G",
+   "theme": "TH-G5",
+   "merged_keys": [
+    "G-forfeiting-queue-age"
+   ],
+   "working_name": "pending jobs cancelled and resubmitted, forfeiting queue age",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G30",
+   "element": "G",
+   "theme": "TH-G5",
+   "merged_keys": [
+    "G-trial-submit-cancel-churn"
+   ],
+   "working_name": "rapid submit-cancel cycles of trial jobs",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G31",
+   "element": "G",
+   "theme": "TH-G6",
+   "merged_keys": [
+    "G-short-tasks-as-separate-jobs"
+   ],
+   "working_name": "many short or small tasks each submitted as a job",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G32",
+   "element": "G",
+   "theme": "TH-G6",
+   "merged_keys": [
+    "G-monolithic-independent-work",
+    "C-monolithic-independent-tasks"
+   ],
+   "working_name": "independent work run as one monolithic job",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "Independent tasks looped or bundled in one long job instead of array tasks or smaller jobs; C adds the no-restartable-units variant (BLAST over many inputs, SGE example). Opposes the short-tasks entry; reassigned aggregation instances (I1033, I3225 members, I1030 counterexample) bear on backfill."
+  },
+  {
+   "id": "AP-G33",
+   "element": "G",
+   "theme": "TH-G6",
+   "merged_keys": [
+    "G-sequential-tasks-queued-separately"
+   ],
+   "working_name": "short sequential tasks queued as a chain of separate jobs",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G34",
+   "element": "G",
+   "theme": "TH-G6",
+   "merged_keys": [
+    "G-application-restart-per-item"
+   ],
+   "working_name": "application or environment restarted for every work item",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G35",
+   "element": "G",
+   "theme": "TH-G7",
+   "merged_keys": [
+    "G-mixed-stages-in-one-allocation",
+    "B-single-allocation-sized-for-peak-phase",
+    "B-single-allocation-for-heterogeneous-steps"
+   ],
+   "working_name": "one allocation sized for the most demanding phase or component",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same practice coded in G, B1 and B2: multi-phase or multi-component work held in one allocation sized for its peak (serial phases holding parallel resources, components needing different hardware); remedies are dependent jobs or heterogeneous jobs."
+  },
+  {
+   "id": "AP-G36",
+   "element": "G",
+   "theme": "TH-G7",
+   "merged_keys": [
+    "G-static-bundle-without-backfill",
+    "D-static-bundling-unequal-tasks"
+   ],
+   "working_name": "static task bundle with no in-allocation backfilling",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same practice coded in G and D (fixed per-rank shares or & plus wait for tasks of unequal runtime)."
+  },
+  {
+   "id": "AP-G37",
+   "element": "G",
+   "theme": "TH-G7",
+   "merged_keys": [
+    "G-long-tasks-dispatched-last"
+   ],
+   "working_name": "longest tasks not dispatched first",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G38",
+   "element": "G",
+   "theme": "TH-G7",
+   "merged_keys": [
+    "G-allocation-held-through-task-tail",
+    "B-bundle-allocation-with-long-task-tail"
+   ],
+   "working_name": "bundled allocation held through the task tail",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same practice coded in G and B2."
+  },
+  {
+   "id": "AP-G39",
+   "element": "G",
+   "theme": "TH-G7",
+   "merged_keys": [
+    "B-task-bundle-allocation-out-of-proportion-to-task-count"
+   ],
+   "working_name": "bundle allocation sized out of proportion to the task count",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G40",
+   "element": "G",
+   "theme": "TH-G7",
+   "merged_keys": [
+    "G-many-short-job-steps",
+    "D-one-launcher-call-per-small-task"
+   ],
+   "working_name": "one short step or launcher call per work item",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same practice coded in G and D (srun/aprun/mpirun/jsrun per small task)."
+  },
+  {
+   "id": "AP-G41",
+   "element": "G",
+   "theme": "TH-G7",
+   "merged_keys": [
+    "G-unthrottled-concurrent-srun-steps"
+   ],
+   "working_name": "very many simultaneous srun steps without throttling",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G42",
+   "element": "G",
+   "theme": "TH-G7",
+   "merged_keys": [
+    "G-no-per-task-completion-tracking"
+   ],
+   "working_name": "batched work without per-task completion tracking",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G43",
+   "element": "G",
+   "theme": "TH-G8",
+   "merged_keys": [
+    "G-job-splitting-to-evade-limits"
+   ],
+   "working_name": "work split into many jobs to evade limits or gain priority",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G44",
+   "element": "G",
+   "theme": "TH-G8",
+   "merged_keys": [
+    "A-priority-gaming"
+   ],
+   "working_name": "queue priority gamed with placeholder jobs or post-submission changes",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-G45",
+   "element": "G",
+   "theme": "TH-G8",
+   "merged_keys": [
+    "G-redundant-multi-queue-submission"
+   ],
+   "working_name": "redundant submission to several queues or clusters",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H01",
+   "element": "H",
+   "theme": "TH-H1",
+   "merged_keys": [
+    "H-modules-not-loaded-in-script",
+    "A-implicit-submission-environment"
+   ],
+   "working_name": "required modules or environment not set up in the job script",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "Same practice coded in H (no module load/activation before the launch line) and A (job relies on modules, PATH, PYTHONPATH etc. propagated from the submitting shell). NERSC (I1688) recommends preparing the environment on the login node; Pawsey and RRZE disagree on where --export belongs."
+  },
+  {
+   "id": "AP-H02",
+   "element": "H",
+   "theme": "TH-H1",
+   "merged_keys": [
+    "H-inherited-env-not-reset"
+   ],
+   "working_name": "inherited submission environment not reset",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H03",
+   "element": "H",
+   "theme": "TH-H1",
+   "merged_keys": [
+    "H-env-in-shell-startup-files"
+   ],
+   "working_name": "job environment set in shell startup files",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H04",
+   "element": "H",
+   "theme": "TH-H1",
+   "merged_keys": [
+    "H-shell-not-initialized-for-modules",
+    "H-fragile-conda-activation"
+   ],
+   "working_name": "batch shell not initialized for module or conda commands",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "Two sides of shell initialization: module/conda used under a non-login shell without init, and ad hoc activation sequences (hard-coded .bashrc sourcing, conda init, source activate). Remedies differ by site; Toubkal's sourcing of .bashrc conflicts with the Stack Overflow advice."
+  },
+  {
+   "id": "AP-H05",
+   "element": "H",
+   "theme": "TH-H1",
+   "merged_keys": [
+    "H-module-missing-prerequisites",
+    "H-cpe-module-loaded-late",
+    "H-modules-after-venv-activation"
+   ],
+   "working_name": "environment setup steps in the wrong order",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Three single-source ordering rules: hierarchical prerequisites not loaded first, Cray cpe version module loaded after other PE modules, and modules or PATH changes after venv activation."
+  },
+  {
+   "id": "AP-H06",
+   "element": "H",
+   "theme": "TH-H1",
+   "merged_keys": [
+    "H-conflicting-modules-loaded"
+   ],
+   "working_name": "mutually exclusive modules or environments loaded together",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H07",
+   "element": "H",
+   "theme": "TH-H1",
+   "merged_keys": [
+    "H-incompatible-toolchain-versions"
+   ],
+   "working_name": "incompatible compiler, CUDA, framework or library versions",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H08",
+   "element": "H",
+   "theme": "TH-H1",
+   "merged_keys": [
+    "H-single-env-for-heterogeneous-tasks"
+   ],
+   "working_name": "one environment for all stages of a multi-software workflow",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H09",
+   "element": "H",
+   "theme": "TH-H1",
+   "merged_keys": [
+    "H-path-overwritten"
+   ],
+   "working_name": "PATH or LD_LIBRARY_PATH overwritten instead of extended",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H10",
+   "element": "H",
+   "theme": "TH-H1",
+   "merged_keys": [
+    "H-unintended-default-tool"
+   ],
+   "working_name": "unintended default or system tool resolved",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H11",
+   "element": "H",
+   "theme": "TH-H1",
+   "merged_keys": [
+    "H-cray-libs-not-on-ld-library-path"
+   ],
+   "working_name": "Cray module libraries not on LD_LIBRARY_PATH at run time",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H12",
+   "element": "H",
+   "theme": "TH-H2",
+   "merged_keys": [
+    "H-unpinned-software-dependencies"
+   ],
+   "working_name": "software dependencies installed without pinned versions",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H13",
+   "element": "H",
+   "theme": "TH-H2",
+   "merged_keys": [
+    "H-unversioned-module-load"
+   ],
+   "working_name": "module loaded without an explicit version",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H14",
+   "element": "H",
+   "theme": "TH-H2",
+   "merged_keys": [
+    "H-mutable-container-image-tag"
+   ],
+   "working_name": "container image referenced by a mutable tag",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H15",
+   "element": "H",
+   "theme": "TH-H2",
+   "merged_keys": [
+    "H-no-isolated-python-env"
+   ],
+   "working_name": "Python packages installed outside an isolated environment",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H16",
+   "element": "H",
+   "theme": "TH-H2",
+   "merged_keys": [
+    "H-piecemeal-package-installs"
+   ],
+   "working_name": "Python packages installed one at a time",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H17",
+   "element": "H",
+   "theme": "TH-H2",
+   "merged_keys": [
+    "H-hand-managed-host-stack"
+   ],
+   "working_name": "hand-managed host software stack instead of a container image",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H18",
+   "element": "H",
+   "theme": "TH-H2",
+   "merged_keys": [
+    "H-options-for-wrong-software-version"
+   ],
+   "working_name": "command options written for another software version",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H19",
+   "element": "H",
+   "theme": "TH-H3",
+   "merged_keys": [
+    "H-build-run-env-mismatch"
+   ],
+   "working_name": "run-time environment differs from the build-time environment",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H20",
+   "element": "H",
+   "theme": "TH-H3",
+   "merged_keys": [
+    "H-isa-not-supported-on-run-nodes",
+    "H-build-on-other-node-type"
+   ],
+   "working_name": "binary built for an instruction set the run nodes lack",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "Cause and effect of one practice: building with -march=native or auto-detection on a login or front-end node of another type, and the resulting ISA mismatch on run nodes. Sources disagree on where to build (Cori: login nodes; Toubkal/RPI: target node type)."
+  },
+  {
+   "id": "AP-H21",
+   "element": "H",
+   "theme": "TH-H3",
+   "merged_keys": [
+    "H-build-not-tuned-for-target"
+   ],
+   "working_name": "build not tuned for the target nodes",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H22",
+   "element": "H",
+   "theme": "TH-H3",
+   "merged_keys": [
+    "H-self-installed-instead-of-site-builds",
+    "H-non-vendor-mpi"
+   ],
+   "working_name": "self-installed or substitute builds instead of the site's optimized ones",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "General self-installed packages plus the MPI-specific case (self-built or substitute MPI instead of the interconnect-optimized vendor MPI)."
+  },
+  {
+   "id": "AP-H23",
+   "element": "H",
+   "theme": "TH-H3",
+   "merged_keys": [
+    "H-compile-or-setup-in-job",
+    "F-long-setup-before-launch"
+   ],
+   "working_name": "compiling or heavy setup inside the production job",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "Compilation, environment builds and long task-independent setup before the first launch while allocated nodes idle; F adds a single unverified source. LLNL and ISSP direct heavy compilation to compute nodes instead of login nodes."
+  },
+  {
+   "id": "AP-H24",
+   "element": "H",
+   "theme": "TH-H3",
+   "merged_keys": [
+    "H-assume-login-compute-software-parity"
+   ],
+   "working_name": "compute nodes assumed to have the login node's software",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H25",
+   "element": "H",
+   "theme": "TH-H3",
+   "merged_keys": [
+    "H-download-on-offline-compute-nodes"
+   ],
+   "working_name": "downloads inside the job on offline compute nodes",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H26",
+   "element": "H",
+   "theme": "TH-H3",
+   "merged_keys": [
+    "H-gpu-job-cpu-only-build"
+   ],
+   "working_name": "GPU job running a CPU-only build",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H27",
+   "element": "H",
+   "theme": "TH-H3",
+   "merged_keys": [
+    "H-mpi4py-build-toolchain-contamination"
+   ],
+   "working_name": "mpi4py built with conflicting toolchain components",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H28",
+   "element": "H",
+   "theme": "TH-H3",
+   "merged_keys": [
+    "H-redundant-cuda-toolkit-module"
+   ],
+   "working_name": "full CUDA toolkit module loaded for frameworks that bundle CUDA",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H29",
+   "element": "H",
+   "theme": "TH-H4",
+   "merged_keys": [
+    "D-mpi-runtime-settings-unsuited",
+    "H-libfabric-settings-off-guidance",
+    "H-rccl-without-network-plugin",
+    "E-nccl-interface-unset",
+    "H-dmapp-collectives-not-enabled",
+    "J-mpi-checking-disabled"
+   ],
+   "working_name": "communication-library runtime settings left at defaults where the site documents others",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Collapsed site-specific runtime settings: MPI/OpenMP variables (Intel MPI, Cray MPICH, IBM PE, Blue Gene), libfabric provider and MR cache, RCCL network plugin, NCCL interface selection, Cray DMAPP collectives, and MPI parameter checking (off for production, on for untested codes). Many members are vendor- or era-specific and may age quickly."
+  },
+  {
+   "id": "AP-H30",
+   "element": "H",
+   "theme": "TH-H4",
+   "merged_keys": [
+    "H-hugepages-not-used",
+    "H-hugepages-on-fragmented-nodes",
+    "H-hugepages-for-all-processes",
+    "A-default-thp-for-latency-sensitive-app"
+   ],
+   "working_name": "huge-page settings not matched to the application",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Four huge-page entries collapsed: craype-hugepages not used for communication-heavy codes, loaded where nodes lack free huge pages, applied to every program without HUGETLB_RESTRICT_EXE, and default THP left on for latency-sensitive codes (GH200 constraint)."
+  },
+  {
+   "id": "AP-H31",
+   "element": "H",
+   "theme": "TH-H4",
+   "merged_keys": [
+    "H-xnack-disabled-unified-memory"
+   ],
+   "working_name": "unified-memory GPU code run with XNACK disabled",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H32",
+   "element": "H",
+   "theme": "TH-H4",
+   "merged_keys": [
+    "H-interactive-plot-backend-in-batch"
+   ],
+   "working_name": "interactive plotting backend in a headless batch job",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H33",
+   "element": "H",
+   "theme": "TH-H5",
+   "merged_keys": [
+    "H-shared-fs-import-storm",
+    "I-software-stack-from-shared-fs",
+    "H-long-python-search-path",
+    "H-metadata-heavy-env-setup"
+   ],
+   "working_name": "software stack loaded from a shared file system by many processes at start",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "Same practice coded in H and I (Python/conda stacks, interpreters and libraries on Lustre/GPFS/NFS read by every rank), plus long PYTHONPATH/PYTHONUSERBASE on home and metadata-heavy commands in sourced setup scripts. Evidence on containers vs shared-FS installs is mixed (I1197 vs I1198)."
+  },
+  {
+   "id": "AP-H34",
+   "element": "H",
+   "theme": "TH-H5",
+   "merged_keys": [
+    "H-env-on-slow-home-storage",
+    "H-venv-on-purged-scratch"
+   ],
+   "working_name": "environment installed on storage the site does not recommend",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "Paired opposites merged: environments on slow home storage vs on purged scratch; recommended locations differ by site (Alliance node-local, Trillium HOME, SDumont $SCRATCH)."
+  },
+  {
+   "id": "AP-H35",
+   "element": "H",
+   "theme": "TH-H5",
+   "merged_keys": [
+    "H-node-local-env-on-one-node"
+   ],
+   "working_name": "node-local environment created on only one node",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H36",
+   "element": "H",
+   "theme": "TH-H5",
+   "merged_keys": [
+    "H-binaries-on-non-executable-fs"
+   ],
+   "working_name": "binaries on a file system without mmap support",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H37",
+   "element": "H",
+   "theme": "TH-H6",
+   "merged_keys": [
+    "H-docker-in-batch-job"
+   ],
+   "working_name": "Docker run directly in batch jobs",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H38",
+   "element": "H",
+   "theme": "TH-H6",
+   "merged_keys": [
+    "H-container-privileged-mode"
+   ],
+   "working_name": "containers run with --privileged or --fakeroot",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H39",
+   "element": "H",
+   "theme": "TH-H6",
+   "merged_keys": [
+    "H-container-sensitive-bind-mount"
+   ],
+   "working_name": "sensitive host paths bind-mounted into containers",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H40",
+   "element": "H",
+   "theme": "TH-H6",
+   "merged_keys": [
+    "I-writable-data-bind-mounts"
+   ],
+   "working_name": "shared code or data bind-mounted writable",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H41",
+   "element": "H",
+   "theme": "TH-H6",
+   "merged_keys": [
+    "H-container-without-isolation"
+   ],
+   "working_name": "container run with host home and environment exposed",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H42",
+   "element": "H",
+   "theme": "TH-H6",
+   "merged_keys": [
+    "H-host-env-not-propagated-to-container"
+   ],
+   "working_name": "host environment expected to apply inside the container",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H43",
+   "element": "H",
+   "theme": "TH-H6",
+   "merged_keys": [
+    "E-container-gpu-without-nv"
+   ],
+   "working_name": "GPU container launched without GPU passthrough",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H44",
+   "element": "H",
+   "theme": "TH-H6",
+   "merged_keys": [
+    "H-container-path-missing"
+   ],
+   "working_name": "container image or bind source path missing",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H45",
+   "element": "H",
+   "theme": "TH-H6",
+   "merged_keys": [
+    "H-container-writes-into-image"
+   ],
+   "working_name": "job output written into the read-only image",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H46",
+   "element": "H",
+   "theme": "TH-H7",
+   "merged_keys": [
+    "H-container-mpi-without-host-integration"
+   ],
+   "working_name": "containerized MPI or GPU application without host MPI and interconnect integration",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H47",
+   "element": "H",
+   "theme": "TH-H7",
+   "merged_keys": [
+    "H-container-host-abi-mismatch"
+   ],
+   "working_name": "host library injected into an ABI-incompatible image",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H48",
+   "element": "H",
+   "theme": "TH-H7",
+   "merged_keys": [
+    "H-container-mpi-unverified"
+   ],
+   "working_name": "no run-time check of which MPI a container uses",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H49",
+   "element": "H",
+   "theme": "TH-H7",
+   "merged_keys": [
+    "H-container-not-benchmarked-against-native"
+   ],
+   "working_name": "containerized workload not benchmarked against the native installation",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H50",
+   "element": "H",
+   "theme": "TH-H7",
+   "merged_keys": [
+    "H-site-libraries-baked-into-image"
+   ],
+   "working_name": "site-specific MPI or transport libraries baked into the image",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H51",
+   "element": "H",
+   "theme": "TH-H7",
+   "merged_keys": [
+    "H-handwritten-container-bind-glue"
+   ],
+   "working_name": "hand-written per-job container glue",
+   "scope": "borderline",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H52",
+   "element": "H",
+   "theme": "TH-H7",
+   "merged_keys": [
+    "H-rpath-blocks-library-substitution"
+   ],
+   "working_name": "RPATH or static binaries with LD_LIBRARY_PATH library substitution",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H53",
+   "element": "H",
+   "theme": "TH-H7",
+   "merged_keys": [
+    "H-global-preload-override"
+   ],
+   "working_name": "process-wide LD_PRELOAD or --inhibit-rpath to force substitution",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H54",
+   "element": "H",
+   "theme": "TH-H8",
+   "merged_keys": [
+    "H-container-image-acquired-at-launch"
+   ],
+   "working_name": "container image pulled or converted at job launch",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H55",
+   "element": "H",
+   "theme": "TH-H8",
+   "merged_keys": [
+    "H-container-setup-per-task",
+    "D-container-per-rank"
+   ],
+   "working_name": "container started separately for each task or rank",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same practice coded in H (container CLI per launch or task) and D (one container instance per MPI rank instead of per node)."
+  },
+  {
+   "id": "AP-H56",
+   "element": "H",
+   "theme": "TH-H8",
+   "merged_keys": [
+    "H-container-sandbox-on-parallel-fs"
+   ],
+   "working_name": "container run from an unpacked root file system on the parallel file system",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H57",
+   "element": "H",
+   "theme": "TH-H8",
+   "merged_keys": [
+    "H-very-large-container-image"
+   ],
+   "working_name": "very large container image per job",
+   "scope": "borderline",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-H58",
+   "element": "H",
+   "theme": "TH-H8",
+   "merged_keys": [
+    "H-monolithic-container-image"
+   ],
+   "working_name": "whole stack and changing code baked into one image",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I01",
+   "element": "I",
+   "theme": "TH-I1",
+   "merged_keys": [
+    "I-job-io-on-home-fs",
+    "I-bulk-data-on-quota-limited-fs"
+   ],
+   "working_name": "job I/O on home or other non-performance file systems",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same practice with performance/infrastructure (I-job-io-on-home-fs) and quota (bulk or temporary data on small-quota or snapshot-backed home) consequences."
+  },
+  {
+   "id": "AP-I02",
+   "element": "I",
+   "theme": "TH-I1",
+   "merged_keys": [
+    "I-io-heavy-job-on-shared-fs-without-local-staging"
+   ],
+   "working_name": "I/O-intensive job on the shared file system without node-local staging",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I03",
+   "element": "I",
+   "theme": "TH-I1",
+   "merged_keys": [
+    "I-temp-files-on-shared-fs"
+   ],
+   "working_name": "temporary files on the shared file system",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I04",
+   "element": "I",
+   "theme": "TH-I1",
+   "merged_keys": [
+    "I-direct-tmp-instead-of-job-scratch"
+   ],
+   "working_name": "temporary files in the node's /tmp instead of the job-specific scratch",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I05",
+   "element": "I",
+   "theme": "TH-I1",
+   "merged_keys": [
+    "I-tool-caches-at-default-location",
+    "H-container-cache-in-home"
+   ],
+   "working_name": "tool and container caches at default home or shared locations",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same practice; H adds the container runtime cache in home (single source)."
+  },
+  {
+   "id": "AP-I06",
+   "element": "I",
+   "theme": "TH-I1",
+   "merged_keys": [
+    "I-paths-unavailable-on-compute-nodes"
+   ],
+   "working_name": "paths unavailable or unwritable on compute nodes",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I07",
+   "element": "I",
+   "theme": "TH-I1",
+   "merged_keys": [
+    "I-storage-quota-not-checked"
+   ],
+   "working_name": "disk and file quota not checked before running",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I08",
+   "element": "I",
+   "theme": "TH-I1",
+   "merged_keys": [
+    "I-cached-ro-mount-for-changing-data"
+   ],
+   "working_name": "changing data read through a cached read-only mount",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I09",
+   "element": "I",
+   "theme": "TH-I2",
+   "merged_keys": [
+    "I-results-left-on-node-local-storage"
+   ],
+   "working_name": "results left on node-local storage at job end",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I10",
+   "element": "I",
+   "theme": "TH-I2",
+   "merged_keys": [
+    "I-ramdisk-not-in-memory-request",
+    "I-local-disk-without-tmp-request"
+   ],
+   "working_name": "node-local storage used without requesting its capacity",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "RAM-backed /tmp or /dev/shm not counted in --mem, and node-local disk used without --tmp (single source)."
+  },
+  {
+   "id": "AP-I11",
+   "element": "I",
+   "theme": "TH-I2",
+   "merged_keys": [
+    "I-redundant-per-task-reads-of-shared-input"
+   ],
+   "working_name": "same shared input re-read or re-copied by every task",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I12",
+   "element": "I",
+   "theme": "TH-I2",
+   "merged_keys": [
+    "I-executable-from-shared-fs-without-sbcast"
+   ],
+   "working_name": "executables launched from a shared file system without broadcast",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I13",
+   "element": "I",
+   "theme": "TH-I2",
+   "merged_keys": [
+    "I-sbcast-non-unique-destination"
+   ],
+   "working_name": "sbcast to a non-unique node-local path",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I14",
+   "element": "I",
+   "theme": "TH-I2",
+   "merged_keys": [
+    "I-data-staging-inside-allocation"
+   ],
+   "working_name": "data transfer or preparation inside the compute allocation",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I15",
+   "element": "I",
+   "theme": "TH-I2",
+   "merged_keys": [
+    "I-bulk-transfer-outside-transfer-path"
+   ],
+   "working_name": "bulk transfers outside the site's transfer path",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I16",
+   "element": "I",
+   "theme": "TH-I3",
+   "merged_keys": [
+    "I-only-copy-on-purged-scratch"
+   ],
+   "working_name": "only copy of results on purged or non-backed-up storage",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I17",
+   "element": "I",
+   "theme": "TH-I3",
+   "merged_keys": [
+    "I-tar-extract-old-mtimes-on-purged-scratch"
+   ],
+   "working_name": "archives unpacked into purged scratch with old modification times",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I18",
+   "element": "I",
+   "theme": "TH-I3",
+   "merged_keys": [
+    "I-unneeded-files-left-on-shared-scratch"
+   ],
+   "working_name": "unneeded files left on shared scratch",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I19",
+   "element": "I",
+   "theme": "TH-I3",
+   "merged_keys": [
+    "I-touch-to-evade-purge"
+   ],
+   "working_name": "files touched to evade scratch purge",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I20",
+   "element": "I",
+   "theme": "TH-I4",
+   "merged_keys": [
+    "I-many-small-files-on-shared-fs"
+   ],
+   "working_name": "very many small files on the shared file system",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I21",
+   "element": "I",
+   "theme": "TH-I4",
+   "merged_keys": [
+    "I-many-files-in-one-directory",
+    "I-file-per-process-in-global-namespace"
+   ],
+   "working_name": "many files per directory or one file per task in a shared namespace",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": "Thousands of files or concurrent create/readdir in one shared directory, and N-N per-task files in one global namespace; both are mostly application-level."
+  },
+  {
+   "id": "AP-I22",
+   "element": "I",
+   "theme": "TH-I4",
+   "merged_keys": [
+    "I-metadata-operation-storms"
+   ],
+   "working_name": "high-rate metadata operations",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I23",
+   "element": "I",
+   "theme": "TH-I4",
+   "merged_keys": [
+    "I-small-io-operations"
+   ],
+   "working_name": "small, frequent or random I/O operations",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I24",
+   "element": "I",
+   "theme": "TH-I4",
+   "merged_keys": [
+    "I-uncoordinated-shared-file-access"
+   ],
+   "working_name": "one shared file accessed by all ranks without a parallel I/O layer",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I25",
+   "element": "I",
+   "theme": "TH-I4",
+   "merged_keys": [
+    "I-o-append-output-on-lustre"
+   ],
+   "working_name": "job output opened with O_APPEND on Lustre without need",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I26",
+   "element": "I",
+   "theme": "TH-I4",
+   "merged_keys": [
+    "I-recursive-scans-of-shared-trees"
+   ],
+   "working_name": "recursive scans of large shared trees",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I27",
+   "element": "I",
+   "theme": "TH-I4",
+   "merged_keys": [
+    "I-small-files-moved-individually"
+   ],
+   "working_name": "many small files copied or archived one by one",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I28",
+   "element": "I",
+   "theme": "TH-I4",
+   "merged_keys": [
+    "I-uncompressed-bulk-data"
+   ],
+   "working_name": "large data stored and read uncompressed",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I29",
+   "element": "I",
+   "theme": "TH-I4",
+   "merged_keys": [
+    "I-in-job-serial-merge-of-per-rank-files"
+   ],
+   "working_name": "serial in-job merge of per-rank output files",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I30",
+   "element": "I",
+   "theme": "TH-I4",
+   "merged_keys": [
+    "I-cross-fs-mv-as-task-lock"
+   ],
+   "working_name": "cross-file-system mv used as a task lock",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I31",
+   "element": "I",
+   "theme": "TH-I5",
+   "merged_keys": [
+    "I-unthrottled-concurrent-io"
+   ],
+   "working_name": "many I/O-intensive jobs or tasks run concurrently without throttling",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I32",
+   "element": "I",
+   "theme": "TH-I5",
+   "merged_keys": [
+    "I-simultaneous-startup-reads"
+   ],
+   "working_name": "all tasks reading shared input at the same moment",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I33",
+   "element": "I",
+   "theme": "TH-I5",
+   "merged_keys": [
+    "I-concurrent-writers-same-path",
+    "F-concurrent-writers-one-output-file"
+   ],
+   "working_name": "concurrent writers to the same file path",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Same practice coded in I and F (background processes or task instances writing one output file)."
+  },
+  {
+   "id": "AP-I34",
+   "element": "I",
+   "theme": "TH-I6",
+   "merged_keys": [
+    "I-lustre-large-file-default-stripe",
+    "I-lustre-over-striping"
+   ],
+   "working_name": "stripe count not matched to file size and access",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Paired inverses merged: large shared files left at one stripe, and striping across very many OSTs (single source)."
+  },
+  {
+   "id": "AP-I35",
+   "element": "I",
+   "theme": "TH-I6",
+   "merged_keys": [
+    "I-burst-buffer-for-low-io-job"
+   ],
+   "working_name": "burst buffer requested for short or low-I/O jobs",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I36",
+   "element": "I",
+   "theme": "TH-I6",
+   "merged_keys": [
+    "I-burst-buffer-backing-store-modified"
+   ],
+   "working_name": "burst buffer backing store changed while in use",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I37",
+   "element": "I",
+   "theme": "TH-I6",
+   "merged_keys": [
+    "I-job-storage-request-on-shared-node-job"
+   ],
+   "working_name": "job-scoped storage requested in a shared-node job",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I38",
+   "element": "I",
+   "theme": "TH-I6",
+   "merged_keys": [
+    "I-beeond-servers-colocated-with-clients"
+   ],
+   "working_name": "BeeOND servers co-located with I/O clients",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-I39",
+   "element": "I",
+   "theme": "TH-I6",
+   "merged_keys": [
+    "I-beeond-too-few-metadata-servers"
+   ],
+   "working_name": "too few BeeOND metadata servers for metadata-heavy work",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J01",
+   "element": "J",
+   "theme": "TH-J1",
+   "merged_keys": [
+    "J-untested-full-scale-submission",
+    "G-mass-submission-without-test",
+    "J-repeated-failing-resubmission"
+   ],
+   "working_name": "new or changed script submitted at full scale without a small test",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Untested full-scale submission (J), large arrays or sweeps without a validation run (G), and repeated resubmission of identical jobs that fail within seconds (J, single family, merged per the J agent's flag)."
+  },
+  {
+   "id": "AP-J02",
+   "element": "J",
+   "theme": "TH-J1",
+   "merged_keys": [
+    "J-no-presubmission-syntax-check",
+    "A-no-presubmission-check"
+   ],
+   "working_name": "script not checked before submission",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Static pre-submission checks: shell syntax and setup (bash -n, linters) and site policy (sbatch --test-only, site checkers). A's members are mostly site-side tools (submit filters, JSVs)."
+  },
+  {
+   "id": "AP-J03",
+   "element": "J",
+   "theme": "TH-J1",
+   "merged_keys": [
+    "J-cluster-agnostic-script",
+    "H-env-setup-not-portable"
+   ],
+   "working_name": "script not adapted to the target cluster",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Scripts copied from another system or written without a site template, including module/conda setup reused unchanged on another cluster or partition (H, weak)."
+  },
+  {
+   "id": "AP-J04",
+   "element": "J",
+   "theme": "TH-J1",
+   "merged_keys": [
+    "J-no-gpu-sanity-check"
+   ],
+   "working_name": "GPU job without an in-job check that GPUs are visible",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J05",
+   "element": "J",
+   "theme": "TH-J2",
+   "merged_keys": [
+    "J-no-strict-mode"
+   ],
+   "working_name": "no strict error handling",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J06",
+   "element": "J",
+   "theme": "TH-J2",
+   "merged_keys": [
+    "J-unchecked-setup-commands"
+   ],
+   "working_name": "unchecked cd, mkdir, source or I/O commands",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J07",
+   "element": "J",
+   "theme": "TH-J2",
+   "merged_keys": [
+    "J-unguarded-destructive-delete"
+   ],
+   "working_name": "unguarded rm -rf on a variable",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J08",
+   "element": "J",
+   "theme": "TH-J2",
+   "merged_keys": [
+    "J-dos-line-endings"
+   ],
+   "working_name": "DOS line endings or hidden characters",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J09",
+   "element": "J",
+   "theme": "TH-J2",
+   "merged_keys": [
+    "J-broken-line-continuation"
+   ],
+   "working_name": "broken line continuation",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J10",
+   "element": "J",
+   "theme": "TH-J2",
+   "merged_keys": [
+    "J-uppercase-variable-names"
+   ],
+   "working_name": "upper-case user variable names",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J11",
+   "element": "J",
+   "theme": "TH-J2",
+   "merged_keys": [
+    "J-locale-dependent-utilities"
+   ],
+   "working_name": "locale-dependent shell utilities",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J12",
+   "element": "J",
+   "theme": "TH-J2",
+   "merged_keys": [
+    "J-runaway-infinite-loop"
+   ],
+   "working_name": "runaway infinite loop",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J13",
+   "element": "J",
+   "theme": "TH-J2",
+   "merged_keys": [
+    "J-time-seeded-rng-in-array"
+   ],
+   "working_name": "time-seeded random numbers in array tasks",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J14",
+   "element": "J",
+   "theme": "TH-J3",
+   "merged_keys": [
+    "J-implicit-working-directory",
+    "A-working-directory-assumption"
+   ],
+   "working_name": "relying on an implicit working directory",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "Same practice coded in J and A (relative paths without cd or --chdir, relying on the submission directory). IT4I calls cd to the submit directory redundant, LC and MSU-HPC advise it."
+  },
+  {
+   "id": "AP-J15",
+   "element": "J",
+   "theme": "TH-J3",
+   "merged_keys": [
+    "J-script-location-assumption",
+    "H-python-imports-rely-on-submit-dir"
+   ],
+   "working_name": "files located relative to the batch script's own path",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "$0/BASH_SOURCE point at Slurm's spool copy; H adds Python imports of custom modules from the submission directory without PYTHONPATH (borderline H member)."
+  },
+  {
+   "id": "AP-J16",
+   "element": "J",
+   "theme": "TH-J3",
+   "merged_keys": [
+    "J-nonexistent-paths"
+   ],
+   "working_name": "input files, executables or directories that may not exist",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J17",
+   "element": "J",
+   "theme": "TH-J3",
+   "merged_keys": [
+    "H-hard-coded-software-paths"
+   ],
+   "working_name": "hard-coded software or storage paths instead of module or site variables",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J18",
+   "element": "J",
+   "theme": "TH-J3",
+   "merged_keys": [
+    "J-generic-project-directory-variables"
+   ],
+   "working_name": "generic project directory variables in multi-project accounts",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J19",
+   "element": "J",
+   "theme": "TH-J3",
+   "merged_keys": [
+    "J-afs-without-pag"
+   ],
+   "working_name": "AFS-dependent script without its own PAG",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J20",
+   "element": "J",
+   "theme": "TH-J3",
+   "merged_keys": [
+    "J-spaces-in-names"
+   ],
+   "working_name": "spaces or unusual characters in paths and job names",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J21",
+   "element": "J",
+   "theme": "TH-J4",
+   "merged_keys": [
+    "A-output-path-not-writable"
+   ],
+   "working_name": "output, error or working-directory path not existing or not writable",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J22",
+   "element": "J",
+   "theme": "TH-J4",
+   "merged_keys": [
+    "J-default-output-file",
+    "A-output-left-to-lossy-default"
+   ],
+   "working_name": "no explicit output file names",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "Relying on the default output file (Slurm: slurm-%j.out in the submit directory; fixed names without %j append or overwrite) and, on LoadLeveler/LSF, defaults that discard or mail output (weak Slurm transfer)."
+  },
+  {
+   "id": "AP-J23",
+   "element": "J",
+   "theme": "TH-J4",
+   "merged_keys": [
+    "J-buffered-output-in-batch"
+   ],
+   "working_name": "live output expected while stdout is block-buffered",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J24",
+   "element": "J",
+   "theme": "TH-J4",
+   "merged_keys": [
+    "J-output-to-dev-null"
+   ],
+   "working_name": "output discarded to /dev/null without notification",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J25",
+   "element": "J",
+   "theme": "TH-J4",
+   "merged_keys": [
+    "J-missing-job-name"
+   ],
+   "working_name": "no job name",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J26",
+   "element": "J",
+   "theme": "TH-J4",
+   "merged_keys": [
+    "J-no-runtime-context-logging"
+   ],
+   "working_name": "no runtime context recorded in the output",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J27",
+   "element": "J",
+   "theme": "TH-J4",
+   "merged_keys": [
+    "J-no-step-timing-or-usage-report"
+   ],
+   "working_name": "no per-step timing or usage report",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J28",
+   "element": "J",
+   "theme": "TH-J4",
+   "merged_keys": [
+    "J-no-provenance-record"
+   ],
+   "working_name": "no provenance record of script, requests and environment",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J29",
+   "element": "J",
+   "theme": "TH-J5",
+   "merged_keys": [
+    "J-secrets-in-scripts"
+   ],
+   "working_name": "secrets embedded in scripts, command lines or output",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J30",
+   "element": "J",
+   "theme": "TH-J5",
+   "merged_keys": [
+    "J-weakened-security-safeguards"
+   ],
+   "working_name": "security safeguards weakened to get past errors",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J31",
+   "element": "J",
+   "theme": "TH-J5",
+   "merged_keys": [
+    "J-service-bound-to-all-interfaces"
+   ],
+   "working_name": "network service bound to all interfaces on a shared node",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J32",
+   "element": "J",
+   "theme": "TH-J5",
+   "merged_keys": [
+    "J-hard-coded-port"
+   ],
+   "working_name": "hard-coded port for per-job servers",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J33",
+   "element": "J",
+   "theme": "TH-J5",
+   "merged_keys": [
+    "J-gpu-keepalive-evasion"
+   ],
+   "working_name": "dummy GPU activity to evade idle-GPU cancellation",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J34",
+   "element": "J",
+   "theme": "TH-J6",
+   "merged_keys": [
+    "J-default-stack-limit",
+    "H-libsci-small-stack"
+   ],
+   "working_name": "stack limit left at its default for stack-hungry applications",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": "General stack-limit entry plus the Cray LibSci case (single site)."
+  },
+  {
+   "id": "AP-J35",
+   "element": "J",
+   "theme": "TH-J6",
+   "merged_keys": [
+    "J-core-dumps-at-scale",
+    "I-core-dumps-unrestricted-in-large-jobs"
+   ],
+   "working_name": "core dumps unrestricted in large parallel jobs",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": "Same practice coded in J and I. SDumont (I1611, in the stack-limit entry) recommends ulimit -c unlimited without a scale caveat."
+  },
+  {
+   "id": "AP-J36",
+   "element": "J",
+   "theme": "TH-J6",
+   "merged_keys": [
+    "J-default-trace-buffer"
+   ],
+   "working_name": "trace experiment with the default trace buffer",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J37",
+   "element": "J",
+   "theme": "TH-J7",
+   "merged_keys": [
+    "J-sbatch-wrap-instead-of-script"
+   ],
+   "working_name": "sbatch --wrap one-liners instead of a job script",
+   "scope": "in",
+   "conflict": true,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J38",
+   "element": "J",
+   "theme": "TH-J7",
+   "merged_keys": [
+    "J-hand-edited-per-input"
+   ],
+   "working_name": "script hand-edited and resubmitted for each input",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J39",
+   "element": "J",
+   "theme": "TH-J7",
+   "merged_keys": [
+    "J-coupled-directives-split"
+   ],
+   "working_name": "coupled layout directives split across lines",
+   "scope": "in",
+   "conflict": false,
+   "merge_note": null
+  },
+  {
+   "id": "AP-J40",
+   "element": "J",
+   "theme": "TH-J7",
+   "merged_keys": [
+    "J-mixed-science-and-infrastructure-config"
+   ],
+   "working_name": "scientific and scheduler settings in one configuration file",
+   "scope": "borderline",
+   "conflict": false,
+   "merge_note": null
+  }
+ ],
+ "dropped": [],
+ "reassigned": [
+  {
+   "id": "I0047",
+   "final_id": "AP-G45",
+   "role": "counterexample"
+  },
+  {
+   "id": "I0146",
+   "final_id": "AP-I06",
+   "role": "member"
+  },
+  {
+   "id": "I0186",
+   "final_id": "AP-J17",
+   "role": "member"
+  },
+  {
+   "id": "I0199",
+   "final_id": "AP-G32",
+   "role": "member"
+  },
+  {
+   "id": "I0322",
+   "final_id": "AP-G35",
+   "role": "member"
+  },
+  {
+   "id": "I0323",
+   "final_id": "AP-B21",
+   "role": "member"
+  },
+  {
+   "id": "I0337",
+   "final_id": "AP-E01",
+   "role": "member"
+  },
+  {
+   "id": "I0357",
+   "final_id": "AP-G32",
+   "role": "member"
+  },
+  {
+   "id": "I0362",
+   "final_id": "AP-I32",
+   "role": "member"
+  },
+  {
+   "id": "I0440",
+   "final_id": "AP-J16",
+   "role": "member"
+  },
+  {
+   "id": "I0482",
+   "final_id": "AP-H33",
+   "role": "member"
+  },
+  {
+   "id": "I0518",
+   "final_id": "AP-I31",
+   "role": "member"
+  },
+  {
+   "id": "I0529",
+   "final_id": "AP-F30",
+   "role": "member"
+  },
+  {
+   "id": "I0611",
+   "final_id": "AP-J17",
+   "role": "member"
+  },
+  {
+   "id": "I0617",
+   "final_id": "AP-F16",
+   "role": "member"
+  },
+  {
+   "id": "I0683",
+   "final_id": "AP-G35",
+   "role": "member"
+  },
+  {
+   "id": "I0706",
+   "final_id": "AP-G31",
+   "role": "member"
+  },
+  {
+   "id": "I0788",
+   "final_id": "AP-C12",
+   "role": "member"
+  },
+  {
+   "id": "I0805",
+   "final_id": "AP-B16",
+   "role": "member"
+  },
+  {
+   "id": "I0887",
+   "final_id": "AP-C14",
+   "role": "member"
+  },
+  {
+   "id": "I0905",
+   "final_id": "AP-B26",
+   "role": "member"
+  },
+  {
+   "id": "I0932",
+   "final_id": "AP-G32",
+   "role": "counterexample"
+  },
+  {
+   "id": "I0989",
+   "final_id": "AP-F30",
+   "role": "member"
+  },
+  {
+   "id": "I1030",
+   "final_id": "AP-G32",
+   "role": "counterexample"
+  },
+  {
+   "id": "I1033",
+   "final_id": "AP-G32",
+   "role": "member"
+  },
+  {
+   "id": "I1194",
+   "final_id": "AP-H51",
+   "role": "member"
+  },
+  {
+   "id": "I1315",
+   "final_id": "AP-E03",
+   "role": "member"
+  },
+  {
+   "id": "I1340",
+   "final_id": "AP-J20",
+   "role": "member"
+  },
+  {
+   "id": "I1384",
+   "final_id": "AP-G25",
+   "role": "member"
+  },
+  {
+   "id": "I1435",
+   "final_id": "AP-J23",
+   "role": "counterexample"
+  },
+  {
+   "id": "I1565",
+   "final_id": "AP-J06",
+   "role": "member"
+  },
+  {
+   "id": "I1768",
+   "final_id": "AP-G42",
+   "role": "member"
+  },
+  {
+   "id": "I1810",
+   "final_id": "AP-H29",
+   "role": "member"
+  },
+  {
+   "id": "I1834",
+   "final_id": "AP-E20",
+   "role": "member"
+  },
+  {
+   "id": "I1981",
+   "final_id": "AP-C02",
+   "role": "member"
+  },
+  {
+   "id": "I2050",
+   "final_id": "AP-B16",
+   "role": "member"
+  },
+  {
+   "id": "I2083",
+   "final_id": "AP-D35",
+   "role": "member"
+  },
+  {
+   "id": "I2166",
+   "final_id": "AP-A14",
+   "role": "member"
+  },
+  {
+   "id": "I2216",
+   "final_id": "AP-A15",
+   "role": "member"
+  },
+  {
+   "id": "I2226",
+   "final_id": "AP-A33",
+   "role": "member"
+  },
+  {
+   "id": "I2295",
+   "final_id": "AP-I33",
+   "role": "member"
+  },
+  {
+   "id": "I2301",
+   "final_id": "AP-D18",
+   "role": "member"
+  },
+  {
+   "id": "I2310",
+   "final_id": "AP-B26",
+   "role": "member"
+  },
+  {
+   "id": "I2533",
+   "final_id": "AP-D42",
+   "role": "member"
+  },
+  {
+   "id": "I2547",
+   "final_id": "AP-E33",
+   "role": "member"
+  },
+  {
+   "id": "I2663",
+   "final_id": "AP-B26",
+   "role": "member"
+  },
+  {
+   "id": "I2846",
+   "final_id": "AP-J21",
+   "role": "member"
+  },
+  {
+   "id": "I2847",
+   "final_id": "AP-J21",
+   "role": "member"
+  },
+  {
+   "id": "I2887",
+   "final_id": "AP-G08",
+   "role": "member"
+  },
+  {
+   "id": "I2890",
+   "final_id": "AP-B04",
+   "role": "member"
+  },
+  {
+   "id": "I2906",
+   "final_id": "AP-D46",
+   "role": "member"
+  },
+  {
+   "id": "I2907",
+   "final_id": "AP-D01",
+   "role": "member"
+  },
+  {
+   "id": "I2934",
+   "final_id": "AP-D09",
+   "role": "member"
+  },
+  {
+   "id": "I2935",
+   "final_id": "AP-D09",
+   "role": "member"
+  },
+  {
+   "id": "I2997",
+   "final_id": "AP-J21",
+   "role": "member"
+  },
+  {
+   "id": "I3053",
+   "final_id": "AP-C15",
+   "role": "member"
+  },
+  {
+   "id": "I3054",
+   "final_id": "AP-D40",
+   "role": "member"
+  },
+  {
+   "id": "I3202",
+   "final_id": "AP-B21",
+   "role": "counterexample"
+  },
+  {
+   "id": "I3218",
+   "final_id": "AP-G32",
+   "role": "member"
+  },
+  {
+   "id": "I3225",
+   "final_id": "AP-G32",
+   "role": "member"
+  },
+  {
+   "id": "I3251",
+   "final_id": "AP-G36",
+   "role": "member"
+  }
+ ],
+ "reassigned_unassigned": [
+  {
+   "id": "I3037",
+   "reason": "Cluster monopolisation by many multi-node jobs (one Stack Overflow answer); stance, consequences and remedy are inferred or unstated, and no final entry matches (closest: G job-count limits, G fair-use entries)."
+  },
+  {
+   "id": "I3175",
+   "reason": "Pilot-system provisioning policy (identical fixed-size blocks expiring together) observed in a middleware stress test; workflow-middleware design rather than a user job-script practice, no matching final entry."
+  },
+  {
+   "id": "I0474",
+   "reason": "Process advice to profile I/O of I/O-heavy jobs; no I entry covers I/O profiling as a practice, and the instance gives no mechanism or data."
+  },
+  {
+   "id": "I1203",
+   "reason": "Reported TMPDIR-related script bug that appears only at scale, but the source does not say what the bug was, so it cannot be matched to a specific TMPDIR or temporary-file entry."
+  }
+ ]
+}

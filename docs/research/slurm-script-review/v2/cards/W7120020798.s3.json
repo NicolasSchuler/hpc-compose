@@ -1,0 +1,125 @@
+{
+  "source_id": "W7120020798",
+  "title": "Approach to Similarity-based Performance Analysis of Supercomputer Computational Jobs",
+  "year": 2025,
+  "fulltext_path": "/Users/nicolas/icpe-slr-corpus/v2/text/W7120020798.md",
+  "lines_read": 209,
+  "total_lines": 209,
+  "reader": "claude-sonnet-5-5 (S3)",
+  "eligibility": {
+    "decision": "include",
+    "criterion": "I1",
+    "reason": "Borderline: a job-analysis proposal on Lomonosov-2 (Slurm) that discusses how users set time limits, node counts and neighbouring-node requests and what these cost in queue wait, plus a one-user case where many small jobs hit the running-job limit; the findings are qualitative."
+  },
+  "tier": "B",
+  "summary": "Lobachevskii J. Math. paper from Lomonosov Moscow State University proposing to analyse groups of similar jobs (user, nodes, requested time, wait and run time, application package) on Lomonosov-2, using DiMMon/TASC performance data, XALT package data and Slurm accounting held in Octoshell. Method: design proposal with illustrative analyses of one user's jobs (network traffic, a wait-time table by time limit and node count, a project comparison). Relevant findings are qualitative: users pad time limits, requesting more resources lengthens queue wait, neighbouring-node requests trade network overhead for wait, and many small jobs could be merged to avoid the per-user running-job limit. No prevalence or controlled effect is reported.",
+  "instances": [
+    {
+      "instance_id": "W7120020798-i01",
+      "practice": "Setting the time limit well above the expected runtime to avoid being killed",
+      "quote": "Also, if a time limit set for a job is too small, a scheduler might kill a job earlier than expected, so users tend to set bigger time limits than it is needed.",
+      "locator": "1. Introduction",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "problem-report",
+      "stance": "reports-occurrence",
+      "conditions": "The stated reason is fear of the scheduler killing a job whose limit is too small. The same paragraph says users must balance request size against time to result (wait time plus run time). Table 2 (one user, Compute queue, 2024) reports mean(real duration / requested time limit); no population-level prevalence is given.",
+      "benign_cases": "not stated",
+      "remedy": "not stated (the paper offers job-group analysis so users can compare requested and actual times)",
+      "magnitude": "One user only: relative accuracy of the time limit roughly 0.57 to 0.76 in the three node bins with more than 100 jobs (values read from a garbled Table 2)."
+    },
+    {
+      "instance_id": "W7120020798-i02",
+      "practice": "Requesting more nodes or a longer time limit than needed, which lengthens queue wait",
+      "quote": "Schedulers are often configured in such a way that the more resources a user requests, the longer he will wait in a queue.",
+      "locator": "1. Introduction",
+      "element": "B",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Lomonosov-2 uses first-come-first-served priority with conservative backfilling; Section 3 states that users who ordered fewer resources wait much less in the queue (Fig. 1, average wait of all Compute-partition jobs in 2022).",
+      "benign_cases": "The source adds the trade-off that the more resources a user requests, the faster the job may be computed, so users should find a balance.",
+      "remedy": "Choose launch parameters that balance wait and run time; the paper's group analysis is meant to support this choice.",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7120020798-i03",
+      "practice": "Padding time limits while the scheduler plans as if every job uses its full limit (backfill start-time estimates and sbatch --test-only)",
+      "quote": "However, the scheduler assumes that all jobs fully utilize the requested wall time, which is, of course, not the case.",
+      "locator": "2. Background and related works",
+      "element": "C",
+      "consequences": ["F5"],
+      "consequence_basis": "inferred",
+      "evidence_type": "mechanism",
+      "stance": "warns-against",
+      "conditions": "Stated for the Slurm expected start time and the --test-only option. Section 3 adds that conservative backfilling estimates start times considering all jobs fully spend their requested computational time. The paper does not state an effect on the user's own wait.",
+      "benign_cases": "not stated",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7120020798-i04",
+      "practice": "Submitting many separate jobs that hit the per-user running-job limit instead of combining them into one larger job",
+      "quote": "We can see that some jobs could be combined into one bigger computational job to avoid the situations when a job was submitted at the moment when the user reached the maximum of running jobs.",
+      "locator": "4.3 Time To Result Analysis",
+      "element": "G",
+      "consequences": ["F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "observational",
+      "stance": "reports-occurrence",
+      "conditions": "Single-user case in one bin (time limit 40.9 to 81.7 h, 15 to 36 nodes) on the Compute queue. Users are limited by a maximum number of submitted and running jobs, set per partition and per user. Table 2 marks such jobs as limit_reached (submitted when the user already had the maximum number of running jobs).",
+      "benign_cases": "not stated",
+      "remedy": "Combine jobs into one bigger computational job; the source says this information can be used to reduce wait time in the future.",
+      "magnitude": "About 25 hours average wait for that user's jobs in that bin (text); Table 2 appears to list a 0.59 share of limit_reached jobs for the bin (garbled)."
+    },
+    {
+      "instance_id": "W7120020798-i05",
+      "practice": "Explicitly requesting neighbouring nodes to reduce network overhead",
+      "quote": "To reduce network overhead, users can explicitly specify neighboring nodes to be allocated by a scheduler, although this may increase queue wait times.",
+      "locator": "4.2 Analysis of Job Properties",
+      "element": "E",
+      "consequences": ["F2", "F5"],
+      "consequence_basis": "stated",
+      "evidence_type": "advice",
+      "stance": "counterexample",
+      "conditions": "Relevant where network communication overhead limits scalability; the benefit is network overhead reduction, the cost is possibly longer queue wait.",
+      "benign_cases": "The practice is presented as a legitimate option for jobs where network overhead matters.",
+      "remedy": "not stated",
+      "magnitude": "not stated"
+    },
+    {
+      "instance_id": "W7120020798-i06",
+      "practice": "Submitting jobs to a partition that does not suit them (usage of wrong partitions)",
+      "quote": "aimed at capturing MPI usage inefficiency, imbalance, usage of wrong partitions, abnormally inefficient jobs, etc.",
+      "locator": "2. Background and related works",
+      "element": "A",
+      "consequences": ["F2", "F3"],
+      "consequence_basis": "inferred",
+      "evidence_type": "tool-rule",
+      "stance": "warns-against",
+      "conditions": "One of 30 rules in the TASC system on Lomonosov-2; each rule has an issue description, automatic detection criteria, a supposed root cause and a recommendation. The detection criteria for the wrong-partition rule are not given.",
+      "benign_cases": "not stated",
+      "remedy": "Each rule carries a recommendation for elimination; the content is not given for this rule.",
+      "magnitude": "not stated"
+    }
+  ],
+  "tools_or_rules": [
+    "TASC (Tuning Applications for SuperComputers) with DiMMon: 30 predefined rules over aggregated hardware-counter data (MPI usage inefficiency, imbalance, wrong partitions, abnormally inefficient jobs) plus assessment scores for CPU, memory subsystem, MPI network and input/output.",
+    "HPC TaskMaster (cHARISMa): similar monitoring with simpler rules and no resource assessment.",
+    "XALT: package and compiler usage per job on Lomonosov-2.",
+    "Octoshell: project comparison view of job counts, node-hours and failed-job node-hours."
+  ],
+  "figure_dependent_claims": [
+    "Fig. 1: average wait grows with the number of nodes and the time limit in the Compute partition in 2022.",
+    "Fig. 4: Gantt chart of one user's jobs showing that some could be combined.",
+    "Figs. 2 and 3: inter-node traffic per job by application package."
+  ],
+  "snowball_leads": [
+    "Nikitenko et al. 2018, Deep analysis of job state statistics on Lomonosov-2 supercomputer",
+    "Nikitenko et al. 2017, JobDigest: detailed system monitoring-based supercomputer application behavior analysis",
+    "Voevodin et al. 2024, TASC software for HPC performance analysis: current state and latest developments"
+  ],
+  "notes": "Proposal paper without evaluation. The approach assumes job-submission scripts are unknown, so claims concern submission parameters, not script text. Slurm submission options such as dependencies and min/max node ranges are not stored in the authors' database (stated in Section 3). Table 2 is garbled in the extraction; the numbers quoted in magnitude fields were read from it with the column order of its caption, and row (122.5, 163.3] h cannot be decoded. The 'users tend to set bigger time limits' statement carries no citation or data."
+}
