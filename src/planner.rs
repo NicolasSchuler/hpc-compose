@@ -1291,6 +1291,16 @@ fn build_execution(
             "service '{service_name}' sets working_dir without an explicit command or entrypoint; define one in v1"
         );
     }
+    // An exec-form argv follows the srun options directly, so a leading '-'
+    // would be parsed by srun as one of its own options.
+    if let ExecutionSpec::Exec(argv) = &execution
+        && let Some(program) = argv.first()
+        && program.starts_with('-')
+    {
+        bail!(
+            "service '{service_name}' command starts with '{program}', which srun would parse as its own option; start the command with the program to run, and put srun options in x-slurm fields or extra_srun_args"
+        );
+    }
 
     Ok(execution)
 }

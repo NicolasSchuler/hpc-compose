@@ -95,6 +95,106 @@ pub fn referenced_variables(
     Ok(referenced)
 }
 
+/// An environment entry whose name looks sensitive and whose authored value
+/// is a literal rather than an interpolation (AP-J29).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiteralSensitiveValue {
+    /// Service that declares the entry; `None` for the top-level `x-env.env`.
+    pub service: Option<String>,
+    /// Field path of the entry, for example `services.app.environment.HF_TOKEN`.
+    pub field: String,
+    /// Environment variable name.
+    pub name: String,
+}
+
+/// Lists sensitive-named environment entries written as literals in the
+/// uninterpolated, `extends`-resolved spec at `path`. Values that reference a
+/// variable (`${HF_TOKEN}`, a `secrets:` entry), point to a file, or are too
+/// short to be a credential are skipped, as are names that point to one
+/// (`*_FILE`, `*_PATH`, `*_DIR`).
+///
+/// # Errors
+///
+/// Returns an error when the spec or an `extends` target cannot be read.
+pub fn literal_sensitive_environment(path: &Path) -> Result<Vec<LiteralSensitiveValue>> {
+    literal_sensitive_values(super::parse::load_resolved_authoring_value(path)?)
+}
+
+/// [`literal_sensitive_environment`] for an unsaved document: `text` is the
+/// root spec's content; `extends` targets are still read relative to `path`.
+///
+/// # Errors
+///
+/// Returns an error when the text or an `extends` target cannot be read.
+pub fn literal_sensitive_environment_from_str(
+    path: &Path,
+    text: &str,
+) -> Result<Vec<LiteralSensitiveValue>> {
+    literal_sensitive_values(super::parse::load_resolved_authoring_value_from_str(
+        path, text,
+    )?)
+}
+
+fn literal_sensitive_values(value: Value) -> Result<Vec<LiteralSensitiveValue>> {
+    let mut found = Vec::new();
+    let mut scan = |service: Option<&str>, prefix: &str, env: Option<&Value>| {
+        let entries: Vec<(String, String)> = match env {
+            Some(Value::Mapping(map)) => map
+                .iter()
+                .filter_map(|(key, value)| {
+                    Some((key.as_str()?.to_string(), value.as_str()?.to_string()))
+                })
+                .collect(),
+            Some(Value::Sequence(items)) => items
+                .iter()
+                .filter_map(|item| {
+                    let (key, value) = item.as_str()?.split_once('=')?;
+                    Some((key.to_string(), value.to_string()))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        for (name, value) in entries {
+            let upper = name.to_ascii_uppercase();
+            let points_to_file = ["_FILE", "_PATH", "_DIR"]
+                .iter()
+                .any(|suffix| upper.ends_with(suffix))
+                || value.starts_with(['/', '.', '~']);
+            if crate::context::is_sensitive_name(&name)
+                && !points_to_file
+                && !value.contains('$')
+                && value.trim().chars().count() >= 8
+            {
+                found.push(LiteralSensitiveValue {
+                    service: service.map(str::to_string),
+                    field: format!("{prefix}.{name}"),
+                    name,
+                });
+            }
+        }
+    };
+    fn env_of(mapping: &Value) -> Option<&Value> {
+        mapping.get("x-env").and_then(|env| env.get("env"))
+    }
+    scan(None, "x-env.env", env_of(&value));
+    if let Some(Value::Mapping(services)) = value.get("services") {
+        for (name, service) in services {
+            let Some(name) = name.as_str() else { continue };
+            scan(
+                Some(name),
+                &format!("services.{name}.environment"),
+                service.get("environment"),
+            );
+            scan(
+                Some(name),
+                &format!("services.{name}.x-env.env"),
+                env_of(service),
+            );
+        }
+    }
+    Ok(found)
+}
+
 fn collect_referenced_variables_from_value(
     value: &Value,
     vars: &BTreeMap<String, String>,
@@ -177,6 +277,55 @@ fn collect_referenced_variables_in_string(
         out.insert(name);
     }
     Ok(())
+}
+
+/// Variables that exist only inside the running job, most of them per task:
+/// srun(1) task and step variables, the GPU visibility lists Slurm sets per
+/// step, PMI ranks, and job identity that is unknown before submission.
+/// `HPC_COMPOSE_DIST_*` helpers are matched by prefix.
+const JOB_TIME_VARIABLES: &[&str] = &[
+    "SLURM_PROCID",
+    "SLURM_LOCALID",
+    "SLURM_NODEID",
+    "SLURM_TASK_PID",
+    "SLURM_GTIDS",
+    "SLURM_STEP_ID",
+    "SLURM_STEPID",
+    "SLURM_STEP_NODELIST",
+    "SLURM_STEP_NUM_NODES",
+    "SLURM_STEP_NUM_TASKS",
+    "SLURM_STEP_TASKS_PER_NODE",
+    "SLURM_STEP_GPUS",
+    "SLURM_JOB_ID",
+    "SLURM_JOBID",
+    "SLURM_JOB_NODELIST",
+    "SLURM_NODELIST",
+    "SLURM_JOB_GPUS",
+    "SLURM_ARRAY_JOB_ID",
+    "SLURM_ARRAY_TASK_ID",
+    "SLURMD_NODENAME",
+    "CUDA_VISIBLE_DEVICES",
+    "ROCR_VISIBLE_DEVICES",
+    "HIP_VISIBLE_DEVICES",
+    "GPU_DEVICE_ORDINAL",
+    "PMI_RANK",
+    "PMIX_RANK",
+    "OMPI_COMM_WORLD_RANK",
+    "OMPI_COMM_WORLD_LOCAL_RANK",
+];
+
+/// A job-time variable (see [`JOB_TIME_VARIABLES`]) that `input` would
+/// interpolate on the submission host. Malformed expressions are left to the
+/// interpolation itself.
+pub(super) fn job_time_variable_reference(input: &str) -> Option<String> {
+    if !input.contains('$') {
+        return None;
+    }
+    let mut names = BTreeSet::new();
+    collect_referenced_variables_in_string(input, &BTreeMap::new(), &mut names).ok()?;
+    names.into_iter().find(|name| {
+        JOB_TIME_VARIABLES.contains(&name.as_str()) || name.starts_with("HPC_COMPOSE_DIST_")
+    })
 }
 
 #[derive(Clone, Copy)]

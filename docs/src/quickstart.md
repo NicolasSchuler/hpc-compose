@@ -92,6 +92,8 @@ Expected signals:
 - validation exits successfully without unsupported-field errors;
 - lint emits a JSON object, and every finding has a stable `HPC...` code (the
   pristine template lints clean, so expect an empty `findings` array here);
+- the separate `limitations` array can still be nonempty: missing resource
+  declarations leave comparisons unresolved and do not count as passed checks;
 - `--allow-warnings` keeps advisory findings visible without turning this first
   pass into an unexplained non-zero exit once your spec grows real content.
 

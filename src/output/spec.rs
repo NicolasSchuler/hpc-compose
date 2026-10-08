@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use hpc_compose::context::{ResolvedValue, ValueSource};
-use hpc_compose::lint::LintFinding;
+use hpc_compose::lint::{AnalysisLimitation, LintFinding};
 use hpc_compose::lint_fix::AppliedFix;
 use serde::Serialize;
 
@@ -82,6 +82,11 @@ fn lcs_table(a: &[&str], b: &[&str]) -> Vec<Vec<usize>> {
     dp
 }
 
+/// Output-contract version of [`LintOutput`].
+pub(crate) const LINT_SCHEMA_VERSION: u32 = 2;
+
+/// `lint --format json`. Version 2: `code` holds the catalog ID (`AP-C03`)
+/// and `legacy_code` the former `HPC` code, where one exists.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(crate) struct LintOutput {
     pub(crate) schema_version: u32,
@@ -91,8 +96,31 @@ pub(crate) struct LintOutput {
     pub(crate) error_count: usize,
     pub(crate) fixable_count: usize,
     pub(crate) findings: Vec<LintFinding>,
+    pub(crate) limitations: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) limitation_details: Vec<AnalysisLimitation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) applied_fixes: Vec<AppliedFix>,
+}
+
+/// `scan` output: catalog findings per script.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub(crate) struct ScanOutput {
+    pub(crate) schema_version: u32,
+    pub(crate) passed: bool,
+    pub(crate) finding_count: usize,
+    pub(crate) scripts: Vec<ScanScriptOutput>,
+}
+
+/// One scanned script.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub(crate) struct ScanScriptOutput {
+    pub(crate) path: PathBuf,
+    pub(crate) kind: hpc_compose::shell_scan::ScriptKind,
+    /// Every rule checked for this kind of script (after rule selection) and
+    /// its outcome; undetermined outcomes are not negatives.
+    pub(crate) rules: Vec<hpc_compose::shell_scan::RuleResult>,
+    pub(crate) findings: Vec<LintFinding>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]

@@ -1,0 +1,34 @@
+name: static-checks
+
+runtime:
+  backend: host
+
+x-slurm:
+  job_name: static-checks
+  time: "00:01:00"
+  nodes: 1
+  ntasks: 1
+  cpus_per_task: 2
+  mem: 1G
+  cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
+
+services:
+  prepare_input:
+    command: ["/bin/sh", "-c", "printf 'Input stage completed successfully\\n'"]
+    x-slurm:
+      ntasks: 1
+      cpus_per_task: 2
+
+  work:
+    depends_on:
+      prepare_input:
+        condition: service_completed_successfully
+    environment:
+      OMP_NUM_THREADS: "2"
+    command:
+      - /bin/sh
+      - -c
+      - 'printf "Work stage launched with OMP_NUM_THREADS=%s\n" "$$OMP_NUM_THREADS"'
+    x-slurm:
+      ntasks: 1
+      cpus_per_task: 2

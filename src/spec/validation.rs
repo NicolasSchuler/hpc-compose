@@ -3,6 +3,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde_norway::{Mapping, Value};
 
+use super::gres_requests_gpu;
 use crate::spec_error::SpecError;
 use crate::suggest;
 use crate::tracked_paths::{
@@ -106,6 +107,121 @@ pub(super) fn validate_sbatch_safe_string(value: Option<&str>, field: &str) -> R
     }
     if value.contains('\0') {
         bail!("{field} must not contain null bytes");
+    }
+    Ok(())
+}
+
+/// srun(1): `--hint` cannot be combined with `--cpu-bind` other than the
+/// `verbose`/`quiet` reporting keywords; Slurm rejects or overrides the pair.
+pub(super) fn validate_hint_cpu_bind(
+    hint: Option<&str>,
+    cpu_bind: Option<&str>,
+    scope: &str,
+) -> Result<()> {
+    let (Some(hint), Some(cpu_bind)) = (hint, cpu_bind) else {
+        return Ok(());
+    };
+    if cpu_bind
+        .split(',')
+        .all(|token| matches!(token.trim(), "verbose" | "quiet"))
+    {
+        return Ok(());
+    }
+    bail!(
+        "{scope}.hint={hint} cannot be combined with {scope}.cpu_bind={cpu_bind}; srun treats --hint and --cpu-bind (other than verbose) as mutually exclusive, so keep one of them"
+    )
+}
+
+/// sbatch(1): `--mem` and `--mem-per-gpu` take a whole number with an optional
+/// K, M, G or T suffix (mebibytes without one). A trailing `B` after the unit
+/// (`32GB`) is tolerated because Slurm reads only the first suffix character.
+pub(super) fn validate_slurm_memory_size(value: Option<&str>, field: &str) -> Result<()> {
+    let Some(value) = value else { return Ok(()) };
+    let trimmed = value.trim();
+    let digits_end = trimmed
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(trimmed.len());
+    let suffix = trimmed[digits_end..].to_ascii_uppercase();
+    let valid = digits_end > 0
+        && matches!(
+            suffix.as_str(),
+            "" | "K" | "M" | "G" | "T" | "KB" | "MB" | "GB" | "TB"
+        );
+    if !valid {
+        return Err(SpecError::InvalidSlurmMemory {
+            field: field.to_string(),
+            value: value.to_string(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+/// GRES grammar for GPU entries (sbatch(1) `--gres`: `name[[:type]:count]`):
+/// `gpu`, `gpu:<count>`, `gpu:<type>` or `gpu:<type>:<count>`, with a whole
+/// count of at least 1. Other GRES names are left to Slurm.
+pub(super) fn validate_gpu_gres(value: Option<&str>, field: &str) -> Result<()> {
+    let Some(value) = value else { return Ok(()) };
+    let invalid = |problem: &str| -> anyhow::Error {
+        SpecError::InvalidGpuGres {
+            field: field.to_string(),
+            value: value.to_string(),
+            problem: problem.to_string(),
+        }
+        .into()
+    };
+    // A field made of digits, signs and dots is meant as a count; anything else
+    // in the second position is a type name (MIG types such as 1g.10gb included).
+    let looks_numeric = |part: &str| {
+        part.chars()
+            .all(|ch| ch.is_ascii_digit() || matches!(ch, '.' | '-' | '+'))
+    };
+    let valid_count = |part: &str| {
+        part.chars().all(|ch| ch.is_ascii_digit()) && part.parse::<u64>().is_ok_and(|n| n >= 1)
+    };
+    for entry in value.split(',') {
+        let fields = entry.trim().split(':').collect::<Vec<_>>();
+        if !fields.first().is_some_and(|name| {
+            name.eq_ignore_ascii_case("gpu") || name.eq_ignore_ascii_case("gres/gpu")
+        }) {
+            continue;
+        }
+        if fields.iter().any(|part| part.trim().is_empty()) {
+            return Err(invalid("an entry has an empty ':' field"));
+        }
+        match fields.as_slice() {
+            [_] => {}
+            [_, second] => {
+                if looks_numeric(second) && !valid_count(second) {
+                    return Err(invalid(
+                        "the GPU count must be a whole number of at least 1",
+                    ));
+                }
+            }
+            [_, _, count] => {
+                if !valid_count(count) {
+                    return Err(invalid(
+                        "the GPU count must be a whole number of at least 1",
+                    ));
+                }
+            }
+            _ => return Err(invalid("a GPU entry has more than name, type and count")),
+        }
+    }
+    Ok(())
+}
+
+/// sbatch(1) and srun(1): `--gpus-per-node` is mutually exclusive with
+/// `--gres=gpu`.
+pub(super) fn validate_gpus_per_node_gres(
+    gpus_per_node: Option<u32>,
+    gres: Option<&str>,
+    scope: &str,
+) -> Result<()> {
+    if gpus_per_node.is_some() && gres.is_some_and(gres_requests_gpu) {
+        bail!(
+            "{scope}.gpus_per_node cannot be combined with a GPU {scope}.gres; Slurm treats --gpus-per-node and --gres=gpu as mutually exclusive, so keep one of them"
+        );
     }
     Ok(())
 }

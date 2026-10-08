@@ -24,10 +24,11 @@ use hpc_compose::term;
 use crate::commands::load::{self, load_discovered_cluster_profile};
 pub(crate) use crate::output::spec::{
     ContextOutput, ContextRuntimePaths, ExplainEntry, ExplainOutput, LintOutput, PlanHint,
-    PlanOutput,
+    PlanOutput, ScanOutput, ScanScriptOutput,
 };
 use crate::output::{self, common as output_common, spec as output_spec};
 use crate::progress::{PrepareProgress, ProgressReporter};
+use crate::rules::RuleSelection;
 
 pub(crate) fn schema(kind: Option<SchemaKind>, output: Option<String>) -> Result<()> {
     if let Some(command) = output {
@@ -124,14 +125,34 @@ pub(crate) fn validate(
     Ok(())
 }
 
+/// Command-line options of `hpc-compose lint`.
+pub(crate) struct LintOptions {
+    pub strict_env: bool,
+    pub allow_warnings: bool,
+    pub fix: bool,
+    pub dry_run: bool,
+    /// `--select`: replaces `[lint].select` when non-empty.
+    pub select: Vec<String>,
+    /// `--ignore`: adds to `[lint].ignore`.
+    pub ignore: Vec<String>,
+}
+
 pub(crate) fn lint(
     context: ResolvedContext,
-    strict_env: bool,
-    allow_warnings: bool,
-    fix: bool,
-    dry_run: bool,
+    options: LintOptions,
     format: Option<OutputFormat>,
+    verbose: bool,
 ) -> Result<()> {
+    let LintOptions {
+        strict_env,
+        allow_warnings,
+        fix,
+        dry_run,
+        select,
+        ignore,
+    } = options;
+    let selection = hpc_compose::rules::RuleSelection::new(&context.lint, &select, &ignore)
+        .map_err(|error| hpc_compose::exit::UsageError::new(format!("{error:#}")))?;
     let (plan, runtime_plan) =
         load::load_plan_and_runtime_with_interpolation_vars_cache_default_and_resource_profiles(
             &context.compose_file.value,
@@ -157,7 +178,10 @@ pub(crate) fn lint(
             context.compose_file.value.display()
         )
     })?;
-    let mut findings = hpc_compose::lint::lint_plan(&plan, &runtime_plan, cluster_profile.as_ref());
+    let analysis = hpc_compose::lint::analyze_plan(&plan, &runtime_plan, cluster_profile.as_ref());
+    let mut limitations = analysis.limitations;
+    let mut limitation_details = analysis.limitation_details;
+    let mut findings = hpc_compose::lint::select_findings(analysis.findings, &selection);
     lint_fix::restrict_fixes_to_leaf_source(
         &context.compose_file.value,
         &original_text,
@@ -208,23 +232,29 @@ pub(crate) fn lint(
                 &context.resource_profiles,
             )
             .and_then(|(plan2, runtime_plan2)| {
-                let mut findings_after = hpc_compose::lint::lint_plan(
+                let mut analysis_after = hpc_compose::lint::analyze_plan(
                     &plan2,
                     &runtime_plan2,
                     cluster_profile.as_ref(),
+                );
+                analysis_after.findings = hpc_compose::lint::select_findings(
+                    std::mem::take(&mut analysis_after.findings),
+                    &selection,
                 );
                 lint_fix::restrict_fixes_to_leaf_source(
                     &context.compose_file.value,
                     &new_text,
                     &plan2,
                     &context.interpolation_vars,
-                    &mut findings_after,
+                    &mut analysis_after.findings,
                 )?;
-                Ok(findings_after)
+                Ok(analysis_after)
             });
             match reload {
-                Ok(findings_after) => {
-                    displayed_findings = findings_after;
+                Ok(analysis_after) => {
+                    displayed_findings = analysis_after.findings;
+                    limitations = analysis_after.limitations;
+                    limitation_details = analysis_after.limitation_details;
                 }
                 Err(err) => {
                     crate::secure_io::write_atomic_preserving_mode(
@@ -259,19 +289,35 @@ pub(crate) fn lint(
     match output_common::resolve_output_format(format) {
         OutputFormat::Text => {
             print_lint_findings(&displayed_findings, passed);
+            if !limitations.is_empty() {
+                println!(
+                    "Limitations: {} categories of undetermined comparisons, not counted as passed; use -v or --format json for details.",
+                    limitations.len()
+                );
+                if verbose {
+                    for limitation in &limitations {
+                        println!("- {limitation}");
+                    }
+                    for detail in &limitation_details {
+                        println!("- {}", detail.render());
+                    }
+                }
+            }
             print_fix_summary(fix, dry_run, &applied_fixes, dry_run_diff.as_deref());
         }
         OutputFormat::Json => {
             println!(
                 "{}",
                 crate::output::to_pretty_json(&LintOutput {
-                    schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
+                    schema_version: crate::output::spec::LINT_SCHEMA_VERSION,
                     passed,
                     compose_file: plan.spec_path,
                     warning_count,
                     error_count,
                     fixable_count,
                     findings: displayed_findings,
+                    limitations,
+                    limitation_details,
                     applied_fixes,
                 })
                 .context("failed to serialize lint output")?
@@ -328,6 +374,125 @@ fn print_fix_summary(fix: bool, dry_run: bool, applied: &[AppliedFix], diff: Opt
     );
 }
 
+/// `scan` options beyond the scripts, kind and format.
+pub(crate) struct ScanOptions {
+    pub allow_warnings: bool,
+    /// `--select`: rules to report (all when empty).
+    pub select: Vec<String>,
+    /// `--ignore`: rules not to report.
+    pub ignore: Vec<String>,
+}
+
+/// Checks plain batch or driver scripts with the shell-text analyzer.
+pub(crate) fn scan(
+    scripts: &[PathBuf],
+    kind: hpc_compose::cli::ScanKindArg,
+    options: ScanOptions,
+    format: Option<OutputFormat>,
+) -> Result<()> {
+    use hpc_compose::cli::ScanKindArg;
+    use hpc_compose::shell_scan::{Allocation, Outcome, ScriptKind, has_directives};
+
+    let selection = RuleSelection::new(
+        &crate::context::LintSettings::default(),
+        &options.select,
+        &options.ignore,
+    )?;
+    let enabled = |code: &str| {
+        selection.is_enabled(
+            &crate::rules::FindingKey {
+                code,
+                legacy_code: None,
+            },
+            None,
+        )
+    };
+    let mut reports = Vec::new();
+    for path in scripts {
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("failed to read script {}", path.display()))?;
+        let kind = match kind {
+            ScanKindArg::Batch => ScriptKind::Batch,
+            ScanKindArg::Driver => ScriptKind::Driver,
+            ScanKindArg::Auto if has_directives(&text) => ScriptKind::Batch,
+            ScanKindArg::Auto => ScriptKind::Driver,
+        };
+        let (findings, results) =
+            hpc_compose::shell_scan::scan_with_outcomes(&text, kind, &Allocation::default());
+        let findings = findings
+            .into_iter()
+            .filter(|finding| enabled(&finding.code))
+            .map(|finding| {
+                LintFinding::warning(
+                    &finding.code,
+                    finding.message,
+                    None,
+                    Some(format!("line {}", finding.line)),
+                    finding.recommendation,
+                )
+            })
+            .collect::<Vec<_>>();
+        reports.push(ScanScriptOutput {
+            path: path.clone(),
+            kind,
+            rules: results
+                .into_iter()
+                .filter(|result| enabled(&result.code))
+                .collect(),
+            findings: hpc_compose::lint::apply_rule_codes(findings),
+        });
+    }
+    let finding_count = reports
+        .iter()
+        .map(|report| report.findings.len())
+        .sum::<usize>();
+    let passed = finding_count == 0 || options.allow_warnings;
+    match output::resolve_output_format(format) {
+        OutputFormat::Text => {
+            for report in &reports {
+                println!(
+                    "{}",
+                    term::styled_section_header(&format!("{}:", report.path.display()))
+                );
+                if report.findings.is_empty() {
+                    println!("{}", term::styled_success("no findings"));
+                } else {
+                    print_lint_findings(&report.findings, false);
+                }
+                let undetermined = report
+                    .rules
+                    .iter()
+                    .filter(|result| result.outcome == Outcome::Undetermined)
+                    .map(|result| result.code.as_str())
+                    .collect::<Vec<_>>();
+                if !undetermined.is_empty() {
+                    println!(
+                        "{}",
+                        term::styled_dim(&format!(
+                            "undetermined (the script runs code that is not read; --format json lists why): {}",
+                            undetermined.join(", ")
+                        ))
+                    );
+                }
+            }
+        }
+        OutputFormat::Json => println!(
+            "{}",
+            crate::output::to_pretty_json(&ScanOutput {
+                schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
+                passed,
+                finding_count,
+                scripts: reports,
+            })
+            .context("failed to serialize scan output")?
+        ),
+    }
+    if !passed {
+        return Err(crate::exit::LintFindingsError::new(finding_count, 0).into());
+    }
+    Ok(())
+}
+
 fn print_lint_findings(findings: &[LintFinding], passed: bool) {
     if findings.is_empty() {
         println!("{}", term::styled_success("spec passed lint"));
@@ -338,19 +503,32 @@ fn print_lint_findings(findings: &[LintFinding], passed: bool) {
             LintLevel::Warning => term::styled_warning("WARN"),
             LintLevel::Error => term::styled_error("ERROR"),
         };
+        let code = finding.display_code();
         if let Some(service) = finding.service.as_deref() {
-            println!(
-                "{} {} service={}: {}",
-                level, finding.code, service, finding.message
-            );
+            println!("{level} {code} service={service}: {}", finding.message);
         } else {
-            println!("{} {}: {}", level, finding.code, finding.message);
+            println!("{level} {code}: {}", finding.message);
+        }
+        if let Some(rule) = &finding.catalog {
+            println!(
+                "  rule: {} ({} {}; {})",
+                rule.name,
+                rule.mechanism,
+                rule.mechanism_name,
+                rule.consequences.join(", ")
+            );
         }
         if let Some(field) = finding.field.as_deref() {
             println!("  field: {field}");
         }
         if let Some(recommendation) = finding.recommendation.as_deref() {
             println!("  recommendation: {recommendation}");
+        }
+        if let Some(rule) = &finding.catalog {
+            println!("  practice: {}", rule.practice);
+            if let Some(benign) = &rule.benign {
+                println!("  benign when: {benign}");
+            }
         }
     }
     if passed {
@@ -915,6 +1093,7 @@ pub(crate) fn preflight(
                     skip_prepare: false,
                     fs_probes,
                     fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
+                    rules: RuleSelection::from_settings(&context.lint)?,
                     cluster_profile,
                 },
             ))
@@ -1569,6 +1748,8 @@ mod tests {
             error_count: 0,
             fixable_count: 0,
             findings: Vec::new(),
+            limitations: Vec::new(),
+            limitation_details: Vec::new(),
             applied_fixes: Vec::new(),
         };
         let actual = crate::output::to_pretty_json(&lint).expect("serialize lint fixture");
@@ -1579,7 +1760,8 @@ mod tests {
   "warning_count": 0,
   "error_count": 0,
   "fixable_count": 0,
-  "findings": []
+  "findings": [],
+  "limitations": []
 }"#;
         assert_eq!(actual, expected);
         assert!(!actual.ends_with('\n'));
@@ -1947,6 +2129,7 @@ services:
             interpolation_vars: BTreeMap::new(),
             interpolation_var_sources: BTreeMap::new(),
             watch: Default::default(),
+            lint: Default::default(),
         }
     }
 

@@ -48,6 +48,69 @@ exit 42
     path
 }
 
+fn write_static_advisory_compose(tmpdir: &Path, cache_dir: &Path) -> PathBuf {
+    write_compose(
+        tmpdir,
+        "static-advisories.yaml",
+        &format!(
+            r#"name: static-advisories
+x-slurm:
+  time: '00:10:00'
+  cache_dir: {}
+  nodes: 1
+  ntasks: 1
+  cpus_per_task: 4
+  gpus: 1
+services:
+  bootstrap:
+    image: python:3.11-slim
+    command: /bin/true
+    environment:
+      OMP_NUM_THREADS: '4'
+      OMP_PROC_BIND: close
+    readiness:
+      type: sleep
+      seconds: 1
+    x-slurm:
+      ntasks: 1
+      cpus_per_task: 3
+      gpus: 1
+    x-runtime:
+      prepare:
+        commands:
+          - echo prepared
+  worker:
+    image: python:3.11-slim
+    command: /bin/true
+    depends_on:
+      bootstrap:
+        condition: service_healthy
+    x-slurm:
+      ntasks: 1
+      cpus_per_task: 3
+      gpus: 1
+"#,
+            cache_dir.display()
+        ),
+    )
+}
+
+fn static_notice_counts(output: &std::process::Output) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for line in stderr_text(output).lines().filter(|line| !line.is_empty()) {
+        let notice: Value = serde_json::from_str(line)
+            .unwrap_or_else(|error| panic!("stderr must contain JSON notices: {error}: {line}"));
+        if let Some(code) = notice["code"].as_str()
+            // Catalog codes of the former HPC010-HPC014 static checks.
+            && matches!(code, "AP-D22" | "AP-E26" | "AP-D27" | "AP-F25" | "AP-A11")
+        {
+            assert_eq!(notice["level"], "warning");
+            *counts.entry(code.to_string()).or_default() += 1;
+        }
+    }
+    counts
+}
+
 #[cfg(target_os = "linux")]
 fn wait_for_service_assertion_status(
     cwd: &Path,
@@ -130,6 +193,149 @@ fn up_command_runs_end_to_end_with_fake_tools() {
     assert!(submit_stdout.contains("log  service 'app':"));
     assert!(script_out.exists());
     assert!(plan.ordered_services[0].runtime_image.exists());
+}
+
+#[test]
+fn batch_signal_is_forwarded_to_the_running_service_step() {
+    use std::os::unix::process::CommandExt;
+    use std::time::Instant;
+
+    fn wait_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
+        let started = Instant::now();
+        while started.elapsed() < timeout {
+            if done() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        done()
+    }
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache_root = safe_cache_dir();
+    let cache_dir = cache_root.path().to_path_buf();
+    let local_image = tmpdir.path().join("local.sqsh");
+    fs::write(&local_image, "sqsh").expect("image");
+    let compose = write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        &format!(
+            r#"
+x-slurm:
+  cache_dir: {}
+  time: "00:10:00"
+  signal:
+    name: USR1
+    at_seconds: 60
+    shell: batch
+services:
+  app:
+    image: {}
+    command: /bin/true
+"#,
+            cache_dir.display(),
+            local_image.display()
+        ),
+    );
+    let started = tmpdir.path().join("srun.started");
+    let signals = tmpdir.path().join("srun.signals");
+    let stop = tmpdir.path().join("srun.stop");
+    // The service step stands in for srun: it records the signals it receives
+    // and runs until the test lets it finish. Other srun calls return at once.
+    let srun = tmpdir.path().join("srun");
+    write_script(
+        &srun,
+        &format!(
+            r#"#!/bin/bash
+if [[ "${{1:-}}" == "--help" ]]; then
+  echo "usage: srun --container-image=IMAGE"
+  exit 0
+fi
+if [[ " $* " != *"--job-name=hpc-compose:app"* ]]; then
+  exit 0
+fi
+trap 'echo USR1 >> {signals}' USR1
+touch {started}
+while [[ ! -e {stop} ]]; do sleep 0.1; done
+exit 0
+"#,
+            signals = shell_quote(&signals.display().to_string()),
+            started = shell_quote(&started.display().to_string()),
+            stop = shell_quote(&stop.display().to_string()),
+        ),
+    );
+    write_fake_scontrol(tmpdir.path());
+    let sbatch = write_fake_sbatch(tmpdir.path());
+    let script = tmpdir.path().join("job.sbatch");
+    let submit = run_cli(
+        tmpdir.path(),
+        &[
+            "up",
+            "--detach",
+            "-f",
+            compose.to_str().expect("path"),
+            "--skip-prepare",
+            "--no-preflight",
+            "--srun-bin",
+            srun.to_str().expect("path"),
+            "--sbatch-bin",
+            sbatch.to_str().expect("path"),
+            "--script-out",
+            script.to_str().expect("path"),
+        ],
+    );
+    assert_success(&submit);
+
+    let mut path_entries = vec![tmpdir.path().to_path_buf()];
+    if let Some(existing_path) = std::env::var_os("PATH") {
+        path_entries.extend(std::env::split_paths(&existing_path));
+    }
+    let path = std::env::join_paths(path_entries).expect("test PATH");
+    // Run the rendered script as Slurm would and deliver the B: signal to the
+    // batch shell only; the forwarding trap must relay it to the step.
+    let mut child = Command::new(test_bash_path())
+        .arg(&script)
+        .current_dir(tmpdir.path())
+        .env("PATH", &path)
+        .env("SLURM_JOB_ID", "12345")
+        .env("SLURM_JOB_NODELIST", "node01")
+        .env("SLURM_SUBMIT_DIR", tmpdir.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("spawn batch script");
+    let kill_job = |pid: u32| unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    };
+    if !wait_until(Duration::from_secs(30), || started.exists()) {
+        kill_job(child.id());
+        panic!("service step never started");
+    }
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGUSR1);
+    }
+    let delivered = wait_until(Duration::from_secs(10), || {
+        fs::read_to_string(&signals).is_ok_and(|text| text.contains("USR1"))
+    });
+    let still_running = child.try_wait().expect("poll batch script").is_none();
+    fs::write(&stop, "").expect("release step");
+    let finished = wait_until(Duration::from_secs(30), || {
+        child.try_wait().expect("poll batch script").is_some()
+    });
+    if !finished {
+        kill_job(child.id());
+    }
+    let status = child.wait().expect("wait batch script");
+    assert!(
+        delivered,
+        "USR1 sent to the batch shell must reach the srun step"
+    );
+    assert!(still_running, "forwarding the signal must not end the job");
+    assert!(
+        status.success(),
+        "job must complete after the step exits: {status:?}"
+    );
 }
 
 #[test]
@@ -262,12 +468,17 @@ x-slurm:
   cache_dir: {}
   job_name: alloc-demo
   nodes: 2
+  cpus_per_task: 2
   time: "00:10:00"
   reservation: dev
 services:
   app:
     image: {}
     command: ["echo", "ok"]
+    environment:
+      OMP_NUM_THREADS: '4'
+    x-slurm:
+      cpus_per_task: 2
 "#,
             cache_dir.display(),
             local_image.display()
@@ -297,7 +508,7 @@ exec "$@"
     );
     let scontrol = write_fake_scontrol(tmpdir.path());
     let env_log = tmpdir.path().join("alloc.env");
-    let output = run_cli(
+    let output = run_cli_with_env(
         tmpdir.path(),
         &[
             "alloc",
@@ -317,6 +528,7 @@ exec "$@"
                 env_log.display()
             ),
         ],
+        &[("SBATCH_GPUS", "9")],
     );
     assert_success(&output);
     let args = fs::read_to_string(salloc_log).expect("salloc args");
@@ -329,6 +541,8 @@ exec "$@"
     assert!(env.contains(compose.to_str().expect("compose")));
     assert!(env.contains(cache_dir.to_str().expect("cache")));
     assert!(env.contains("|2|node01"));
+    assert_eq!(stderr_text(&output).matches("HPC012").count(), 1);
+    assert!(!stderr_text(&output).contains("HPC014"));
 }
 
 #[test]
@@ -477,10 +691,15 @@ fn run_service_inside_allocation_uses_srun_without_sbatch() {
 name: run-alloc
 x-slurm:
   cache_dir: {}
+  cpus_per_task: 2
 services:
   app:
     image: {}
     command: ["echo", "base"]
+    environment:
+      OMP_NUM_THREADS: '4'
+    x-slurm:
+      cpus_per_task: 2
 "#,
             cache_dir.display(),
             local_image.display()
@@ -528,6 +747,7 @@ services:
         ],
         &[
             ("HPC_COMPOSE_ALLOCATION", "1"),
+            ("SBATCH_GPUS", "9"),
             ("SLURM_JOB_ID", "777"),
             ("SLURM_JOB_NODELIST", "node01"),
             ("SLURM_SUBMIT_DIR", tmpdir.path().to_str().expect("tmp")),
@@ -536,6 +756,8 @@ services:
     );
     assert_success(&output);
     assert!(stdout_text(&output).contains("using active Slurm allocation 777"));
+    assert_eq!(stderr_text(&output).matches("HPC012").count(), 1);
+    assert!(!stderr_text(&output).contains("HPC014"));
     assert!(
         !sbatch_called.exists(),
         "sbatch should not be called inside alloc"
@@ -3968,7 +4190,8 @@ JobID|NTasks|AveCPU|AveRSS|MaxRSS|TRESUsageInAve
     assert!(stdout.contains("rightsize status: complete"));
     assert!(stdout.contains("consider x-slurm.mem: 16G"));
     assert!(stdout.contains("consider services.training.x-slurm.cpus_per_task: 4"));
-    assert!(stdout.contains("consider x-slurm.gpus: 4"));
+    assert!(!stdout.contains("consider x-slurm.gpus:"));
+    assert!(stdout.contains("missing activity or ownership is unknown, not zero"));
     assert!(stdout.contains("consider x-slurm.time: 01:15:00"));
 
     let json = run_cli(
@@ -4003,6 +4226,209 @@ JobID|NTasks|AveCPU|AveRSS|MaxRSS|TRESUsageInAve
     assert!(recommendations.iter().any(|item| {
         item["target_path"] == "services.training.x-slurm.cpus_per_task" && item["suggested"] == "4"
     }));
+    assert!(
+        recommendations
+            .iter()
+            .all(|item| item["resource"] != "gpus")
+    );
+    let gpu = value["observations"]
+        .as_array()
+        .expect("observations")
+        .iter()
+        .find(|item| item["resource"] == "gpus")
+        .expect("GPU observation");
+    assert!(gpu["observed"].is_null());
+    assert!(gpu["utilization"].is_null());
+
+    // Valid attribution alone cannot establish coverage of the completed run.
+    let utc_accounting = fs::read_to_string(&accounting_output)
+        .expect("accounting")
+        .replace("2026-01-01T00:00:00", "2026-04-10T10:00:00Z")
+        .replace("2026-01-01T01:00:00", "2026-04-10T11:00:00Z");
+    fs::write(&accounting_output, utc_accounting).expect("UTC accounting");
+    fs::write(metrics_dir.join("gpu_processes.jsonl"), "").expect("empty process history");
+    let clock_checked_sacct = tmpdir.path().join("sacct-utc");
+    write_script(
+        &clock_checked_sacct,
+        &format!(
+            r#"#!/bin/bash
+set -euo pipefail
+case "$*" in
+  *JobIDRaw,JobName,State*)
+    [[ "${{TZ:-}}" == UTC && "${{SLURM_TIME_FORMAT:-}}" == '%Y-%m-%dT%H:%M:%SZ' ]] || exit 42
+    ;;
+esac
+exec {} "$@"
+"#,
+            shell_quote(&sacct.display().to_string())
+        ),
+    );
+    let compose_before = fs::read(&compose).expect("compose bytes");
+    for (case, seconds, interval) in [
+        ("regular", (0..=3600).step_by(60).collect::<Vec<_>>(), 60),
+        ("clustered", vec![0, 60, 120], 60),
+        ("long gap", vec![0, 60, 120, 3480, 3540, 3600], 60),
+        ("late start", (900..=3600).step_by(60).collect(), 60),
+        ("early end", (0..=2700).step_by(60).collect(), 60),
+        ("missing interval", (0..=3600).step_by(60).collect(), 0),
+    ] {
+        let mut rows = Vec::new();
+        for second in seconds {
+            let sampled_at = format!(
+                "2026-04-10T{:02}:{:02}:{:02}Z",
+                10 + second / 3600,
+                second % 3600 / 60,
+                second % 60
+            );
+            for index in 0..8 {
+                rows.push(
+                    serde_json::json!({
+                        "sampled_at": sampled_at, "node": "node01", "service": "training",
+                        "index": index.to_string(), "uuid": format!("GPU-{index}"),
+                        "utilization_gpu": if index < 3 { "70" } else { "0" },
+                        "memory_used_mib": if index < 3 { "4096" } else { "64" }
+                    })
+                    .to_string(),
+                );
+            }
+        }
+        fs::write(metrics_dir.join("gpu.jsonl"), rows.join("\n")).expect("GPU history");
+        fs::write(
+            metrics_dir.join("meta.json"),
+            serde_json::json!({
+                "interval_seconds": interval,
+                "collectors": [{"name": "gpu", "enabled": true, "available": true,
+                    "note": null, "last_sampled_at": "2026-04-10T11:00:00Z",
+                    "coverage": {"scope": "allocation", "expected_nodes": 1,
+                        "observed_nodes": 1, "degraded": false}}]
+            })
+            .to_string(),
+        )
+        .expect("sampler metadata");
+        let output = run_cli(
+            tmpdir.path(),
+            &[
+                "inspect",
+                "--rightsize",
+                "--format",
+                "json",
+                "-f",
+                compose.to_str().unwrap(),
+                "--sstat-bin",
+                sstat.to_str().unwrap(),
+                "--squeue-bin",
+                squeue.to_str().unwrap(),
+                "--sacct-bin",
+                clock_checked_sacct.to_str().unwrap(),
+            ],
+        );
+        assert_success(&output);
+        let report: Value = serde_json::from_str(&stdout_text(&output)).expect("rightsize report");
+        let candidates = report["recommendations"].as_array().expect("candidates");
+        assert_eq!(
+            candidates
+                .iter()
+                .any(|candidate| candidate["resource"] == "gpus"),
+            case == "regular",
+            "{case}: {report}"
+        );
+        assert!(
+            candidates
+                .iter()
+                .any(|candidate| candidate["resource"] == "memory"),
+            "{case}"
+        );
+        let observation = report["observations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|observation| observation["resource"] == "gpus")
+            .unwrap();
+        assert_eq!(observation["observed"], "3", "{case}");
+        assert_eq!(
+            observation["confidence"],
+            if case == "regular" { "medium" } else { "low" },
+            "{case}"
+        );
+        if case != "regular" {
+            assert!(
+                report["notes"].as_array().unwrap().iter().any(|note| note
+                    .as_str()
+                    .unwrap()
+                    .contains("GPU reduction recommendation withheld")),
+                "{case}"
+            );
+        }
+        if interval > 0 {
+            assert!(
+                observation["note"]
+                    .as_str()
+                    .unwrap()
+                    .contains("longest gap"),
+                "{case}"
+            );
+        }
+    }
+    assert_eq!(fs::read(&compose).expect("compose bytes"), compose_before);
+
+    let successful_accounting = fs::read_to_string(&accounting_output).expect("accounting");
+    for state in ["FAILED", "CANCELLED", "TIMEOUT"] {
+        fs::write(&sacct_state, format!("{state}\n")).expect("scheduler state");
+        fs::write(
+            &accounting_output,
+            successful_accounting.replace("COMPLETED|0:0", &format!("{state}|1:0")),
+        )
+        .expect("failed accounting");
+        let failed = run_cli(
+            tmpdir.path(),
+            &[
+                "inspect",
+                "--rightsize",
+                "-f",
+                compose.to_str().expect("path"),
+                "--format",
+                "json",
+                "--sstat-bin",
+                sstat.to_str().expect("path"),
+                "--squeue-bin",
+                squeue.to_str().expect("path"),
+                "--sacct-bin",
+                sacct.to_str().expect("path"),
+            ],
+        );
+        assert_success(&failed);
+        let failed: Value = serde_json::from_str(&stdout_text(&failed)).expect("failure report");
+        // Reductions are withheld; a run stopped at its time limit gets an increase.
+        let resources = failed["recommendations"]
+            .as_array()
+            .expect("recommendations")
+            .iter()
+            .map(|recommendation| recommendation["resource"].as_str().expect("resource"))
+            .collect::<Vec<_>>();
+        let expected: Vec<&str> = if state == "TIMEOUT" {
+            vec!["time"]
+        } else {
+            vec![]
+        };
+        assert_eq!(resources, expected, "{state}");
+        assert!(
+            !failed["observations"]
+                .as_array()
+                .expect("observations")
+                .is_empty(),
+            "{state}"
+        );
+        assert!(
+            failed["notes"]
+                .as_array()
+                .expect("notes")
+                .iter()
+                .any(|note| note.as_str().is_some_and(
+                    |note| note.contains("resource reduction recommendations withheld")
+                )),
+            "{state}"
+        );
+    }
 }
 
 #[test]
@@ -4512,6 +4938,18 @@ JobID|NTasks|AveCPU|AveRSS|MaxRSS|TRESUsageInAve
     assert_eq!(value["job_id"], Value::from("13579"));
     assert_eq!(value["scheduler_state"], Value::from("RUNNING"));
     assert_eq!(value["complete"], Value::from(false));
+    assert!(
+        value["recommendations"]
+            .as_array()
+            .expect("recommendations")
+            .is_empty()
+    );
+    assert!(
+        !value["observations"]
+            .as_array()
+            .expect("observations")
+            .is_empty()
+    );
     assert!(
         value["notes"]
             .as_array()
@@ -6622,7 +7060,7 @@ fn notebook_dry_run_renders_jupyter_launcher_without_submitting() {
 fn notebook_dry_run_format_json_emits_json_preview() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let script_out = tmpdir.path().join("notebook.sbatch");
-    let output = run_cli(
+    let output = run_cli_with_env(
         tmpdir.path(),
         &[
             "notebook",
@@ -6635,6 +7073,7 @@ fn notebook_dry_run_format_json_emits_json_preview() {
             "--script-out",
             script_out.to_str().expect("path"),
         ],
+        &[("SBATCH_GPUS", "9")],
     );
     assert_success(&output);
     let payload: Value = serde_json::from_str(&stdout_text(&output)).expect("dry-run json");
@@ -6643,10 +7082,73 @@ fn notebook_dry_run_format_json_emits_json_preview() {
     assert_eq!(payload["kind"], "jupyter");
     assert_eq!(payload["script_path"], script_out.display().to_string());
     assert!(payload["cache_dir"].as_str().is_some());
+    assert_eq!(static_notice_counts(&output).get("AP-A11"), Some(&1));
     assert!(
         script_out.exists(),
         "dry-run json should still write the launcher script"
     );
+    assert!(
+        !tmpdir
+            .path()
+            .join(".hpc-compose/latest-notebook.json")
+            .exists()
+    );
+}
+
+#[test]
+fn notebook_json_preflight_preserves_specific_host_blockers() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache = safe_cache_dir();
+    let settings = tmpdir.path().join("settings.toml");
+    fs::write(
+        &settings,
+        format!(
+            "version = 1\n[defaults.cache]\ndir = {:?}\n",
+            cache.path().display().to_string()
+        ),
+    )
+    .expect("settings");
+    let enroot = write_fake_enroot(tmpdir.path());
+    let srun = write_fake_srun(tmpdir.path());
+    let missing_sbatch = tmpdir.path().join("missing-sbatch");
+    let output = run_cli(
+        tmpdir.path(),
+        &[
+            "--settings-file",
+            settings.to_str().expect("path"),
+            "notebook",
+            "--kind",
+            "jupyter",
+            "--format",
+            "json",
+            "--enroot-bin",
+            enroot.to_str().expect("path"),
+            "--srun-bin",
+            srun.to_str().expect("path"),
+            "--sbatch-bin",
+            missing_sbatch.to_str().expect("path"),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(3));
+    assert!(stdout_text(&output).is_empty());
+    let stderr = stderr_text(&output);
+    let notices: Vec<Value> = stderr
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    assert!(
+        notices.iter().any(|notice| notice["level"] == "error"
+            && notice["message"].as_str().is_some_and(|message| message
+                .contains(missing_sbatch.to_str().expect("path"))
+                && message.contains("was not found"))
+            && notice["remediation"]
+                .as_str()
+                .is_some_and(|remediation| remediation.contains("--sbatch-bin"))),
+        "specific host blocker should be emitted as a JSON notice: {stderr}"
+    );
+    assert!(!stderr.contains("Summary:"));
+    assert!(!stderr.contains("Blockers:"));
+    assert!(!tmpdir.path().join("hpc-compose-notebook.sbatch").exists());
     assert!(
         !tmpdir
             .path()
@@ -10118,6 +10620,179 @@ fn up_dry_run_skips_preflight_prepare_scheduler_tools_and_locks() {
         !cache_root.path().join("source").exists(),
         "dry-run must not stage a source-provenance snapshot"
     );
+}
+
+#[test]
+fn lint_and_up_dry_run_emit_static_advisories_without_tool_or_state_writes() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache_root = safe_cache_dir();
+    let compose = write_static_advisory_compose(tmpdir.path(), cache_root.path());
+    let original = fs::read_to_string(&compose).expect("compose");
+    let tool_log = tmpdir.path().join("tool-invocations.log");
+    let enroot = write_failing_tool(tmpdir.path(), "enroot", &tool_log);
+    let srun = write_failing_tool(tmpdir.path(), "srun", &tool_log);
+    let sbatch = write_failing_tool(tmpdir.path(), "sbatch", &tool_log);
+    let apptainer = write_failing_tool(tmpdir.path(), "apptainer", &tool_log);
+    let singularity = write_failing_tool(tmpdir.path(), "singularity", &tool_log);
+    let path = format!(
+        "{}:{}",
+        tmpdir.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let environment = [("PATH", path.as_str()), ("SBATCH_GPUS", "2")];
+
+    let lint = run_cli_with_env(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            compose.to_str().expect("path"),
+            "--allow-warnings",
+            "--format",
+            "json",
+        ],
+        &environment,
+    );
+    assert_success(&lint);
+    let payload: Value = serde_json::from_str(&stdout_text(&lint)).expect("lint JSON");
+    let mut expected_counts = BTreeMap::new();
+    for finding in payload["findings"].as_array().expect("lint findings") {
+        *expected_counts
+            .entry(finding["code"].as_str().expect("code").to_string())
+            .or_default() += 1;
+    }
+    assert_eq!(expected_counts.len(), 4, "{payload}");
+    expected_counts.insert("AP-A11".to_string(), 1);
+
+    for no_preflight in [false, true] {
+        let script_out = tmpdir.path().join(format!("preview-{no_preflight}.sbatch"));
+        let mut args = vec![
+            "up",
+            "--dry-run",
+            "--format",
+            "json",
+            "-f",
+            compose.to_str().expect("path"),
+            "--enroot-bin",
+            enroot.to_str().expect("path"),
+            "--srun-bin",
+            srun.to_str().expect("path"),
+            "--sbatch-bin",
+            sbatch.to_str().expect("path"),
+            "--apptainer-bin",
+            apptainer.to_str().expect("path"),
+            "--singularity-bin",
+            singularity.to_str().expect("path"),
+            "--script-out",
+            script_out.to_str().expect("path"),
+        ];
+        if no_preflight {
+            args.push("--no-preflight");
+        }
+        let output = run_cli_with_env(tmpdir.path(), &args, &environment);
+        assert_success(&output);
+        serde_json::from_str::<Value>(&stdout_text(&output)).expect("up JSON stdout");
+        assert_eq!(static_notice_counts(&output), expected_counts);
+        assert!(
+            script_out.exists(),
+            "explicit script output should be honored"
+        );
+    }
+
+    assert!(
+        !tool_log.exists(),
+        "{}",
+        fs::read_to_string(&tool_log).unwrap_or_default()
+    );
+    assert_eq!(
+        fs::read_to_string(&compose).expect("compose after diagnostics"),
+        original
+    );
+    assert!(
+        !tmpdir.path().join(".hpc-compose").exists(),
+        "diagnostic-only paths must not create project settings, locks, or tracking state"
+    );
+    assert_eq!(
+        fs::read_dir(cache_root.path())
+            .expect("cache contents")
+            .count(),
+        0,
+        "diagnostic-only paths must not prepare images or create snapshots"
+    );
+}
+
+#[test]
+fn up_static_advisories_preserve_launch_requests_and_are_not_duplicated_by_preflight() {
+    for no_preflight in [true, false] {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let cache_root = safe_cache_dir();
+        let compose = write_static_advisory_compose(tmpdir.path(), cache_root.path());
+        let enroot = write_fake_enroot(tmpdir.path());
+        let srun_log = tmpdir.path().join("srun.log");
+        let srun = write_fake_srun_capture(tmpdir.path(), &srun_log);
+        let sbatch = write_fake_sbatch_runs_script(tmpdir.path());
+        let script_out = tmpdir.path().join("submitted.sbatch");
+        let lint = run_cli(
+            tmpdir.path(),
+            &[
+                "lint",
+                "-f",
+                compose.to_str().expect("path"),
+                "--allow-warnings",
+                "--format",
+                "json",
+            ],
+        );
+        assert_success(&lint);
+        let lint: Value = serde_json::from_str(&stdout_text(&lint)).expect("lint JSON");
+        let mut expected_counts = BTreeMap::new();
+        for finding in lint["findings"].as_array().expect("lint findings") {
+            *expected_counts
+                .entry(finding["code"].as_str().expect("code").to_string())
+                .or_default() += 1;
+        }
+        expected_counts.insert("AP-A11".to_string(), 1);
+        let mut args = vec![
+            "up",
+            "--detach",
+            "--format",
+            "json",
+            "-f",
+            compose.to_str().expect("path"),
+            "--enroot-bin",
+            enroot.to_str().expect("path"),
+            "--srun-bin",
+            srun.to_str().expect("path"),
+            "--sbatch-bin",
+            sbatch.to_str().expect("path"),
+            "--script-out",
+            script_out.to_str().expect("path"),
+        ];
+        if no_preflight {
+            args.push("--no-preflight");
+        }
+        let output = run_cli_with_env(tmpdir.path(), &args, &[("SBATCH_GPUS", "2")]);
+        assert_success(&output);
+        let payload: Value = serde_json::from_str(&stdout_text(&output)).expect("up JSON");
+        assert_eq!(payload["job_id"], "12345");
+        assert_eq!(static_notice_counts(&output), expected_counts);
+
+        let script = fs::read_to_string(&script_out).expect("rendered script");
+        assert!(script.contains("#SBATCH --ntasks=1"));
+        assert!(script.contains("#SBATCH --cpus-per-task=4"));
+        assert!(script.contains("#SBATCH --gpus=1"));
+        let calls = fs::read_to_string(&srun_log).expect("captured srun arguments");
+        let launches: Vec<_> = calls
+            .lines()
+            .filter(|line| line.starts_with("args:"))
+            .collect();
+        assert_eq!(launches.len(), 2, "{calls}");
+        for launch in launches {
+            assert!(launch.contains("--ntasks=1"), "{launch}");
+            assert!(launch.contains("--cpus-per-task=3"), "{launch}");
+            assert!(launch.contains("--gpus=1"), "{launch}");
+        }
+    }
 }
 
 #[test]

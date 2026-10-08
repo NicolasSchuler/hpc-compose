@@ -1,0 +1,23 @@
+# Constructed context calibration; not a modified repository workflow.
+runtime:
+  backend: host
+x-slurm:
+  nodes: 2
+  ntasks_per_node: 1
+  cpus_per_task: 2
+  cache_dir: /cluster/shared/hpc-compose-cache
+x-env:
+  env:
+    OMP_NUM_THREADS: "3"
+services:
+  worker:
+    extends:
+      file: base.yaml
+      service: worker
+    x-slurm:
+      cpus_per_task: 2
+    environment:
+      OMP_NUM_THREADS: "4"
+    x-env:
+      env:
+        OMP_NUM_THREADS: "2"

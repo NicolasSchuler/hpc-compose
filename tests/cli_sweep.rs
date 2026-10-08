@@ -148,6 +148,90 @@ fn sweep_dry_run_expands_trials_without_writing_tracking() {
 }
 
 #[test]
+fn sweep_static_advisories_follow_resolved_trials_in_dry_run_and_submission() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache = safe_cache_dir();
+    let compose = write_compose(
+        tmpdir.path(),
+        "static-sweep.yaml",
+        &format!(
+            r#"name: static-sweep
+x-slurm:
+  cache_dir: {}
+  nodes: 1
+  ntasks: 1
+  cpus_per_task: 2
+sweep:
+  parameters:
+    threads: [1, 4]
+  matrix: full
+services:
+  trainer:
+    image: python:3.11
+    command: /bin/true
+    environment:
+      OMP_NUM_THREADS: '${{threads}}'
+    x-slurm:
+      cpus_per_task: 2
+"#,
+            cache.path().display()
+        ),
+    );
+    let sbatch = write_incrementing_sbatch(tmpdir.path(), 11111);
+    for dry_run in [true, false] {
+        let mut args = vec![
+            "sweep",
+            "submit",
+            "-f",
+            compose.to_str().expect("path"),
+            "--format",
+            "json",
+            "--skip-prepare",
+            "--sbatch-bin",
+            sbatch.to_str().expect("path"),
+        ];
+        args.push(if dry_run {
+            "--dry-run"
+        } else {
+            "--no-preflight"
+        });
+        let output = run_cli_with_env(tmpdir.path(), &args, &[("SBATCH_GPUS", "9")]);
+        assert_success(&output);
+        let payload: Value = serde_json::from_str(&stdout_text(&output)).expect("sweep JSON");
+        assert_eq!(payload["dry_run"], dry_run);
+        let notices: Vec<Value> = stderr_text(&output)
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("JSON notice"))
+            .collect();
+        assert_eq!(
+            notices
+                .iter()
+                .filter(|notice| notice["code"] == "AP-D27")
+                .count(),
+            1
+        );
+        assert_eq!(
+            notices
+                .iter()
+                .filter(|notice| notice["code"] == "AP-A11")
+                .count(),
+            2
+        );
+        if dry_run {
+            assert!(!tmpdir.path().join("sbatch-counter").exists());
+            assert!(!tmpdir.path().join(".hpc-compose").exists());
+            assert_eq!(
+                fs::read_dir(cache.path()).expect("cache contents").count(),
+                0
+            );
+        } else {
+            assert_eq!(payload["manifest"]["trials"][0]["job_id"], "11111");
+            assert_eq!(payload["manifest"]["trials"][1]["job_id"], "11112");
+        }
+    }
+}
+
+#[test]
 fn sweep_submit_persists_manifest_and_sweep_trial_records() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let cache = safe_cache_dir();

@@ -266,6 +266,7 @@ output_schemas! {
     "rendezvous-register" => super::runtime::RendezvousRegisterOutput,
     "explain" => super::spec::ExplainOutput,
     "lint" => super::spec::LintOutput,
+    "scan" => super::spec::ScanOutput,
     "plan" => super::spec::PlanOutput,
     "context" => super::spec::ContextOutput,
     "workspace-status" => super::WorkspaceStatusOutput,
@@ -476,6 +477,27 @@ mod tests {
     }
 
     #[test]
+    fn preflight_schema_accepts_omitted_empty_analysis_sections() {
+        let output = serde_json::to_value(super::PreflightOutput::new(
+            crate::diagnostics::Report::default().grouped(),
+        ))
+        .expect("empty preflight output");
+        let schema: serde_json::Value =
+            serde_json::from_str(&output_schema_json("preflight").expect("preflight schema"))
+                .expect("schema JSON");
+        for name in ["static_findings", "limitations", "limitation_details"] {
+            assert!(output.get(name).is_none());
+            assert!(schema["properties"].get(name).is_some());
+        }
+        for field in schema["required"].as_array().expect("required fields") {
+            assert!(
+                output.get(field.as_str().expect("field name")).is_some(),
+                "schema requires a field omitted from empty preflight output: {field}"
+            );
+        }
+    }
+
+    #[test]
     fn effective_config_schema_accepts_omitted_empty_software_environments() {
         let spec = hpc_compose::spec::ComposeSpec::load_with_interpolation_vars_from_str(
             Path::new("compose.yaml"),
@@ -590,6 +612,7 @@ mod tests {
             "pull",
             "reach",
             "rendezvous-register",
+            "scan",
             "sweep-list",
             "sweep-observe",
             "sweep-results",

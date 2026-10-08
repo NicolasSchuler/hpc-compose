@@ -8,7 +8,7 @@ hpc\-compose lint [OPTIONS]
 .fi
 .SH DESCRIPTION
 .PP
-Run stricter static checks on a validated compose specification. Lint catches suspicious authoring choices that are structurally valid but often risky on shared HPC systems.
+Run stricter static checks on a validated compose specification. Lint reports risky dependencies, conflicting declared resource requests, and explicit thread settings without probing the host or cluster. Use \-\-verbose or \-\-format json to inspect analysis limitations; an unknown result is not a passed check.
 .SH OPTIONS
 .TP
 \fB-f\fR, \fB--file\fR \fIFILE\fR
@@ -25,6 +25,12 @@ Apply every auto\-fixable finding to the compose file in place.
 .TP
 \fB--dry\-run\fR
 With \-\-fix, print a unified diff of the proposed changes without writing.
+.TP
+\fB--select\fR \fISELECTOR\fR
+Report only these rules (catalog id such as AP\-C03, mechanism node such as M1.2, element such as AP\-C, consequence F1\-F8, tier T1\-T5, legacy code, or ALL); replaces [lint].select.
+.TP
+\fB--ignore\fR \fISELECTOR\fR
+Do not report these rules; adds to [lint].ignore.
 .TP
 \fB--format\fR \fIFORMAT\fR
 Output format. Possible values: text, json.
@@ -59,4 +65,4 @@ hpc\-compose lint \-f compose.yaml \-\-allow\-warnings
 hpc\-compose lint \-f compose.yaml \-\-format json
 .fi
 .SH SEE ALSO
-hpc\-compose(1), hpc\-compose\-alloc(1), hpc\-compose\-artifacts(1), hpc\-compose\-cache(1), hpc\-compose\-cancel(1), hpc\-compose\-checkpoints(1), hpc\-compose\-clean(1), hpc\-compose\-completions(1), hpc\-compose\-config(1), hpc\-compose\-context(1), hpc\-compose\-debug(1), hpc\-compose\-dev(1), hpc\-compose\-diff(1), hpc\-compose\-docs(1), hpc\-compose\-doctor(1), hpc\-compose\-down(1), hpc\-compose\-evolve(1), hpc\-compose\-examples(1), hpc\-compose\-experiment(1), hpc\-compose\-explain(1), hpc\-compose\-feedback(1), hpc\-compose\-germinate(1), hpc\-compose\-inspect(1), hpc\-compose\-jobs(1), hpc\-compose\-logs(1), hpc\-compose\-lsp(1), hpc\-compose\-new(1), hpc\-compose\-notebook(1), hpc\-compose\-plan(1), hpc\-compose\-preflight(1), hpc\-compose\-prepare(1), hpc\-compose\-ps(1), hpc\-compose\-pull(1), hpc\-compose\-reach(1), hpc\-compose\-render(1), hpc\-compose\-rendezvous(1), hpc\-compose\-replay(1), hpc\-compose\-run(1), hpc\-compose\-schema(1), hpc\-compose\-score(1), hpc\-compose\-setup(1), hpc\-compose\-shell(1), hpc\-compose\-stats(1), hpc\-compose\-status(1), hpc\-compose\-sweep(1), hpc\-compose\-test(1), hpc\-compose\-tmux(1), hpc\-compose\-up(1), hpc\-compose\-validate(1), hpc\-compose\-watch(1), hpc\-compose\-weather(1), hpc\-compose\-when(1), hpc\-compose\-workspace(1)
+hpc\-compose(1), hpc\-compose\-alloc(1), hpc\-compose\-artifacts(1), hpc\-compose\-cache(1), hpc\-compose\-cancel(1), hpc\-compose\-checkpoints(1), hpc\-compose\-clean(1), hpc\-compose\-completions(1), hpc\-compose\-config(1), hpc\-compose\-context(1), hpc\-compose\-debug(1), hpc\-compose\-dev(1), hpc\-compose\-diff(1), hpc\-compose\-docs(1), hpc\-compose\-doctor(1), hpc\-compose\-down(1), hpc\-compose\-evolve(1), hpc\-compose\-examples(1), hpc\-compose\-experiment(1), hpc\-compose\-explain(1), hpc\-compose\-feedback(1), hpc\-compose\-germinate(1), hpc\-compose\-inspect(1), hpc\-compose\-jobs(1), hpc\-compose\-logs(1), hpc\-compose\-lsp(1), hpc\-compose\-new(1), hpc\-compose\-notebook(1), hpc\-compose\-plan(1), hpc\-compose\-preflight(1), hpc\-compose\-prepare(1), hpc\-compose\-ps(1), hpc\-compose\-pull(1), hpc\-compose\-reach(1), hpc\-compose\-render(1), hpc\-compose\-rendezvous(1), hpc\-compose\-replay(1), hpc\-compose\-run(1), hpc\-compose\-scan(1), hpc\-compose\-schema(1), hpc\-compose\-score(1), hpc\-compose\-setup(1), hpc\-compose\-shell(1), hpc\-compose\-stats(1), hpc\-compose\-status(1), hpc\-compose\-sweep(1), hpc\-compose\-test(1), hpc\-compose\-tmux(1), hpc\-compose\-up(1), hpc\-compose\-validate(1), hpc\-compose\-watch(1), hpc\-compose\-weather(1), hpc\-compose\-when(1), hpc\-compose\-workspace(1)

@@ -809,6 +809,22 @@ const EXAMPLES: &[ExampleInfo] = &[
             "checkpoints",
         ],
     },
+    ExampleInfo {
+        name: "static-checks",
+        path: "examples/static-checks.yaml",
+        availability: ExampleAvailability::RepositoryFile,
+        category: "basics",
+        demonstrates: "Explicit CPU requests and OpenMP launch settings with a completion dependency.",
+        start_when: "You want a finite host-backend example for static resource checks.",
+        tags: &[
+            "beginner",
+            "host",
+            "lint",
+            "resources",
+            "depends-on",
+            "finite",
+        ],
+    },
 ];
 
 #[cfg(test)]

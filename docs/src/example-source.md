@@ -417,3 +417,11 @@ Source: `examples/preemptible-checkpoint.yaml`
 ```yaml
 {{#include ../../examples/preemptible-checkpoint.yaml}}
 ```
+
+## Static Checks
+
+Source: `examples/static-checks.yaml`
+
+```yaml
+{{#include ../../examples/static-checks.yaml}}
+```

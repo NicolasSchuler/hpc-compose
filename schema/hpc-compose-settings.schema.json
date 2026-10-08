@@ -34,9 +34,44 @@
     },
     "watch": {
       "$ref": "#/definitions/watchSettings"
+    },
+    "lint": {
+      "$ref": "#/definitions/lintSettings"
     }
   },
   "definitions": {
+    "lintSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Rule selection for lint and editor diagnostics. Selectors name a catalog entry (AP-C03), a mechanism node (M1, M1.2, M1.2.4), a script element (AP-B), a consequence (F1-F8), a detectability tier (T1-T5), a legacy code (HPC009) or ALL; the most specific matching selector decides, and an ignore wins a tie.",
+      "properties": {
+        "select": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Rules to report. Every rule when unset; `lint --select` replaces it."
+        },
+        "extend_select": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Rules to report in addition to select."
+        },
+        "ignore": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Rules never to report; `lint --ignore` adds to it."
+        },
+        "severity": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "enum": ["warning", "error"] },
+          "description": "Severity overrides by selector."
+        },
+        "per_service_ignores": {
+          "type": "object",
+          "additionalProperties": { "type": "array", "items": { "type": "string" } },
+          "description": "Rules to ignore for one service's findings, by service name."
+        }
+      }
+    },
     "watchSettings": {
       "type": "object",
       "additionalProperties": false,

@@ -89,13 +89,15 @@ fn resource_profile_defaults_include_new_resource_fields() {
     profiles.insert(
         "accelerated".to_string(),
         ResourceProfile {
-            gres: Some("gpu:a100:2".into()),
+            // --gpus-per-node excludes a GPU gres, so carry another resource.
+            gres: Some("nvme:1".into()),
             gpus_per_node: Some(2),
             gpus_per_task: Some(1),
             cpus_per_gpu: Some(8),
             mem_per_gpu: Some("24G".into()),
             gpu_bind: Some("closest".into()),
-            cpu_bind: Some("cores".into()),
+            // srun rejects hint with a cpu_bind type; verbose reporting is allowed.
+            cpu_bind: Some("verbose".into()),
             mem_bind: Some("local".into()),
             distribution: Some("block:block".into()),
             hint: Some("nomultithread".into()),
@@ -125,13 +127,13 @@ fn resource_profile_defaults_include_new_resource_fields() {
     )
     .expect("profile defaults");
 
-    assert_eq!(plan.slurm.gres.as_deref(), Some("gpu:a100:2"));
+    assert_eq!(plan.slurm.gres.as_deref(), Some("nvme:1"));
     assert_eq!(plan.slurm.gpus_per_node, Some(2));
     assert_eq!(plan.slurm.gpus_per_task, Some(1));
     assert_eq!(plan.slurm.cpus_per_gpu, Some(8));
     assert_eq!(plan.slurm.mem_per_gpu.as_deref(), Some("24G"));
     assert_eq!(plan.slurm.gpu_bind.as_deref(), Some("closest"));
-    assert_eq!(plan.slurm.cpu_bind.as_deref(), Some("cores"));
+    assert_eq!(plan.slurm.cpu_bind.as_deref(), Some("verbose"));
     assert_eq!(plan.slurm.mem_bind.as_deref(), Some("local"));
     assert_eq!(plan.slurm.distribution.as_deref(), Some("block:block"));
     assert_eq!(plan.slurm.hint.as_deref(), Some("nomultithread"));
@@ -401,6 +403,30 @@ fn build_execution_rejects_ambiguous_mixed_forms() {
         "app",
     );
     assert!(result.is_err());
+}
+
+#[test]
+fn build_execution_rejects_exec_form_starting_with_an_option() {
+    // Regression: argv ['-N', '2', 'hostname'] rendered as 'srun ... -N 2 hostname',
+    // so srun took the user's command as its own options.
+    let err = build_execution(
+        None,
+        Some(&CommandSpec::Vec(vec![
+            "-N".into(),
+            "2".into(),
+            "hostname".into(),
+        ])),
+        None,
+        "app",
+    )
+    .expect_err("leading option in exec form");
+    assert!(
+        err.to_string()
+            .contains("srun would parse as its own option")
+    );
+
+    // Shell form and a working_dir wrapper put /bin/sh first, so they stay valid.
+    assert!(build_execution(None, Some(&CommandSpec::String("-x".into())), None, "app").is_ok());
 }
 
 #[test]

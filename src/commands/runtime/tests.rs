@@ -104,6 +104,7 @@ fn context_for(compose: &Path, cwd: &Path) -> ResolvedContext {
         interpolation_vars: BTreeMap::new(),
         interpolation_var_sources: BTreeMap::new(),
         watch: Default::default(),
+        lint: Default::default(),
     }
 }
 
@@ -955,7 +956,7 @@ fn local_submit_support_and_warning_helpers_cover_non_linux_paths() {
     fs::write(
             &extra_args,
             format!(
-                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\n    x-slurm:\n      extra_srun_args:\n        - --exclusive\nx-slurm:\n  cache_dir: {}\n",
+                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\n    x-slurm:\n      extra_srun_args:\n        - --network=site\nx-slurm:\n  cache_dir: {}\n",
                 local_image.display(),
                 tmpdir.path().join("cache-extra").display()
             ),

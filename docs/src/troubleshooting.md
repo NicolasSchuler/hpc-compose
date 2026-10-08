@@ -29,6 +29,10 @@ For opaque CLI failures, add global `-v` or `--debug`; set `RUST_LOG` when you n
 | Mounted symlink exists on the host but fails in the container | The symlink target is outside the mounted directory. | Copy the real file into the mounted directory or mount the target directory. |
 | Anonymous pull or registry warning | Registry credentials are missing or rate limits apply. | Configure credentials before relying on private or rate-limited images. |
 | Services start in the wrong order | Dependency condition or readiness is too weak. | Use `service_healthy` with `readiness`, or `service_completed_successfully` for DAG stages. |
+| `HPC010` or `HPC011`: declared concurrent requests exceed a declared budget | Potentially concurrent service steps request more CPUs or GPUs than the comparable explicit budget. | Review the named services and arithmetic; correct requests, placement, or completion dependencies. This finding does not measure utilization or prove runtime oversubscription. |
+| `HPC012`: OpenMP thread setting exceeds the service CPU request | Explicit scalar `OMP_NUM_THREADS` is larger than the service's explicit `cpus_per_task`. | Align the launch setting and CPU request with the workload; also inspect commands and hooks that may change the environment. |
+| `HPC014`: submission resource override differs or adds a request | A supported resource-related `SBATCH_*` input variable differs from the configured directive or supplies a resource option outside the spec. | Unset unintended overrides and encode the intended request in the spec where supported, then rerun preflight on the submission host. Matching values are benign; the advisory shows the override and the configured value (cut to 96 characters). |
+| Static analysis reports limitations but no findings | Missing declarations, unsupported request forms, or raw options leave a comparison unknown. | Read `lint --verbose` or `lint --format json`; make declarations explicit where practical. Absence of a finding is not a resource-fit guarantee. |
 | No service logs exist | The batch script failed before launching a service. | Use `debug` to see scheduler state, the tracked top-level batch log tail, and missing-log hints. |
 | `dev` reports no watchable source directories | Services only mount files, missing paths, cache paths, or container-only paths. | Mount the source as a host directory or pass `hpc-compose dev --watch-paths ./src -f compose.yaml`. |
 | Readiness never passes | Probe target, pattern, host, or dependency timing does not match the real service. | Inspect the service log with `logs --service <name>` and try a finite `hpc-compose test --local` or short `test --submit` spec. |
@@ -53,6 +57,10 @@ Use `depends_on` with `condition: service_healthy` when a dependent must wait fo
 Use `condition: service_completed_successfully` for one-shot DAG stages where the next service should start only after the previous stage exits with status `0`, such as preprocess -> train -> postprocess.
 
 When a TCP port opens before the service is fully usable, prefer HTTP or log-based readiness over TCP readiness.
+
+`readiness.type: sleep` only waits for a fixed duration. If a `service_healthy`
+dependency uses it, `HPC013` recommends an observed readiness signal. Increasing
+the delay does not establish readiness.
 
 Inspect the normalized readiness probe without starting or submitting anything:
 
@@ -79,9 +87,9 @@ Use `plan` for the static preview. It never prepares images, runs preflight, cal
 hpc-compose plan --show-script -f compose.yaml
 ```
 
-Use `up --dry-run` when you need an owner-only rendered script without running
-preflight, preparing images, contacting SSH or Slurm, launching, or writing
-tracked job state:
+Use `up --dry-run` when you need static findings and an owner-only rendered
+script without host probes, preparing images, contacting SSH or Slurm,
+launching, or writing tracked job state:
 
 ```bash
 hpc-compose up --dry-run -f compose.yaml

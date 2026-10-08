@@ -64,7 +64,8 @@ thread_local! {
 }
 
 pub(super) fn render_report(report: &Report, verbose: bool) -> String {
-    if report.items.is_empty() {
+    if report.items.is_empty() && report.static_findings.is_empty() && report.limitations.is_empty()
+    {
         return String::new();
     }
 
@@ -127,6 +128,32 @@ pub(super) fn render_report(report: &Report, verbose: bool) -> String {
             "Passed checks: {}",
             term::styled_success(&grouped.summary.passed_checks.to_string())
         ));
+    }
+
+    if !grouped.limitations.is_empty() {
+        lines.push(format!(
+            "Limitations: {} categories of undetermined comparisons, not counted as passed{}",
+            grouped.limitations.len(),
+            if verbose {
+                "."
+            } else {
+                "; use --verbose or --format json for details."
+            }
+        ));
+        if verbose {
+            lines.extend(
+                grouped
+                    .limitations
+                    .iter()
+                    .map(|limitation| format!("- {limitation}")),
+            );
+            lines.extend(
+                grouped
+                    .limitation_details
+                    .iter()
+                    .map(|detail| format!("- {}", detail.render())),
+            );
+        }
     }
 
     lines.join("\n")
@@ -326,6 +353,7 @@ mod tests {
                     remediation: Some("repair".into()),
                 },
             ],
+            ..Report::default()
         };
         let macos_note = if crate::platform::is_macos() {
             "\nnote: macOS is an authoring-only platform; missing Slurm/Enroot runtime tools are expected here. Run from a Linux Slurm login node."
@@ -347,7 +375,7 @@ mod tests {
                 )
             );
             assert!(!report.render().ends_with('\n'));
-            assert_eq!(Report { items: Vec::new() }.render(), "");
+            assert_eq!(Report::default().render(), "");
         });
 
         crate::term::with_test_color_policy(crate::term::ColorPolicy::Always, || {

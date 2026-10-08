@@ -24,13 +24,15 @@ services:
   trainer:
     image: python:3.12-slim
     command: python train.py
+    environment:
+      OMP_NUM_THREADS: '4'
     x-slurm:
       cpus_per_task: 8
 "#,
             cache_root.path().display()
         ),
     );
-    let output = run_cli(
+    let output = run_cli_with_env(
         tmpdir.path(),
         &[
             "germinate",
@@ -42,6 +44,7 @@ services:
             "--format",
             "json",
         ],
+        &[("SBATCH_GPUS", "9")],
     );
     assert_success(&output);
     let value: Value = serde_json::from_str(&stdout_text(&output)).expect("germinate json");
@@ -54,6 +57,26 @@ services:
     assert!(script.contains("#SBATCH --mem=1G"));
     assert!(script.contains("#SBATCH --gpus=1"));
     assert!(script.contains("METRICS_INTERVAL_SECONDS=5"));
+    let notices: Vec<Value> = stderr_text(&output)
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("JSON notice"))
+        .collect();
+    // Catalog codes of the former HPC012 and HPC014.
+    for code in ["AP-D27", "AP-A11"] {
+        assert_eq!(
+            notices
+                .iter()
+                .filter(|notice| notice["code"] == code)
+                .count(),
+            1
+        );
+    }
+    assert!(notices.iter().any(|notice| {
+        notice["code"] == "AP-D27"
+            && notice["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("cpus_per_task=1"))
+    }));
 }
 
 #[test]

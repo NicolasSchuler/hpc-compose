@@ -28,6 +28,7 @@ use crate::commands::load;
 use crate::output;
 pub(crate) use crate::output::runtime::GerminateOutput;
 use crate::progress::{PrepareProgress, ProgressReporter};
+use crate::rules::RuleSelection;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn germinate(
@@ -119,6 +120,7 @@ pub(crate) fn germinate(
                         skip_prepare,
                         fs_probes: false,
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
+                        rules: RuleSelection::from_settings(&context.lint)?,
                         cluster_profile: cluster_profile.clone(),
                     },
                 ))
@@ -127,6 +129,8 @@ pub(crate) fn germinate(
         )?;
         if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
             output::print_report(&report, false);
+        } else {
+            crate::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
             return Err(crate::exit::EnvironmentError::new(
@@ -134,6 +138,16 @@ pub(crate) fn germinate(
             )
             .into());
         }
+    } else {
+        crate::diagnostics::emit_report_notices(
+            &crate::preflight::run_static(
+                &canary_plan,
+                cluster_profile.as_ref(),
+                true,
+                &RuleSelection::from_settings(&context.lint)?,
+            ),
+            !quiet,
+        );
     }
 
     if !dry_run && !skip_prepare {

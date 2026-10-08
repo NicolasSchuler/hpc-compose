@@ -1,0 +1,512 @@
+{
+  "selection": "Five unchanged repository examples, three self-contained constructed controls, four explicitly declared constructed context bundles, six raw-option validation controls, and five controlled submission-environment cases. Convenience/development material only, not independent or production samples.",
+  "cases": [
+    {
+      "id": "minimal-batch",
+      "group": "repository",
+      "path": "examples/minimal-batch.yaml",
+      "rules": {
+        "HPC010": {
+          "applicability": "eligible",
+          "reason": "CPU allocation and application step; omitted task counts remain unknown."
+        },
+        "HPC011": {
+          "applicability": "inapplicable",
+          "reason": "Selected CPU-only command prints a Python greeting and declares no GPU work or request."
+        },
+        "HPC012": {
+          "applicability": "inapplicable",
+          "reason": "No declarative injected OMP_NUM_THREADS setting."
+        },
+        "HPC013": {
+          "applicability": "inapplicable",
+          "reason": "No service_healthy dependency."
+        }
+      }
+    },
+    {
+      "id": "postgres-etl",
+      "group": "repository",
+      "path": "examples/postgres-etl.yaml",
+      "rules": {
+        "HPC010": {
+          "applicability": "eligible",
+          "reason": "Database and ETL steps may overlap; omitted task counts remain unknown."
+        },
+        "HPC011": {
+          "applicability": "inapplicable",
+          "reason": "Selected CPU-only PostgreSQL and psycopg2 ETL commands perform database inserts and queries, with no GPU work or request."
+        },
+        "HPC012": {
+          "applicability": "inapplicable",
+          "reason": "No declarative injected OMP_NUM_THREADS setting."
+        },
+        "HPC013": {
+          "applicability": "eligible",
+          "reason": "ETL waits on database service_healthy with a declared readiness probe."
+        }
+      }
+    },
+    {
+      "id": "multi-node-mpi",
+      "group": "repository",
+      "path": "examples/multi-node-mpi.yaml",
+      "rules": {
+        "HPC010": {
+          "applicability": "eligible",
+          "reason": "Bootstrap and distributed MPI steps may overlap; missing CPU requests remain unknown."
+        },
+        "HPC011": {
+          "applicability": "inapplicable",
+          "reason": "This selected MPI placeholder only prints allocation metadata and has no GPU computation or request; this exclusion does not apply to MPI workloads generally."
+        },
+        "HPC012": {
+          "applicability": "inapplicable",
+          "reason": "No declarative injected OMP_NUM_THREADS setting."
+        },
+        "HPC013": {
+          "applicability": "eligible",
+          "reason": "MPI step waits on bootstrap service_healthy with declared readiness."
+        }
+      }
+    },
+    {
+      "id": "multi-node-torchrun",
+      "group": "repository",
+      "path": "examples/multi-node-torchrun.yaml",
+      "rules": {
+        "HPC010": {
+          "applicability": "eligible",
+          "reason": "Distributed training step; missing CPU requests remain unknown."
+        },
+        "HPC011": {
+          "applicability": "eligible",
+          "reason": "Explicit allocation and service GPU requests over two nodes."
+        },
+        "HPC012": {
+          "applicability": "inapplicable",
+          "reason": "No declarative injected OMP_NUM_THREADS setting; application-internal defaults are outside this rule."
+        },
+        "HPC013": {
+          "applicability": "inapplicable",
+          "reason": "A sleep readiness exists, but no service_healthy dependency consumes it."
+        }
+      }
+    },
+    {
+      "id": "pipeline-dag",
+      "group": "repository",
+      "path": "examples/pipeline-dag.yaml",
+      "rules": {
+        "HPC010": {
+          "applicability": "eligible",
+          "reason": "Completion-ordered stages still need declared resource bounds for CPU comparison."
+        },
+        "HPC011": {
+          "applicability": "inapplicable",
+          "reason": "Selected stage commands only create, print, and read text files, with no GPU computation or request."
+        },
+        "HPC012": {
+          "applicability": "inapplicable",
+          "reason": "No declarative injected OMP_NUM_THREADS setting."
+        },
+        "HPC013": {
+          "applicability": "inapplicable",
+          "reason": "Dependencies require successful completion, not service_healthy."
+        }
+      }
+    },
+    {
+      "id": "constructed-positive",
+      "group": "calibration",
+      "path": "tests/fixtures/static-analysis-pilot/positive.yaml",
+      "rules": {
+        "HPC010": {
+          "applicability": "eligible",
+          "reason": "Two potentially overlapping three-CPU steps exceed an explicit four-CPU allocation.",
+          "expected": "detected"
+        },
+        "HPC011": {
+          "applicability": "eligible",
+          "reason": "Two potentially overlapping one-GPU steps exceed an explicit one-GPU allocation.",
+          "expected": "detected"
+        },
+        "HPC012": {
+          "applicability": "eligible",
+          "reason": "Injected scalar OMP_NUM_THREADS=4 exceeds the server's three CPUs per task.",
+          "expected": "detected"
+        },
+        "HPC013": {
+          "applicability": "eligible",
+          "reason": "Healthy dependency consumes fixed-delay readiness.",
+          "expected": "detected"
+        }
+      }
+    },
+    {
+      "id": "constructed-benign",
+      "group": "calibration",
+      "path": "tests/fixtures/static-analysis-pilot/benign.yaml",
+      "rules": {
+        "HPC010": {
+          "applicability": "eligible",
+          "reason": "Two two-CPU steps fit the explicit four-CPU allocation.",
+          "expected": "not_detected"
+        },
+        "HPC011": {
+          "applicability": "eligible",
+          "reason": "Two one-GPU steps fit the explicit two-GPU allocation.",
+          "expected": "not_detected"
+        },
+        "HPC012": {
+          "applicability": "eligible",
+          "reason": "Injected scalar thread count equals explicit service CPUs per task.",
+          "expected": "not_detected"
+        },
+        "HPC013": {
+          "applicability": "eligible",
+          "reason": "Healthy dependency consumes a TCP readiness probe.",
+          "expected": "not_detected"
+        }
+      }
+    },
+    {
+      "id": "constructed-unknown",
+      "group": "calibration",
+      "path": "tests/fixtures/static-analysis-pilot/unknown.yaml",
+      "rules": {
+        "HPC010": {
+          "applicability": "eligible",
+          "reason": "Opaque site-specific launch option prevents a supported CPU comparison.",
+          "expected": "unknown"
+        },
+        "HPC011": {
+          "applicability": "eligible",
+          "reason": "Opaque site-specific launch option prevents a supported GPU comparison.",
+          "expected": "unknown"
+        },
+        "HPC012": {
+          "applicability": "eligible",
+          "reason": "Nested OpenMP list does not establish a supported scalar thread count.",
+          "expected": "unknown"
+        },
+        "HPC013": {
+          "applicability": "eligible",
+          "reason": "TCP readiness remains decidable despite unrelated resource uncertainty.",
+          "expected": "not_detected"
+        }
+      }
+    },
+    {
+      "id": "context-profile-positive",
+      "group": "contextual_calibration",
+      "path": "tests/fixtures/static-analysis-pilot/contexts/profile-positive/compose.yaml",
+      "context": {
+        "root": "tests/fixtures/static-analysis-pilot/contexts/profile-positive",
+        "files": [
+          "compose.yaml",
+          "base.yaml",
+          "threads.env",
+          ".hpc-compose/cluster.toml"
+        ]
+      },
+      "rules": {
+        "HPC010": {
+          "applicability": "eligible",
+          "reason": "Two potentially concurrent inherited two-node steps each request three CPUs per task, exceeding the declared four CPUs per task together.",
+          "expected": "detected"
+        },
+        "HPC011": {
+          "applicability": "inapplicable",
+          "reason": "Constructed host /bin/true CPU predicate with no GPU work or request.",
+          "expected": "inapplicable"
+        },
+        "HPC012": {
+          "applicability": "eligible",
+          "reason": "Distributed cluster profile injects scalar four threads, exceeding the resolved three CPUs per task.",
+          "expected": "detected"
+        },
+        "HPC013": {
+          "applicability": "inapplicable",
+          "reason": "No service_healthy dependency.",
+          "expected": "inapplicable"
+        }
+      }
+    },
+    {
+      "id": "context-env-file-benign",
+      "group": "contextual_calibration",
+      "path": "tests/fixtures/static-analysis-pilot/contexts/env-file-benign/compose.yaml",
+      "context": {
+        "root": "tests/fixtures/static-analysis-pilot/contexts/env-file-benign",
+        "files": [
+          "compose.yaml",
+          "base.yaml",
+          "threads.env",
+          ".hpc-compose/cluster.toml"
+        ]
+      },
+      "rules": {
+        "HPC010": {
+          "applicability": "eligible",
+          "reason": "Leaf CPU request overrides the inherited eight with two, fitting the explicit allocation.",
+          "expected": "not_detected"
+        },
+        "HPC011": {
+          "applicability": "inapplicable",
+          "reason": "Constructed host /bin/true CPU predicate with no GPU work or request.",
+          "expected": "inapplicable"
+        },
+        "HPC012": {
+          "applicability": "eligible",
+          "reason": "Inherited env_file injects scalar two threads, overriding profile sixteen and matching the resolved CPU request.",
+          "expected": "not_detected"
+        },
+        "HPC013": {
+          "applicability": "inapplicable",
+          "reason": "No service_healthy dependency.",
+          "expected": "inapplicable"
+        }
+      }
+    },
+    {
+      "id": "context-scalar-unknown",
+      "group": "contextual_calibration",
+      "path": "tests/fixtures/static-analysis-pilot/contexts/scalar-unknown/compose.yaml",
+      "context": {
+        "root": "tests/fixtures/static-analysis-pilot/contexts/scalar-unknown",
+        "files": [
+          "compose.yaml",
+          "base.yaml",
+          "threads.env",
+          ".hpc-compose/cluster.toml"
+        ]
+      },
+      "rules": {
+        "HPC010": {
+          "applicability": "eligible",
+          "reason": "Inherited two-node step lacks CPUs per task; missing requests stay unknown.",
+          "expected": "unknown"
+        },
+        "HPC011": {
+          "applicability": "inapplicable",
+          "reason": "Constructed host /bin/true CPU predicate with no GPU work or request.",
+          "expected": "inapplicable"
+        },
+        "HPC012": {
+          "applicability": "eligible",
+          "reason": "Inherited env_file supplies scalar four threads, but omitted CPUs per task prevents comparison.",
+          "expected": "unknown"
+        },
+        "HPC013": {
+          "applicability": "inapplicable",
+          "reason": "No service_healthy dependency.",
+          "expected": "inapplicable"
+        }
+      }
+    },
+    {
+      "id": "context-software-override",
+      "group": "contextual_calibration",
+      "path": "tests/fixtures/static-analysis-pilot/contexts/software-override/compose.yaml",
+      "context": {
+        "root": "tests/fixtures/static-analysis-pilot/contexts/software-override",
+        "files": [
+          "compose.yaml",
+          "base.yaml",
+          "threads.env",
+          ".hpc-compose/cluster.toml"
+        ]
+      },
+      "rules": {
+        "HPC010": {
+          "applicability": "eligible",
+          "reason": "Leaf two-CPU request overrides inherited eight and fits the declared allocation.",
+          "expected": "not_detected"
+        },
+        "HPC011": {
+          "applicability": "inapplicable",
+          "reason": "Constructed host /bin/true CPU predicate with no GPU work or request.",
+          "expected": "inapplicable"
+        },
+        "HPC012": {
+          "applicability": "eligible",
+          "reason": "Service x-env scalar two overrides global three, inline four, env_file six and profile sixteen.",
+          "expected": "not_detected"
+        },
+        "HPC013": {
+          "applicability": "inapplicable",
+          "reason": "No service_healthy dependency.",
+          "expected": "inapplicable"
+        }
+      }
+    },
+    {
+      "id": "raw-owned-long",
+      "group": "raw_option_calibration",
+      "path": "tests/fixtures/static-analysis-pilot/raw-options/owned-long.yaml",
+      "rules": {
+        "raw_options": {
+          "applicability": "eligible",
+          "reason": "Planner-owned or launcher-bypassing raw options must be rejected.",
+          "expected": "rejected"
+        }
+      },
+      "expected_rejection": {
+        "code": "hpc_compose::spec::invalid_raw_slurm_option",
+        "field": "x-slurm.submit_args[0]",
+        "message": "--cpus-per-task is planner-owned"
+      }
+    },
+    {
+      "id": "raw-owned-compact",
+      "group": "raw_option_calibration",
+      "path": "tests/fixtures/static-analysis-pilot/raw-options/owned-compact.yaml",
+      "rules": {
+        "raw_options": {
+          "applicability": "eligible",
+          "reason": "Planner-owned or launcher-bypassing raw options must be rejected.",
+          "expected": "rejected"
+        }
+      },
+      "expected_rejection": {
+        "code": "hpc_compose::spec::invalid_raw_slurm_option",
+        "field": "services.worker.x-slurm.extra_srun_args[0]",
+        "message": "-c is planner-owned"
+      }
+    },
+    {
+      "id": "raw-managed-export",
+      "group": "raw_option_calibration",
+      "path": "tests/fixtures/static-analysis-pilot/raw-options/managed-export.yaml",
+      "rules": {
+        "raw_options": {
+          "applicability": "eligible",
+          "reason": "Planner-owned or launcher-bypassing raw options must be rejected.",
+          "expected": "rejected"
+        }
+      },
+      "expected_rejection": {
+        "code": "hpc_compose::spec::invalid_raw_slurm_option",
+        "field": "services.worker.x-slurm.extra_srun_args[0]",
+        "message": "raw --export overrides"
+      }
+    },
+    {
+      "id": "raw-bypass-wrap",
+      "group": "raw_option_calibration",
+      "path": "tests/fixtures/static-analysis-pilot/raw-options/bypass-wrap.yaml",
+      "rules": {
+        "raw_options": {
+          "applicability": "eligible",
+          "reason": "Planner-owned or launcher-bypassing raw options must be rejected.",
+          "expected": "rejected"
+        }
+      },
+      "expected_rejection": {
+        "code": "hpc_compose::spec::invalid_raw_slurm_option",
+        "field": "x-slurm.submit_args[0]",
+        "message": "raw --wrap replaces"
+      }
+    },
+    {
+      "id": "raw-quoted-metadata",
+      "group": "raw_option_calibration",
+      "path": "tests/fixtures/static-analysis-pilot/raw-options/quoted-metadata.yaml",
+      "rules": {
+        "raw_options": {
+          "applicability": "eligible",
+          "reason": "Quoted option-looking metadata and compatible options are accepted.",
+          "expected": "accepted"
+        }
+      }
+    },
+    {
+      "id": "raw-managed-compatible",
+      "group": "raw_option_calibration",
+      "path": "tests/fixtures/static-analysis-pilot/raw-options/managed-compatible.yaml",
+      "rules": {
+        "raw_options": {
+          "applicability": "eligible",
+          "reason": "Quoted option-looking metadata and compatible options are accepted.",
+          "expected": "accepted"
+        }
+      }
+    },
+    {
+      "id": "submission-changed-resource",
+      "group": "submission_environment_calibration",
+      "path": "tests/fixtures/static-analysis-pilot/submission.yaml",
+      "environment": {
+        "SBATCH_GPUS": "3"
+      },
+      "rules": {
+        "HPC014": {
+          "applicability": "eligible",
+          "reason": "Documented GPU input differs from the declared two GPUs.",
+          "expected": "detected"
+        }
+      }
+    },
+    {
+      "id": "submission-matching-resource",
+      "group": "submission_environment_calibration",
+      "path": "tests/fixtures/static-analysis-pilot/submission.yaml",
+      "environment": {
+        "SBATCH_GPUS": "2"
+      },
+      "rules": {
+        "HPC014": {
+          "applicability": "eligible",
+          "reason": "Documented GPU input exactly matches the declaration.",
+          "expected": "not_detected"
+        }
+      }
+    },
+    {
+      "id": "submission-undeclared-resource",
+      "group": "submission_environment_calibration",
+      "path": "tests/fixtures/static-analysis-pilot/submission.yaml",
+      "environment": {
+        "SBATCH_MEM_PER_CPU": "1G"
+      },
+      "rules": {
+        "HPC014": {
+          "applicability": "eligible",
+          "reason": "Documented memory-per-CPU input supplies an undeclared resource setting.",
+          "expected": "detected"
+        }
+      }
+    },
+    {
+      "id": "submission-unrelated-inputs",
+      "group": "submission_environment_calibration",
+      "path": "tests/fixtures/static-analysis-pilot/submission.yaml",
+      "environment": {
+        "SBATCH_JOB_NAME": "unrelated-name-must-not-be-disclosed",
+        "SBATCH_CPUS_PER_TASK": "unrelated-cpus-must-not-be-disclosed",
+        "SBATCH_NTASKS": "unrelated-tasks-must-not-be-disclosed"
+      },
+      "rules": {
+        "HPC014": {
+          "applicability": "eligible",
+          "reason": "Job-name metadata and undocumented task/CPU input names are outside the documented resource allowlist.",
+          "expected": "not_detected"
+        }
+      }
+    },
+    {
+      "id": "submission-empty-environment",
+      "group": "submission_environment_calibration",
+      "path": "tests/fixtures/static-analysis-pilot/submission.yaml",
+      "environment": {},
+      "rules": {
+        "HPC014": {
+          "applicability": "eligible",
+          "reason": "No controlled submission environment override is present.",
+          "expected": "not_detected"
+        }
+      }
+    }
+  ]
+}

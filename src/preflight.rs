@@ -17,9 +17,10 @@ use crate::diagnostics::{
 use crate::domain::{MountParts, registry_host_for_remote, split_mount_parts};
 use crate::mpi_util::{advertised_mpi_types, preferred_mpi_type_description};
 use crate::path_util::{cache_path_policy_issue, runtime_root_policy_issue};
-use crate::planner::{ExecutionSpec, ImageSource};
+use crate::planner::ImageSource;
 use crate::process_probe;
 use crate::readiness_analysis::readiness_uses_implicit_localhost;
+use crate::rules::RuleSelection;
 use crate::runtime_plan::RuntimePlan;
 use crate::spec::{MetricsCollector, MpiProfile, ReadinessSpec, RuntimeBackend};
 
@@ -48,6 +49,8 @@ pub(crate) struct Options {
     pub fs_probes: bool,
     pub fs_probe_timeout: Duration,
     pub cluster_profile: Option<ClusterProfile>,
+    /// Project `[lint]` selection applied to the static findings.
+    pub rules: RuleSelection,
 }
 
 impl Default for Options {
@@ -65,6 +68,7 @@ impl Default for Options {
             fs_probes: false,
             fs_probe_timeout: fs_probe_timeout_from_env(),
             cluster_profile: None,
+            rules: RuleSelection::default(),
         }
     }
 }
@@ -73,7 +77,22 @@ const LOW_SPACE_THRESHOLD_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
 
 /// Runs all login-node preflight checks for a prepared runtime plan.
 pub(crate) fn run(plan: &RuntimePlan, options: &Options) -> Report {
-    let mut report = Report { items: Vec::new() };
+    run_with_submission_environment(plan, options, options.require_submit_tools)
+}
+
+/// Shares host checks with non-sbatch launch paths without reporting irrelevant
+/// sbatch input variables for salloc or steps inside an existing allocation.
+pub(crate) fn run_with_submission_environment(
+    plan: &RuntimePlan,
+    options: &Options,
+    inspect_submission_environment: bool,
+) -> Report {
+    let mut report = run_static(
+        plan,
+        options.cluster_profile.as_ref(),
+        inspect_submission_environment,
+        &options.rules,
+    );
 
     check_runtime_backend(&mut report, plan, options);
 
@@ -136,6 +155,39 @@ pub(crate) fn run(plan: &RuntimePlan, options: &Options) -> Report {
         check_cluster_profile(&mut report, plan, profile);
     }
 
+    report
+}
+
+/// Runs side-effect-free configuration analysis, even when host preflight is skipped.
+/// Only submission paths inspect the allowlisted sbatch resource environment.
+/// `rules` drops and grades findings like `lint` does for the same settings.
+pub(crate) fn run_static(
+    plan: &RuntimePlan,
+    profile: Option<&ClusterProfile>,
+    inspect_submission_environment: bool,
+    rules: &RuleSelection,
+) -> Report {
+    let mut analysis = crate::static_analysis::analyze(plan, profile);
+    crate::lint::apply_rule_codes_to_analysis(&mut analysis);
+    let mut report = Report {
+        static_findings: analysis.findings,
+        limitations: analysis.limitations,
+        limitation_details: analysis.limitation_details,
+        ..Report::default()
+    };
+    if inspect_submission_environment {
+        let overrides = crate::submission_environment::current_findings(&plan.slurm);
+        if !overrides.is_empty() {
+            report.limitations.push(
+                "Submission environment: resource overrides can change the allocation; static budget comparisons describe the YAML configuration.".to_string(),
+            );
+        }
+        report
+            .static_findings
+            .extend(crate::lint::apply_rule_codes(overrides));
+    }
+    report.static_findings =
+        crate::lint::select_findings(std::mem::take(&mut report.static_findings), rules);
     report
 }
 
@@ -254,24 +306,7 @@ fn check_distributed_launch_hints(
         if service.placement.nodes <= 1 {
             continue;
         }
-        let command_text = execution_text(&service.execution);
-        if !command_text.contains("HPC_COMPOSE_DIST_RDZV_ENDPOINT")
-            && !command_text.contains("HPC_COMPOSE_DIST_MASTER_ADDR")
-            && !command_text.contains("HPC_COMPOSE_DIST_MASTER_PORT")
-            && !command_text.contains("HPC_COMPOSE_DIST_HOSTFILE")
-        {
-            report.items.push(Item {
-                level: Level::Warn,
-                message: format!(
-                    "multi-node service '{}' does not reference generated distributed rendezvous env",
-                    service.name
-                ),
-                remediation: Some(
-                    "Use HPC_COMPOSE_DIST_MASTER_ADDR/PORT, HPC_COMPOSE_DIST_RDZV_ENDPOINT, or HPC_COMPOSE_DIST_HOSTFILE in the launcher command."
-                        .to_string(),
-                ),
-            });
-        }
+        // Missing or fixed rendezvous points are lint findings (AP-D46).
         if let Some(profile) = cluster_profile
             && profile_has_fabric_recommendations(profile)
             && !service_has_any_env_prefix(service, &["NCCL_", "UCX_", "FI_"])
@@ -319,14 +354,6 @@ fn profile_has_fabric_recommendations(profile: &ClusterProfile) -> bool {
     }) || !profile.network.nccl_env.is_empty()
         || !profile.network.ucx_env.is_empty()
         || !profile.network.ofi_env.is_empty()
-}
-
-fn execution_text(execution: &ExecutionSpec) -> String {
-    match execution {
-        ExecutionSpec::ImageDefault => String::new(),
-        ExecutionSpec::Shell(command) => command.clone(),
-        ExecutionSpec::Exec(argv) => argv.join(" "),
-    }
 }
 
 fn service_has_any_env_prefix(
@@ -1495,7 +1522,7 @@ mod tests {
         );
         // A normal test filesystem has far more than the low-space threshold,
         // so the check must add no item (it warns only when space is low).
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_disk_space(&mut report, dir.path());
         assert!(
             report.items.is_empty(),
@@ -1565,7 +1592,7 @@ mod tests {
         let mut plan = runtime_plan(tmpdir.path());
         plan.cache_dir = cache_dir;
 
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_shared_fs_probes(
             &mut report,
             &plan,
@@ -1594,6 +1621,7 @@ mod tests {
                 message: "metrics collector remains contextual".into(),
                 remediation: None,
             }],
+            ..Report::default()
         };
         let grouped: GroupedReport = report.grouped();
         let summary: &ReportSummary = &grouped.summary;
@@ -1601,23 +1629,6 @@ mod tests {
         assert_eq!(
             grouped.contextual_warnings[0].message,
             report.items[0].message
-        );
-    }
-
-    #[test]
-    fn execution_text_renders_each_execution_shape() {
-        assert_eq!(execution_text(&ExecutionSpec::ImageDefault), "");
-        assert_eq!(
-            execution_text(&ExecutionSpec::Shell("echo hi".into())),
-            "echo hi"
-        );
-        assert_eq!(
-            execution_text(&ExecutionSpec::Exec(vec![
-                "python".into(),
-                "-m".into(),
-                "train".into()
-            ])),
-            "python -m train"
         );
     }
 
@@ -1684,7 +1695,7 @@ mod tests {
         let srun = tmpdir.path().join("srun");
         write_fake_binary(&srun, "#!/bin/bash\necho no-pyxis\n");
 
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_pyxis_support(&mut report, srun.to_str().expect("path"));
         assert!(
             report.items.iter().any(|item| item.level == Level::Error
@@ -1892,7 +1903,7 @@ mod tests {
 
     #[test]
     fn report_helpers_cover_empty_and_error_rendering() {
-        let empty = Report { items: Vec::new() };
+        let empty = Report::default();
         assert!(!empty.has_errors());
         assert!(!empty.has_warnings());
         assert_eq!(empty.render(), "");
@@ -1920,6 +1931,7 @@ mod tests {
                     remediation: Some("repair".into()),
                 },
             ],
+            ..Report::default()
         };
         assert!(report.has_errors());
         assert!(report.has_warnings());
@@ -1975,7 +1987,7 @@ mod tests {
             distributed: crate::cluster::DistributedProfile::default(),
             ..ClusterProfile::default()
         };
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_cluster_profile(&mut report, &plan, &compatible);
         assert!(report.items.iter().any(|item| {
             item.level == Level::Ok && item.message.contains("cluster profile is compatible")
@@ -1995,7 +2007,7 @@ mod tests {
             },
             ..compatible.clone()
         };
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_cluster_profile(&mut report, &distributed_plan, &distributed_profile);
         assert!(report.items.iter().any(|item| {
             item.level == Level::Ok
@@ -2017,7 +2029,7 @@ mod tests {
             shared_cache_paths: vec!["/shared".into()],
             ..compatible
         };
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_cluster_profile(&mut report, &plan, &incompatible);
         assert!(report.items.iter().any(|item| {
             item.level == Level::Warn && item.message.contains("runtime.backend=pyxis")
@@ -2082,7 +2094,7 @@ mod tests {
                 distributed,
                 ..ClusterProfile::default()
             };
-            let mut report = Report { items: Vec::new() };
+            let mut report = Report::default();
             check_distributed_profile_context(&mut report, &plan, &profile);
             assert_eq!(
                 report
@@ -2110,7 +2122,7 @@ mod tests {
             env: BTreeMap::new(),
         };
 
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_software_environment(&mut report, &plan);
         let text = report.render();
         assert!(text.contains("x-env.modules is host-side"));
@@ -2133,7 +2145,7 @@ mod tests {
             ..ClusterProfile::default()
         };
 
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_site_policy(&mut report, &plan, &profile);
         let text = report.render();
         assert!(text.contains("runtime.backend=pyxis is not listed"));
@@ -2147,7 +2159,7 @@ mod tests {
         let fake = tmpdir.path().join("tool");
         write_fake_binary(&fake, "#!/bin/bash\nexit 0\n");
 
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         assert!(check_binary(
             &mut report,
             fake.to_str().expect("path"),
@@ -2172,7 +2184,7 @@ mod tests {
 
     #[test]
     fn check_pyxis_support_error_branch_is_reported() {
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_pyxis_support(&mut report, "/path/does/not/exist");
         assert!(report.render().contains("failed to execute"));
     }
@@ -2188,7 +2200,7 @@ mod tests {
             slurm: SlurmConfig::default(),
             ordered_services: runtime_plan(tmpdir.path()).ordered_services,
         };
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_cache_path_policy(&mut report, &plan);
         let text = report.render_verbose();
         assert!(text.contains("passes shared-path policy"));
@@ -2202,7 +2214,7 @@ mod tests {
             },
             ..plan.clone()
         };
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_cache_path_policy(&mut report, &explicit_home);
         let text = report.render_verbose();
         assert!(text.contains("resolves under HOME"));
@@ -2212,7 +2224,7 @@ mod tests {
             cache_dir: PathBuf::from("/tmp/hpc-compose"),
             ..plan
         };
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_cache_path_policy(&mut report, &tmp_cache);
         assert!(report.render().contains("not shared"));
     }
@@ -2223,7 +2235,7 @@ mod tests {
         let parent_file = tmpdir.path().join("not-a-dir");
         fs::write(&parent_file, "x").expect("file");
         let target = parent_file.join("cache");
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_cache_dir_access(&mut report, &target);
         assert!(report.render().contains("not creatable"));
     }
@@ -2264,7 +2276,7 @@ mod tests {
                 source: ImageSource::LocalSqsh(local_image),
             }],
         };
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_local_and_mount_paths(&mut report, &plan);
         let text = report.render_verbose();
         assert!(text.contains("local image for service 'local' is present"));
@@ -2280,7 +2292,7 @@ mod tests {
             path: "/shared/runs/demo".into(),
         });
 
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_resume_path(&mut report, &plan);
         assert!(
             report
@@ -2291,7 +2303,7 @@ mod tests {
         plan.slurm.resume = Some(crate::spec::ResumeConfig {
             path: "/tmp/demo".into(),
         });
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_resume_path(&mut report, &plan);
         let text = report.render();
         assert!(text.contains("node-local temporary root"));
@@ -2325,7 +2337,7 @@ mod tests {
                 source: ImageSource::LocalSqsh(local),
             }],
         };
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_skip_prepare_readiness(&mut report, &plan);
         assert!(report.items.is_empty());
     }
@@ -2342,7 +2354,7 @@ mod tests {
         fs::write(&helper_b, "").expect("helper_b");
         fs::write(&helper_c, "").expect("helper_c");
 
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_haicore_mount_helpers_with_paths(
             &mut report,
             &task_prolog,
@@ -2375,7 +2387,7 @@ mod tests {
         let helper_a = tmpdir.path().join("scratch");
         let helper_b = tmpdir.path().join("libslurmfull.so");
         let helper_c = tmpdir.path().join("libhwloc.so.15");
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
 
         check_haicore_mount_helpers_with_paths(
             &mut report,
@@ -2435,7 +2447,7 @@ mod tests {
             collectors: vec![MetricsCollector::Gpu, MetricsCollector::Slurm],
         });
 
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_metrics_collectors(&mut report, &plan);
         let grouped = report.grouped();
         assert_eq!(report.items.len(), 2);
@@ -2489,7 +2501,7 @@ mod tests {
             collectors: vec![MetricsCollector::Gpu, MetricsCollector::Slurm],
         });
 
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_metrics_collectors(&mut report, &plan);
 
         assert_eq!(report.items.len(), 2);
@@ -2737,7 +2749,7 @@ mod tests {
             ],
         };
 
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_registry_credentials(&mut report, &plan);
         let text = report.render_verbose();
         assert!(text.contains("Docker Hub credentials detected"));
@@ -2747,7 +2759,7 @@ mod tests {
         assert!(!text.contains("service 'local'"));
 
         fs::write(&creds, "machine nvcr.io login x password y\n").expect("partial creds");
-        let mut report = Report { items: Vec::new() };
+        let mut report = Report::default();
         check_registry_credentials(&mut report, &plan);
         let text = report.render();
         assert!(text.contains("Docker Hub credentials not found"));

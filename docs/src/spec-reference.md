@@ -230,7 +230,7 @@ Rules:
 
 ## Settings and lint commands
 
-CLI behavior for the settings-aware commands (`--profile`, `--settings-file`, `setup`, `context`, `validate --strict-env`, `lint`, `schema`) and the full lint-rule table (`HPC001`-`HPC900`, including auto-fix) now lives in [CLI Reference](cli-reference.md): see [Settings-aware commands](cli-reference.md#settings-aware-commands) and [Lint rules](cli-reference.md#lint-rules). This page describes only the YAML these commands operate on.
+CLI behavior for the settings-aware commands (`--profile`, `--settings-file`, `setup`, `context`, `validate --strict-env`, `lint`, `schema`) including lint rule selection and auto-fix, lives in [CLI Reference](cli-reference.md): see [Settings-aware commands](cli-reference.md#settings-aware-commands) and [Lint rules](cli-reference.md#lint-rules). The rule table is in [Lint Rules](lint-rules.md). This page describes only the YAML these commands operate on.
 
 ## `x-slurm`
 
@@ -248,20 +248,20 @@ These fields live under the top-level `x-slurm` block.
 | `time` | string | omitted | Passed through to `#SBATCH --time`. Must use a Slurm walltime format: minutes (`90`), `MM:SS` (`90:00`), `HH:MM:SS` (`1:00:00`), `D-HH` (`1-00`), `D-HH:MM`, or `D-HH:MM:SS`. A bare `1h`/`30m` is rejected at `validate` time (write `1h` as `1:00:00`). |
 | `nodes` | positive integer | omitted | Slurm allocation node count. Defaults to `1` when omitted. |
 | `ntasks` | positive integer | omitted | Passed through to `#SBATCH --ntasks`. |
-| `ntasks_per_node` | positive integer | omitted | Passed through to `#SBATCH --ntasks-per-node`. |
+| `ntasks_per_node` | positive integer | omitted | Passed through to `#SBATCH --ntasks-per-node`. When `ntasks` is also set, this is a per-node maximum; a partially filled layout is valid. |
 | `cpus_per_task` | positive integer | omitted | Top-level Slurm CPU request. Cannot be combined with `cpus_per_gpu`. |
-| `mem` | string | omitted | Passed through to `#SBATCH --mem`. Cannot be combined with `mem_per_gpu`. |
-| `gres` | string | omitted | Passed through to `#SBATCH --gres`. |
+| `mem` | string | omitted | Passed through to `#SBATCH --mem`. A whole number with an optional `K`, `M`, `G` or `T` suffix (mebibytes without one); fractions such as `1.5G` are rejected. Cannot be combined with `mem_per_gpu`. |
+| `gres` | string | omitted | Passed through to `#SBATCH --gres`. GPU entries must read `gpu`, `gpu:<count>`, `gpu:<type>` or `gpu:<type>:<count>` with a count of at least 1. |
 | `gpus` | positive integer | omitted | Cannot be combined with a `gpu:` `gres` request (validation error). |
-| `gpus_per_node` | positive integer | omitted | Passed through to `#SBATCH --gpus-per-node`. |
+| `gpus_per_node` | positive integer | omitted | Passed through to `#SBATCH --gpus-per-node`. Cannot be combined with a `gpu:` `gres` request; Slurm treats the two as mutually exclusive. |
 | `gpus_per_task` | positive integer | omitted | Passed through to `#SBATCH --gpus-per-task`. |
 | `cpus_per_gpu` | positive integer | omitted | Passed through to `#SBATCH --cpus-per-gpu`. Cannot be combined with `cpus_per_task`. |
-| `mem_per_gpu` | string | omitted | Passed through to `#SBATCH --mem-per-gpu`. Cannot be combined with `mem`. |
+| `mem_per_gpu` | string | omitted | Passed through to `#SBATCH --mem-per-gpu`. Same grammar as `mem`. Cannot be combined with `mem`. |
 | `gpu_bind` | string | omitted | Passed through to `#SBATCH --gpu-bind`. |
-| `cpu_bind` | string | omitted | Passed through to `#SBATCH --cpu-bind`. |
+| `cpu_bind` | string | omitted | Exported as `SLURM_CPU_BIND` before the services start, so every service step inherits it; `sbatch` and `salloc` have no `--cpu-bind`. A service-level `cpu_bind` overrides it. Cannot be combined with `hint` unless it only contains `verbose` or `quiet`. |
 | `mem_bind` | string | omitted | Passed through to `#SBATCH --mem-bind`. |
 | `distribution` | string | omitted | Passed through to `#SBATCH --distribution`. |
-| `hint` | string | omitted | Passed through to `#SBATCH --hint`. |
+| `hint` | string | omitted | Passed through to `#SBATCH --hint`. Cannot be combined with `cpu_bind` (other than `verbose` or `quiet`). |
 | `constraint` | string | omitted | Passed through to `#SBATCH --constraint`. |
 | `output` | string | omitted | Passed through to `#SBATCH --output`. |
 | `error` | string | omitted | Passed through to `#SBATCH --error`. |
@@ -275,7 +275,7 @@ These fields live under the top-level `x-slurm` block.
 | `enroot_temp_dir` | string | `<cache_dir>/enroot/tmp` | Override for enroot's prepare-time temporary extraction scratch (`ENROOT_TEMP_PATH`), separate from `cache_dir`. Point it at fast node-local storage (e.g. `/tmp/${USER}-hpc-compose-enroot`) when the shared cache filesystem raises `Stale file handle` (ESTALE) errors during image import; the final image and layer cache still live under `cache_dir`. |
 | `runtime_root` | string | `<submit_dir>/.hpc-compose` | Directory that holds per-job runtime state (`<runtime_root>/<job_id>/{logs,metrics,state.json,artifacts}`). Relative values resolve against the submit directory. Must be visible from both login and compute nodes; node-local overrides are rejected by preflight. |
 | `cleanup` | mapping | omitted | Teardown cleanup policy. `cleanup.runtime_cache` (`never` \| `on_success` \| `always`, default `never`) controls whether the batch teardown trap removes the per-job enroot runtime cache. |
-| `scratch` | mapping | omitted | Optional scratch path mounted into services and exposed as `HPC_COMPOSE_SCRATCH_DIR`. |
+| `scratch` | mapping | omitted | Optional scratch path mounted into services and exposed as `HPC_COMPOSE_SCRATCH_DIR`; services also get `TMPDIR` pointing there unless they set their own. |
 | `stage_in` | list of mappings | omitted | Copy or rsync host paths, or fetch an `hf://` model/dataset, before services launch. |
 | `stage_out` | list of mappings | omitted | Copy or rsync paths during teardown, optionally by outcome. |
 | `burst_buffer` | mapping | omitted | Raw `#BB` / `#DW` directives for site-specific burst-buffer systems. |
@@ -431,18 +431,21 @@ x-slurm:
 ```yaml
 x-slurm:
   submit_args:
-    - "--mail-type=END"
-    - "--mail-user=user@example.com"
-    - "--comment=deadline run"
+    - '--comment="deadline run"'
 ```
 
 - Shape: list of strings
 - Default: omitted
 - Notes:
-  - Each entry is emitted as `#SBATCH {arg}`.
-  - Entries are rejected if they contain line breaks or null bytes.
-  - Entries are not validated against Slurm option syntax.
-  - Flags represented by first-class fields are planner-owned and rejected here even when the typed field is omitted. This includes long options and attached short forms such as `-N2`, `-n4`, or `-G1`. Use the corresponding typed field (`nodes`, `ntasks`, `gpus`, `reservation`, `licenses`, `array`, `after_job`, and so on); reserve `submit_args` for site options hpc-compose does not model.
+  - Each entry is emitted as one `#SBATCH {arg}` directive line. Quote-aware tokenization checks the options on that line; preserve quotes around a value containing spaces as shown above.
+  - An unescaped `#` outside quotes starts a directive comment. The scanner handles quoting and backslashes but performs no shell expansion.
+  - Entries are rejected if they contain line breaks or null bytes, or if they contain no option at all (empty, or only a comment such as a pasted `#SBATCH --exclusive`, which Slurm would never apply).
+  - Abbreviated long options (`--part=` for `--partition`) are rejected; write the full option name.
+  - Flags represented by first-class fields are planner-owned and rejected here even when the typed field is omitted. This includes aliases, multiple options on a line, and attached short forms such as `-N2`, `-n4`, or `-G1`. Use the corresponding typed field (`nodes`, `ntasks`, `gpus`, `reservation`, `licenses`, `array`, `after_job`, and so on).
+  - Launch or detachment options that conflict with the generated script's supervision are rejected. Generated step identity, placement, container, redirection, working-directory, environment-export, and hook options are also protected where the launcher owns them. Site-specific options remain available, but their resource effects may be unknown to static analysis; see [static analysis limitations](cli-reference.md#what-static-resource-checks-establish). Abbreviated long options (`--exclus` for `--exclusive`) are rejected, because they would bypass these checks. The check is not a complete Slurm option validator.
+  - Raw options that contradict a typed field are rejected: `--mem-per-cpu` next to `mem` or `mem_per_gpu`, `--ntasks-per-gpu` next to `gpus_per_task` or `ntasks_per_node`, and `--ntasks-per-core`, `--threads-per-core`, `--cores-per-socket`, `--sockets-per-node` or `-B` next to `hint`. The same pairs are rejected in a service's `extra_srun_args`.
+  - A raw `--export` that exports less than `ALL` (`NONE`, `NIL`, or a variable list) shapes the batch job's environment only: the generated script sets `SLURM_EXPORT_ENV=ALL` before launching services, so their steps keep the environment it builds.
+  - Prefer [`x-slurm.notify`](#x-slurmnotify) for email settings. The submission host's recognized resource-related `SBATCH_*` variables are checked separately by preflight and submission (`HPC014`); unset unintended overrides rather than relying on directive text alone.
 
 ### `x-slurm.notify`
 
@@ -937,7 +940,9 @@ Rules:
 - Missing variables without defaults are errors.
 - Required-variable forms fail at spec-load time with your own message: `${VAR:?message}` errors when `VAR` is unset **or** empty, while `${VAR?message}` errors only when `VAR` is unset (an empty value passes). The `message` is itself interpolated, and an empty message (`${VAR:?}`) falls back to a generic `'VAR' is required` diagnostic. Use these to fail fast at `validate`/`config` time instead of submitting a job that dies later on a missing credential.
 - Use `$$` for a literal dollar sign in interpolated fields.
+- Variables that only the running job sets (`SLURM_PROCID`, `SLURM_LOCALID`, `SLURM_JOB_ID`, `SLURM_ARRAY_TASK_ID`, `CUDA_VISIBLE_DEVICES`, `HPC_COMPOSE_DIST_*`, ...) are rejected in `environment`, `x-env.env` and exec-form `command`/`entrypoint` items: these fields are interpolated on the submission host and reach the job as literal text, so `$$VAR` is not expanded per task either. Read such variables in a string-form `command` or `script`, or in the program.
 - String-form shell snippets are still literal. For example, `$PATH` inside a string-form `command` is not expanded at plan time.
+- hpc-compose adds defaults to every service step, before the service's own values, so a value you set for the same name wins: `OMP_NUM_THREADS` equal to the step's `cpus_per_task` when that is above 1 (skipped for commands that use torchrun, deepspeed, accelerate launch or horovodrun), `PYTHONUNBUFFERED=1`, and, when `x-slurm.scratch` is configured, `TMPDIR` set to the scratch directory. Set `PYTHONUNBUFFERED: ""` (or your own `OMP_NUM_THREADS`, `TMPDIR`) to change them.
 
 For example, guarding a deployment target:
 
@@ -1046,6 +1051,7 @@ readiness:
 ```
 
 - `seconds` is required.
+- This is a fixed delay, not evidence that the service can handle requests. `HPC013` warns when a `service_healthy` dependency uses it. Prefer TCP, HTTP, or log readiness for a live service, or a successful-completion dependency for a one-shot stage.
 
 ### TCP
 
@@ -1146,21 +1152,21 @@ These fields live under `services.<name>.x-slurm`.
 | `nodes` | positive integer | omitted | Legacy shorthand: `1` for a helper step, or the full top-level allocation node count for a full-allocation distributed service. Partial multi-node counts require `placement.node_count`. |
 | `placement` | mapping | omitted | Explicit node-index placement inside the allocation. |
 | `ntasks` | positive integer | omitted | Adds `--ntasks` to that service's `srun`. |
-| `ntasks_per_node` | positive integer | omitted | Adds `--ntasks-per-node` to that service's `srun`. |
+| `ntasks_per_node` | positive integer | omitted | Adds `--ntasks-per-node` to that service's `srun`. When `ntasks` is also set, this is a per-node maximum; a partially filled layout is valid. |
 | `cpus_per_task` | positive integer | omitted | Adds `--cpus-per-task` to that service's `srun`. Cannot be combined with service `cpus_per_gpu`. |
 | `gpus` | positive integer | omitted | Adds `--gpus`. Cannot be combined with a `gpu:` `gres` request (validation error). |
-| `gres` | string | omitted | Adds `--gres` to that service's `srun`. A GPU-carrying value cannot be combined with service `gpus`. |
-| `gpus_per_node` | positive integer | omitted | Adds `--gpus-per-node` to that service's `srun`. |
+| `gres` | string | omitted | Adds `--gres` to that service's `srun`. A GPU-carrying value cannot be combined with service `gpus` or `gpus_per_node`, and follows the top-level GPU grammar. A step without any GPU request gets all of the job's GPUs; `gres: none` gives it none. |
+| `gpus_per_node` | positive integer | omitted | Adds `--gpus-per-node` to that service's `srun`. Cannot be combined with a `gpu:` service `gres`. |
 | `gpus_per_task` | positive integer | omitted | Adds `--gpus-per-task` to that service's `srun`. |
 | `cpus_per_gpu` | positive integer | omitted | Adds `--cpus-per-gpu` to that service's `srun`. Cannot be combined with service `cpus_per_task`. |
-| `mem_per_gpu` | string | omitted | Adds `--mem-per-gpu` to that service's `srun`. |
+| `mem_per_gpu` | string | omitted | Adds `--mem-per-gpu` to that service's `srun`. Same grammar as top-level `mem`. |
 | `gpu_bind` | string | omitted | Adds `--gpu-bind` to that service's `srun`. |
-| `cpu_bind` | string | omitted | Adds `--cpu-bind` to that service's `srun`. |
+| `cpu_bind` | string | omitted | Adds `--cpu-bind` to that service's `srun`, overriding a top-level `cpu_bind`. Cannot be combined with the service's `hint` unless it only contains `verbose` or `quiet`. |
 | `mem_bind` | string | omitted | Adds `--mem-bind` to that service's `srun`. |
 | `distribution` | string | omitted | Adds `--distribution` to that service's `srun`. |
-| `hint` | string | omitted | Adds `--hint` to that service's `srun`. |
+| `hint` | string | omitted | Adds `--hint` to that service's `srun`. Cannot be combined with the service's `cpu_bind` (other than `verbose` or `quiet`). |
 | `time_limit` | string | omitted | Advisory per-service time limit. Validated against Slurm time formats but not passed to `srun`. `inspect` surfaces warnings when the limit exceeds allocation time or conflicts with dependencies. Accepted formats: `MM`, `MM:SS`, `HH:MM:SS`, `D-HH`, `D-HH:MM`, `D-HH:MM:SS`. |
-| `extra_srun_args` | list of strings | omitted | Appended directly to the service's `srun` command. Planner-owned service flags are rejected; use typed service fields for nodes, tasks, CPU/GPU resources, and binding/distribution. |
+| `extra_srun_args` | list of strings | omitted | Each item is one literal argument appended to the service's `srun` command; an item is not split as a shell command. Planner-owned service flags, their aliases, and incompatible launch/detachment modes are rejected. Use typed fields for nodes, tasks, CPU/GPU resources, and binding/distribution. Site-specific options may leave resource analysis unresolved. |
 | `mpi` | mapping | omitted | Adds first-class MPI launch metadata and `srun --mpi=<type>`. |
 | `failure_policy` | mapping | omitted | Per-service failure handling (`fail_job`, `ignore`, `restart_on_failure`). |
 | `prologue` | string or mapping | omitted | Per-service shell hook run before each launch attempt. String shorthand runs on the host. |
@@ -1183,15 +1189,39 @@ The rule per field is:
 
 | Field(s) | `#SBATCH` header (from top-level) | Service `srun` line (from per-service) |
 | --- | --- | --- |
-| `cpus_per_task`, `gpus`, `gres`, `gpus_per_node`, `gpus_per_task`, `cpus_per_gpu`, `mem_per_gpu`, `gpu_bind`, `cpu_bind`, `mem_bind`, `distribution`, `hint` | Top-level value only. | Per-service value only. If the service omits the field, its `srun` line omits the flag — the top-level value is **not** inherited onto the `srun` line. |
+| `cpus_per_task` | Top-level value only. | Per-service value if set. Otherwise the `srun` line omits the flag and the step inherits the allocation's CPUs per task through the environment: hpc-compose exports `SRUN_CPUS_PER_TASK` from `SLURM_CPUS_PER_TASK`, so this also holds on Slurm 22.05–23.02, which stopped the inheritance. A service with `cpus_per_gpu` does not inherit it. |
+| `cpu_bind` | Not rendered (`sbatch` has no `--cpu-bind`); the top-level value is exported as `SLURM_CPU_BIND`. | Per-service value if set; otherwise the step inherits the exported top-level value. |
+| `gpus`, `gres`, `gpus_per_node`, `gpus_per_task`, `cpus_per_gpu`, `mem_per_gpu`, `gpu_bind`, `mem_bind`, `distribution`, `hint` | Top-level value only. | Per-service value only. If the service omits the field, its `srun` line omits the flag — the top-level value is **not** inherited onto the `srun` line. |
 | `ntasks`, `ntasks_per_node` | Top-level value only. | Per-service value if set, otherwise the top-level value is inherited (per-service **overrides** global, then falls back to it). |
 | `nodes` | Top-level value sizes the allocation (`#SBATCH --nodes`). | Per-service value selects how many of the already-allocated nodes the step spans (validated to be ≤ the allocation); it never enlarges the allocation. See [Multi-node placement rules](#multi-node-placement-rules). |
 
 Consequences worth noting:
 
-- A top-level `cpus_per_task`, `gpus`, `gres`, or the other GPU/binding/distribution fields sets the `#SBATCH` header but does **not** flow onto any service's `srun` line. Set these under `services.<name>.x-slurm` when a step needs the corresponding `srun` flag.
+- A top-level `gpus`, `gres`, or the other GPU, `mem_bind`, `distribution` and `hint` fields sets the `#SBATCH` header but does **not** flow onto any service's `srun` line. Set these under `services.<name>.x-slurm` when a step needs the corresponding `srun` flag. Top-level `cpus_per_task` and `cpu_bind` reach steps through the environment, as described in the table.
 - When comparable numeric allocation and service values are both explicit, planning rejects a service step that asks for more tasks, GPUs, GPUs per node/task, or CPUs per task/GPU than the allocation requested.
 - The torchrun `--nproc-per-node` helper export (`HPC_COMPOSE_DIST_NPROC_PER_NODE`) is derived separately and *does* fall back from the service's `gpus_per_node`/`gres`/`gpus` to the top-level values; this affects only that descriptive env var, not the `srun` resource flags.
+
+Static lint also compares potentially concurrent declared step requests against
+known allocation and per-node budgets (`HPC010`, `HPC011`). It does not infer
+missing CPU/GPU requests or divide task totals evenly between nodes. An explicit
+scalar `OMP_NUM_THREADS` above the service's explicit `cpus_per_task` produces
+`HPC012`; this concerns the injected launch setting, which commands or hooks may
+later change. See [static resource checks](cli-reference.md#what-static-resource-checks-establish)
+for the supported comparisons and analysis limitations.
+
+Unlike `submit_args` directive lines, `extra_srun_args` entries are literal
+argument-vector elements. Put an option and its separate value in separate list
+items, or use `--option=value`; retain spaces inside a value as part of that
+value. Quotes inside an item are literal characters, not an additional
+shell-parsing layer. Raw options do not provide an escape from typed-field
+ownership checks, and abbreviated option names (`--exclus` for `--exclusive`) are
+rejected.
+
+Items are never expanded at job time. `${VAR}` is interpolated once on the
+submission host when the spec is loaded, and an escaped `$$VAR` stays the
+literal text `$VAR` on the `srun` line, so job-time values such as
+`$SLURM_JOB_ID` cannot be passed this way. Read them inside the service command
+or script instead.
 
 ### `services.<name>.x-slurm.rendezvous`
 

@@ -1,0 +1,4 @@
+# Constructed site hints, not observed production capabilities.
+schema_version = 1
+[distributed.env]
+OMP_NUM_THREADS = "4"

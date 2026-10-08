@@ -481,7 +481,7 @@ impl GpuAttributionContext {
     /// intended to cover the sampler's own `srun` fanout steps and any
     /// user-spawned nested steps: their step names never match the
     /// `hpc-compose:<token>` registry, so they fall through to null.
-    fn resolve_service(
+    pub(super) fn resolve_service(
         &self,
         step_names: &BTreeMap<String, String>,
         cgroup: Option<&str>,
@@ -538,7 +538,7 @@ fn parse_cgroup_step(cgroup: &str) -> Option<(String, String)> {
 /// while `stats` reads), or any malformed row degrades attribution to null
 /// instead of erroring, matching the never-guess rule. Later rows win so a
 /// re-used step id always maps to the newest observation.
-fn load_step_map(path: &Path) -> BTreeMap<String, String> {
+pub(super) fn load_step_map(path: &Path) -> BTreeMap<String, String> {
     let Ok(content) = fs::read_to_string(path) else {
         return BTreeMap::new();
     };

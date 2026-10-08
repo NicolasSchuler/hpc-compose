@@ -9,6 +9,9 @@ use crate::cluster::{ClusterProfile, DistributedProfile};
 use crate::domain::{
     rendezvous_env_token, rendezvous_env_token_collision, service_step_name, service_token,
 };
+use crate::launch_environment::{
+    LaunchEnvironment, distributed_helpers_enabled, distributed_profile_env_for_service,
+};
 use crate::planner::ExecutionSpec;
 use crate::readiness_analysis::{EffectiveReadiness, effective_readiness};
 use crate::runtime_plan::{RuntimePlan, RuntimeService, service_allows_configured_scratch};
@@ -45,8 +48,7 @@ use command::build_srun_command_for_backend_with_extra_container_env;
 use metrics::render_metrics_helpers;
 use rendezvous::render_rendezvous_helpers;
 use software_env::{
-    effective_software_env_pairs, render_apply_software_env, render_software_env_helpers,
-    software_env_export_names,
+    render_apply_software_env, render_software_env_helpers, software_env_export_names,
 };
 use stage::{has_hf_stage_in, render_hf_stage_in, render_stage_helpers};
 use text::{bash_array_literal, flag, shell_quote};
@@ -222,34 +224,6 @@ fn distributed_render_env(
     }
 }
 
-fn distributed_helpers_enabled(service: &RuntimeService) -> bool {
-    service.placement.nodes > 1
-}
-
-fn distributed_profile_env_for_service(
-    cluster_profile: Option<&ClusterProfile>,
-    service: &RuntimeService,
-) -> Vec<(String, String)> {
-    if !distributed_helpers_enabled(service) {
-        return Vec::new();
-    }
-    let Some(profile) = cluster_profile else {
-        return Vec::new();
-    };
-    profile
-        .distributed
-        .env
-        .iter()
-        .filter(|(name, _)| {
-            !service
-                .environment
-                .iter()
-                .any(|(service_name, _)| service_name == *name)
-        })
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect()
-}
-
 fn derive_nproc_per_node(service: &RuntimeService, slurm: &SlurmConfig) -> u32 {
     nproc_per_node_from_env(service)
         .or(service.slurm.gpus_per_node)
@@ -298,6 +272,20 @@ pub fn render_script_annotated(
     plan: &RuntimePlan,
     options: &RenderOptions,
 ) -> Result<(String, Vec<ProvenanceSpan>)> {
+    // Header values can also come from paths (project directory, runtime
+    // root); a line break would end the directive and inject new header lines.
+    let runtime_root = options
+        .runtime_root
+        .as_ref()
+        .map(|path| path.to_string_lossy().into_owned());
+    for (field, value) in [
+        ("job name", Some(plan.name.clone())),
+        ("runtime root", runtime_root),
+    ] {
+        if value.is_some_and(|value| value.contains(['\n', '\r'])) {
+            bail!("{field} must not contain line breaks: it is rendered into the #SBATCH header");
+        }
+    }
     if let Some(rendezvous) = &plan.slurm.rendezvous
         && let Some(collision) =
             rendezvous_env_token_collision(rendezvous.discover.iter().map(String::as_str))
@@ -515,9 +503,6 @@ pub fn render_script_annotated(
     if let Some(gpu_bind) = &plan.slurm.gpu_bind {
         sbatch::push_directive(&mut out, &mut ann, "x-slurm.gpu_bind", "gpu-bind", gpu_bind);
     }
-    if let Some(cpu_bind) = &plan.slurm.cpu_bind {
-        sbatch::push_directive(&mut out, &mut ann, "x-slurm.cpu_bind", "cpu-bind", cpu_bind);
-    }
     if let Some(mem_bind) = &plan.slurm.mem_bind {
         sbatch::push_directive(&mut out, &mut ann, "x-slurm.mem_bind", "mem-bind", mem_bind);
     }
@@ -597,6 +582,34 @@ pub fn render_script_annotated(
         });
     }
     out.push_str("\nset -euo pipefail\n\n");
+    if plan.slurm.cpus_per_task.is_some() {
+        // Slurm 22.05-23.02 stopped passing the allocation's --cpus-per-task to
+        // srun steps (earlier and later releases do); restore the inheritance so
+        // services without their own cpus_per_task get the same CPUs everywhere.
+        ann.field(&mut out, "x-slurm.cpus_per_task", |out| {
+            out.push_str("if [[ -n \"${SLURM_CPUS_PER_TASK:-}\" ]]; then\n");
+            out.push_str("  export SRUN_CPUS_PER_TASK=\"$SLURM_CPUS_PER_TASK\"\n");
+            out.push_str("fi\n");
+        });
+    }
+    if submit_args_restrict_export(&plan.slurm.submit_args) {
+        // sbatch passes a raw --export to every srun step via SLURM_EXPORT_ENV,
+        // which would strip the environment this script builds for its steps
+        // (AP-A33); the job's own environment still follows --export.
+        ann.field(&mut out, "x-slurm.submit_args", |out| {
+            out.push_str("export SLURM_EXPORT_ENV=ALL\n");
+        });
+    }
+    if let Some(cpu_bind) = &plan.slurm.cpu_bind {
+        // sbatch has no --cpu-bind; srun reads SLURM_CPU_BIND, so every service
+        // step inherits the allocation default and a step's own flag wins.
+        ann.field(&mut out, "x-slurm.cpu_bind", |out| {
+            out.push_str(&format!(
+                "export SLURM_CPU_BIND={}\n",
+                shell_quote(cpu_bind)
+            ));
+        });
+    }
     out.push_str("BACKEND=\"${HPC_COMPOSE_BACKEND_OVERRIDE:-slurm}\"\n");
     out.push_str("JOB_STATUS=\"RUNNING\"\n");
     out.push_str("JOB_EXIT_CODE=\"\"\n");
@@ -1708,6 +1721,19 @@ pub fn render_script_annotated(
         );
     }
 
+    // AP-J27: per-service wall time in the batch output, next to the
+    // accounting that `hpc-compose stats` reads.
+    out.push_str("report_service_times() {\n");
+    out.push_str("  local now i started finished\n");
+    out.push_str("  now=$(date +%s)\n");
+    out.push_str("  for i in \"${!SERVICE_NAMES[@]}\"; do\n");
+    out.push_str("    started=${SERVICE_STARTED_AT[i]:-}\n");
+    out.push_str("    [[ -z \"$started\" ]] && continue\n");
+    out.push_str("    finished=${SERVICE_FINISHED_AT[i]:-}\n");
+    out.push_str("    [[ -z \"$finished\" ]] && finished=$now\n");
+    out.push_str("    echo \"[hpc-compose] service ${SERVICE_NAMES[i]}: $(( finished - started )) s, exit ${SERVICE_LAST_EXIT_CODE[i]:-none}\"\n");
+    out.push_str("  done\n");
+    out.push_str("}\n\n");
     out.push_str("cleanup() {\n");
     out.push_str("  local code=$?\n");
     out.push_str("  trap - EXIT INT TERM\n");
@@ -1729,6 +1755,7 @@ pub fn render_script_annotated(
     }
     out.push_str("  kill_services\n");
     out.push_str("  reap_services_after_cleanup\n");
+    out.push_str("  report_service_times || true\n");
     if assertions_enabled {
         out.push_str("  evaluate_assertions || assertion_status=$?\n");
         out.push_str("  if (( assertion_status != 0 )); then\n");
@@ -1776,6 +1803,8 @@ pub fn render_script_annotated(
             "trap 'forward_configured_signal {target}' {target}\n"
         ));
     }
+    // AP-J26: the allocation this run actually got, at the top of the output.
+    out.push_str("echo \"[hpc-compose] job ${SLURM_JOB_ID:-local}: ${SLURM_JOB_NUM_NODES:-1} node(s) ${SLURM_JOB_NODELIST:-$(hostname)}, ${SLURM_CPUS_ON_NODE:-?} CPU(s) on the first node, GPUs ${SLURM_JOB_GPUS:-none}, started $(date -u '+%Y-%m-%dT%H:%M:%SZ')\"\n");
     out.push('\n');
 
     out.push_str("register_service() {\n");
@@ -2493,6 +2522,21 @@ fn render_service_rendezvous_registration(
     }
 }
 
+/// Whether a raw `--export` in `submit_args` exports less than the full
+/// environment (`NONE`, `NIL`, or a variable list without `ALL`).
+fn submit_args_restrict_export(submit_args: &[String]) -> bool {
+    crate::spec::raw_options(submit_args, false)
+        .iter()
+        .any(|option| {
+            option.flag == "--export"
+                && !option
+                    .value
+                    .as_deref()
+                    .and_then(|value| value.split(',').next())
+                    .is_some_and(|first| first.trim().eq_ignore_ascii_case("ALL"))
+        })
+}
+
 fn render_service(out: &mut String, service: &RuntimeService, context: &RenderServiceContext<'_>) {
     let service_id = service_token(&service.name);
     let fn_name = format!("launch_{service_id}");
@@ -2515,7 +2559,14 @@ fn render_service(out: &mut String, service: &RuntimeService, context: &RenderSe
         .collect::<Vec<_>>();
     let software_env_keys =
         software_env_export_names(context.global_software_env, &service.slurm.software_env);
+    let launch_defaults = crate::launch_environment::LaunchDefaults::for_service(
+        service,
+        context.global_software_env,
+        context.slurm,
+        context.options.cluster_profile.as_ref(),
+    );
     let mut extra_container_env = distributed_extra_container_env;
+    extra_container_env.extend(launch_defaults.names());
     extra_container_env.extend(software_env_keys.clone());
     if let Some(rendezvous) = &context.slurm.rendezvous {
         extra_container_env.extend(rendezvous_environment_names(&rendezvous.discover));
@@ -2540,13 +2591,21 @@ fn render_service(out: &mut String, service: &RuntimeService, context: &RenderSe
         &extra_container_env,
     );
     let dependents_csv = context.dependents.join(",");
-    let service_env = service
-        .environment
+    let explicit_env = LaunchEnvironment::for_service(
+        service,
+        context.global_software_env,
+        context.options.cluster_profile.as_ref(),
+    );
+    let service_env = explicit_env
+        .service
         .iter()
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>();
-    let software_env =
-        effective_software_env_pairs(context.global_software_env, &service.slurm.software_env);
+    let software_env = explicit_env
+        .software
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>();
     let host_prologue = service
         .slurm
         .prologue
@@ -2862,6 +2921,13 @@ fn render_service(out: &mut String, service: &RuntimeService, context: &RenderSe
     }
     out.push_str("  echo \"Starting service $service_name\"\n");
     out.push_str("  local -a launch_env=()\n");
+    // Defaults come first, so the spec's own environment layers override them.
+    if let Some(threads) = launch_defaults.omp_threads {
+        out.push_str(&format!("  launch_env+=(\"OMP_NUM_THREADS={threads}\")\n"));
+    }
+    if launch_defaults.python_unbuffered {
+        out.push_str("  launch_env+=(\"PYTHONUNBUFFERED=1\")\n");
+    }
     out.push_str("  launch_env+=(\"HPC_COMPOSE_PRIMARY_NODE=$HPC_COMPOSE_PRIMARY_NODE\")\n");
     out.push_str("  launch_env+=(\"HPC_COMPOSE_NODE_COUNT=$HPC_COMPOSE_NODE_COUNT\")\n");
     out.push_str("  launch_env+=(\"HPC_COMPOSE_NODELIST=$HPC_COMPOSE_NODELIST\")\n");
@@ -2933,6 +2999,13 @@ fn render_service(out: &mut String, service: &RuntimeService, context: &RenderSe
         out.push_str("    launch_env+=(\"HPC_COMPOSE_SCRATCH_DIR=$SCRATCH_CONTAINER_PATH\")\n");
     }
     out.push_str("    launch_env+=(\"HPC_COMPOSE_SCRATCH_HOST_PATH=$SCRATCH_HOST_PATH\")\n");
+    if launch_defaults.scratch_tmpdir {
+        if context.runtime.backend == RuntimeBackend::Host {
+            out.push_str("    launch_env+=(\"TMPDIR=$SCRATCH_HOST_PATH\")\n");
+        } else {
+            out.push_str("    launch_env+=(\"TMPDIR=$SCRATCH_CONTAINER_PATH\")\n");
+        }
+    }
     out.push_str("  fi\n");
     if service.slurm.mpi.is_some() {
         out.push_str("  launch_env+=(\"HPC_COMPOSE_MPI_HOSTFILE=$mpi_hostfile_container\")\n");
@@ -3007,6 +3080,11 @@ fn render_service(out: &mut String, service: &RuntimeService, context: &RenderSe
     );
     out.push_str("    (\n");
     out.push_str("      set -euo pipefail\n");
+    if service.slurm.cpus_per_gpu.is_some() {
+        // CPUs come from cpus_per_gpu here; an inherited CPUs-per-task value
+        // would conflict with it.
+        out.push_str("      unset SRUN_CPUS_PER_TASK SLURM_CPUS_PER_TASK\n");
+    }
     if !service.slurm.software_env.is_empty() {
         render_apply_software_env(out, &service.slurm.software_env, "      ");
     }
@@ -3014,10 +3092,13 @@ fn render_service(out: &mut String, service: &RuntimeService, context: &RenderSe
     // container launch, so the gap before the command's own first output (srun
     // scheduling + container image extract) is visible instead of looking stuck.
     out.push_str("      printf '[hpc-compose] %s service %s: container starting via srun (image extract on first node use can take a moment)\\n' \"$(date -u '+%Y-%m-%dT%H:%M:%SZ')\" \"$service_name\" >>\"$logfile\" 2>&1\n");
+    // `exec` replaces the launch subshell with srun, so `$!` below is srun's
+    // PID: forwarded signals and teardown reach the step instead of killing
+    // the subshell and orphaning srun.
     out.push_str("      if (( ${#launch_env[@]} == 0 )); then\n");
-    out.push_str("        \"${srun_cmd[@]}\" \"${runtime_cmd[@]}\" >>\"$logfile\" 2>&1\n");
+    out.push_str("        exec \"${srun_cmd[@]}\" \"${runtime_cmd[@]}\" >>\"$logfile\" 2>&1\n");
     out.push_str("      else\n");
-    out.push_str("        env \"${launch_env[@]}\" \"${srun_cmd[@]}\" \"${runtime_cmd[@]}\" >>\"$logfile\" 2>&1\n");
+    out.push_str("        exec env \"${launch_env[@]}\" \"${srun_cmd[@]}\" \"${runtime_cmd[@]}\" >>\"$logfile\" 2>&1\n");
     out.push_str("      fi\n");
     out.push_str("    ) &\n");
     out.push_str("    pid=$!\n");

@@ -78,10 +78,21 @@ check: workflow-check
     CARGO_INCREMENTAL=0 cargo clippy --workspace --all-targets --locked -- -D warnings
     CARGO_INCREMENTAL=0 cargo test --workspace --locked
 
+# Run the bounded offline workflow pilot. JSON goes to stdout; no jobs are submitted.
+static-analysis-pilot: (_require-tools "python3")
+    CARGO_INCREMENTAL=0 cargo build --locked --bin hpc-compose
+    python3 scripts/static_analysis_pilot.py --binary target/debug/hpc-compose
+
+# Collect or report a bounded public-repository sample; stdout stays machine-readable.
+[positional-arguments]
+repository-mining +args: (_require-tools "python3")
+    @python3 scripts/repository_mining.py "$@"
+
 docs-check: (_require-tools "mdbook" "lychee" "pa11y-ci" "typos" "markdownlint-cli2" "curl" "python3")
     python3 scripts/generate_site_guides.py --check
     python3 scripts/generate_agent_assets.py --check
     python3 scripts/package_skill.py --check
+    python3 scripts/generate_rule_catalog.py --check
     python3 -m unittest discover -s scripts/tests -v
     python3 -m unittest discover -s skills/hpc-compose/tests -v
     mdbook build docs
@@ -93,7 +104,8 @@ docs-check: (_require-tools "mdbook" "lychee" "pa11y-ci" "typos" "markdownlint-c
     markdownlint-cli2
     shopt -s globstar nullglob; lychee --no-progress --include-fragments=anchor-only --fallback-extensions md --exclude '^https://github\.com/NicolasSchuler/hpc-compose/edit/main/' --exclude '^https://nicolasschuler\.github\.io/hpc-compose/(raw/|llms-ctx(-full)?\.txt$|agent-command-policy(-v[0-9.]+)?\.json$|schema/)' --exclude '^https://nicolasschuler\.github\.io/hpc-compose/[^#]+\.html#' --exclude-path 'target/mdbook/404\.html$' README.md AGENTS.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md llms.txt dev-cluster/README.md docs/brand/README.md docs/plans/2026-07-feature-brainstorm.md docs/src/**/*.md examples/**/*.md skills/hpc-compose/**/*.md target/mdbook/**/*.html
     python3 scripts/gen_pa11y_urls.py --output target/pa11y-ci.json
-    python3 -m http.server 3000 --directory target/mdbook >/tmp/hpc-compose-docs-http.log 2>&1 & server_pid=$!; trap 'kill "$server_pid"' EXIT; for _ in $(seq 1 30); do if curl -fsS http://127.0.0.1:3000/ >/dev/null; then break; fi; sleep 1; done; python3 scripts/generate_agent_assets.py --check --site-dir target/mdbook --base-url http://127.0.0.1:3000; pa11y-ci --config target/pa11y-ci.json
+    # Browser asset bursts can overflow Python's default five-connection queue.
+    python3 -c 'import functools, http.server; http.server.ThreadingHTTPServer.request_queue_size = 128; handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory="target/mdbook"); http.server.ThreadingHTTPServer(("127.0.0.1", 3000), handler).serve_forever()' >/tmp/hpc-compose-docs-http.log 2>&1 & server_pid=$!; trap 'kill "$server_pid"' EXIT; for _ in $(seq 1 30); do if curl -fsS http://127.0.0.1:3000/ >/dev/null; then break; fi; sleep 1; done; python3 scripts/generate_agent_assets.py --check --site-dir target/mdbook --base-url http://127.0.0.1:3000; pa11y-ci --config target/pa11y-ci.json
 
 examples-check: (_require-tools "shellcheck")
     CARGO_INCREMENTAL=0 cargo build --workspace --locked

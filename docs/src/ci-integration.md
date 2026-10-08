@@ -103,14 +103,21 @@ hpc-compose-lint:
 
 ## Strict vs. warnings
 
-`validate` always fails on structural spec errors. `lint` emits advisory findings (`HPC001`–`HPC009`, `HPC900`); by default these fail the command, so add `--allow-warnings` for advisory-only runs. A common setup is:
+`validate` always fails on structural spec errors. `lint` emits advisory findings (`HPC001`–`HPC013`, `HPC900`); by default these fail the command, so add `--allow-warnings` for advisory-only runs. A common setup is:
 
 - **pre-commit / local:** `lint --allow-warnings` (fast feedback, advisory).
 - **CI (merge gate):** `lint` without `--allow-warnings`, or `strict: true` (enforce).
 
+Lint JSON includes a separate `limitations` array for comparisons that the
+available declarations cannot establish. Limitations do not fail lint and are
+not passed checks; review them even when `findings` is empty. Use
+`hpc-compose -v lint -f compose.yaml` for the detailed text report. Submission
+environment overrides (`HPC014`) are checked by preflight and submission, so a
+host-independent CI lint cannot clear that boundary for the eventual login node.
+
 To branch on *why* a command failed — an invalid spec, an unreachable cluster, or lint findings — read its exit code. `validate` exits `2` on an invalid spec, `lint` exits `4` on findings, and the environment checks exit `3` when the cluster is unreachable. See [Exit Codes](exit-codes.md) for the full catalog and CI scripting patterns.
 
-See [CLI Reference](cli-reference.md#lint-rules) for the full lint rule table and [Troubleshooting](troubleshooting.md) for related workflows.
+See [Lint Rules](lint-rules.md) for the full lint rule table and [Troubleshooting](troubleshooting.md) for related workflows.
 
 ## Related Docs
 

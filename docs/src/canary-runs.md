@@ -70,12 +70,43 @@ leaves ordinary `latest.json` untouched.
 
 Recommendation rules are deliberately conservative:
 
-- CPU uses observed demand with headroom and rounds up.
-- Memory uses the strongest available sampler, `sstat`, or `sacct` evidence and
-  rounds to scheduler-friendly units.
-- GPU count can shrink only when GPU sampler evidence shows fewer active devices
-  **and collector coverage supports that scope**.
+- Reduction candidates require successful final accounting for the allocation
+  and named service steps, plus passing configured assertions when present.
+  Running, failed, cancelled, time-limited or insufficiently observed runs keep
+  their observations and an explanation, with no reduction candidates.
+- CPU uses measured accounting CPU time with headroom and rounds up. Average
+  CPU use does not establish peak thread demand; allocated CPU time alone is
+  insufficient evidence.
+- Memory observations can use sampler, `sstat` or `sacct` evidence. Reductions
+  require final `MaxRSS` for every named service step. A single-service,
+  single-task, single-node workload uses that peak directly. Otherwise separate
+  maxima do not establish when the peaks coincide, so the candidate (low
+  confidence) comes from an upper bound per node: the batch step's peak plus,
+  for each service, its largest task peak times its tasks per node. When any
+  service step lacks a positive `MaxRSS`, no memory reduction is suggested.
+- GPU reductions require known, job-attributed readings, at least three
+  snapshots covering the requested devices, and explicit node coverage. Missing
+  or unattributed measurements remain unknown. A canary that requests fewer
+  GPUs than the original workload cannot establish that the original devices
+  would be idle.
+- GPU timestamps must span at least 80% of the accounted allocation duration.
+  The longest gap, including the run's start and end, must be no more than two
+  configured sampling intervals and no more than 20% of the run (with a
+  one-second floor for timestamp resolution). Diagnostics show the observed
+  span, gap and limits. Missing intervals, invalid timestamps, samples outside
+  the run, or ambiguous allocation bounds withhold GPU reductions and retain
+  observations at low confidence. A shorter interval may be needed for short
+  runs; three closely spaced snapshots are insufficient.
 - A short canary never reduces walltime from its own short elapsed time.
+
+Successful canary candidates have low confidence and require validation on a
+representative full workload. An empty manual YAML patch is expected when the
+evidence cannot support a reduction.
+
+Accounting queries request UTC timestamps to match the sampler, using the
+[Slurm timestamp format setting](https://slurm.schedmd.com/sacct.html#OPT_SLURM_TIME_FORMAT).
+The time-coverage thresholds are conservative evidence requirements; passing
+them does not establish that every workload phase or brief activity was sampled.
 
 Start with [`canary-right-size.yaml`](example-source.md#canary-right-size) when
 you want an explicit practice workload.
@@ -130,9 +161,12 @@ and explains the current plan; `inspect --rightsize` reads a completed tracked
 run and suggests conservative replacements. Review and edit the YAML manually,
 then validate, lint, and plan again.
 
-Right-sizing must suppress allocation-wide GPU reductions and idle conclusions
-when multi-node coverage is degraded or unknown. Absence of a recommendation is
-the correct result when the evidence cannot support one.
+The same completion and measurement safeguards apply here. The JSON `complete`
+field means the scheduler is terminal and accounting is available; it does not
+mean the job succeeded or qualifies for reductions. Read `notes` for any withheld
+recommendations. This remains advice from one observed run: repeated successful
+runs, workload phases and variability still need assessment before changing
+requests. No request is changed automatically.
 
 ## What Canaries Cannot Establish
 
@@ -141,7 +175,9 @@ the correct result when the evidence cannot support one.
 - Data-dependent peaks can occur after the canary exits.
 - Distributed startup can exercise only one phase of a multi-node workload.
 - Failed, OOM-like, time-limited, malformed, or missing metrics are diagnostics,
-  not permission to reduce requests.
+  not permission to reduce requests. Because the canary ran under reduced
+  limits, its `OUT_OF_MEMORY` or `TIMEOUT` does not lead to a larger request
+  either.
 - Queue observations and canaries do not predict an exact start time or reserve capacity.
 - Partial telemetry must never be presented as complete allocation coverage.
 

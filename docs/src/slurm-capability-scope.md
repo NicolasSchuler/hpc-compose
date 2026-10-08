@@ -27,14 +27,14 @@ These capabilities are modeled, validated, and intentionally supported by the pl
 
 ## Raw pass-through
 
-These capabilities are usable, but `hpc-compose` does not model or validate their semantics beyond passing them through to Slurm.
+These capabilities preserve site-specific options. `hpc-compose` checks typed-field ownership and incompatible launch modes, but does not model every option's Slurm semantics.
 
 | Mechanism | What it allows |
 | --- | --- |
-| `x-slurm.submit_args` | Raw `#SBATCH ...` lines for site-specific flags such as `--comment` or other submit-time options |
-| `services.<name>.x-slurm.extra_srun_args` | Raw `srun` arguments for site-specific launch flags such as exclusivity settings |
+| `x-slurm.submit_args` | One quote-aware `#SBATCH ...` directive line per item, for site-specific flags such as `--comment` |
+| `services.<name>.x-slurm.extra_srun_args` | One literal `srun` argument per item; shell splitting is not applied |
 
-Pass-through is appropriate when a site-specific flag is useful but does not justify a first-class schema field. `hpc-compose` rejects line breaks and null bytes in raw `#SBATCH` entries so one list entry cannot emit multiple directives, but it does not validate the Slurm semantics of those flags.
+Pass-through is appropriate when a site-specific flag is useful but does not justify a first-class schema field. `hpc-compose` rejects line breaks and null bytes in raw `#SBATCH` entries, planner-owned flags and aliases, and launch/detachment modes that break generated-script supervision. Supported site-specific options remain usable; unknown effects are reported as [analysis limitations](cli-reference.md#what-static-resource-checks-establish), not evidence that resource requests fit.
 
 ## Unsupported or out of scope
 

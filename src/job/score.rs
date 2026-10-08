@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
-use crate::memory::parse_memory_bytes;
+use crate::memory::parse_slurm_memory_request_bytes;
 use crate::runtime_plan::RuntimePlan;
 use crate::spec::{gres_gpu_count, parse_slurm_time_limit};
 
@@ -960,7 +960,7 @@ fn requested_memory_bytes(
     accounting: Option<&AccountingSnapshot>,
 ) -> Option<(u64, String)> {
     if let Some(raw) = plan.slurm.mem.as_deref()
-        && let Some(bytes) = parse_memory_bytes(raw)
+        && let Some(bytes) = parse_slurm_memory_request_bytes(raw)
     {
         return Some((bytes, format_bytes_gib(bytes)));
     }

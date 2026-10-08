@@ -6,7 +6,8 @@ use clap_complete::Shell;
 use super::help::*;
 use super::{
     ColorPolicy, CsvOutputFormat, DependencyOutputFormat, ExamplesOutputFormat, FeedbackKind,
-    HoldOnExit, OutputFormat, RemoteInstallMode, SchemaKind, StatsOutputFormat, WatchMode,
+    HoldOnExit, OutputFormat, RemoteInstallMode, ScanKindArg, SchemaKind, StatsOutputFormat,
+    WatchMode,
 };
 
 #[derive(Debug, Parser)]
@@ -123,7 +124,10 @@ pub struct RuntimeLaunchArgs {
     pub skip_prepare: bool,
     #[arg(long, help = "Refresh imported and prepared artifacts before running")]
     pub force_rebuild: bool,
-    #[arg(long, help = "Skip the preflight phase before running")]
+    #[arg(
+        long,
+        help = "Skip host and cluster preflight checks; up still reports static findings"
+    )]
     pub no_preflight: bool,
 }
 
@@ -229,9 +233,38 @@ pub enum Commands {
         format: Option<OutputFormat>,
     },
     #[command(
+        display_order = 407,
+        about = "Check plain Slurm batch or driver scripts for catalog anti-patterns",
+        long_about = "Read plain shell scripts (an sbatch batch script with #SBATCH lines, or a driver script that submits and watches jobs) and report the job-script anti-patterns the catalog describes, coded like lint findings (AP-F01). The scripts are read lexically and never executed; hpc-compose specs are checked with lint, which runs the same analysis over their command, setup, hook and prepare text. JSON output gives, per script, every checked rule's outcome: detected, not_detected, or undetermined when the script runs code the scan cannot read (a sourced file, eval, a wrapper script, a command in a variable)."
+    )]
+    Scan {
+        #[arg(value_name = "SCRIPT", required = true, help = "Scripts to check")]
+        scripts: Vec<PathBuf>,
+        #[arg(long, value_enum, default_value_t = ScanKindArg::Auto, help = "How to read the scripts")]
+        kind: ScanKindArg,
+        #[arg(long, help = "Exit successfully when findings are present")]
+        allow_warnings: bool,
+        #[arg(
+            long,
+            value_name = "SELECTOR",
+            value_delimiter = ',',
+            help = "Report only these rules (catalog id, mechanism node, element, consequence, tier, or ALL)"
+        )]
+        select: Vec<String>,
+        #[arg(
+            long,
+            value_name = "SELECTOR",
+            value_delimiter = ',',
+            help = "Do not report these rules"
+        )]
+        ignore: Vec<String>,
+        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        format: Option<OutputFormat>,
+    },
+    #[command(
         display_order = 405,
         about = "Run opinionated static lint checks on a compose spec",
-        long_about = "Run stricter static checks on a validated compose specification. Lint catches suspicious authoring choices that are structurally valid but often risky on shared HPC systems.",
+        long_about = "Run stricter static checks on a validated compose specification. Lint reports risky dependencies, conflicting declared resource requests, and explicit thread settings without probing the host or cluster. Use --verbose or --format json to inspect analysis limitations; an unknown result is not a passed check.",
         after_help = LINT_HELP
     )]
     Lint {
@@ -258,6 +291,20 @@ pub enum Commands {
             help = "With --fix, print a unified diff of the proposed changes without writing"
         )]
         dry_run: bool,
+        #[arg(
+            long,
+            value_name = "SELECTOR",
+            value_delimiter = ',',
+            help = "Report only these rules (catalog id such as AP-C03, mechanism node such as M1.2, element such as AP-C, consequence F1-F8, tier T1-T5, legacy code, or ALL); replaces [lint].select"
+        )]
+        select: Vec<String>,
+        #[arg(
+            long,
+            value_name = "SELECTOR",
+            value_delimiter = ',',
+            help = "Do not report these rules; adds to [lint].ignore"
+        )]
+        ignore: Vec<String>,
         #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
         format: Option<OutputFormat>,
     },
@@ -395,7 +442,7 @@ pub enum Commands {
     #[command(
         display_order = 450,
         about = "Check cluster prerequisites on the submission host",
-        long_about = "Check whether the submission host and compose specification satisfy the prerequisites for a later run. This validates required binaries, cache path safety, local mounts, selected runtime backend availability, Slurm availability, and any discovered cluster profile.",
+        long_about = "Check static spec findings, recognized SBATCH resource environment overrides, and prerequisites on the submission host: required binaries, cache path safety, local mounts, selected runtime backend availability, Slurm availability, and any discovered cluster profile. Use --verbose or --format json to inspect analysis limitations, which do not count as warnings or passed checks.",
         after_help = PREFLIGHT_HELP
     )]
     Preflight {
@@ -495,7 +542,7 @@ pub enum Commands {
         #[arg(
             long,
             conflicts_with = "dependencies",
-            help = "Compare requested resources against tracked post-run usage and suggest conservative replacements"
+            help = "Compare requests with tracked usage; suggest reductions only with successful, attributed evidence"
         )]
         rightsize: bool,
         #[arg(
@@ -805,7 +852,7 @@ pub enum Commands {
     #[command(
         display_order = 110,
         about = "Submit, watch, and stream logs in one command",
-        long_about = "Run the normal end-to-end workflow: optional preflight, image preparation, script rendering, sbatch submission or local launch, and immediate live watching with log streaming and exit-code propagation.",
+        long_about = "Run the normal end-to-end workflow: static spec checks, optional host and cluster preflight, image preparation, script rendering, sbatch submission or local launch, and immediate live watching with log streaming and exit-code propagation. Static findings remain visible with --dry-run or --no-preflight.",
         after_help = UP_HELP
     )]
     #[group(id = "up_output_mode", args = ["detach", "dry_run"], multiple = true)]
@@ -873,7 +920,7 @@ pub enum Commands {
         resume_diff_only: bool,
         #[arg(
             long,
-            help = "Render an owner-only submission-script preview (written to ./hpc-compose.sbatch unless --script-out is set) without preflight, preparation, SSH, Slurm, launch, or tracking"
+            help = "Report static findings and render an owner-only submission-script preview (written to ./hpc-compose.sbatch unless --script-out is set) without host probes, preparation, SSH, Slurm, launch, or tracking"
         )]
         dry_run: bool,
         #[arg(long, help = "Submit or launch and return without watching logs")]
@@ -961,7 +1008,7 @@ pub enum Commands {
     #[command(
         display_order = 111,
         about = "Submit a short canary run and recommend resource settings",
-        long_about = "Submit a minimized Slurm canary allocation, force metrics sampling on, wait for it to finish, then compare observed usage against the original compose request and print right-sizing recommendations."
+        long_about = "Submit a minimized Slurm canary allocation, force metrics sampling on, wait for it to finish, then compare observed usage against the original compose request. Reduction candidates require successful final accounting and sufficient attributed measurements; unavailable evidence yields observations and reasons without a resource patch. Successful canary candidates remain low confidence and never reduce walltime."
     )]
     Germinate {
         #[command(flatten)]

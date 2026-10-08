@@ -9,6 +9,11 @@ x-slurm:
   cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
   resume:
     path: /shared/$USER/runs/training-resume
+  # Ask Slurm for USR1 five minutes before the time limit; the trainer stops
+  # after its next saved epoch, and the next submission resumes from it.
+  signal:
+    name: USR1
+    at_seconds: 300
   artifacts:
     export_dir: ./results/${SLURM_JOB_ID}
     paths:
@@ -27,7 +32,16 @@ services:
         import json
         import os
         import pathlib
+        import signal
         import time
+
+        stop_requested = False
+
+        def request_stop(signum, frame):
+            global stop_requested
+            stop_requested = True
+
+        signal.signal(signal.SIGUSR1, request_stop)
 
         resume_dir = pathlib.Path(os.environ["HPC_COMPOSE_RESUME_DIR"])
         attempt = os.environ["HPC_COMPOSE_ATTEMPT"]
@@ -57,5 +71,8 @@ services:
             artifact_path = checkpoint_dir / f"checkpoint_epoch_{epoch}.json"
             artifact_path.write_text(json.dumps(state, indent=2) + "\n")
             print(f"Epoch {epoch}: wrote {artifact_path}")
+            if stop_requested:
+                print("Pre-timeout signal received; stopping after the saved epoch")
+                break
             time.sleep(1)
         PY

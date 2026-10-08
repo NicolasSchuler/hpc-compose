@@ -12,6 +12,7 @@ Promoted starting points: [`minimal-batch.yaml`](minimal-batch.yaml), [`app-redi
 ## Starters and single-host development
 
 - [`minimal-batch.yaml`](minimal-batch.yaml)
+- [`static-checks.yaml`](static-checks.yaml)
 - [`app-redis-worker.yaml`](app-redis-worker.yaml)
 - [`dev-python-app.yaml`](dev-python-app.yaml)
 - [`dev-python-smoke.yaml`](dev-python-smoke.yaml)

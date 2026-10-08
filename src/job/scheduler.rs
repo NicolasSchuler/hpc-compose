@@ -178,6 +178,10 @@ pub struct ArrayStatusSnapshot {
     pub filtered_task_id: Option<u32>,
     pub tasks: Vec<ArrayTaskStatus>,
     pub state_counts: BTreeMap<String, usize>,
+    /// Indices of tasks that ended without completing, as an `x-slurm.array`
+    /// value for rerunning only those tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rerun_array: Option<String>,
 }
 
 /// One Slurm array task row.
@@ -761,6 +765,7 @@ pub fn build_array_status_snapshot(
         ))
     };
 
+    let rerun_array = failed_array_indices(&tasks);
     Ok(ArrayStatusSnapshot {
         available,
         reason,
@@ -768,6 +773,43 @@ pub fn build_array_status_snapshot(
         filtered_task_id,
         tasks,
         state_counts,
+        rerun_array,
+    })
+}
+
+/// Task indices that ended without completing (failed, timed out, out of
+/// memory, cancelled, node failure), compressed into an `--array` range list
+/// such as `3,7-9` (AP-G42).
+fn failed_array_indices(tasks: &[ArrayTaskStatus]) -> Option<String> {
+    let mut indices = tasks
+        .iter()
+        .filter(|task| {
+            let state = JobState::parse(&task.state);
+            state.is_terminal() && !state.is_success()
+        })
+        .filter_map(|task| task.task_id)
+        .collect::<Vec<_>>();
+    indices.sort_unstable();
+    indices.dedup();
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for index in indices {
+        match ranges.last_mut() {
+            Some((_, end)) if end.checked_add(1) == Some(index) => *end = index,
+            _ => ranges.push((index, index)),
+        }
+    }
+    (!ranges.is_empty()).then(|| {
+        ranges
+            .iter()
+            .map(|(start, end)| {
+                if start == end {
+                    start.to_string()
+                } else {
+                    format!("{start}-{end}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",")
     })
 }
 
@@ -1581,6 +1623,32 @@ mod tests {
     use super::super::SUBMISSION_SCHEMA_VERSION;
     use super::super::model::{RequestedWalltime, SubmissionKind};
     use super::*;
+
+    #[test]
+    fn failed_array_tasks_compress_into_a_rerun_range() {
+        // AP-G42: only the tasks that did not complete need to run again.
+        let task = |id: u32, state: &str| ArrayTaskStatus {
+            task_id: Some(id),
+            job_id_raw: format!("100_{id}"),
+            state: state.into(),
+            exit_code: None,
+            elapsed_seconds: None,
+            elapsed: None,
+            reason: None,
+            source: SchedulerSource::Sacct,
+        };
+        let tasks = [
+            task(0, "COMPLETED"),
+            task(1, "FAILED"),
+            task(2, "TIMEOUT"),
+            task(3, "OUT_OF_MEMORY"),
+            task(4, "RUNNING"),
+            task(5, "COMPLETED"),
+            task(7, "CANCELLED by 42"),
+        ];
+        assert_eq!(failed_array_indices(&tasks).as_deref(), Some("1-3,7"));
+        assert_eq!(failed_array_indices(&tasks[..1]), None);
+    }
 
     fn runtime_entry() -> ServiceRuntimeStateEntry {
         ServiceRuntimeStateEntry {

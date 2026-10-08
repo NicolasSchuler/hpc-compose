@@ -2567,3 +2567,71 @@ fn is_missing_image_error_detects_registry_rejections() {
         "Read failed because Stale file handle"
     )));
 }
+
+#[test]
+fn sif_prepare_points_apptainer_caches_at_the_cache_dir() {
+    // AP-I05: without these, Apptainer caches layers in $HOME and builds in /tmp.
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let log = tmpdir.path().join("sif-runtime.log");
+    let fake = write_fake_sif_runtime(tmpdir.path(), &log);
+    let env_log = tmpdir.path().join("env.log");
+    let wrapper = tmpdir.path().join("apptainer-wrapper.sh");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/bash\necho \"${{APPTAINER_CACHEDIR:-unset}} ${{SINGULARITY_TMPDIR:-unset}}\" >> '{}'\nexec '{}' \"$@\"\n",
+            env_log.display(),
+            fake.display()
+        ),
+    )
+    .expect("wrapper");
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).expect("chmod wrapper");
+    let plan = fake_sif_prepared_plan(&tmpdir.path().join("plan"), false);
+    prepare_runtime_plan(
+        &plan,
+        &PrepareOptions {
+            apptainer_bin: wrapper.display().to_string(),
+            ..PrepareOptions::default()
+        },
+    )
+    .expect("SIF prepare");
+    let seen = fs::read_to_string(&env_log).expect("env log");
+    let expected_cache = plan.cache_dir.join("apptainer-cache").display().to_string();
+    for line in seen.lines() {
+        let (cache, temp) = line.split_once(' ').expect("two fields");
+        if std::env::var_os("APPTAINER_CACHEDIR").is_none() {
+            assert_eq!(cache, expected_cache);
+        }
+        if std::env::var_os("SINGULARITY_TMPDIR").is_none() {
+            assert_ne!(temp, "unset");
+        }
+    }
+    assert!(Path::new(&expected_cache).is_dir());
+}
+
+#[test]
+fn sif_cache_defaults_keep_either_spelling_the_user_set() {
+    let names = |set: &[&str]| {
+        sif_cache_defaults("/c", "/t", |name| set.contains(&name))
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(&[]),
+        [
+            "APPTAINER_CACHEDIR",
+            "SINGULARITY_CACHEDIR",
+            "APPTAINER_TMPDIR",
+            "SINGULARITY_TMPDIR"
+        ]
+    );
+    assert_eq!(
+        names(&["SINGULARITY_CACHEDIR"]),
+        ["APPTAINER_TMPDIR", "SINGULARITY_TMPDIR"]
+    );
+    assert_eq!(
+        names(&["APPTAINER_TMPDIR"]),
+        ["APPTAINER_CACHEDIR", "SINGULARITY_CACHEDIR"]
+    );
+}

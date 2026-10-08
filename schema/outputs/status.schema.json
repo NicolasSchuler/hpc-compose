@@ -127,6 +127,13 @@
             "null"
           ]
         },
+        "rerun_array": {
+          "description": "Indices of tasks that ended without completing, as an `x-slurm.array`\nvalue for rerunning only those tasks.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "state_counts": {
           "type": "object",
           "additionalProperties": {

@@ -11,7 +11,7 @@ Jump to the section that documents each command group:
 | `new` / `init`, `examples`, `docs`, `evolve`, `setup`, `context`, `lsp`, `completions` | [Authoring and Setup](#authoring-and-setup) |
 | `--profile`, `--settings-file`, `setup`, `context`, `validate --strict-env`, `lint`, `lsp`, `schema`, `feedback` | [Settings-aware commands](#settings-aware-commands) |
 | `plan`, `validate`, `lint`, `lsp`, `config`, `schema`, `inspect`, `preflight`, `doctor`, `weather`, `prepare`, `render`, `explain`, `up`, `test`, `dev`, `tmux`, `germinate`, `sweep`, `when`, `alloc`, `run`, `shell`, `notebook` | [Plan and Run](#plan-and-run) |
-| `lint` finding codes (`HPC001`-`HPC900`) | [Lint rules](#lint-rules) |
+| `lint` finding codes (`AP-*`, legacy `HPC001`-`HPC900`) | [Lint Rules](lint-rules.md) |
 | `debug`, `status`, `ps`, `watch`, `replay`, `checkpoints`, `logs`, `inspect --rightsize`, `stats`, `score`, `diff`, `artifacts`, `reach`, `pull`, `experiment`, `cancel`, `down`, `jobs`, `clean`, `rendezvous` | [Tracked Runtime](#tracked-runtime) |
 | `cache list`, `cache inspect`, `cache prune` | [Cache Maintenance](#cache-maintenance) |
 | `workspace status`, `workspace allocate`, `workspace extend`, `workspace release` | [Workspace Lifecycle](#workspace-lifecycle) |
@@ -131,7 +131,7 @@ Use these commands and global flags when you want the project-local settings fil
 | `hpc-compose context` | Print fully resolved execution context | Shows selected settings/profile, compose path, binaries, referenced interpolation vars, runtime paths, and value sources; supports `--format json`. Sensitive-looking interpolation values are redacted unless `--show-values` is passed. |
 | `hpc-compose feedback` | Prepare a local feedback report | Prints version, OS/arch, build metadata, selected feedback kind, and a GitHub issue URL. It does not send telemetry, open a browser, contact GitHub, or perform a version ping. |
 | `hpc-compose validate --strict-env` | Fail when interpolation fell back to defaults | Detects when `${VAR:-...}` or `${VAR-...}` consumed fallback values because `VAR` was missing, following resolved `extends` and only fields the typed loader actually interpolates. |
-| `hpc-compose lint` | Run opinionated authoring checks | Builds on validation and planning, then reports stable finding codes for risky dependency, memory, and shared-write patterns. Auto-fixable findings can be applied with `--fix` (preview with `--fix --dry-run`). See [Lint rules](#lint-rules). |
+| `hpc-compose lint` | Run opinionated authoring checks | Builds on validation and planning, then reports stable finding codes for risky dependencies, declared resource requests, thread settings, memory, and shared-write patterns. Use `--verbose` or `--format json` for analysis limitations. Auto-fixable findings can be applied with `--fix` (preview with `--fix --dry-run`). See [Lint rules](#lint-rules). |
 | `hpc-compose lsp` | Serve semantic authoring diagnostics over stdio | Uses the same settings/profile resolution as static commands and diagnoses open editor buffers without saving first. Add `--strict-env` to match `validate --strict-env`. |
 | `hpc-compose schema` | Print the checked-in JSON Schema | Useful for editor integration and authoring tools. Defaults to the compose schema; pass `--kind settings` to print the `settings.toml` authoring schema. Rust validation and `hpc-compose lsp` remain the semantic source of truth. |
 
@@ -161,11 +161,12 @@ LSP's default UTF-16 positions, including lines containing emoji.
 | `plan` | Validate and preview the static runtime plan | Recommended before every first run. `--show-script` prints the generated launcher to stdout without writing a file (add `--annotate` to interleave provenance comments mapping script lines back to spec fields); `--explain` adds actionable cache, resume, preflight, and next-command hints. |
 | `validate` | Check YAML shape and field validation | Add `--strict-env` when interpolation fallbacks should fail. |
 | `lint` | Run stricter opinionated static checks | Flags risky-but-valid specs such as weak dependency readiness, unusual memory/CPU ratios, ignored services that can write shared paths, node-local cache or volume paths, and implicit `depends_on` conditions. Warnings fail by default; add `--allow-warnings` to make warning-only results successful. Pass `--fix` to apply auto-fixable findings in place (preview with `--fix --dry-run`). |
+| `scan` | Check plain Slurm scripts for catalog anti-patterns | Reads batch scripts (with `#SBATCH` lines) or driver scripts that submit and watch jobs, and reports catalog findings with their line (`--kind auto\|batch\|driver`). The scripts are read, never run. Specs do not need it: `lint` runs the same analysis over their command, setup, hook and prepare text. JSON gives every checked rule's outcome per script: `detected`, `not_detected`, or `undetermined` when the script runs code the scan does not read (a sourced file other than an environment activation, `eval`, a wrapper script, a command in a variable, or, for rules about the launched program, an interpreted program such as `python train.py`) that could hold what the rule looks for or bring in the problem. Script templates (placeholders such as `<%= %>`, `{{ }}`) leave their directive rules undetermined. `--select`/`--ignore` work as in `lint`. |
 | `lsp` | Publish editor/agent diagnostics over stdio | Diagnostics-only Language Server. It advertises full-document text sync, handles open/change/save/close, and clears diagnostics when documents are valid or closed. No hover, completion, code actions, editor extension, Slurm, SSH, network, prepare, or render side effects. |
 | `config` | Show the fully interpolated effective config | Use `--format json` when you need stable machine-readable snapshots or resume diffs. `config --variables` reports only interpolation variables referenced by the compose file and redacts sensitive-looking names unless `--show-values` is passed. |
 | `schema` | Print the checked-in JSON Schema | Use it for editor integration and authoring tools. Defaults to the compose schema; pass `--kind settings` for the `settings.toml` authoring schema. The compose schema is also published with the docs site for YAML Language Server and SchemaStore consumption. JSON Schema remains useful for shape and key completion; `hpc-compose lsp` provides real semantic diagnostics from Rust validation, planning, lint rules, and cluster-profile warnings. |
 | `inspect` | View the normalized runtime plan | `--verbose` shows resolved argv and final mount mappings with secret values redacted. Add `--dependencies` for a service DAG in text, DOT, or JSON form. |
-| `preflight` | Check host and cluster prerequisites | Use `--strict` when warnings should block a later run. Add `--fs-probes` on a Slurm login node to submit a tiny active shared-filesystem probe; accepted probes are tracked by job ID and canceled through `scancel` if the client deadline expires. |
+| `preflight` | Check static findings, host and cluster prerequisites | Includes the shared static checks and recognized `SBATCH_*` resource overrides from the submission environment. Use `--strict` when warnings should block a later run; analysis limitations do not fail the command. Add `--fs-probes` on a Slurm login node to submit a tiny active shared-filesystem probe; accepted probes are tracked by job ID and canceled through `scancel` if the client deadline expires. |
 | `doctor cluster-report` | Generate a best-effort cluster capability profile | Writes `.hpc-compose/cluster.toml` by default; use `--out -` to print the TOML profile. |
 | `doctor readiness` | Explain or run one service readiness probe from the current host | Does not start services or submit jobs. Use `--run` only against an already reachable endpoint, tracked log, tunnel, or login-node-visible service. |
 | `doctor mpi-smoke` | Render or run a small MPI probe for one service | Reports requested/advertised MPI types, MPI profile metadata, discovered MPI installs, host MPI binds/env, and rendered `srun`; add `--submit` to consume a Slurm allocation. |
@@ -264,18 +265,108 @@ hpc-compose notebook --kind jupyter --format json
 
 `hpc-compose lint` emits stable finding codes after validation and planning succeed. Warning-level findings fail the command by default; pass `--allow-warnings` to downgrade them to advisory so a warning-only run still succeeds.
 
-| Code | Severity | Trigger | Recommendation |
-| --- | --- | --- | --- |
-| `HPC001` | warning | A service uses `depends_on` with `condition: service_started`. This waits for the upstream to launch, even when that upstream has a `readiness` probe; it does not wait for the probe to pass. | If readiness is required, configure an upstream `readiness` probe and use `service_healthy`. Keep `service_started` when launch ordering alone is intentional. Use `service_completed_successfully` for one-shot dependencies. |
-| `HPC002` | warning | `x-slurm.mem` gives fewer than 512 MiB or more than 512 GiB per requested CPU. Very low ratios may OOM; very high ratios may queue poorly or violate site policy. | Adjust `x-slurm.mem` or CPU/task counts to land in the expected band. |
-| `HPC003` | warning | A service with `failure_policy.mode: ignore` has a writable mount from a shared cache path. Ignored failures can leave corrupt state for subsequent jobs. | Use a read-only mount, write to job-local scratch, or avoid `mode: ignore` for services that mutate shared state. |
-| `HPC004` | warning | `x-slurm.cache_dir` resolves under a node-local root (`/tmp`, `/var/tmp`, `/private/tmp`, `/dev/shm`). Compute nodes typically cannot see these paths, so the cache is rebuilt every job. | Point `x-slurm.cache_dir` at shared storage visible from both login and compute nodes. Advisory only; `--fix` will not rewrite paths. |
-| `HPC005` | warning | A service `volumes` host path lives under a node-local root. The mount will be missing or empty on compute nodes. | Move the host path under shared storage, or use job-local scratch. Advisory only; `--fix` will not rewrite paths. |
-| `HPC006` | warning (fixable for leaf-local edges) | A `depends_on` edge has no explicit `condition:` (list-form `depends_on: [name]`, or mapping form with the `condition:` key omitted). The implicit `service_started` default is easy to misread. | Make the condition explicit. `hpc-compose lint --fix` writes the current default for edges declared in the current file, preserving comments and formatting elsewhere. For inherited edges, edit the source `depends_on` block in the `extends` source. |
-| `HPC007` | warning | A service's remote image uses a mutable or missing tag (`:latest`, or no tag at all) instead of an immutable pin. Such tags drift, so a rerun can silently pull a different image — and a typo'd tag is only caught at Enroot import time. | Pin by digest (`repo/name@sha256:...`), or at least an explicit non-`latest` version tag, for reproducible runs. Advisory only; `lint --fix` will not rewrite image references. |
-| `HPC008` | warning | `nodes`, `ntasks`, and `ntasks_per_node` are all set but `nodes * ntasks_per_node != ntasks`. Slurm resolves the mismatch by its own precedence, so the allocation may not be what the author intended. Checked at both the top level and per service. | Set `ntasks = nodes * ntasks_per_node`, or drop one of the three so the geometry is unambiguous. |
-| `HPC009` | warning | `x-slurm.mem` or `mem_per_gpu` is a bare number with no unit suffix. Slurm reads an unsuffixed memory request as megabytes (MB), which is a frequent surprise. Checked at both the top level and per service. | Add an explicit unit suffix (e.g. `4G`, `512M`). |
-| `HPC900` | warning | Cluster profile advisory: the site cluster profile (`doctor cluster-report`) detected a runtime-plan mismatch such as a shared-cache path, port-range overlap, or MPI configuration concern. | Inspect the finding message for the specific cluster-level concern and adjust the spec or cluster profile accordingly. |
+Finding codes are entries of the Slurm job-script anti-pattern catalog, for
+example `AP-F25`; the earlier `HPC` codes remain valid as aliases. Each finding
+names its catalog entry, failure mechanism, consequences, best practice and
+benign cases. [Lint Rules](lint-rules.md) lists every rule with its trigger,
+recommendation, and the commands that report it.
+
+#### Rule selection
+
+Select rules ruff-style in the `[lint]` table of `.hpc-compose/settings.toml`
+or with `lint --select`/`--ignore` (comma-separated). A selector names a catalog
+entry (`AP-C03`), a mechanism node (`M1`, `M1.2`, `M1.2.4`), a script element
+(`AP-B`), a consequence (`F1`–`F8`), a detectability tier (`T1`–`T5`), a legacy
+code (`HPC009`) or `ALL`. The most specific matching selector decides; on a tie,
+an ignore wins. `--select` replaces `select`, and `--ignore` adds to `ignore`.
+The language server, `preflight`, and the static notices that launch and
+submit commands print apply the same settings. A finding raised to `error`
+blocks preflight, and with it the launch.
+
+```toml
+[lint]
+select = ["ALL"]                 # the default
+ignore = ["AP-C03", "M6.2"]
+extend_select = []
+
+[lint.severity]
+"AP-B06" = "error"
+
+[lint.per_service_ignores]
+sidecar = ["AP-D29"]
+```
+
+#### What static resource checks establish
+
+These checks compare declarations, not measured utilization, physical cores,
+Slurm enforcement, or predicted performance. A request mismatch does not prove
+that processes ran at the same time or oversubscribed a node. The analysis
+follows the generated service launch order: start and health dependencies leave
+the upstream potentially active; a successful-completion dependency removes the
+completed upstream before the dependent launches. Unrelated services remain
+potentially active. Restarts do not add another simultaneous copy to this model.
+
+Allocation and service requests have separate scopes. CPU comparisons need
+known task counts and an explicit CPU-per-task request at each relevant scope.
+GPU comparisons require a supported, unambiguous numeric request. Explicit
+placement can support a per-node comparison; a total request alone is not
+divided evenly among nodes. Total and per-node comparisons are independent.
+Resolved resource-profile defaults count as declarations; a cluster profile's
+hardware capacity does not fill in an omitted allocation request.
+For example, `nodes: 2`, `ntasks: 3`, and `ntasks_per_node: 2` fit the declared
+per-node maximum, but do not establish a fixed per-node task distribution.
+
+Missing resource requests, inherited scheduler values, unsupported GPU forms,
+raw options whose effects are unknown, and unresolved thread settings produce
+analysis limitations where a comparison cannot be established. Omitted requests
+are not counted as zero. OpenMP lists such as `4,2` are not treated as scalar
+thread counts. Arbitrary commands, hooks, and application-created threads are
+outside this static model.
+
+Text output summarizes limitations; use `hpc-compose -v lint -f compose.yaml`
+or `lint --format json` for details. Lint JSON always includes a `limitations`
+array alongside `findings`. Preflight exposes structured static findings in
+`static_findings`. Both reports retain the compact `limitations` summaries and
+add `limitation_details` when a comparison is unresolved. Each detail identifies
+the affected rule, service (when applicable), field, comparison scope, stable
+reason code, and recommendation. Preflight arrays may be omitted when empty;
+use `preflight --verbose` for the detailed text report. Limitations
+neither fail lint or strict preflight nor count as passed checks. An empty
+`findings` array can therefore coexist with unresolved analysis.
+
+For example, a service with inherited tasks can report:
+
+```json
+{
+  "code": "inherited_task_count",
+  "rule": "AP-D22",
+  "service": "worker",
+  "field": "services.worker.x-slurm.ntasks",
+  "scope": "total",
+  "message": "Service 'worker': The total task count is missing or inherited from Slurm, so total demand cannot be established.",
+  "recommendation": "Declare ntasks if the workflow has a fixed task count; otherwise inspect the effective launch on the cluster."
+}
+```
+
+The scope is `total`, `per_node`, `total_and_per_node`, or `injected_threads`.
+A node-local unknown does not invalidate a known allocation-total comparison.
+Reason codes distinguish missing CPU/GPU requests, inherited tasks, unresolved
+node selection/distribution, mixed or unsupported GPU requests, unsupported
+CPUs per GPU, opaque Slurm options, arithmetic overflow and unresolved OpenMP
+settings. These details request information rather than suggesting automatic
+configuration changes. Optional missing values do not become editor warnings.
+
+`HPC014` checks a bounded allowlist of documented `sbatch` input variables for
+GPU/GRES requests, memory, binding/distribution, related resource options, and
+the account, partition, QOS, time limit and reservation. Time limits compare as
+durations, so `60` matches `01:00:00`.
+It does not treat every `SBATCH_*` variable as a resource override or read
+`SLURM_*` job output variables as proof of allocation capacity. Matching declared
+values do not produce a warning. Host-independent lint and editor diagnostics
+do not inspect this submission environment.
+
+See the [static checks example](examples.md#static-checks-example) for a small
+spec with explicit CPU requests and a completion dependency.
 
 #### Auto-fixable findings
 
@@ -286,7 +377,7 @@ hpc-compose lint -f compose.yaml --fix --dry-run   # preview the diff
 hpc-compose lint -f compose.yaml --fix              # apply in place
 ```
 
-The rewriter edits only the located `depends_on` block; comments, blank lines, and author formatting elsewhere are preserved byte-for-byte. A safety gate re-parses and re-plans the file after each run; if anything fails to reload the original file is restored. Path findings (`HPC004`, `HPC005`) are intentionally not auto-fixed because the correct replacement is cluster-specific.
+The rewriter edits only the located `depends_on` block; comments, blank lines, and author formatting elsewhere are preserved byte-for-byte. A safety gate re-parses and re-plans the file after each run; if anything fails to reload the original file is restored. Path findings (`HPC004`, `HPC005`) are intentionally not auto-fixed because the correct replacement is cluster-specific. Resource, thread, readiness, and submission-environment findings (`HPC008`, `HPC010`–`HPC014`) also have no automatic fix: changing these declarations requires a workload-specific decision.
 
 ### Editor Schema
 
@@ -297,7 +388,8 @@ The checked-in schema is draft-07 JSON Schema and is published with the docs sit
 Useful workflow flags:
 
 - `--local` runs a Pyxis/Enroot or Apptainer plan on the current Linux host instead of calling `sbatch`.
-- `--dry-run` renders the submission-script preview to `./hpc-compose.sbatch` (owner-only permissions; combine with `--script-out` to pick the path) without preflight, preparation, SSH, Slurm, launch, or tracking.
+- `--dry-run` reports static findings and renders the submission-script preview to `./hpc-compose.sbatch` (owner-only permissions; combine with `--script-out` to pick the path) without host probes, preparation, SSH, Slurm, launch, or tracking.
+- `--no-preflight` skips host and cluster prerequisite checks while keeping static findings and submission-environment advisories visible.
 - `--detach` submits or launches and returns after tracking metadata is written.
 - `--format text|json` is accepted with `--detach` or `--dry-run`.
 - `--print-endpoints` includes readiness-derived service endpoints (host/port/url) and suggested next commands in the JSON output (with `--detach` or `--dry-run`).
@@ -370,7 +462,18 @@ Useful options:
 - `--dry-run` renders the canary script without calling `sbatch`.
 - `--skip-prepare`, `--force-rebuild`, `--keep-failed-prep`, `--no-preflight`, and `--script-out` match the normal preparation flags.
 
-The command rejects `x-slurm.array` and never rewrites your compose file automatically. See [Right-Size With Canary Runs](canary-runs.md).
+The command rejects `x-slurm.array` and never rewrites your compose file automatically.
+Reduction candidates require successful final accounting and sufficient
+resource-attributed measurements. Running, failed or insufficiently observed
+canaries return observations and reasons without a resource patch; successful
+canary candidates remain low confidence and never reduce walltime.
+GPU reductions also require timestamps spanning at least 80% of the allocation,
+with start, end and internal gaps bounded by two sampling intervals and 20% of
+the run (a one-second floor handles timestamp resolution). Unresolved timing
+retains observations at low confidence and withholds GPU reductions. Reports
+include the measured span, longest gap and applicable limits; accounting queries
+request UTC timestamps to match the sampler.
+See [Right-Size With Canary Runs](canary-runs.md).
 
 ### `sweep` Hyperparameter Sweeps
 
@@ -422,7 +525,7 @@ hpc-compose sweep list -f train.yaml --format json
 | `--sweep-id <ID>` | Observe a specific sweep instead of the latest. |
 | `--watch`, `--stop-when <EXPR>` | Poll until a terminal trial satisfies the objective threshold, then stop the sweep. |
 | `--poll-interval <DURATION>`, `--timeout <DURATION>` | Tune the `--watch` polling cadence and deadline. |
-| `--scaling` | Print a read-only post-hoc scaling report (objective vs `objective.scaling_axis`: log-log slope plus speedup/efficiency over terminal trials). |
+| `--scaling` | Print a read-only post-hoc scaling report (objective vs `objective.scaling_axis`: log-log slope plus speedup/efficiency over terminal trials). When efficiency drops below 70%, the report names the knee: the largest axis value still at 70% or more (`knee_axis` in JSON). |
 | `--format text\|json` | Print the ranked table or a machine-readable payload (the `scaling` block appears only with `--scaling`). |
 
 `sweep stop` options:
@@ -475,9 +578,9 @@ There is no `x-when` YAML field. Conditional submission is intentionally a CLI w
 hpc-compose up --local --dry-run -f compose.yaml
 ```
 
-`up --dry-run` is a static preview path: it renders the submission script and
-skips preflight, runtime preparation, Slurm submission, job tracking, and local
-launch. `up --remote --dry-run` follows the same local static preview path; it
+`up --dry-run` is a static preview path: it reports static spec findings, renders
+the submission script, and skips host probes, runtime preparation, Slurm
+submission, job tracking, and local launch. `up --remote --dry-run` follows the same local static preview path; it
 does not SSH, rsync, probe/install a remote binary, or delegate to the login
 node. Passing `--script-out` still writes the rendered preview to that explicit
 path.
@@ -655,7 +758,7 @@ hpc-compose status -f compose.yaml --format json
 | Command | Use it for | Notes |
 | --- | --- | --- |
 | `debug` | Diagnose the latest tracked run | Shows scheduler state, per-service state, batch and service log tails, missing-log hints, and a recommended next command. Add `--preflight` to rerun prerequisite checks. |
-| `status` | Summarize scheduler state, the top-level batch log, per-service outcomes, and failure-policy state | Prefer `--format json` for automation. Add `--array` to include merged `squeue --array` and `sacct --array` task rows. Add `--verify` to cross-check scheduler state, tracked runtime files, logs, checkpoint history, and artifact metadata for contradictions; it reports findings and suggested next commands but does not repair state. |
+| `status` | Summarize scheduler state, the top-level batch log, per-service outcomes, and failure-policy state | Prefer `--format json` for automation. Add `--array` to include merged `squeue --array` and `sacct --array` task rows, and the indices of tasks that did not complete as an `x-slurm.array` value for rerunning only those (`rerun_array` in JSON). Add `--verify` to cross-check scheduler state, tracked runtime files, logs, checkpoint history, and artifact metadata for contradictions; it reports findings and suggested next commands but does not repair state. |
 | `ps` | Show a stable per-service runtime snapshot | Useful when you want a point-in-time view instead of the live TUI. |
 | `watch` | Reconnect to the live watch UI | Falls back to line-oriented output on non-interactive terminals. |
 | `reach` | Print the SSH tunnel to reach a tracked service from a laptop | Resolves the compute node from tracked status and the port from the service's TCP/HTTP readiness, then prints an `ssh -L` command (with `ControlMaster` multiplexing so an OTP login node prompts once) or runs it in the foreground with `--open`. Pass `--port` for services without TCP/HTTP readiness; `--format json` emits `{service, job_id, compute_node, login_host, local_port, remote_port, url, ssh_command}`. |
@@ -667,7 +770,7 @@ hpc-compose status -f compose.yaml --format json
 | `replay` | Reanimate a tracked job timeline from existing artifacts | Best-effort DVR view built from final state, service-exit markers, metrics JSONL, and logs. Use `--speed` or `--format json` as needed. |
 | `checkpoints` | Show attempt and requeue history from tracked state | Reads LOCAL tracked state only: the per-attempt `state.json` files written under `.hpc-compose/<job>/attempts/<n>/` when `x-slurm.resume` is configured (each requeue is a new attempt), or the single latest `state.json` otherwise (reported as one attempt, zero requeues). Reports per-attempt start/finish/duration and exit code. Contacts no scheduler and reads nothing from the cluster filesystem; missing or unreadable state degrades into `degraded[]` notes instead of failing. `--format json` emits `{job_id, compose_file, submitted_at, resume_configured, attempts, requeues, current_attempt, is_resume, resume_dir, entries[], degraded[]}`. Not to be confused with the `artifacts --bundle checkpoints` model-checkpoint export. |
 | `logs` | Print tracked service logs | Add `--follow`, `--grep <pattern>`, or coarse `--since <duration>` as needed. |
-| `inspect --rightsize` | Suggest conservative resource request reductions after a tracked run | Uses tracked `sacct`, `sstat`, and sampler evidence; supports `--job-id` and `--format json`. |
+| `inspect --rightsize` | Suggest resource request changes after a tracked run | Reductions need a successfully completed run; multi-task and multi-service jobs get a memory reduction only from a per-node upper bound (each service's task peak times its tasks per node). Increases are proposed after `OUT_OF_MEMORY` or `TIMEOUT` (not for canaries, which ran under reduced limits), and when a completed run used 90% or more of its memory or time. Uses tracked `sacct`, `sstat`, and sampler evidence; supports `--job-id` and `--format json`. |
 | `stats` | Report tracked runtime metrics, step stats, and optional accounting | Supports `--accounting`, `--format json`, `--format jsonl`, and `--format csv`. |
 | `score` | Score post-run resource efficiency | Supports positional job ids, `--format json`, `--pue`, `--gpu-tdp-w`, and `--cpu-watts-per-core`. |
 | `diff` | Compare two tracked job submissions, an N-way matrix of several runs, or the current spec against a past run | Pairwise: two positional job ids, compact text by default, `--format json` for full detail. N-way matrix: `--across <SWEEP_ID>` compares every submitted trial of a sweep, or `--jobs a,b,c` compares an explicit list. The matrix shows one column per run and one row per field that differs in at least one run (fields identical across all runs are collapsed); pick `--matrix-format text\|csv\|json` (CSV emits `section,field,<job_id>...` for spreadsheets). Pre-submit: `--against-spec` compares the current compose file's effective config (interpolated and profile-merged, so an env-var change shows up even when the file is untouched) against the snapshot recorded on a tracked run (`--job-id <ID>`, default: the latest tracked run); `--fail-on-change` exits non-zero when anything differs, for scripted gates. Secret values are redacted on both sides, so a changed secret does not appear as a change. |

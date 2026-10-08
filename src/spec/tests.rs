@@ -2243,7 +2243,8 @@ services:
     x-slurm:
       distribution: block
       extra_srun_args:
-        - "--distribution cyclic"
+        - "--distribution"
+        - "cyclic"
 "#,
             "service 'app' x-slurm.distribution cannot be combined with raw --distribution",
         ),
@@ -2311,6 +2312,35 @@ fn service_level_gres_and_extra_srun_args_reject_line_breaks() {
     let err = ComposeSpec::load(&srun).expect_err("newline in service extra_srun_args");
     assert!(
         format!("{err:#}").contains("x-slurm.extra_srun_args[0] must not contain line breaks"),
+        "{err:#}"
+    );
+}
+
+#[test]
+fn header_strings_from_name_and_runtime_root_reject_line_breaks() {
+    // Regression: top-level `name` (the job-name fallback) and
+    // `x-slurm.runtime_root` (the default --output directory) reach the
+    // #SBATCH header but were not checked, so a newline injected directives
+    // such as '#SBATCH hetjob'.
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+
+    let name = write_spec(
+        tmpdir.path(),
+        "name: \"demo\\n#SBATCH hetjob\"\nservices:\n  app:\n    image: redis:7\n",
+    );
+    let err = ComposeSpec::load(&name).expect_err("newline in name");
+    assert!(
+        format!("{err:#}").contains("name must not contain line breaks"),
+        "{err:#}"
+    );
+
+    let runtime_root = write_spec(
+        tmpdir.path(),
+        "x-slurm:\n  runtime_root: \"/shared/run\\r#SBATCH --nodes=1-4\"\nservices:\n  app:\n    image: redis:7\n",
+    );
+    let err = ComposeSpec::load(&runtime_root).expect_err("carriage return in runtime_root");
+    assert!(
+        format!("{err:#}").contains("x-slurm.runtime_root must not contain line breaks"),
         "{err:#}"
     );
 }
@@ -6999,6 +7029,413 @@ fn planner_owned_raw_flags_are_rejected_even_without_typed_values() {
 }
 
 #[test]
+fn raw_submit_options_find_later_flags_and_short_aliases() {
+    for (raw, replacement) in [
+        ("--comment=study --nodes=2", "x-slurm.nodes"),
+        ("--nice=5 --mem 8G", "x-slurm.mem"),
+        ("--site-feature enabled -N2", "x-slurm.nodes"),
+        ("--comment=study -vN2", "x-slurm.nodes"),
+        ("--comment=study -dafterok:123", "x-slurm.dependency"),
+        ("--comment=study -m block", "x-slurm.distribution"),
+        ("--cpu_bind=cores", "x-slurm.cpu_bind"),
+        ("--mem_bind=local", "x-slurm.mem_bind"),
+        ("\"--nodes=2\"", "x-slurm.nodes"),
+        ("--job-name=other", "x-slurm.job_name"),
+    ] {
+        let error = SlurmConfig {
+            submit_args: vec!["--comment=first".into(), raw.into()],
+            ..SlurmConfig::default()
+        }
+        .validate()
+        .expect_err("planner-owned option after another option");
+        let spec_error = error.downcast_ref::<SpecError>().expect("structured error");
+        assert!(
+            matches!(spec_error, SpecError::InvalidRawSlurmOption { field, .. } if field == "x-slurm.submit_args[1]"),
+            "{error:#}"
+        );
+        let help = spec_error.help().expect("replacement").to_string();
+        assert!(help.contains(replacement), "{raw}: {help}");
+        assert!(
+            error.to_string().contains("planner-owned"),
+            "{raw}: {error:#}"
+        );
+    }
+}
+
+#[test]
+fn raw_submit_lexer_respects_slurm_quotes_escapes_and_comments() {
+    for raw in [
+        r#"--comment="study --nodes=2 # within quotes" --wckey project"#,
+        r#"--comment '--nodes=2'"#,
+        r#"--comment="literal \"--nodes=2\"""#,
+        r#"--comment=study\ with\ spaces\#literal # --nodes=2"#,
+        r#"--comment=study# --nodes=2"#,
+        r#"--comment=study # --nodes=2 and an unmatched ' in a comment"#,
+    ] {
+        let config = SlurmConfig {
+            submit_args: vec![raw.into()],
+            ..SlurmConfig::default()
+        };
+        config
+            .validate()
+            .unwrap_or_else(|error| panic!("{raw}: {error:#}"));
+        assert!(!raw_options_are_opaque(&config.submit_args, &[]), "{raw}");
+    }
+
+    // sbatch concatenates the directive tokens before parsing its options.
+    let config = SlurmConfig {
+        submit_args: vec!["--comment".into(), "'--nodes=2'".into()],
+        ..SlurmConfig::default()
+    };
+    config
+        .validate()
+        .expect("option value on a later directive line");
+    assert!(!raw_options_are_opaque(&config.submit_args, &[]));
+}
+
+#[test]
+fn raw_submit_lexer_rejects_malformed_directives_at_the_entry() {
+    for (raw, message) in [
+        ("--comment='unfinished", "unclosed quote"),
+        ("--comment=unfinished\\", "dangling backslash"),
+        ("--comment", "missing its value"),
+        ("\"\" --nodes=2", "empty raw Slurm argument"),
+        ("--", "option terminator"),
+        ("hetjob --nodes=2", "expected a Slurm option"),
+        ("--exclusive /bin/true", "standalone value"),
+        // Regression: comment-only entries rendered as inert '#SBATCH #...' lines.
+        ("# --nodes=2", "contains no Slurm option"),
+        ("#SBATCH --exclusive", "contains no Slurm option"),
+        ("   ", "contains no Slurm option"),
+    ] {
+        let error = SlurmConfig {
+            submit_args: vec![raw.into()],
+            ..SlurmConfig::default()
+        }
+        .validate()
+        .expect_err("malformed directive");
+        assert!(
+            error.to_string().contains("x-slurm.submit_args[0]"),
+            "{raw}: {error:#}"
+        );
+        assert!(error.to_string().contains(message), "{raw}: {error:#}");
+    }
+}
+
+#[test]
+fn raw_options_reject_abbreviated_long_option_names() {
+    // Regression: getopt_long accepts unique prefixes, so '--exclus' or
+    // '--het-g' bypassed the full-spelling guards for planner-owned options.
+    for (raw, message) in [
+        ("--part=gpu", "abbreviates --partition"),
+        ("--sig=B:USR1@60", "abbreviates --signal"),
+        ("--exclu", "abbreviates --exclude or --exclusive"),
+    ] {
+        let error = SlurmConfig {
+            submit_args: vec![raw.into()],
+            ..SlurmConfig::default()
+        }
+        .validate()
+        .expect_err("abbreviated sbatch option");
+        assert!(error.to_string().contains(message), "{raw}: {error:#}");
+    }
+    for (raw, message) in [
+        ("--exclus", "abbreviates --exclusive"),
+        ("--het-g=1", "abbreviates --het-group"),
+        ("--cpus-per-t=99", "abbreviates --cpus-per-task"),
+        ("--container-remap", "abbreviates --container-remap-root"),
+    ] {
+        let error = ServiceSlurmConfig {
+            extra_srun_args: vec![raw.into()],
+            ..ServiceSlurmConfig::default()
+        }
+        .validate("worker")
+        .expect_err("abbreviated srun option");
+        assert!(error.to_string().contains(message), "{raw}: {error:#}");
+    }
+    // Full names and unknown site options keep their previous behaviour.
+    ServiceSlurmConfig {
+        extra_srun_args: vec!["--site-feature=on".into(), "--kill-on-bad-exit=1".into()],
+        ..ServiceSlurmConfig::default()
+    }
+    .validate("worker")
+    .expect("full and unknown option names");
+}
+
+#[test]
+fn service_extra_srun_args_reject_dependency_options() {
+    // Regression: srun ignores --dependency inside an allocation, so a user
+    // expecting it to order services got no ordering and no diagnostic.
+    for args in [vec!["--dependency=afterok:123"], vec!["-d", "afterok:456"]] {
+        let error = ServiceSlurmConfig {
+            extra_srun_args: args.iter().map(|arg| (*arg).into()).collect(),
+            ..ServiceSlurmConfig::default()
+        }
+        .validate("worker")
+        .expect_err("srun dependency");
+        assert!(
+            error
+                .to_string()
+                .contains("has no effect on a job step inside an allocation"),
+            "{args:?}: {error:#}"
+        );
+    }
+}
+
+#[test]
+fn raw_srun_options_preserve_literal_values_and_separate_argument_pairs() {
+    for args in [
+        vec!["--comment", "--nodes=2", "--wckey", "project with spaces"],
+        vec!["--comment=literal --nodes=2"],
+        vec!["--comment=unclosed ' quote is literal"],
+        vec!["--network", "site-value --nodes=2"],
+        vec!["--network=site-value --nodes=2"],
+        vec!["--site-feature", "site value"],
+    ] {
+        let config = ServiceSlurmConfig {
+            extra_srun_args: args.iter().map(|arg| (*arg).into()).collect(),
+            ..ServiceSlurmConfig::default()
+        };
+        config
+            .validate("worker")
+            .unwrap_or_else(|error| panic!("{args:?}: {error:#}"));
+    }
+    for args in [
+        vec!["--comment", "--nodes=2"],
+        vec!["--comment=literal --nodes=2"],
+    ] {
+        let args = args.into_iter().map(String::from).collect::<Vec<_>>();
+        assert!(!raw_options_are_opaque(&[], &args));
+    }
+    let config = ServiceSlurmConfig {
+        extra_srun_args: vec!["--network site-value".into()],
+        ..ServiceSlurmConfig::default()
+    };
+    let error = config
+        .validate("worker")
+        .expect_err("not a shell command string");
+    assert!(
+        error.to_string().contains("literal Slurm option name"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn raw_option_values_follow_srun_and_sbatch_arity() {
+    for args in [
+        vec!["--wait", "60"],
+        vec!["-W", "60"],
+        vec!["-W60"],
+        vec!["-b", "now+60"],
+        vec!["--label", "--wait", "60"],
+        vec!["--immediate=60", "--kill-on-bad-exit=1"],
+        vec!["-I60", "-K1", "-koff"],
+        vec!["--site-feature", "site value"],
+    ] {
+        let config = ServiceSlurmConfig {
+            extra_srun_args: args.iter().map(|value| (*value).into()).collect(),
+            ..ServiceSlurmConfig::default()
+        };
+        config
+            .validate("worker")
+            .unwrap_or_else(|error| panic!("{args:?}: {error:#}"));
+        assert!(
+            raw_options_are_opaque(&[], &config.extra_srun_args),
+            "{args:?}"
+        );
+    }
+    for raw in [
+        "--wait",
+        "-W",
+        "--wait --comment=study",
+        "-W --comment=study",
+    ] {
+        SlurmConfig {
+            submit_args: vec![raw.into()],
+            ..SlurmConfig::default()
+        }
+        .validate()
+        .unwrap_or_else(|error| panic!("{raw}: {error:#}"));
+    }
+    for raw in ["--wait 60", "-W 60"] {
+        let error = SlurmConfig {
+            submit_args: vec![raw.into()],
+            ..SlurmConfig::default()
+        }
+        .validate()
+        .expect_err("sbatch wait has no following value");
+        assert!(error.to_string().contains("standalone value"), "{error:#}");
+    }
+    for flag in ["--wait", "-W"] {
+        let error = ServiceSlurmConfig {
+            extra_srun_args: vec![flag.into()],
+            ..ServiceSlurmConfig::default()
+        }
+        .validate("worker")
+        .expect_err("srun wait requires a value");
+        assert!(error.to_string().contains("missing its value"), "{error:#}");
+    }
+}
+
+#[test]
+fn raw_flag_only_and_optional_options_do_not_swallow_service_commands() {
+    for flag in [
+        "--label",
+        "-l",
+        "--unbuffered",
+        "-u",
+        "--disable-status",
+        "-X",
+        "--wait-for-children",
+        "--immediate",
+        "-I",
+        "--kill-on-bad-exit",
+        "-K",
+        "--no-kill",
+        "-k",
+        "--bcast",
+        "--x11",
+    ] {
+        let config = ServiceSlurmConfig {
+            extra_srun_args: vec![flag.into(), "/bin/false".into()],
+            ..ServiceSlurmConfig::default()
+        };
+        let error = config
+            .validate("worker")
+            .expect_err("command cannot become a flag's value");
+        assert!(
+            error.to_string().contains("extra_srun_args[1]"),
+            "{flag}: {error:#}"
+        );
+        assert!(
+            error.to_string().contains("standalone value"),
+            "{flag}: {error:#}"
+        );
+    }
+}
+
+#[test]
+fn raw_srun_options_reject_resource_and_managed_launcher_overrides() {
+    for flag in [
+        "--nodes=2",
+        "-vN2",
+        "-mblock",
+        "--cpu_bind=cores",
+        "--mem_bind=local",
+        "--async",
+        "--exclusive",
+        "--multi-prog",
+        "--mpi=list",
+        "--external-launcher",
+        "--no-allocate",
+        "-Z",
+        "--jobid=123",
+        "--het-group=1",
+        "--job-name=other",
+        "-Jother",
+        "--nodelist=node2",
+        "-wnode2",
+        "--exclude=node1",
+        "--container-image=other.sqsh",
+        "--container-mounts=/data:/data",
+        "--container-env=NONE",
+        "--container-entrypoint",
+        "--no-container-entrypoint",
+        "--export=NONE",
+        "--output=/tmp/other",
+        "--error=/tmp/other",
+        "--chdir=/tmp",
+        "--task-prolog=/tmp/hook",
+        "--pty",
+        "--test-only",
+        "--help",
+        "--",
+        "/bin/true",
+    ] {
+        let error = ServiceSlurmConfig {
+            extra_srun_args: vec!["--comment=first".into(), flag.into()],
+            ..ServiceSlurmConfig::default()
+        }
+        .validate("worker")
+        .expect_err("managed launcher override");
+        let spec_error = error.downcast_ref::<SpecError>().expect("structured error");
+        assert!(
+            matches!(spec_error, SpecError::InvalidRawSlurmOption { field, .. } if field == "services.worker.x-slurm.extra_srun_args[1]"),
+            "{flag}: {error:#}"
+        );
+        assert!(
+            spec_error.help().is_some(),
+            "{flag}: missing supported replacement"
+        );
+    }
+}
+
+#[test]
+fn raw_option_uncertainty_preserves_site_options_and_excludes_metadata() {
+    for raw in [
+        "--nice=5",
+        "--exclusive",
+        "--mem-per-cpu=2G",
+        "--site-feature value",
+    ] {
+        let config = SlurmConfig {
+            submit_args: vec![raw.into()],
+            ..SlurmConfig::default()
+        };
+        config.validate().expect("unmodelled site option");
+        assert!(raw_options_are_opaque(&config.submit_args, &[]), "{raw}");
+    }
+    for raw in ["--mpi=none", "--network=site", "--site-feature=value"] {
+        let config = ServiceSlurmConfig {
+            extra_srun_args: vec![raw.into()],
+            ..ServiceSlurmConfig::default()
+        };
+        config.validate("worker").expect("unmodelled srun option");
+        assert!(
+            raw_options_are_opaque(&[], &config.extra_srun_args),
+            "{raw}"
+        );
+    }
+    assert!(!raw_options_are_opaque(&[], &[]));
+    assert!(!raw_options_are_opaque(
+        &[],
+        &["--exact".into(), "--overlap".into()]
+    ));
+    assert!(!raw_options_are_opaque(
+        &["--comment=run --wckey=project --mail-type=END --mail-user=ops@example.com".into()],
+        &[]
+    ));
+}
+
+#[test]
+fn raw_option_inspection_has_bounded_input_sizes() {
+    let error = SlurmConfig {
+        submit_args: vec![format!("--comment={}", "a".repeat(65_536))],
+        ..SlurmConfig::default()
+    }
+    .validate()
+    .expect_err("bounded directive bytes");
+    assert!(error.to_string().contains("inspection limit"), "{error:#}");
+    let error = SlurmConfig {
+        submit_args: vec!["--nice=5 ".repeat(4097)],
+        ..SlurmConfig::default()
+    }
+    .validate()
+    .expect_err("bounded directive tokens");
+    assert!(error.to_string().contains("too many"), "{error:#}");
+    let error = ServiceSlurmConfig {
+        extra_srun_args: vec!["--nice=5".into(); 4097],
+        ..ServiceSlurmConfig::default()
+    }
+    .validate("worker")
+    .expect_err("bounded argv entries");
+    assert!(
+        error.to_string().contains("extra_srun_args[4096]"),
+        "{error:#}"
+    );
+}
+
+#[test]
 fn strict_env_follows_typed_interpolation_and_resolved_extends() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let literal = write_spec(
@@ -7039,4 +7476,252 @@ services:
         missing_defaulted_variables(&child, &BTreeMap::new()).expect("extended defaults"),
         BTreeSet::from(["BASE_IMAGE".to_string()])
     );
+}
+
+// --- Wave 2: typed value grammar (AP-A05) and option conflicts (AP-A15, AP-E05) ---
+
+fn spec_error_code(err: &anyhow::Error) -> Option<String> {
+    err.downcast_ref::<SpecError>()
+        .and_then(|se| se.code())
+        .map(|code| code.to_string())
+}
+
+#[test]
+fn memory_sizes_follow_slurm_grammar() {
+    for value in ["4000", "512M", "32G", "1T", "64k", "32GB", "0"] {
+        let config = SlurmConfig {
+            mem: Some(value.to_string()),
+            ..SlurmConfig::default()
+        };
+        assert!(
+            config.validate().is_ok(),
+            "mem '{value}' should be accepted"
+        );
+    }
+    for value in ["1.5G", "4X", "G", "-1G", "4 G", "", "4GiB"] {
+        let config = SlurmConfig {
+            mem: Some(value.to_string()),
+            ..SlurmConfig::default()
+        };
+        let err = config
+            .validate()
+            .expect_err("malformed memory must be rejected");
+        assert_eq!(
+            spec_error_code(&err).as_deref(),
+            Some("hpc_compose::spec::invalid_slurm_memory"),
+            "mem '{value}': {err:#}"
+        );
+    }
+    let service = ServiceSlurmConfig {
+        mem_per_gpu: Some("1.5G".to_string()),
+        ..ServiceSlurmConfig::default()
+    };
+    let err = service
+        .validate("app")
+        .expect_err("service mem_per_gpu grammar is checked");
+    assert!(
+        err.to_string()
+            .contains("services.app.x-slurm.mem_per_gpu value '1.5G'"),
+        "{err:#}"
+    );
+}
+
+#[test]
+fn gpu_gres_entries_need_a_positive_whole_count() {
+    for value in [
+        "gpu",
+        "gpu:2",
+        "gpu:a100:4",
+        "gpu:1g.10gb",
+        "gpu:3g.20gb:1",
+        "gres/gpu:2",
+        "nvme:0,gpu:1",
+    ] {
+        let config = SlurmConfig {
+            gres: Some(value.to_string()),
+            ..SlurmConfig::default()
+        };
+        assert!(
+            config.validate().is_ok(),
+            "gres '{value}' should be accepted"
+        );
+    }
+    for value in [
+        "gpu:0",
+        "gpu:a100:0",
+        "gpu:1.5",
+        "gpu:-1",
+        "gpu:a100:x",
+        "gpu::2",
+        "gpu:a:b:2",
+    ] {
+        let config = SlurmConfig {
+            gres: Some(value.to_string()),
+            ..SlurmConfig::default()
+        };
+        let err = config
+            .validate()
+            .expect_err("bad GPU gres must be rejected");
+        assert_eq!(
+            spec_error_code(&err).as_deref(),
+            Some("hpc_compose::spec::invalid_gpu_gres"),
+            "gres '{value}': {err:#}"
+        );
+    }
+}
+
+#[test]
+fn gpus_per_node_with_gpu_gres_is_rejected_in_both_scopes() {
+    let config = SlurmConfig {
+        gpus_per_node: Some(4),
+        gres: Some("gpu:4".to_string()),
+        ..SlurmConfig::default()
+    };
+    let err = config.validate().expect_err("mutually exclusive in sbatch");
+    assert!(
+        err.to_string()
+            .contains("x-slurm.gpus_per_node cannot be combined with a GPU x-slurm.gres"),
+        "{err:#}"
+    );
+    let service = ServiceSlurmConfig {
+        gpus_per_node: Some(1),
+        gres: Some("gpu:a100:1".to_string()),
+        ..ServiceSlurmConfig::default()
+    };
+    assert!(service.validate("app").is_err());
+    // A non-GPU gres next to gpus_per_node stays allowed.
+    let config = SlurmConfig {
+        gpus_per_node: Some(4),
+        gres: Some("nvme:1".to_string()),
+        ..SlurmConfig::default()
+    };
+    assert!(config.validate().is_ok());
+}
+
+#[test]
+fn raw_options_contradicting_typed_fields_are_rejected() {
+    let cases = [
+        (
+            SlurmConfig {
+                mem: Some("32G".to_string()),
+                submit_args: vec!["--mem-per-cpu=2G".to_string()],
+                ..SlurmConfig::default()
+            },
+            "x-slurm.mem cannot be combined with raw --mem-per-cpu",
+        ),
+        (
+            SlurmConfig {
+                mem_per_gpu: Some("16G".to_string()),
+                submit_args: vec!["--mem-per-cpu".to_string(), "2G".to_string()],
+                ..SlurmConfig::default()
+            },
+            "x-slurm.mem_per_gpu cannot be combined with raw --mem-per-cpu",
+        ),
+        (
+            SlurmConfig {
+                gpus_per_task: Some(1),
+                submit_args: vec!["--ntasks-per-gpu=2".to_string()],
+                ..SlurmConfig::default()
+            },
+            "x-slurm.gpus_per_task cannot be combined with raw --ntasks-per-gpu",
+        ),
+        (
+            SlurmConfig {
+                hint: Some("nomultithread".to_string()),
+                submit_args: vec!["--threads-per-core=1".to_string()],
+                ..SlurmConfig::default()
+            },
+            "x-slurm.hint cannot be combined with raw --threads-per-core",
+        ),
+        (
+            SlurmConfig {
+                hint: Some("compute_bound".to_string()),
+                submit_args: vec!["-B 2:8:1".to_string()],
+                ..SlurmConfig::default()
+            },
+            "x-slurm.hint cannot be combined with raw -B",
+        ),
+    ];
+    for (config, expected) in cases {
+        let err = config.validate().expect_err(expected);
+        assert!(format!("{err:#}").contains(expected), "{err:#}");
+    }
+    // Without the typed field the raw option stays available.
+    let config = SlurmConfig {
+        submit_args: vec!["--mem-per-cpu=2G".to_string()],
+        ..SlurmConfig::default()
+    };
+    assert!(config.validate().is_ok());
+
+    let service = ServiceSlurmConfig {
+        hint: Some("nomultithread".to_string()),
+        extra_srun_args: vec!["--ntasks-per-core=1".to_string()],
+        ..ServiceSlurmConfig::default()
+    };
+    let err = service
+        .validate("app")
+        .expect_err("service scope is checked");
+    assert!(
+        format!("{err:#}")
+            .contains("service 'app' x-slurm.hint cannot be combined with raw --ntasks-per-core"),
+        "{err:#}"
+    );
+}
+
+#[test]
+fn job_time_variables_in_load_time_fields_are_rejected() {
+    // AP-D18: exec-form arguments and environment values are interpolated on
+    // the submission host and passed literally, so a per-task variable would be
+    // frozen there (with a default) or fail the load (without one).
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let vars = BTreeMap::from([("SLURM_PROCID".to_string(), "0".to_string())]);
+    for (fragment, field, name) in [
+        (
+            "command: [python, train.py, --rank, \"${SLURM_PROCID}\"]",
+            "command[3]",
+            "SLURM_PROCID",
+        ),
+        (
+            "environment:\n      DEVICES: \"${CUDA_VISIBLE_DEVICES:-0}\"",
+            "environment.DEVICES",
+            "CUDA_VISIBLE_DEVICES",
+        ),
+        (
+            "environment:\n      - TASK=$SLURM_ARRAY_TASK_ID",
+            "environment.TASK",
+            "SLURM_ARRAY_TASK_ID",
+        ),
+        (
+            "x-env:\n      env:\n        ADDR: \"${HPC_COMPOSE_DIST_MASTER_ADDR}\"",
+            "x-env.env.ADDR",
+            "HPC_COMPOSE_DIST_MASTER_ADDR",
+        ),
+    ] {
+        let spec = write_spec(
+            tmpdir.path(),
+            &format!("services:\n  app:\n    image: alpine:3.20\n    {fragment}\n"),
+        );
+        let error = ComposeSpec::load_with_interpolation_vars(&spec, &vars)
+            .expect_err("job-time variable must be rejected");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains(&format!(
+                "{field} references ${name}, which is set only inside the running job"
+            )),
+            "{message}"
+        );
+    }
+    // Shell-form commands and escaped references stay allowed.
+    for fragment in [
+        "command: python train.py --rank $SLURM_PROCID",
+        "command: [bash, -c, \"python train.py --rank $$SLURM_PROCID\"]",
+        "environment:\n      DEVICES: \"${GPU_LIST:-0}\"",
+    ] {
+        let spec = write_spec(
+            tmpdir.path(),
+            &format!("services:\n  app:\n    image: alpine:3.20\n    {fragment}\n"),
+        );
+        ComposeSpec::load_with_interpolation_vars(&spec, &vars)
+            .unwrap_or_else(|error| panic!("{fragment} should load: {error:#}"));
+    }
 }

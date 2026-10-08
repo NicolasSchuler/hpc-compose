@@ -1,0 +1,9 @@
+# Constructed inherited service; never executed.
+services:
+  worker:
+    command: /bin/true
+    env_file: threads.env
+    x-slurm:
+      nodes: 2
+      ntasks: 2
+      ntasks_per_node: 1

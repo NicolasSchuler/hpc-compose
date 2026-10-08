@@ -64,14 +64,3 @@ pub(super) fn software_env_export_names(
     names.dedup();
     names
 }
-
-pub(super) fn effective_software_env_pairs(
-    global: &SoftwareEnvConfig,
-    service: &SoftwareEnvConfig,
-) -> Vec<String> {
-    let mut env = global.env.clone();
-    env.extend(service.env.clone());
-    env.into_iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect()
-}

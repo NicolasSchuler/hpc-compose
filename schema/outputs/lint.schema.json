@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "LintOutput",
+  "description": "`lint --format json`. Version 2: `code` holds the catalog ID (`AP-C03`)\nand `legacy_code` the former `HPC` code, where one exists.",
   "type": "object",
   "properties": {
     "applied_fixes": {
@@ -28,6 +29,18 @@
       "format": "uint",
       "minimum": 0
     },
+    "limitation_details": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AnalysisLimitation"
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "passed": {
       "type": "boolean"
     },
@@ -50,9 +63,55 @@
     "error_count",
     "fixable_count",
     "findings",
+    "limitations",
     "applied_fixes"
   ],
   "$defs": {
+    "AnalysisLimitation": {
+      "description": "Non-failing explanation of an undetermined static comparison.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "Stable, descriptive reason identifier, separate from warning codes.",
+          "type": "string"
+        },
+        "field": {
+          "description": "Full configuration field path associated with the missing information.",
+          "type": "string"
+        },
+        "message": {
+          "description": "Concrete reason the comparison remains undetermined.",
+          "type": "string"
+        },
+        "recommendation": {
+          "description": "What information would permit a comparison, without requiring a change.",
+          "type": "string"
+        },
+        "rule": {
+          "description": "The finding rule whose comparison is affected.",
+          "type": "string"
+        },
+        "scope": {
+          "description": "Comparison scope; a per-node unknown need not prevent a total comparison.",
+          "$ref": "#/$defs/LimitationScope"
+        },
+        "service": {
+          "description": "Service whose declaration is unresolved; absent for allocation settings.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "rule",
+        "field",
+        "scope",
+        "message",
+        "recommendation"
+      ]
+    },
     "AppliedFix": {
       "description": "A fix that was successfully applied to the source text.",
       "type": "object",
@@ -81,12 +140,48 @@
         "description"
       ]
     },
+    "LimitationScope": {
+      "description": "Which part of a static comparison could not be established.",
+      "oneOf": [
+        {
+          "description": "The total request across the allocation.",
+          "type": "string",
+          "const": "total"
+        },
+        {
+          "description": "The request on an individual allocation node.",
+          "type": "string",
+          "const": "per_node"
+        },
+        {
+          "description": "Both total and per-node requests.",
+          "type": "string",
+          "const": "total_and_per_node"
+        },
+        {
+          "description": "The injected OpenMP setting compared with a service CPU request.",
+          "type": "string",
+          "const": "injected_threads"
+        }
+      ]
+    },
     "LintFinding": {
       "description": "One stable lint finding emitted by `hpc-compose lint`.",
       "type": "object",
       "properties": {
+        "catalog": {
+          "description": "Catalog context (name, mechanism, consequences, best practice) for\ncatalog-coded rules.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuleInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "code": {
-          "description": "Stable lint rule identifier.",
+          "description": "Stable rule code: the catalog entry the finding detects (`AP-B05`), or\nan `HPC` code for rules without a catalog entry.",
           "type": "string"
         },
         "field": {
@@ -105,6 +200,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "legacy_code": {
+          "description": "The code the finding had before catalog coding (`HPC009`), kept for\nconsumers and selectors that use it.",
+          "type": [
+            "string",
+            "null"
           ]
         },
         "level": {
@@ -149,6 +251,49 @@
           "type": "string",
           "const": "error"
         }
+      ]
+    },
+    "RuleInfo": {
+      "description": "Catalog context attached to a finding so it can be read without the source.",
+      "type": "object",
+      "properties": {
+        "benign": {
+          "description": "When the pattern is benign, if the sources say so.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "consequences": {
+          "description": "Consequence codes.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mechanism": {
+          "description": "Mechanism group, for example `M1.2.1`.",
+          "type": "string"
+        },
+        "mechanism_name": {
+          "description": "Name of the mechanism group.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Catalog name of the anti-pattern.",
+          "type": "string"
+        },
+        "practice": {
+          "description": "The catalog's best practice.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "mechanism",
+        "mechanism_name",
+        "consequences",
+        "practice"
       ]
     },
     "SuggestedFix": {

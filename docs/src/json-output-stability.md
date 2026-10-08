@@ -34,6 +34,12 @@ if you consume that nested object directly.
 Because additions are always allowed, pin your parsing to the fields you read and
 tolerate extras.
 
+### Version changes
+
+* `lint` version 2: a finding's `code` is the catalog ID of the job-script
+  anti-pattern it detects (for example `AP-F25`); the former `HPC` code, where
+  one exists, is in `legacy_code`.
+
 ## Published schemas
 
 The JSON Schema for a command's output is served by the CLI and checked into the

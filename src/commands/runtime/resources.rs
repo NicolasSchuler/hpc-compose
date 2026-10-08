@@ -184,6 +184,10 @@ pub(crate) fn build_synthetic_service_plan(
 
 pub(super) fn push_slurm_srun_options(args: &mut Vec<String>, slurm: &SlurmConfig) {
     push_common_slurm_options(args, slurm, "hpc-compose-shell", Some(1));
+    // srun-only: salloc and sbatch have no --cpu-bind.
+    if let Some(cpu_bind) = &slurm.cpu_bind {
+        args.push(format!("--cpu-bind={cpu_bind}"));
+    }
 }
 
 pub(super) fn push_slurm_salloc_options(args: &mut Vec<String>, slurm: &SlurmConfig) {
@@ -256,9 +260,6 @@ fn push_common_slurm_options(
     }
     if let Some(gpu_bind) = &slurm.gpu_bind {
         args.push(format!("--gpu-bind={gpu_bind}"));
-    }
-    if let Some(cpu_bind) = &slurm.cpu_bind {
-        args.push(format!("--cpu-bind={cpu_bind}"));
     }
     if let Some(mem_bind) = &slurm.mem_bind {
         args.push(format!("--mem-bind={mem_bind}"));

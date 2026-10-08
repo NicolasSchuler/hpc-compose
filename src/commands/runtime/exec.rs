@@ -23,7 +23,9 @@ use hpc_compose::job::{
     build_submission_record_with_options, wait_for_job_start, write_submission_record,
 };
 use hpc_compose::planner::{ExecutionSpec, apply_resource_profile_defaults};
-use hpc_compose::preflight::{Options as PreflightOptions, run as run_preflight};
+use hpc_compose::preflight::{
+    Options as PreflightOptions, run as run_preflight, run_with_submission_environment,
+};
 use hpc_compose::prepare::{PrepareOptions, prepare_runtime_plan_with_reporter};
 use hpc_compose::render::{
     RenderOptions, render_local_script_with_options, render_script_with_options,
@@ -45,6 +47,7 @@ use crate::domain::extract_human_sbatch_job_id;
 use crate::output;
 pub(crate) use crate::output::runtime::NotebookDryRunOutput;
 use crate::progress::{PrepareProgress, ProgressReporter};
+use crate::rules::RuleSelection;
 use crate::{term, watch_ui};
 use hpc_compose::cli::OutputFormat;
 
@@ -83,7 +86,7 @@ pub(crate) fn alloc(
         let report = progress.run_checked_result(
             "Running preflight checks",
             || {
-                Ok::<_, anyhow::Error>(run_preflight(
+                Ok::<_, anyhow::Error>(run_with_submission_environment(
                     &runtime_plan,
                     &PreflightOptions {
                         enroot_bin: context.binaries.enroot.value.clone(),
@@ -97,14 +100,18 @@ pub(crate) fn alloc(
                         skip_prepare,
                         fs_probes: false,
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
+                        rules: RuleSelection::from_settings(&context.lint)?,
                         cluster_profile: cluster_profile.clone(),
                     },
+                    false,
                 ))
             },
             |report| report.has_errors(),
         )?;
         if !quiet || report.has_errors() {
             output::print_report(&report, false);
+        } else {
+            crate::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
             return Err(crate::exit::EnvironmentError::new(
@@ -112,6 +119,16 @@ pub(crate) fn alloc(
             )
             .into());
         }
+    } else {
+        crate::diagnostics::emit_report_notices(
+            &crate::preflight::run_static(
+                &runtime_plan,
+                cluster_profile.as_ref(),
+                false,
+                &RuleSelection::from_settings(&context.lint)?,
+            ),
+            !quiet,
+        );
     }
 
     if !skip_prepare {
@@ -217,7 +234,7 @@ pub(crate) fn run_service(
         let report = progress.run_checked_result(
             "Running preflight checks",
             || {
-                Ok::<_, anyhow::Error>(run_preflight(
+                Ok::<_, anyhow::Error>(run_with_submission_environment(
                     &runtime_plan,
                     &PreflightOptions {
                         enroot_bin: context.binaries.enroot.value.clone(),
@@ -234,14 +251,18 @@ pub(crate) fn run_service(
                         skip_prepare,
                         fs_probes: false,
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
+                        rules: RuleSelection::from_settings(&context.lint)?,
                         cluster_profile: cluster_profile.clone(),
                     },
+                    active_allocation_job_id.is_none(),
                 ))
             },
             |report| report.has_errors(),
         )?;
         if !quiet || report.has_errors() {
             output::print_report(&report, false);
+        } else {
+            crate::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
             return Err(crate::exit::EnvironmentError::new(
@@ -249,6 +270,16 @@ pub(crate) fn run_service(
             )
             .into());
         }
+    } else {
+        crate::diagnostics::emit_report_notices(
+            &crate::preflight::run_static(
+                &runtime_plan,
+                cluster_profile.as_ref(),
+                active_allocation_job_id.is_none(),
+                &RuleSelection::from_settings(&context.lint)?,
+            ),
+            !quiet,
+        );
     }
 
     if !skip_prepare {
@@ -512,6 +543,7 @@ pub(crate) fn run_ephemeral(
                         skip_prepare,
                         fs_probes: false,
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
+                        rules: RuleSelection::from_settings(&context.lint)?,
                         cluster_profile: cluster_profile.clone(),
                     },
                 ))
@@ -520,6 +552,8 @@ pub(crate) fn run_ephemeral(
         )?;
         if !quiet || report.has_errors() {
             output::print_report(&report, false);
+        } else {
+            crate::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
             return Err(crate::exit::EnvironmentError::new(
@@ -527,6 +561,16 @@ pub(crate) fn run_ephemeral(
             )
             .into());
         }
+    } else {
+        crate::diagnostics::emit_report_notices(
+            &crate::preflight::run_static(
+                &runtime_plan,
+                cluster_profile.as_ref(),
+                !local,
+                &RuleSelection::from_settings(&context.lint)?,
+            ),
+            !quiet,
+        );
     }
 
     if !skip_prepare {
@@ -889,7 +933,7 @@ pub(crate) fn notebook(
     };
 
     let progress = ProgressReporter::new(!quiet && !json_mode);
-    // --dry-run is a static preview: skip preflight and image preparation so
+    // --dry-run is a static preview: skip host probes and image preparation so
     // it works without a runtime backend or network access.
     if !dry_run && !no_preflight {
         let report = progress.run_checked_result(
@@ -909,14 +953,17 @@ pub(crate) fn notebook(
                         skip_prepare,
                         fs_probes: false,
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
+                        rules: RuleSelection::from_settings(&context.lint)?,
                         cluster_profile: cluster_profile.clone(),
                     },
                 ))
             },
             |report| report.has_errors(),
         )?;
-        if report.has_errors() || (!quiet && !json_mode) {
+        if !json_mode && (!quiet || report.has_errors()) {
             output::print_report(&report, false);
+        } else {
+            crate::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
             return Err(crate::exit::EnvironmentError::new(
@@ -924,6 +971,16 @@ pub(crate) fn notebook(
             )
             .into());
         }
+    } else {
+        crate::diagnostics::emit_report_notices(
+            &crate::preflight::run_static(
+                &runtime_plan,
+                cluster_profile.as_ref(),
+                !local,
+                &RuleSelection::from_settings(&context.lint)?,
+            ),
+            !quiet,
+        );
     }
 
     if !dry_run && !skip_prepare {

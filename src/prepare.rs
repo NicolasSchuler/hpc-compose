@@ -527,6 +527,11 @@ fn prepare_sif_runtime_plan(
         ),
     )?;
     create_cache_dirs(plan)?;
+    let sif_env = sif_cache_env(plan, options);
+    for (_, dir) in &sif_env {
+        fs::create_dir_all(dir)
+            .with_context(|| format!("failed to create Apptainer cache directory {dir}"))?;
+    }
     let mut summary = PrepareSummary::default();
     let mut refreshed_base_images = HashSet::new();
 
@@ -575,6 +580,7 @@ fn prepare_sif_runtime_plan(
                                 staging.display().to_string(),
                                 remote.clone(),
                             ],
+                            &sif_env,
                             &format!("build base SIF for service '{}'", service.name),
                             &StreamCtx {
                                 reporter,
@@ -635,7 +641,10 @@ fn prepare_sif_runtime_plan(
                     prepare,
                     &plan.cache_dir,
                     plan.runtime.backend,
-                    runtime_bin,
+                    &SifRuntime {
+                        bin: runtime_bin,
+                        env: &sif_env,
+                    },
                     options,
                     reporter,
                 )
@@ -843,7 +852,7 @@ fn prepare_service_sif(
     prepare: &PreparedImageSpec,
     cache_dir: &Path,
     backend: RuntimeBackend,
-    runtime_bin: &str,
+    runtime: &SifRuntime<'_>,
     options: &PrepareOptions,
     reporter: &dyn PrepareReporter,
 ) -> Result<()> {
@@ -854,14 +863,8 @@ fn prepare_service_sif(
         ImageSource::LocalSqsh(_) | ImageSource::Host => unreachable!("validated by backend"),
     };
 
-    let cleanup_result = run_sif_prepare_sequence(
-        service,
-        prepare,
-        &sandbox,
-        &base_image,
-        runtime_bin,
-        reporter,
-    );
+    let cleanup_result =
+        run_sif_prepare_sequence(service, prepare, &sandbox, &base_image, runtime, reporter);
     match cleanup_result {
         Ok(()) => {
             let _ = fs::remove_dir_all(&sandbox);
@@ -881,9 +884,13 @@ fn run_sif_prepare_sequence(
     prepare: &PreparedImageSpec,
     sandbox: &Path,
     base_image: &Path,
-    runtime_bin: &str,
+    runtime: &SifRuntime<'_>,
     reporter: &dyn PrepareReporter,
 ) -> Result<()> {
+    let SifRuntime {
+        bin: runtime_bin,
+        env,
+    } = *runtime;
     let _ = fs::remove_dir_all(sandbox);
     let mut build_args = vec![
         "build".to_string(),
@@ -898,6 +905,7 @@ fn run_sif_prepare_sequence(
     run_container_runtime(
         runtime_bin,
         build_args,
+        env,
         &format!("create prepare sandbox for service '{}'", service.name),
         &StreamCtx {
             reporter,
@@ -927,6 +935,7 @@ fn run_sif_prepare_sequence(
         run_container_runtime(
             runtime_bin,
             args,
+            env,
             &format!("run prepare command for service '{}'", service.name),
             &StreamCtx {
                 reporter,
@@ -951,6 +960,7 @@ fn run_sif_prepare_sequence(
     run_container_runtime(
         runtime_bin,
         export_args,
+        env,
         &format!("export prepared SIF for service '{}'", service.name),
         &StreamCtx {
             reporter,
@@ -964,6 +974,7 @@ fn run_sif_prepare_sequence(
 fn run_container_runtime<I>(
     runtime_bin: &str,
     args: I,
+    env: &[(String, String)],
     context: &str,
     stream: &StreamCtx<'_>,
 ) -> Result<()>
@@ -973,7 +984,45 @@ where
     let args_vec = args.into_iter().collect::<Vec<_>>();
     let mut command = Command::new(runtime_bin);
     command.args(&args_vec);
+    command.envs(env.iter().map(|(key, value)| (key, value)));
     run_streamed_command(command, runtime_bin, context, stream)
+}
+
+/// Apptainer and Singularity keep their image cache in `$HOME` and build in
+/// `/tmp` by default (AP-I05). Point both at the plan's cache and temporary
+/// directories unless the submitting environment already chose them.
+fn sif_cache_env(plan: &RuntimePlan, options: &PrepareOptions) -> Vec<(String, String)> {
+    let cache = plan.cache_dir.join("apptainer-cache").display().to_string();
+    let temp = resolved_enroot_temp_dir(plan, options)
+        .display()
+        .to_string();
+    sif_cache_defaults(&cache, &temp, |name| std::env::var_os(name).is_some())
+}
+
+/// `APPTAINER_*`/`SINGULARITY_*` cache and temp directories, unless the user
+/// set either spelling: Apptainer prefers `APPTAINER_*`, so a default for it
+/// would override a user's `SINGULARITY_*` setting.
+fn sif_cache_defaults(
+    cache: &str,
+    temp: &str,
+    is_set: impl Fn(&str) -> bool,
+) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    for (suffix, value) in [("CACHEDIR", cache), ("TMPDIR", temp)] {
+        let names = ["APPTAINER", "SINGULARITY"].map(|prefix| format!("{prefix}_{suffix}"));
+        if names.iter().any(|name| is_set(name)) {
+            continue;
+        }
+        env.extend(names.map(|name| (name, value.to_string())));
+    }
+    env
+}
+
+/// The Apptainer or Singularity binary and the environment it runs with.
+#[derive(Clone, Copy)]
+struct SifRuntime<'a> {
+    bin: &'a str,
+    env: &'a [(String, String)],
 }
 
 fn sif_runtime_bin(backend: RuntimeBackend, options: &PrepareOptions) -> &str {

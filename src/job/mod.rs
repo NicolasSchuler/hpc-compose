@@ -21,6 +21,7 @@ mod deep_clean;
 mod diff;
 mod evidence;
 mod file_digest;
+mod history;
 mod logs;
 mod metadata_io;
 mod metrics_probe;
@@ -72,6 +73,7 @@ pub use diff::{
     JobMatrixRun, SpecDiffReport, build_job_diff_report, build_job_matrix_report,
     build_spec_diff_report,
 };
+pub use history::submission_history_advice;
 pub(crate) use logs::tail_lines;
 pub use logs::{
     LogPrintOptions, WatchOutcome, parse_log_since_duration, parse_queue_warn_after_duration,

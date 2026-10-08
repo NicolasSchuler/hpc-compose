@@ -24,6 +24,12 @@ pub(super) fn load_resolved_authoring_value(path: &Path) -> Result<Value> {
     load_resolved_value(path, &mut Vec::new(), None)
 }
 
+/// Like [`load_resolved_authoring_value`], with the root document's text
+/// given (an editor buffer) instead of read from `path`.
+pub(super) fn load_resolved_authoring_value_from_str(path: &Path, text: &str) -> Result<Value> {
+    load_resolved_value(path, &mut Vec::new(), Some(text))
+}
+
 /// Parses a self-contained persisted config document without consulting the
 /// filesystem for `extends` targets. Historical effective snapshots have
 /// already resolved those inputs and must not acquire new dependencies on the

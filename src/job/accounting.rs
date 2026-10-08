@@ -78,6 +78,10 @@ pub(super) fn build_accounting_snapshot(
     }
 
     let mut command = Command::new(sacct_bin);
+    // Sampler timestamps are UTC. Keep accounting bounds unambiguous even when
+    // the login host uses another zone or SLURM_TIME_FORMAT is customized.
+    command.env("TZ", "UTC");
+    command.env("SLURM_TIME_FORMAT", "%Y-%m-%dT%H:%M:%SZ");
     command.args([
         "-n",
         "-j",

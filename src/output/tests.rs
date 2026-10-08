@@ -709,7 +709,7 @@ fn print_helpers_cover_manifest_and_summary_paths() {
         services: Vec::new(),
     };
 
-    print_report(&Report { items: Vec::new() }, false);
+    print_report(&Report::default(), false);
     print_report(
         &Report {
             items: vec![hpc_compose::preflight::Item {
@@ -717,6 +717,7 @@ fn print_helpers_cover_manifest_and_summary_paths() {
                 message: "warn".into(),
                 remediation: None,
             }],
+            ..Report::default()
         },
         false,
     );

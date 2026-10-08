@@ -37,6 +37,7 @@ pub(crate) use crate::output::{
     SweepListOutput, SweepStatsOutput, SweepStopOutput, SweepSubmitOutput,
 };
 use crate::progress::{PrepareProgress, ProgressReporter};
+use crate::rules::RuleSelection;
 use crate::term;
 use crate::time_util::unix_timestamp_now;
 
@@ -266,7 +267,7 @@ pub(crate) fn sweep_submit(
     if dry_run {
         let cluster_profile = load_discovered_cluster_profile(&context)?;
         for trial in &expansion.trials {
-            validate_sweep_trial_plan(&context, trial, &sweep_id, cluster_profile.clone())?;
+            validate_sweep_trial_plan(&context, trial, &sweep_id, cluster_profile.clone(), quiet)?;
         }
         print_sweep_submit_output(output_format, true, false, None, None, None, &manifest)?;
         return Ok(());
@@ -439,6 +440,7 @@ fn sweep_submit_resume(
                 &expansion.trials[position],
                 &manifest.sweep_id,
                 cluster_profile.clone(),
+                quiet,
             )?;
         }
         print_sweep_submit_output(
@@ -522,6 +524,7 @@ fn validate_sweep_trial_plan(
     trial: &SweepExpansionTrial,
     sweep_id: &str,
     cluster_profile: Option<hpc_compose::cluster::ClusterProfile>,
+    quiet: bool,
 ) -> Result<()> {
     let vars = sweep_interpolation_vars(context, sweep_id, trial);
     let runtime_plan =
@@ -536,6 +539,15 @@ fn validate_sweep_trial_plan(
             "sweep submit does not support x-slurm.array; each sweep trial is already a separate allocation"
         );
     }
+    crate::diagnostics::emit_report_notices(
+        &crate::preflight::run_static(
+            &runtime_plan,
+            cluster_profile.as_ref(),
+            true,
+            &RuleSelection::from_settings(&context.lint)?,
+        ),
+        !quiet,
+    );
     render_script_with_options(
         &runtime_plan,
         &RenderOptions {
@@ -610,14 +622,17 @@ fn submit_sweep_trial(
                         skip_prepare,
                         fs_probes: false,
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
+                        rules: RuleSelection::from_settings(&context.lint)?,
                         cluster_profile: cluster_profile.clone(),
                     },
                 ))
             },
             |report| report.has_errors(),
         )?;
-        if !quiet || report.has_errors() {
+        if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
             output::print_report(&report, false);
+        } else {
+            crate::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
             return Err(crate::exit::EnvironmentError::new(format!(
@@ -626,6 +641,16 @@ fn submit_sweep_trial(
             ))
             .into());
         }
+    } else {
+        crate::diagnostics::emit_report_notices(
+            &crate::preflight::run_static(
+                &runtime_plan,
+                cluster_profile.as_ref(),
+                true,
+                &RuleSelection::from_settings(&context.lint)?,
+            ),
+            !quiet,
+        );
     }
 
     if !skip_prepare {
@@ -1288,6 +1313,32 @@ struct ScalingReport {
     /// has runtime.
     #[serde(skip_serializing_if = "Option::is_none")]
     baseline_axis: Option<f64>,
+    /// The largest axis value that still runs at `KNEE_EFFICIENCY` or better,
+    /// when a larger value falls below it: past this point more resources buy
+    /// little time (AP-B23, AP-B30). `None` while every point scales.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    knee_axis: Option<f64>,
+}
+
+/// Parallel efficiency below which a larger axis value no longer pays off.
+const KNEE_EFFICIENCY: f64 = 0.7;
+
+/// The last efficient axis value before the first point below `KNEE_EFFICIENCY`.
+fn scaling_knee(points: &[ScalingPoint]) -> Option<f64> {
+    let measured = points
+        .iter()
+        .filter_map(|point| {
+            point
+                .efficiency
+                .map(|efficiency| (point.axis_value, efficiency))
+        })
+        .collect::<Vec<_>>();
+    let first_inefficient = measured
+        .iter()
+        .position(|(_, efficiency)| *efficiency < KNEE_EFFICIENCY)?;
+    first_inefficient
+        .checked_sub(1)
+        .map(|index| measured[index].0)
 }
 
 /// One config group's scaling sample: its axis value, group mean objective, and
@@ -1397,6 +1448,7 @@ fn build_scaling_report(
             hpc_compose::spec::ObjectiveDirection::Minimize => "minimize".to_string(),
             hpc_compose::spec::ObjectiveDirection::Maximize => "maximize".to_string(),
         },
+        knee_axis: scaling_knee(&points),
         points,
         loglog_slope,
         baseline_axis: baseline.map(|(axis_value, _)| axis_value),
@@ -1741,6 +1793,14 @@ fn print_scaling_report(report: &ScalingReport) {
             speedup,
             efficiency,
             point.n
+        );
+    }
+    if let Some(knee) = report.knee_axis {
+        println!(
+            "  knee: efficiency stays at {:.0}% or more up to {}={}; larger values cost more resources than they save time",
+            KNEE_EFFICIENCY * 100.0,
+            report.axis,
+            format_axis_value(knee)
         );
     }
     match report.loglog_slope {
@@ -2802,6 +2862,41 @@ mod tests {
         assert!(loglog_slope([(1.0, 2.0)].into_iter()).is_none());
         // Non-positive axis/objective values are excluded before fitting.
         assert!(loglog_slope([(0.0, 2.0), (-1.0, 3.0), (4.0, 0.0)].into_iter()).is_none());
+    }
+
+    #[test]
+    fn build_scaling_report_finds_the_efficiency_knee() {
+        // AP-B23, AP-B30: 1 -> 2 -> 4 -> 8 nodes take 100, 52, 30, 26 s, so
+        // efficiency falls below 70% after four nodes.
+        let groups = ["1", "2", "4", "8"]
+            .map(|nodes| scaling_group(&format!("nodes={nodes}"), "nodes", nodes, Some(1.0), 1))
+            .to_vec();
+        let runtime = BTreeMap::from([
+            ("nodes=1".to_string(), 100_u64),
+            ("nodes=2".to_string(), 52_u64),
+            ("nodes=4".to_string(), 30_u64),
+            ("nodes=8".to_string(), 26_u64),
+        ]);
+        let report = build_scaling_report(
+            "nodes",
+            hpc_compose::spec::ObjectiveDirection::Minimize,
+            &groups,
+            &runtime,
+        );
+        assert_eq!(report.knee_axis, Some(4.0));
+        let ideal = BTreeMap::from([
+            ("nodes=1".to_string(), 100_u64),
+            ("nodes=2".to_string(), 50_u64),
+            ("nodes=4".to_string(), 25_u64),
+            ("nodes=8".to_string(), 13_u64),
+        ]);
+        let report = build_scaling_report(
+            "nodes",
+            hpc_compose::spec::ObjectiveDirection::Minimize,
+            &groups,
+            &ideal,
+        );
+        assert_eq!(report.knee_axis, None, "still scaling");
     }
 
     #[test]

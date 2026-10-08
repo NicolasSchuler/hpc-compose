@@ -11,6 +11,30 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use hpc_compose::cli::{HoldOnExit, OutputFormat, WatchMode};
 use hpc_compose::context::ResolvedContext;
+
+/// Static analysis when `--no-preflight` skips the host and cluster checks:
+/// findings the rule settings grade as errors still block the launch.
+fn static_gate(
+    report: &crate::diagnostics::Report,
+    output_format: OutputFormat,
+    quiet: bool,
+    action: &str,
+) -> Result<()> {
+    if !report.has_errors() {
+        crate::diagnostics::emit_report_notices(report, !quiet);
+        return Ok(());
+    }
+    if output_format == OutputFormat::Text {
+        output::print_report(report, false);
+    } else {
+        crate::diagnostics::emit_report_notices(report, true);
+    }
+    Err(crate::exit::EnvironmentError::new(format!(
+        "static analysis failed; fix the reported errors before {action}"
+    ))
+    .into())
+}
+
 #[cfg(test)]
 use hpc_compose::job::build_submission_record_with_backend;
 use hpc_compose::job::{
@@ -42,6 +66,7 @@ use crate::domain::{extract_human_sbatch_job_id, service_step_name, service_toke
 use crate::output;
 pub(crate) use crate::output::runtime::WhenSubmitOutput;
 use crate::progress::{PrepareProgress, ProgressReporter};
+use crate::rules::RuleSelection;
 use crate::tracked_paths::{
     ALLOCATION_DIR_NAME, LEGACY_ACTIVE_ALLOCATION_NODELIST_FILE_NAME, METADATA_DIR_NAME,
     log_file_name_for_service,
@@ -1232,6 +1257,7 @@ where
                         skip_prepare,
                         fs_probes: false,
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
+                        rules: RuleSelection::from_settings(&context.lint)?,
                         cluster_profile: None,
                     },
                 ))
@@ -1240,6 +1266,8 @@ where
         )?;
         if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
             output::print_report(&report, false);
+        } else {
+            crate::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
             return Err(crate::exit::EnvironmentError::new(
@@ -1247,6 +1275,18 @@ where
             )
             .into());
         }
+    } else {
+        static_gate(
+            &crate::preflight::run_static(
+                &runtime_plan,
+                None,
+                false,
+                &RuleSelection::from_settings(&context.lint)?,
+            ),
+            output_format,
+            quiet,
+            "local launch",
+        )?;
     }
 
     if !skip_prepare {
@@ -1688,6 +1728,7 @@ where
                         skip_prepare,
                         fs_probes: false,
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
+                        rules: RuleSelection::from_settings(&context.lint)?,
                         cluster_profile: cluster_profile.clone(),
                     },
                 ))
@@ -1696,6 +1737,8 @@ where
         )?;
         if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
             output::print_report(&report, false);
+        } else {
+            crate::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
             return Err(crate::exit::EnvironmentError::new(
@@ -1703,6 +1746,18 @@ where
             )
             .into());
         }
+    } else {
+        static_gate(
+            &crate::preflight::run_static(
+                &runtime_plan,
+                cluster_profile.as_ref(),
+                true,
+                &RuleSelection::from_settings(&context.lint)?,
+            ),
+            output_format,
+            quiet,
+            "conditional submission",
+        )?;
     }
 
     if !skip_prepare {
@@ -1966,6 +2021,13 @@ pub(crate) fn launch(
         ensure_local_submit_supported(&runtime_plan)?;
         warn_local_ignored_scheduler_settings(&runtime_plan);
     }
+    if !local && !quiet {
+        for advice in
+            crate::job::submission_history_advice(&file, &runtime_plan, &effective_config_yaml)
+        {
+            hpc_compose::diagnostics::warn(&advice);
+        }
+    }
 
     let cluster_profile = if local {
         None
@@ -1991,6 +2053,7 @@ pub(crate) fn launch(
                         skip_prepare,
                         fs_probes: false,
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
+                        rules: RuleSelection::from_settings(&context.lint)?,
                         cluster_profile: cluster_profile.clone(),
                     },
                 ))
@@ -1999,6 +2062,8 @@ pub(crate) fn launch(
         )?;
         if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
             output::print_report(&report, false);
+        } else {
+            crate::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
             return Err(crate::exit::EnvironmentError::new(
@@ -2006,6 +2071,18 @@ pub(crate) fn launch(
             )
             .into());
         }
+    } else {
+        static_gate(
+            &crate::preflight::run_static(
+                &runtime_plan,
+                cluster_profile.as_ref(),
+                !local,
+                &RuleSelection::from_settings(&context.lint)?,
+            ),
+            output_format,
+            quiet,
+            "submitting",
+        )?;
     }
 
     if !dry_run && !skip_prepare {

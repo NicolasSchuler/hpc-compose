@@ -17,12 +17,18 @@ mod healthcheck;
 mod interpolate;
 mod load;
 mod parse;
+mod raw_options;
 mod sweep;
 mod validation;
 
 pub(crate) use interpolate::missing_defaulted_variables_from_str_at_path;
 pub use interpolate::{
+    LiteralSensitiveValue, literal_sensitive_environment, literal_sensitive_environment_from_str,
     missing_defaulted_variables, missing_defaulted_variables_from_str, referenced_variables,
+};
+pub(crate) use raw_options::{
+    RawOption, complete_sbatch_option, raw_options, raw_options_are_opaque,
+    submit_args_contain_option,
 };
 pub use sweep::{
     ObjectiveDirection, SweepConfig, SweepMatrix, SweepObjective, SweepParameterValue,
@@ -30,13 +36,16 @@ pub use sweep::{
 
 use interpolate::{
     InterpolationVars, interpolate_optional_string, interpolate_string, interpolate_vec_strings,
+    job_time_variable_reference,
 };
+use raw_options::{validate_extra_srun_arg_conflicts, validate_submit_arg_conflicts};
 use validation::{
-    validate_artifact_bundle_name, validate_artifact_path, validate_parallelism,
+    validate_artifact_bundle_name, validate_artifact_path, validate_gpu_gres,
+    validate_gpus_per_node_gres, validate_hint_cpu_bind, validate_parallelism,
     validate_positive_u32, validate_resume_path, validate_sbatch_safe_string,
     validate_sbatch_safe_strings, validate_service_assert_artifact_pattern,
     validate_shell_hook_script, validate_slurm_array_spec, validate_slurm_job_id,
-    validate_slurm_log_pattern,
+    validate_slurm_log_pattern, validate_slurm_memory_size,
 };
 
 #[cfg(test)]
@@ -2206,6 +2215,8 @@ impl ComposeSpec {
     ///
     /// Returns an error when any semantic validation rule is violated.
     pub(crate) fn validate(&mut self) -> Result<()> {
+        // `name` is the job-name fallback rendered into the #SBATCH header.
+        validate_sbatch_safe_string(self.name.as_deref(), "name")?;
         self.software_env.validate("x-env")?;
         if let Some(sweep) = &self.sweep {
             sweep.validate()?;
@@ -3068,16 +3079,22 @@ impl SlurmConfig {
         validate_sbatch_safe_string(self.mem.as_deref(), "x-slurm.mem")?;
         validate_sbatch_safe_string(self.gres.as_deref(), "x-slurm.gres")?;
         validate_sbatch_safe_string(self.mem_per_gpu.as_deref(), "x-slurm.mem_per_gpu")?;
+        validate_slurm_memory_size(self.mem.as_deref(), "x-slurm.mem")?;
+        validate_slurm_memory_size(self.mem_per_gpu.as_deref(), "x-slurm.mem_per_gpu")?;
+        validate_gpu_gres(self.gres.as_deref(), "x-slurm.gres")?;
         validate_sbatch_safe_string(self.gpu_bind.as_deref(), "x-slurm.gpu_bind")?;
         validate_sbatch_safe_string(self.cpu_bind.as_deref(), "x-slurm.cpu_bind")?;
         validate_sbatch_safe_string(self.mem_bind.as_deref(), "x-slurm.mem_bind")?;
         validate_sbatch_safe_string(self.distribution.as_deref(), "x-slurm.distribution")?;
         validate_sbatch_safe_string(self.hint.as_deref(), "x-slurm.hint")?;
+        validate_hint_cpu_bind(self.hint.as_deref(), self.cpu_bind.as_deref(), "x-slurm")?;
         validate_sbatch_safe_string(self.output.as_deref(), "x-slurm.output")?;
         validate_sbatch_safe_string(self.error.as_deref(), "x-slurm.error")?;
         validate_slurm_log_pattern(self.output.as_deref(), "x-slurm.output")?;
         validate_slurm_log_pattern(self.error.as_deref(), "x-slurm.error")?;
         validate_sbatch_safe_string(self.chdir.as_deref(), "x-slurm.chdir")?;
+        // The runtime root becomes the default #SBATCH --output directory.
+        validate_sbatch_safe_string(self.runtime_root.as_deref(), "x-slurm.runtime_root")?;
         validate_slurm_array_spec(self.array.as_deref(), "x-slurm.array")?;
         if let Some(after_job) = &self.after_job {
             after_job.validate("x-slurm.after_job")?;
@@ -3088,6 +3105,7 @@ impl SlurmConfig {
         )?;
         validate_submit_arg_conflicts(self)?;
         validate_gpus_gres_conflict(self.gpus, self.gres.as_deref(), "x-slurm")?;
+        validate_gpus_per_node_gres(self.gpus_per_node, self.gres.as_deref(), "x-slurm")?;
         if let Some(scratch) = &self.scratch {
             scratch.validate()?;
         }
@@ -3148,11 +3166,6 @@ impl SlurmConfig {
                 bail!("x-slurm.notify.email.to must not be empty");
             }
             validate_sbatch_safe_string(Some(email.to.as_str()), "x-slurm.notify.email.to")?;
-            if submit_args_contain_mail_settings(&self.submit_args) {
-                bail!(
-                    "x-slurm.notify.email cannot be combined with raw --mail-type/--mail-user submit args"
-                );
-            }
             if email.on.contains(&NotifyEvent::ArrayTasks) && self.array.is_none() {
                 return Err(SpecError::ArrayTasksRequiresArray.into());
             }
@@ -3539,7 +3552,52 @@ impl NotifyConfig {
 }
 
 impl ServiceSpec {
+    /// Rejects job-time variables in fields that are interpolated on the
+    /// submission host and then passed literally (AP-D18): the value would be
+    /// frozen at load time, or the load fails on a variable that only the job
+    /// sets. An escaped `$$VAR` is no remedy, because exec-form arguments and
+    /// environment values are never expanded at job time.
+    fn reject_job_time_variables(&self) -> Result<()> {
+        let mut fields = Vec::new();
+        for (label, spec) in [("command", &self.command), ("entrypoint", &self.entrypoint)] {
+            if let Some(CommandSpec::Vec(items)) = spec {
+                fields.extend(
+                    items
+                        .iter()
+                        .enumerate()
+                        .map(|(index, item)| (format!("{label}[{index}]"), item.as_str())),
+                );
+            }
+        }
+        match &self.environment {
+            EnvironmentSpec::None => {}
+            EnvironmentSpec::Map(map) => fields.extend(
+                map.iter()
+                    .map(|(key, value)| (format!("environment.{key}"), value.as_str())),
+            ),
+            EnvironmentSpec::List(items) => fields.extend(items.iter().filter_map(|item| {
+                let (key, value) = item.split_once('=')?;
+                Some((format!("environment.{key}"), value))
+            })),
+        }
+        fields.extend(
+            self.software_env
+                .env
+                .iter()
+                .map(|(key, value)| (format!("x-env.env.{key}"), value.as_str())),
+        );
+        for (field, value) in fields {
+            if let Some(name) = job_time_variable_reference(value) {
+                bail!(
+                    "{field} references ${name}, which is set only inside the running job, but this field is interpolated on the submission host when the spec is loaded and passed to the job literally; read ${name} at run time in a string-form command or script (for example `python train.py --rank ${name}`) or in the program itself"
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
+        self.reject_job_time_variables()?;
         interpolate_optional_string(&mut self.image, vars)
             .context("failed to interpolate image")?;
         if let Some(command) = &mut self.command {
@@ -3901,6 +3959,10 @@ impl ServiceSlurmConfig {
             self.mem_per_gpu.as_deref(),
             &format!("service '{service_name}' x-slurm.mem_per_gpu"),
         )?;
+        validate_slurm_memory_size(
+            self.mem_per_gpu.as_deref(),
+            &format!("services.{service_name}.x-slurm.mem_per_gpu"),
+        )?;
         validate_sbatch_safe_string(
             self.gpu_bind.as_deref(),
             &format!("service '{service_name}' x-slurm.gpu_bind"),
@@ -3921,6 +3983,11 @@ impl ServiceSlurmConfig {
             self.hint.as_deref(),
             &format!("service '{service_name}' x-slurm.hint"),
         )?;
+        validate_hint_cpu_bind(
+            self.hint.as_deref(),
+            self.cpu_bind.as_deref(),
+            &format!("service '{service_name}' x-slurm"),
+        )?;
         // Match the top-level gres/submit_args treatment: a newline or null byte
         // (e.g. injected via ${VAR} interpolation) must not reach the rendered
         // `#SBATCH --gres=` directive or `srun` invocation.
@@ -3938,6 +4005,15 @@ impl ServiceSlurmConfig {
             self.gres.as_deref(),
             &format!("service '{service_name}' x-slurm"),
         )?;
+        validate_gpus_per_node_gres(
+            self.gpus_per_node,
+            self.gres.as_deref(),
+            &format!("service '{service_name}' x-slurm"),
+        )?;
+        validate_gpu_gres(
+            self.gres.as_deref(),
+            &format!("services.{service_name}.x-slurm.gres"),
+        )?;
         if let Some(placement) = &self.placement {
             placement.validate(service_name)?;
         }
@@ -3945,16 +4021,6 @@ impl ServiceSlurmConfig {
             parse_slurm_time_limit(limit).with_context(|| {
                 format!("service '{service_name}' x-slurm.time_limit is invalid")
             })?;
-        }
-        if self.mpi.is_some()
-            && self
-                .extra_srun_args
-                .iter()
-                .any(|arg| arg.trim_start().starts_with("--mpi"))
-        {
-            bail!(
-                "service '{service_name}' sets both x-slurm.mpi and x-slurm.extra_srun_args with --mpi; use one service-level MPI source"
-            );
         }
         if let Some(mpi) = &self.mpi {
             mpi.validate(service_name)?;
@@ -4479,148 +4545,6 @@ fn validate_mpi_type_token(value: &str) -> Result<()> {
         );
     }
     Ok(())
-}
-
-// Every first-class top-level `x-slurm` field that the renderer turns into an
-// sbatch flag, paired with each `sbatch` spelling (long form plus short form
-// where Slurm has one). These flags are planner-owned even when the typed field
-// is omitted: allowing a raw value would desynchronize the validated plan from
-// the rendered scheduler request. `mail-user`/`mail-type` are intentionally
-// absent because they derive from `x-slurm.notify`, which has its own guard.
-const FIRST_CLASS_TOP_LEVEL_SLURM_FLAGS: &[(&str, &str)] = &[
-    ("job_name", "--job-name"),
-    ("job_name", "-J"),
-    ("nodes", "--nodes"),
-    ("nodes", "-N"),
-    ("ntasks", "--ntasks"),
-    ("ntasks", "-n"),
-    ("ntasks_per_node", "--ntasks-per-node"),
-    ("partition", "--partition"),
-    ("partition", "-p"),
-    ("account", "--account"),
-    ("account", "-A"),
-    ("qos", "--qos"),
-    ("qos", "-q"),
-    ("reservation", "--reservation"),
-    ("licenses", "--licenses"),
-    ("licenses", "-L"),
-    ("time", "--time"),
-    ("time", "-t"),
-    ("cpus_per_task", "--cpus-per-task"),
-    ("cpus_per_task", "-c"),
-    ("mem", "--mem"),
-    ("gres", "--gres"),
-    ("gpus", "--gpus"),
-    ("gpus", "-G"),
-    ("constraint", "--constraint"),
-    ("constraint", "-C"),
-    ("output", "--output"),
-    ("output", "-o"),
-    ("error", "--error"),
-    ("error", "-e"),
-    ("chdir", "--chdir"),
-    ("chdir", "-D"),
-    ("array", "--array"),
-    ("array", "-a"),
-    ("after_job", "--dependency"),
-    ("dependency", "--dependency"),
-    ("requeue", "--requeue"),
-    ("requeue", "--no-requeue"),
-    ("signal", "--signal"),
-    ("gpus_per_node", "--gpus-per-node"),
-    ("gpus_per_task", "--gpus-per-task"),
-    ("cpus_per_gpu", "--cpus-per-gpu"),
-    ("mem_per_gpu", "--mem-per-gpu"),
-    ("gpu_bind", "--gpu-bind"),
-    ("cpu_bind", "--cpu-bind"),
-    ("mem_bind", "--mem-bind"),
-    ("distribution", "--distribution"),
-    ("hint", "--hint"),
-];
-
-// Every first-class service-level `x-slurm` field that the renderer turns into
-// an `srun` flag, paired with each spelling. `time_limit` is intentionally
-// absent: it is advisory and never rendered onto the `srun` command line.
-const FIRST_CLASS_SERVICE_SLURM_FLAGS: &[(&str, &str)] = &[
-    ("nodes", "--nodes"),
-    ("nodes", "-N"),
-    ("ntasks", "--ntasks"),
-    ("ntasks", "-n"),
-    ("ntasks_per_node", "--ntasks-per-node"),
-    ("cpus_per_task", "--cpus-per-task"),
-    ("cpus_per_task", "-c"),
-    ("gres", "--gres"),
-    ("gpus", "--gpus"),
-    ("gpus", "-G"),
-    ("gpus_per_node", "--gpus-per-node"),
-    ("gpus_per_task", "--gpus-per-task"),
-    ("cpus_per_gpu", "--cpus-per-gpu"),
-    ("mem_per_gpu", "--mem-per-gpu"),
-    ("gpu_bind", "--gpu-bind"),
-    ("cpu_bind", "--cpu-bind"),
-    ("mem_bind", "--mem-bind"),
-    ("distribution", "--distribution"),
-    ("hint", "--hint"),
-];
-
-fn validate_submit_arg_conflicts(slurm: &SlurmConfig) -> Result<()> {
-    for (field, flag) in FIRST_CLASS_TOP_LEVEL_SLURM_FLAGS {
-        if slurm
-            .submit_args
-            .iter()
-            .any(|arg| raw_arg_has_flag(arg, flag))
-        {
-            let field = if *flag == "--dependency" {
-                if slurm.after_job.is_some() {
-                    "after_job"
-                } else {
-                    "dependency"
-                }
-            } else {
-                field
-            };
-            bail!(
-                "x-slurm.{field} cannot be combined with raw {flag} in x-slurm.submit_args; {flag} is planner-owned, so use x-slurm.{field} instead"
-            );
-        }
-    }
-    Ok(())
-}
-
-fn validate_extra_srun_arg_conflicts(slurm: &ServiceSlurmConfig, service_name: &str) -> Result<()> {
-    for (field, flag) in FIRST_CLASS_SERVICE_SLURM_FLAGS {
-        if slurm
-            .extra_srun_args
-            .iter()
-            .any(|arg| raw_arg_has_flag(arg, flag))
-        {
-            bail!(
-                "service '{service_name}' x-slurm.{field} cannot be combined with raw {flag} in service-level x-slurm.extra_srun_args; {flag} is planner-owned, so use service-level x-slurm.{field} instead"
-            );
-        }
-    }
-    Ok(())
-}
-
-fn raw_arg_has_flag(arg: &str, flag: &str) -> bool {
-    let trimmed = arg.trim_start();
-    let Some(rest) = trimmed.strip_prefix(flag) else {
-        return false;
-    };
-    rest.is_empty()
-        || rest.starts_with('=')
-        || rest.starts_with(char::is_whitespace)
-        || (flag.starts_with('-') && !flag.starts_with("--") && flag.len() == 2)
-}
-
-fn submit_args_contain_mail_settings(args: &[String]) -> bool {
-    args.iter().any(|arg| {
-        let trimmed = arg.trim();
-        trimmed.starts_with("--mail-user")
-            || trimmed.starts_with("--mail-type")
-            || trimmed.starts_with("mail-user")
-            || trimmed.starts_with("mail-type")
-    })
 }
 
 #[cfg(test)]

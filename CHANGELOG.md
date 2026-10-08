@@ -7,6 +7,182 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+### Added
+
+- `hpc-compose scan` checks plain Slurm batch scripts (with `#SBATCH` lines)
+  and submission driver scripts for the job-script anti-pattern catalog,
+  without running them: directive rules (inert or malformed `#SBATCH` lines,
+  missing time, memory or layout, array throttles and log names, `--export`
+  lists), launch and thread rules (no `srun`, serial programs on many tasks,
+  unsized concurrent steps, hard-coded rank counts, `OMP_NUM_THREADS` against
+  `--cpus-per-task`), control-flow rules (background steps without `wait`,
+  masked step failures, `nohup`, missing cleanup traps), submission rules
+  (`sbatch` loops and bursts, tight `squeue` polling, fragile job-ID capture,
+  self-resubmission without a cap, nested `sbatch`) and environment, storage
+  and hygiene rules (unpinned or `--user` installs, builds in the job,
+  `docker run`, unguarded `rm -rf $VAR`, `curl | sh`, servers bound to every
+  interface). JSON output gives each checked rule's outcome per script
+  (`detected`, `not_detected`, or `undetermined` when the script runs code the
+  scan cannot read, such as a sourced file, `eval`, a wrapper script or an
+  interpreted program, with the reason).
+- Lint runs the same shell analysis over a spec's shell text: string-form and
+  `sh -c` commands, `script:`, `x-slurm.setup`, prologue, epilogue and event
+  hooks, and `x-runtime.prepare.commands`, with the allocation each runs in and
+  the shell options the generated script gives it (`sh -ec`, and strict mode
+  for setup and hooks). Findings the scan leaves undetermined are not reported.
+
+- Rule selection in a `[lint]` table of `.hpc-compose/settings.toml`
+  (`select`, `extend_select`, `ignore`, `severity`, `per_service_ignores`) and
+  with `lint --select`/`--ignore`. Selectors name a catalog entry, a mechanism
+  node (`M1.2`), a script element (`AP-B`), a consequence (`F1`), a
+  detectability tier (`T2`), a legacy `HPC` code or `ALL`; the most specific
+  one decides. The language server, `preflight` and the static notices of
+  launch commands apply the project settings; a finding graded `error` blocks
+  submission and local launch also under `--no-preflight`.
+- Static checks for: a missing `x-slurm.time` (`AP-C03`) and `MM:SS` limits
+  (`AP-C06`); service time budgets beyond the allocation (`AP-C07`); runs of a
+  day or more without `x-slurm.resume` (`AP-C12`); requeue without resume
+  (`AP-C15`) and resume without a pre-timeout signal (`AP-F08`); GPU use
+  without a GPU request (`AP-B03`); service GPU or CPU requests the allocation
+  cannot hold (`AP-A12`); Apptainer/Singularity with GPU passthrough disabled
+  (`AP-H43`); `mem: 0` without exclusive nodes (`AP-B06`); cleaned-up scratch
+  without stage-out (`AP-I09`); shell syntax in directive values (`AP-A04`);
+  `#SBATCH`-style lines in setup or service scripts (`AP-A01`/`AP-A09`);
+  large arrays without a throttle, shared array logs and tasks that ignore the
+  array index (`AP-G06`, `AP-G08`, `AP-G05`); allocated nodes that run no
+  service (`AP-D01`); and service environment entries that set Slurm options
+  (`AP-A11`), fix GPU indices (`AP-E22`, `AP-E24`), replace search paths
+  (`AP-H09`), preload libraries (`AP-H53`), bootstrap MPI over SSH (`AP-D07`),
+  share MPS directories (`AP-E28`), or set thread counts the CPU request does
+  not cover (`AP-D27`, `AP-D29`).
+- Static checks for launch shape and GPU mapping: `gpus_per_task` without a
+  task count (`AP-E21`); several tasks of a program that shows no MPI,
+  launcher or rank awareness, inherited (`AP-D13`) or explicit (`AP-D35`);
+  framework launchers in more than one task per node (`AP-D47`) and multi-node
+  launchers with a fixed or missing rendezvous point (`AP-D46`); GPU steps
+  with fewer CPU cores than GPUs (`AP-B32`), more ranks than GPUs without MPS
+  (`AP-E26`), fewer ranks than GPUs (`AP-D36`) or no per-rank GPU assignment
+  (`AP-E18`); concurrent services that inherit all of the job's GPUs
+  (`AP-D24`) or share its memory with no step limit (`AP-D23`).
+- `lint` and the language server warn about credentials written literally
+  into `environment` or `x-env.env` instead of `secrets:` (`AP-J29`).
+- Static checks for raw options: `--begin` clock times without a date
+  (`AP-A08`), `--export` variable lists without `ALL` (`AP-A34`), `--switches` without a maximum wait and enforced GPU binding
+  (`AP-E34`), literal node lists (`AP-E35`), `--time-min` without a signal
+  (`AP-C10`), mail without a recipient (`AP-A32`), `--oversubscribe`
+  (`AP-E30`), short accounting intervals (`AP-A41`), `--overcommit` with
+  per-node task counts (`AP-D16`), `--exclusive` for a one-CPU job (`AP-B15`)
+  and differing `--power-cap` values on concurrent steps (`AP-A39`).
+- Static checks for the software environment and data paths: module loads
+  without purge, in the wrong Cray PE order, conflicting or unversioned
+  (`AP-H02`, `AP-H05`, `AP-H06`, `AP-H13`); Spack install prefixes (`AP-J17`);
+  system paths and writable shared data in volumes (`AP-H39`, `AP-H40`);
+  environment keys that collide with generated variables (`AP-J10`); model
+  and model caches left in `$HOME` (`AP-I05`).
+- Static checks for layout, binding and storage: misplaced filename patterns
+  (`AP-A06`), unusual characters in names and paths (`AP-J20`), fixed ports
+  on shared nodes (`AP-J32`), shared log files and concurrent writable mounts
+  (`AP-I33`), shared scratch for temporary files (`AP-I03`), downloads inside the allocation (`AP-I14`), OpenMP affinity
+  (`AP-E10`, `AP-E11`), GPU binding under GPU-aware MPI (`AP-E19`), literal CPU
+  maps and forced memory binding (`AP-E12`, `AP-E16`), ambiguous constraint
+  expressions (`AP-A07`), missing or uneven task layouts (`AP-B02`, `AP-D11`),
+  per-node rank counts declared as job totals (`AP-B04`), GPU allocations held
+  idle by a CPU stage (`AP-G35`), node-local memory scratch without a memory
+  request (`AP-I10`), `afterok` dependencies without a failure path (`AP-G11`),
+  and array or dependent jobs that read project files that may change before
+  they start (`AP-A36`, lint only).
+- Static checks for a pre-timeout signal with no declared checkpoint
+  (`AP-F09`) and runs of 8 hours or more without metrics or a watchdog
+  (`AP-F22`).
+
+### Changed
+
+- `inspect --rightsize` proposes increases: after a run that ended
+  `OUT_OF_MEMORY` or `TIMEOUT`, and after a completed run that used 90% or
+  more of its memory or time. Multi-task and multi-service jobs can now get a
+  memory reduction from a per-node upper bound (each service's per-task peak
+  times its tasks per node). A canary, which ran under reduced limits, gets no
+  increase, and `mem: 0` gets no margin advice. GPU reductions use the
+  sampler's own rows: an idle device counts as idle when every busy device
+  runs one of the job's processes. Failure hints point to `inspect --rightsize`
+  again.
+- `up` warns when a configuration of four or more nodes or eight or more GPUs
+  has never completed and never had a canary, and when the last run of the
+  unchanged configuration failed.
+- `status --array` lists the tasks that did not complete as an
+  `x-slurm.array` value (`rerun_array`), and `sweep observe --scaling` names
+  the efficiency knee (`knee_axis`).
+- The batch output starts with the allocation (job ID, nodes, CPUs, GPUs) and
+  ends with each service's wall time and exit code.
+
+- Generated service steps get three defaults, each overridden by a value the
+  spec or the cluster profile's distributed environment sets for the same name: `OMP_NUM_THREADS` equal to the step's
+  `cpus_per_task` when it is above 1 (not for torchrun, deepspeed, accelerate
+  or horovodrun, which size their workers' threads), `PYTHONUNBUFFERED=1` so
+  logs follow the program, and `TMPDIR` pointing at the job scratch directory
+  when `x-slurm.scratch` is configured. Set the variable in `environment` to
+  keep the old behaviour (for example `PYTHONUNBUFFERED: ""`).
+- A raw `--export` in `submit_args` that exports less than `ALL` no longer
+  reaches the generated steps: the script sets `SLURM_EXPORT_ENV=ALL` before
+  launching them, so they keep the environment the script builds.
+- Apptainer and Singularity image preparation keeps its layer cache under
+  `x-slurm.cache_dir/apptainer-cache` and builds in the resolved temporary
+  directory instead of `$HOME` and `/tmp`, unless `APPTAINER_CACHEDIR`,
+  `APPTAINER_TMPDIR` or their `SINGULARITY_*` forms are already set.
+
+- Lint, preflight, `up` and editor findings are coded by the Slurm job-script
+  anti-pattern catalog entry they detect (for example `AP-F25`) and carry the
+  catalog's name, failure mechanism, consequences, best practice and benign
+  cases (`catalog` in JSON). Text output shows the earlier code next to the
+  new one (`AP-F25 (HPC001)`), and JSON findings keep it in `legacy_code`.
+  **Breaking:** `lint --format json` is now `schema_version` 2, because `code`
+  changed meaning; consumers that match on `code` should switch to the catalog
+  codes or read `legacy_code`. Cluster-profile warnings, previously all `HPC900`, now name
+  their own catalog entries. `HPC003` and `HPC006` keep their codes.
+- Validation now rejects inputs that Slurm would ignore or misread:
+  `submit_args` entries with no option (empty or only a comment, such as a
+  pasted `#SBATCH --exclusive`); abbreviated long options in `submit_args` and
+  `extra_srun_args` (`--exclus`), which bypassed the planner-owned option
+  checks; `--dependency`/`-d` in `extra_srun_args`, which `srun` ignores inside
+  an allocation; `hint` combined with `cpu_bind` in one scope (other than
+  `verbose`/`quiet`); and an exec-form command whose first argument starts with
+  `-`, which `srun` parsed as its own option.
+- Validation also rejects: memory sizes Slurm does not accept (`1.5G`, `4X`)
+  in `mem` and `mem_per_gpu`; GPU `gres` entries with a zero or malformed
+  count; `gpus_per_node` with a GPU `gres`; raw options that contradict a
+  typed field of the same scope (`--mem-per-cpu` with `mem` or `mem_per_gpu`,
+  `--ntasks-per-gpu` with `gpus_per_task` or `ntasks_per_node`, core and
+  thread layout options with `hint`); and job-time variables such as
+  `${SLURM_PROCID}` or `${CUDA_VISIBLE_DEVICES}` in `environment`, `x-env.env`
+  or exec-form command items, which were interpolated on the submission host.
+- Preflight no longer prints its own "does not reference generated
+  distributed rendezvous env" warning; the coded `AP-D46` and `AP-D35`
+  findings replace it.
+
+### Fixed
+
+- `x-slurm.signal` with `shell: batch` now reaches the service step: the
+  forwarding trap signalled the launch subshell, which died, orphaned `srun`
+  and failed the job instead of letting it checkpoint. Teardown now also stops
+  `srun` itself.
+- A line break in the top-level `name` or `x-slurm.runtime_root` is rejected; it
+  could inject arbitrary `#SBATCH` lines into the batch header.
+- Top-level `x-slurm.cpu_bind` is exported as `SLURM_CPU_BIND` for the service
+  steps instead of rendering `#SBATCH --cpu-bind` (and `salloc --cpu-bind`),
+  which neither command accepts.
+- A top-level `x-slurm.cpus_per_task` now reaches service steps without their
+  own value on every Slurm version: Slurm 22.05–23.02 stopped passing it to
+  `srun`, so those steps ran on one CPU.
+- `HPC002` divides the per-node `x-slurm.mem` by the CPUs requested per node
+  instead of by the whole allocation, and skips `mem: 0`. `inspect --rightsize`
+  and `score` read a bare `x-slurm.mem` as megabytes, as Slurm does.
+- OOM and timeout summaries name `x-slurm.mem`/`x-slurm.time` and point to
+  `stats --accounting`; `inspect --rightsize` gives no advice for failed runs.
+- `HPC010`/`HPC011` messages say that generated `--overlap` steps share CPUs and
+  GPUs instead of claiming Slurm serializes them.
+- `HPC014` also reports `SBATCH_ACCOUNT`, `SBATCH_PARTITION`, `SBATCH_QOS`,
+  `SBATCH_TIMELIMIT` and `SBATCH_RESERVATION` overrides.
+
 ## [0.2.4] - 2026-08-30
 
 ### Changed

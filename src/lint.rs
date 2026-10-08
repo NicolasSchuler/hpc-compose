@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::cluster::ClusterProfile;
 use crate::domain::{MountParts, split_mount_parts};
-use crate::memory::{format_binary_bytes, parse_memory_bytes};
+use crate::memory::{format_binary_bytes, parse_slurm_memory_request_bytes};
 use crate::path_util::{cache_path_policy_issue, is_node_local_path};
 use crate::planner::{ImageSource, Plan};
+use crate::rules::RuleInfo;
 use crate::runtime_plan::{RuntimePlan, service_allows_configured_scratch};
 use crate::spec::{DependencyCondition, ScratchScope, ServiceFailureMode};
 
@@ -48,8 +49,13 @@ pub(crate) enum SuggestedFix {
 pub(crate) struct LintFinding {
     /// Finding severity.
     pub level: LintLevel,
-    /// Stable lint rule identifier.
+    /// Stable rule code: the catalog entry the finding detects (`AP-B05`), or
+    /// an `HPC` code for rules without a catalog entry.
     pub code: String,
+    /// The code the finding had before catalog coding (`HPC009`), kept for
+    /// consumers and selectors that use it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legacy_code: Option<String>,
     /// Human-readable finding message.
     pub message: String,
     /// Service associated with this finding, when applicable.
@@ -64,10 +70,71 @@ pub(crate) struct LintFinding {
     /// Machine-readable fix `lint --fix` can apply, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fix: Option<SuggestedFix>,
+    /// Catalog context (name, mechanism, consequences, best practice) for
+    /// catalog-coded rules.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<RuleInfo>,
+}
+
+/// Which part of a static comparison could not be established.
+#[derive(
+    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LimitationScope {
+    /// The total request across the allocation.
+    Total,
+    /// The request on an individual allocation node.
+    PerNode,
+    /// Both total and per-node requests.
+    TotalAndPerNode,
+    /// The injected OpenMP setting compared with a service CPU request.
+    InjectedThreads,
+}
+
+/// Non-failing explanation of an undetermined static comparison.
+#[derive(
+    Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema,
+)]
+pub(crate) struct AnalysisLimitation {
+    /// Stable, descriptive reason identifier, separate from warning codes.
+    pub code: String,
+    /// The finding rule whose comparison is affected.
+    pub rule: String,
+    /// Service whose declaration is unresolved; absent for allocation settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    /// Full configuration field path associated with the missing information.
+    pub field: String,
+    /// Comparison scope; a per-node unknown need not prevent a total comparison.
+    pub scope: LimitationScope,
+    /// Concrete reason the comparison remains undetermined.
+    pub message: String,
+    /// What information would permit a comparison, without requiring a change.
+    pub recommendation: String,
+}
+
+impl AnalysisLimitation {
+    /// Detailed text shared by lint and preflight; never a warning or pass.
+    pub(crate) fn render(&self) -> String {
+        format!(
+            "[{} / {}] {} (field: {}). {}",
+            self.rule, self.code, self.message, self.field, self.recommendation
+        )
+    }
 }
 
 impl LintFinding {
-    fn warning(
+    /// The code as shown to people: `AP-F25 (HPC001)` while the legacy code
+    /// is still in use, otherwise the code alone.
+    pub(crate) fn display_code(&self) -> String {
+        match &self.legacy_code {
+            Some(legacy) if *legacy != self.code => format!("{} ({legacy})", self.code),
+            _ => self.code.clone(),
+        }
+    }
+
+    pub(crate) fn warning(
         code: &str,
         message: impl Into<String>,
         service: Option<String>,
@@ -77,11 +144,13 @@ impl LintFinding {
         Self {
             level: LintLevel::Warning,
             code: code.to_string(),
+            legacy_code: None,
             message: message.into(),
             service,
             field,
             recommendation: Some(recommendation.into()),
             fix: None,
+            catalog: None,
         }
     }
 
@@ -96,46 +165,187 @@ impl LintFinding {
         Self {
             level: LintLevel::Warning,
             code: code.to_string(),
+            legacy_code: None,
             message: message.into(),
             service,
             field,
             recommendation: Some(recommendation.into()),
             fix: Some(fix),
+            catalog: None,
         }
     }
 }
 
-/// Runs opinionated static lint checks over a validated runtime plan.
+/// Runs opinionated static lint checks over a validated runtime plan whose
+/// spec text is `authored` (an editor buffer, possibly unsaved).
 #[must_use]
 pub(crate) fn lint_plan(
     plan: &Plan,
     runtime_plan: &RuntimePlan,
     cluster_profile: Option<&ClusterProfile>,
+    authored: &str,
 ) -> Vec<LintFinding> {
-    let mut findings = Vec::new();
-    lint_dependency_readiness(plan, &mut findings);
-    lint_implicit_dependency_condition(plan, &mut findings);
-    lint_memory_cpu_ratio(plan, &mut findings);
-    lint_task_geometry(plan, runtime_plan, &mut findings);
-    lint_bare_memory_units(plan, runtime_plan, &mut findings);
-    lint_ignore_shared_writes(plan, runtime_plan, cluster_profile, &mut findings);
-    lint_cache_path_policy(runtime_plan, &mut findings);
-    lint_node_local_volumes(runtime_plan, &mut findings);
-    lint_image_reproducibility(runtime_plan, &mut findings);
+    analyze_plan_with_text(plan, runtime_plan, cluster_profile, Some(authored)).findings
+}
+
+/// Runs lint and the shared static checks, preserving non-failing limitations.
+pub(crate) fn analyze_plan(
+    plan: &Plan,
+    runtime_plan: &RuntimePlan,
+    cluster_profile: Option<&ClusterProfile>,
+) -> crate::static_analysis::StaticAnalysis {
+    analyze_plan_with_text(plan, runtime_plan, cluster_profile, None)
+}
+
+/// [`analyze_plan`]; `authored` is the spec text when it is not the file on
+/// disk.
+fn analyze_plan_with_text(
+    plan: &Plan,
+    runtime_plan: &RuntimePlan,
+    cluster_profile: Option<&ClusterProfile>,
+    authored: Option<&str>,
+) -> crate::static_analysis::StaticAnalysis {
+    let mut analysis = crate::static_analysis::analyze(runtime_plan, cluster_profile);
+    let findings = &mut analysis.findings;
+    lint_dependency_readiness(plan, findings);
+    lint_implicit_dependency_condition(plan, findings);
+    lint_memory_cpu_ratio(plan, findings);
+    lint_bare_memory_units(plan, runtime_plan, findings);
+    lint_ignore_shared_writes(plan, runtime_plan, cluster_profile, findings);
+    lint_cache_path_policy(runtime_plan, findings);
+    lint_node_local_volumes(runtime_plan, findings);
+    lint_image_reproducibility(runtime_plan, findings);
+    lint_literal_secrets(plan, authored, findings);
+    lint_mutable_queued_inputs(plan, findings);
     if let Some(profile) = cluster_profile {
         for warning in profile.validate_runtime_plan(runtime_plan) {
             findings.push(LintFinding {
                 level: LintLevel::Warning,
-                code: "HPC900".to_string(),
+                code: warning.rule.to_string(),
+                legacy_code: Some("HPC900".to_string()),
                 message: warning.message,
                 service: None,
                 field: None,
                 recommendation: warning.remediation,
                 fix: None,
+                catalog: None,
             });
         }
     }
+    apply_rule_codes_to_analysis(&mut analysis);
+    analysis
+}
+
+/// AP-J29: a credential written literally into the spec, where it is not
+/// redacted and travels with every copy of the file. Reads the authored
+/// (uninterpolated) document, `authored` or else the file, so specs without
+/// a readable document are skipped.
+fn lint_literal_secrets(plan: &Plan, authored: Option<&str>, findings: &mut Vec<LintFinding>) {
+    let entries = match authored {
+        Some(text) => crate::spec::literal_sensitive_environment_from_str(&plan.spec_path, text),
+        None => crate::spec::literal_sensitive_environment(&plan.spec_path),
+    };
+    let Ok(entries) = entries else {
+        return;
+    };
+    for entry in entries {
+        findings.push(LintFinding::warning(
+            "AP-J29",
+            format!(
+                "{} looks like a credential written literally into the spec",
+                entry.field
+            ),
+            entry.service,
+            Some(entry.field),
+            format!(
+                "Declare it under secrets: (file: or env:) and reference it as ${{{}}}, so it stays out of the spec and is redacted in output.",
+                entry.name
+            ),
+        ));
+    }
+}
+
+/// AP-A36: an array or dependent job can start long after submission, and
+/// it reads files from the project tree, which may have been edited by then.
+fn lint_mutable_queued_inputs(plan: &Plan, findings: &mut Vec<LintFinding>) {
+    let delayed = if plan.slurm.array.is_some() {
+        "x-slurm.array"
+    } else if plan.slurm.after_job.is_some() {
+        "x-slurm.after_job"
+    } else {
+        return;
+    };
+    for service in &plan.ordered_services {
+        let Some(volume) = service.volumes.iter().find(|volume| {
+            let host = volume.split(':').next().unwrap_or("");
+            std::path::Path::new(host).starts_with(&plan.project_dir)
+        }) else {
+            continue;
+        };
+        findings.push(LintFinding::warning(
+            "AP-A36",
+            format!(
+                "service '{}' mounts {} from the project tree, but {delayed} lets the job start after later edits to those files",
+                service.name,
+                volume.split(':').next().unwrap_or(volume)
+            ),
+            Some(service.name.clone()),
+            Some(format!("services.{}.volumes", service.name)),
+            "Keep the files unchanged until every task has started, or mount a per-submission copy (for example a tagged checkout).",
+        ));
+    }
+}
+
+/// Drops the findings a rule selection disables and applies its severity
+/// overrides.
+pub(crate) fn select_findings(
+    findings: Vec<LintFinding>,
+    selection: &crate::rules::RuleSelection,
+) -> Vec<LintFinding> {
     findings
+        .into_iter()
+        .filter_map(|mut finding| {
+            let key = crate::rules::FindingKey {
+                code: &finding.code,
+                legacy_code: finding.legacy_code.as_deref(),
+            };
+            if !selection.is_enabled(&key, finding.service.as_deref()) {
+                return None;
+            }
+            let level = selection.level(&key, finding.level);
+            finding.level = level;
+            Some(finding)
+        })
+        .collect()
+}
+
+/// Codes an analysis's findings and limitation details by catalog entry.
+pub(crate) fn apply_rule_codes_to_analysis(analysis: &mut crate::static_analysis::StaticAnalysis) {
+    analysis.findings = apply_rule_codes(std::mem::take(&mut analysis.findings));
+    for detail in &mut analysis.limitation_details {
+        if let Some(canonical) = crate::rules::canonical_code(&detail.rule) {
+            detail.rule = canonical.to_string();
+        }
+    }
+}
+
+/// Codes findings by catalog entry: legacy `HPC` codes that stand for one
+/// entry become that entry's code (keeping the legacy code), and every
+/// catalog-coded finding gets the catalog's context.
+pub(crate) fn apply_rule_codes(findings: Vec<LintFinding>) -> Vec<LintFinding> {
+    findings
+        .into_iter()
+        .map(|mut finding| {
+            if let Some(canonical) = crate::rules::canonical_code(&finding.code) {
+                finding.legacy_code =
+                    Some(std::mem::replace(&mut finding.code, canonical.to_string()));
+            }
+            if finding.catalog.is_none() {
+                finding.catalog = crate::rules::rule_info(&finding.code);
+            }
+            finding
+        })
+        .collect()
 }
 
 fn lint_dependency_readiness(plan: &Plan, findings: &mut Vec<LintFinding>) {
@@ -313,23 +523,14 @@ fn lint_memory_cpu_ratio(plan: &Plan, findings: &mut Vec<LintFinding>) {
     let Some(mem) = plan.slurm.mem.as_deref() else {
         return;
     };
-    let Some(bytes) = parse_memory_bytes(mem) else {
+    let Some(bytes) = parse_slurm_memory_request_bytes(mem) else {
         return;
     };
-    // Slurm reads a unit-less --mem value as megabytes (the same semantics
-    // HPC009 warns about), so scale a bare number accordingly rather than
-    // treating it as a byte count.
-    let trimmed = mem.trim();
-    let bytes = if !trimmed.is_empty() && trimmed.chars().all(|ch| ch.is_ascii_digit() || ch == '.')
-    {
-        bytes.saturating_mul(1_024 * 1_024)
-    } else {
-        bytes
-    };
-    let cpus = allocation_cpu_count(plan);
-    if cpus == 0 {
+    // --mem=0 requests all memory of each node; there is no ratio to check.
+    if bytes == 0 {
         return;
     }
+    let cpus = allocation_cpus_per_node(plan);
     let bytes_per_cpu = bytes / u64::from(cpus);
     let (message, recommendation) = if bytes_per_cpu < LOW_MEMORY_PER_CPU_BYTES {
         (
@@ -359,24 +560,21 @@ fn lint_memory_cpu_ratio(plan: &Plan, findings: &mut Vec<LintFinding>) {
     ));
 }
 
-/// HPC008: `nodes`, `ntasks`, and `ntasks_per_node` are all set but
-/// `nodes * ntasks_per_node != ntasks`. Slurm accepts this (one value wins per
-/// its own precedence), so it is a warning rather than an error, but the
-/// mismatch is almost always an authoring mistake.
-fn lint_task_geometry(plan: &Plan, runtime_plan: &RuntimePlan, findings: &mut Vec<LintFinding>) {
+/// HPC008: the total exceeds the declared maximum tasks across all nodes.
+pub(crate) fn lint_task_geometry(runtime_plan: &RuntimePlan, findings: &mut Vec<LintFinding>) {
     check_task_geometry(
-        plan.slurm.nodes,
-        plan.slurm.ntasks,
-        plan.slurm.ntasks_per_node,
+        runtime_plan.slurm.nodes,
+        runtime_plan.slurm.ntasks,
+        runtime_plan.slurm.ntasks_per_node,
         None,
         "x-slurm",
         findings,
     );
     for service in &runtime_plan.ordered_services {
         check_task_geometry(
-            service.slurm.nodes,
-            service.slurm.ntasks,
-            service.slurm.ntasks_per_node,
+            Some(service.placement.nodes),
+            service.placement.ntasks,
+            service.placement.ntasks_per_node,
             Some(&service.name),
             &format!("services.{}.x-slurm", service.name),
             findings,
@@ -397,18 +595,18 @@ fn check_task_geometry(
         return;
     };
     let expected = u64::from(nodes) * u64::from(ntasks_per_node);
-    if expected == u64::from(ntasks) {
+    if u64::from(ntasks) <= expected {
         return;
     }
     let scope = service.map_or_else(String::new, |name| format!("service '{name}' "));
     findings.push(LintFinding::warning(
         "HPC008",
         format!(
-            "{scope}sets nodes({nodes}) * ntasks_per_node({ntasks_per_node}) = {expected}, which conflicts with ntasks({ntasks})"
+            "Task geometry: {scope}requests ntasks({ntasks}), exceeding nodes({nodes}) * ntasks_per_node({ntasks_per_node}) = {expected}"
         ),
         service.map(str::to_string),
         Some(field.to_string()),
-        "Set ntasks = nodes * ntasks_per_node, or drop one of the three so Slurm's own precedence is unambiguous.",
+        "Review the task count or per-node maximum. With ntasks set, ntasks_per_node is a maximum; a smaller total is valid.",
     ));
 }
 
@@ -481,15 +679,16 @@ fn value_is_bare_number(value: &str) -> bool {
     trimmed.chars().any(|ch| ch.is_ascii_digit())
 }
 
-fn allocation_cpu_count(plan: &Plan) -> u32 {
+/// CPUs requested on the busiest node. Slurm's `--mem` is per node, so the
+/// memory-per-CPU ratio divides by this, not by the allocation total.
+fn allocation_cpus_per_node(plan: &Plan) -> u32 {
     let cpus_per_task = plan.slurm.cpus_per_task.unwrap_or(1);
-    let tasks = plan.slurm.ntasks.unwrap_or_else(|| {
-        plan.slurm
-            .ntasks_per_node
-            .map(|tasks| tasks.saturating_mul(plan.slurm.nodes.unwrap_or(1)))
-            .unwrap_or(1)
-    });
-    tasks.saturating_mul(cpus_per_task).max(1)
+    let nodes = plan.slurm.nodes.unwrap_or(1).max(1);
+    let tasks_per_node = plan
+        .slurm
+        .ntasks_per_node
+        .unwrap_or_else(|| plan.slurm.ntasks.map_or(1, |tasks| tasks.div_ceil(nodes)));
+    tasks_per_node.saturating_mul(cpus_per_task).max(1)
 }
 
 fn lint_ignore_shared_writes(
@@ -571,10 +770,60 @@ mod tests {
 
     #[test]
     fn memory_parser_accepts_simple_slurm_units() {
+        use crate::memory::parse_memory_bytes;
+
         assert_eq!(parse_memory_bytes("512M"), Some(512 * 1_024 * 1_024));
         assert_eq!(parse_memory_bytes("1.5G"), Some(1_610_612_736));
         assert_eq!(parse_memory_bytes("2GiB"), Some(2 * 1_024 * 1_024 * 1_024));
         assert_eq!(parse_memory_bytes("4Gc"), None);
+    }
+
+    #[test]
+    fn hpc002_divides_per_node_memory_by_cpus_per_node_and_skips_mem_zero() {
+        use std::path::PathBuf;
+
+        use crate::spec::{RuntimeConfig, SlurmConfig};
+
+        // Regression: --mem is per node, but the ratio divided by the CPUs of
+        // the whole allocation, so multi-node jobs got false low-memory warnings.
+        let plan =
+            |mem: &str, nodes: u32, ntasks: Option<u32>, ntasks_per_node: Option<u32>| Plan {
+                name: "mem-ratio".into(),
+                project_dir: PathBuf::from("/project"),
+                spec_path: PathBuf::from("/project/compose.yaml"),
+                runtime: RuntimeConfig::default(),
+                cache_dir: PathBuf::from("/cache"),
+                slurm: SlurmConfig {
+                    mem: Some(mem.into()),
+                    nodes: Some(nodes),
+                    ntasks,
+                    ntasks_per_node,
+                    cpus_per_task: Some(4),
+                    ..SlurmConfig::default()
+                },
+                ordered_services: Vec::new(),
+            };
+        let findings = |plan: &Plan| {
+            let mut findings = Vec::new();
+            lint_memory_cpu_ratio(plan, &mut findings);
+            findings
+        };
+
+        // 8 nodes x 8 tasks x 4 CPUs: 32 CPUs per node share 64G (2 GiB each).
+        assert!(findings(&plan("64G", 8, None, Some(8))).is_empty());
+        assert!(findings(&plan("64G", 8, Some(64), None)).is_empty());
+        // The busiest node decides: 9 tasks on 8 nodes puts 2 tasks on one node.
+        assert!(findings(&plan("4G", 8, Some(9), None)).is_empty());
+        let low = findings(&plan("1G", 1, None, Some(8)));
+        assert_eq!(low.len(), 1);
+        assert!(
+            low[0]
+                .message
+                .contains("less than 512 MiB per requested CPU (32.0 MiB)")
+        );
+        // --mem=0 means all memory of each node.
+        assert!(findings(&plan("0", 8, None, Some(8))).is_empty());
+        assert!(findings(&plan("0G", 1, None, None)).is_empty());
     }
 
     #[test]
@@ -775,11 +1024,59 @@ mod tests {
         // Any field missing -> no finding.
         check_task_geometry(Some(2), None, Some(4), None, "x-slurm", &mut findings);
         assert!(findings.is_empty());
-        // Inconsistent: 2 * 4 == 8 != 4 -> warning.
+        // Partial layouts are valid: per-node tasks are a maximum.
         check_task_geometry(Some(2), Some(4), Some(4), None, "x-slurm", &mut findings);
+        assert!(findings.is_empty());
+        // The requested total exceeds that maximum.
+        check_task_geometry(Some(2), Some(9), Some(4), None, "x-slurm", &mut findings);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].code, "HPC008");
         assert_eq!(findings[0].level, LintLevel::Warning);
+    }
+
+    #[test]
+    fn hpc008_checks_resolved_placement_geometry_without_a_service_nodes_field() {
+        let temp = tempfile::tempdir().expect("temporary project");
+        let path = temp.path().join("compose.yaml");
+        let yaml = r#"
+runtime:
+  backend: host
+x-slurm:
+  nodes: 4
+  ntasks: 8
+  ntasks_per_node: 2
+  cpus_per_task: 2
+services:
+  worker:
+    command: ["true"]
+    x-slurm:
+      ntasks: 5
+      ntasks_per_node: 2
+      cpus_per_task: 2
+      placement:
+        node_count: 2
+"#;
+        std::fs::write(&path, yaml).expect("compose fixture");
+        let spec = crate::spec::ComposeSpec::load_with_interpolation_vars_from_str(
+            &path,
+            yaml,
+            &Default::default(),
+        )
+        .expect("validated spec");
+        let plan = crate::planner::build_plan(&path, spec).expect("planned geometry");
+        let runtime = crate::runtime_plan::build_runtime_plan(&plan);
+        assert!(runtime.ordered_services[0].slurm.nodes.is_none());
+        assert!(
+            crate::render::build_srun_command(&runtime.ordered_services[0])
+                .contains(&"--nodes=2".into())
+        );
+        let mut findings = Vec::new();
+        lint_task_geometry(&runtime, &mut findings);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].code, "HPC008");
+        assert_eq!(findings[0].service.as_deref(), Some("worker"));
+        assert!(findings[0].message.contains("ntasks(5)"));
+        assert!(findings[0].message.contains("= 4"));
     }
 
     #[test]

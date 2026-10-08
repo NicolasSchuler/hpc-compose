@@ -619,6 +619,66 @@ fn job_root_is_baked_literal_when_runtime_root_is_provided() {
 }
 
 #[test]
+fn allocation_cpus_per_task_reaches_steps_on_every_slurm_version() {
+    // Regression: Slurm 22.05-23.02 no longer passes the allocation's
+    // --cpus-per-task to srun, so steps without their own value ran on the
+    // default single CPU while rightsize assumed the allocation value.
+    let mut plan = RuntimePlan {
+        name: "demo".into(),
+        cache_dir: PathBuf::from("/shared/cache"),
+        runtime: crate::spec::RuntimeConfig::default(),
+        slurm: SlurmConfig {
+            cpus_per_task: Some(8),
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![runtime_service()],
+    };
+    let script = render_script(&plan).expect("script");
+    assert!(script.contains("export SRUN_CPUS_PER_TASK=\"$SLURM_CPUS_PER_TASK\""));
+    assert!(!script.contains("unset SRUN_CPUS_PER_TASK"));
+    assert_bash_syntax(&script);
+
+    // A service sized by cpus_per_gpu must not also inherit CPUs per task.
+    plan.ordered_services[0].slurm.cpus_per_gpu = Some(4);
+    let script = render_script(&plan).expect("script");
+    assert!(script.contains("unset SRUN_CPUS_PER_TASK SLURM_CPUS_PER_TASK"));
+
+    plan.slurm.cpus_per_task = None;
+    plan.ordered_services[0].slurm.cpus_per_gpu = None;
+    let script = render_script(&plan).expect("script");
+    assert!(!script.contains("SRUN_CPUS_PER_TASK"));
+}
+
+#[test]
+fn header_values_with_line_breaks_are_rejected_at_render_time() {
+    // Defense in depth for values that bypass spec validation (the resolved
+    // runtime root comes from the project directory when unset).
+    let plan = RuntimePlan {
+        name: "demo".into(),
+        cache_dir: PathBuf::from("/shared/cache"),
+        runtime: crate::spec::RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![runtime_service()],
+    };
+    let err = render_script_with_options(
+        &plan,
+        &RenderOptions {
+            runtime_root: Some(PathBuf::from("/home/u/proj\n#SBATCH hetjob/.hpc-compose")),
+            ..RenderOptions::default()
+        },
+    )
+    .expect_err("runtime root with a newline");
+    assert!(format!("{err:#}").contains("runtime root must not contain line breaks"));
+
+    let named = RuntimePlan {
+        name: "demo\r#SBATCH --nodes=1-4".into(),
+        ..plan
+    };
+    let err = render_script(&named).expect_err("job name with a carriage return");
+    assert!(format!("{err:#}").contains("job name must not contain line breaks"));
+}
+
+#[test]
 fn default_output_directive_is_baked_only_for_real_submits() {
     let plan = RuntimePlan {
         name: "demo".into(),
@@ -1913,7 +1973,7 @@ fn build_srun_command_and_string_helpers_cover_remaining_cases() {
             cpus_per_task: Some(2),
             gpus: None,
             gres: Some("gpu:1".into()),
-            extra_srun_args: vec!["--exclusive".into()],
+            extra_srun_args: vec!["--network=site".into()],
             failure_policy: None,
             ..ServiceSlurmConfig::default()
         },
@@ -1925,7 +1985,7 @@ fn build_srun_command_and_string_helpers_cover_remaining_cases() {
     assert!(args.contains(&"--job-name=hpc-compose:redis_x2f_service".to_string()));
     assert!(args.contains(&"--cpus-per-task=2".to_string()));
     assert!(args.contains(&"--gres=gpu:1".to_string()));
-    assert!(args.contains(&"--exclusive".to_string()));
+    assert!(args.contains(&"--network=site".to_string()));
 
     assert_eq!(
         bash_array_literal(&["a".into(), "b c".into()]),
@@ -4536,4 +4596,106 @@ fn spans_include_the_comment_line_when_comments_are_enabled() {
     assert_eq!(time.end_line - time.start_line, 1);
     assert_eq!(lines[time.start_line - 1], "# <- x-slurm.time");
     assert_eq!(lines[time.end_line - 1], "#SBATCH --time=00:10:00");
+}
+
+#[test]
+fn render_adds_launch_defaults_that_the_spec_can_override() {
+    // AP-D28, AP-J23, AP-I04: OMP_NUM_THREADS follows cpus_per_task, Python
+    // output is unbuffered and TMPDIR follows the job scratch directory.
+    let mut plan = signal_plan(SlurmConfig {
+        cpus_per_task: Some(8),
+        scratch: Some(ScratchConfig {
+            scope: crate::spec::ScratchScope::NodeLocal,
+            base: "/local/scratch".into(),
+            mount: "/scratch".into(),
+            cleanup: ScratchCleanupPolicy::Always,
+        }),
+        ..SlurmConfig::default()
+    });
+    let script = render_script(&plan).expect("script");
+    assert!(script.contains("  launch_env+=(\"OMP_NUM_THREADS=8\")\n"));
+    assert!(script.contains("  launch_env+=(\"PYTHONUNBUFFERED=1\")\n"));
+    assert!(script.contains("    launch_env+=(\"TMPDIR=$SCRATCH_CONTAINER_PATH\")\n"));
+    assert!(script.contains("OMP_NUM_THREADS,") || script.contains(",OMP_NUM_THREADS"));
+    assert_bash_syntax(&script);
+
+    // Values the spec sets win, and framework launchers keep their own thread default.
+    plan.ordered_services[0].environment = vec![
+        ("OMP_NUM_THREADS".into(), "2".into()),
+        ("PYTHONUNBUFFERED".into(), String::new()),
+        ("TMPDIR".into(), "/tmp/mine".into()),
+    ];
+    let script = render_script(&plan).expect("script");
+    assert!(!script.contains("OMP_NUM_THREADS=8"));
+    assert!(!script.contains("PYTHONUNBUFFERED=1"));
+    assert!(!script.contains("TMPDIR=$SCRATCH"));
+    // So does the cluster profile's environment for distributed services.
+    plan.ordered_services[0].environment.clear();
+    plan.slurm.nodes = Some(2);
+    plan.ordered_services[0].placement = ServicePlacement {
+        mode: ServicePlacementMode::Distributed,
+        nodes: 2,
+        ntasks: None,
+        ntasks_per_node: Some(1),
+        pin_to_primary_node: false,
+        node_indices: None,
+        exclude_indices: Vec::new(),
+        allow_overlap: false,
+    };
+    let mut profile = ClusterProfile::default();
+    profile
+        .distributed
+        .env
+        .insert("TMPDIR".into(), "/local/tmp".into());
+    let script = render_script_with_options(
+        &plan,
+        &RenderOptions {
+            cluster_profile: Some(profile),
+            ..RenderOptions::default()
+        },
+    )
+    .expect("script");
+    assert!(script.contains("TMPDIR=/local/tmp"));
+    assert!(!script.contains("TMPDIR=$SCRATCH"));
+    plan.slurm.nodes = None;
+    plan.ordered_services[0].placement = ServicePlacement::default();
+    plan.ordered_services[0].execution =
+        ExecutionSpec::Shell("torchrun --nproc-per-node=4 train.py".into());
+    assert!(
+        !render_script(&plan)
+            .expect("script")
+            .contains("OMP_NUM_THREADS=8")
+    );
+}
+
+#[test]
+fn render_restores_step_export_after_restrictive_raw_export() {
+    // AP-A33: sbatch hands --export=NONE to every srun through SLURM_EXPORT_ENV.
+    for (arg, reset) in [
+        ("--export=NONE", true),
+        ("--export=PATH,HOME", true),
+        ("--export=ALL,FOO=1", false),
+    ] {
+        let script = render_script(&signal_plan(SlurmConfig {
+            submit_args: vec![arg.into()],
+            ..SlurmConfig::default()
+        }))
+        .expect("script");
+        assert_eq!(
+            script.contains("\nexport SLURM_EXPORT_ENV=ALL\n"),
+            reset,
+            "{arg}"
+        );
+    }
+}
+
+#[test]
+fn render_reports_allocation_context_and_service_times() {
+    // AP-J26 and AP-J27: the batch output names the allocation at the start
+    // and each service's wall time at the end.
+    let script = render_script(&signal_plan(SlurmConfig::default())).expect("script");
+    assert!(script.contains("echo \"[hpc-compose] job ${SLURM_JOB_ID:-local}: "));
+    assert!(script.contains("report_service_times() {\n"));
+    assert!(script.contains("  report_service_times || true\n"));
+    assert_bash_syntax(&script);
 }

@@ -13,23 +13,6 @@ use hpc_compose::planner::ExecutionSpec;
 use hpc_compose::runtime_plan::RuntimePlan;
 use serde::Serialize;
 
-/// Substrings (case-insensitive) that mark an environment name as sensitive
-/// when it has not been declared as a secret.
-const SENSITIVE_NAME_NEEDLES: &[&str] = &[
-    "SECRET",
-    "TOKEN",
-    "PASSWORD",
-    "PASSWD",
-    "API_KEY",
-    "ACCESS_KEY",
-    "PRIVATE_KEY",
-    "CREDENTIAL",
-    "AUTH",
-    "COOKIE",
-    "SESSION",
-    "BEARER",
-];
-
 /// Placeholder substituted for every redacted secret value. Shared so code
 /// that *detects* redacted output (e.g. the spec-diff redaction note) cannot
 /// drift from the substitution itself.
@@ -38,10 +21,7 @@ pub(crate) const REDACTED_PLACEHOLDER: &str = "<redacted>";
 /// Returns `true` when *name* matches the sensitive-name heuristic.
 #[must_use]
 pub(crate) fn is_sensitive_name(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    SENSITIVE_NAME_NEEDLES
-        .iter()
-        .any(|needle| upper.contains(needle))
+    hpc_compose::context::is_sensitive_name(name)
 }
 
 /// Returns `true` when a value with *name* and optional *source* must be

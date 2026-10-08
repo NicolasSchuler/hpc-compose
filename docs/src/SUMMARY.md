@@ -49,6 +49,7 @@
 # Reference
 
 - [CLI Reference](cli-reference.md)
+- [Lint Rules](lint-rules.md)
 - [Exit Codes](exit-codes.md)
 - [JSON Output Stability](json-output-stability.md)
 - [Spec Reference](spec-reference.md)

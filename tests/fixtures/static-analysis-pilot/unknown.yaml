@@ -1,0 +1,33 @@
+# Deliberately opaque site policy and nested OpenMP setting require abstention.
+runtime:
+  backend: host
+x-slurm:
+  nodes: 1
+  ntasks: 1
+  cpus_per_task: 4
+  gpus: 1
+  cache_dir: /cluster/shared/hpc-compose-cache
+services:
+  server:
+    command: /bin/true
+    environment:
+      OMP_NUM_THREADS: "2,2"
+    readiness:
+      type: tcp
+      host: 127.0.0.1
+      port: 8765
+      timeout_seconds: 5
+    x-slurm:
+      ntasks: 1
+      cpus_per_task: 2
+      gpus: 1
+      extra_srun_args: ["--site-resource-policy=custom"]
+  worker:
+    command: /bin/true
+    depends_on:
+      server:
+        condition: service_healthy
+    x-slurm:
+      ntasks: 1
+      cpus_per_task: 2
+      gpus: 1

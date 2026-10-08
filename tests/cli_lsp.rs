@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::support::bin_path;
+use crate::support::{assert_success, bin_path, run_cli_with_env, stdout_text};
 
 #[test]
 fn lsp_stdio_publishes_diagnostics_for_did_open() {
@@ -16,6 +16,7 @@ fn lsp_stdio_publishes_diagnostics_for_did_open() {
 
     let mut child = Command::new(bin_path())
         .arg("lsp")
+        .env("SBATCH_GPUS", "99")
         .current_dir(tmp.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -126,7 +127,7 @@ fn lsp_stdio_publishes_diagnostics_for_did_open() {
             "method": "textDocument/didChange",
             "params": {
                 "textDocument": { "uri": uri, "version": 3 },
-                "contentChanges": [{ "text": "services:\n  app:\n    image: alpine:3.20\n" }]
+                "contentChanges": [{ "text": "x-slurm:\n  time: '00:10:00'\nservices:\n  app:\n    image: alpine:3.20\n" }]
             }
         }),
     );
@@ -134,6 +135,123 @@ fn lsp_stdio_publishes_diagnostics_for_did_open() {
         message["params"]["version"] == 3
     });
     assert_eq!(corrected["params"]["diagnostics"], json!([]));
+
+    let static_spec = r#"runtime:
+  backend: host
+x-slurm:
+  cache_dir: /shared/hpc-compose-static-diagnostics
+  nodes: 1
+  ntasks: 1
+  cpus_per_task: 4
+  gpus: 1
+  time: '00:10:00'
+services:
+  first:
+    command: /bin/true
+    environment: ['NOTE=🧪', 'OMP_NUM_THREADS=4', 'OMP_PROC_BIND=close']
+    # Explicit launch threads exceed the CPU request below.
+    readiness:
+      type: sleep
+      seconds: 1
+    x-slurm:
+      ntasks: 1
+      cpus_per_task: 3
+      gpus: 1
+  second:
+    command: /bin/true
+    depends_on:
+      first:
+        condition: service_healthy
+    x-slurm:
+      ntasks: 1
+      cpus_per_task: 3
+      gpus: 1
+"#;
+    std::fs::write(&compose_path, static_spec).expect("write static fixture");
+    let lint = run_cli_with_env(
+        tmp.path(),
+        &[
+            "lint",
+            "-f",
+            compose_path.to_str().expect("path"),
+            "--allow-warnings",
+            "--format",
+            "json",
+        ],
+        &[("SBATCH_GPUS", "99")],
+    );
+    assert_success(&lint);
+    let lint: Value = serde_json::from_str(&stdout_text(&lint)).expect("lint JSON");
+    let findings = lint["findings"].as_array().expect("lint findings");
+    assert!(!findings.is_empty());
+
+    write_lsp_message(
+        &mut stdin,
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": { "uri": uri, "version": 4 },
+                "contentChanges": [{ "text": static_spec }]
+            }
+        }),
+    );
+    let static_diagnostics =
+        recv_lsp_message_matching(&messages, Duration::from_secs(5), |message| {
+            message["params"]["version"] == 4
+        });
+    let diagnostics = static_diagnostics["params"]["diagnostics"]
+        .as_array()
+        .expect("diagnostics");
+    assert_eq!(diagnostics.len(), findings.len(), "{static_diagnostics}");
+    for finding in findings {
+        let diagnostic = diagnostics
+            .iter()
+            .find(|diagnostic| {
+                diagnostic["code"] == finding["code"]
+                    && diagnostic["data"]["field"] == finding["field"]
+                    && diagnostic["message"].as_str().is_some_and(|message| {
+                        message.starts_with(finding["message"].as_str().expect("message"))
+                    })
+            })
+            .unwrap_or_else(|| {
+                panic!("missing editor diagnostic for {finding}: {static_diagnostics}")
+            });
+        assert_eq!(diagnostic["source"], "hpc-compose");
+        assert_eq!(diagnostic["severity"], 2);
+        assert_eq!(
+            diagnostic["data"]["recommendation"],
+            finding["recommendation"]
+        );
+        let (field, line, character) = match finding["code"].as_str().expect("code") {
+            "AP-D22" => ("services.second.x-slurm.cpus_per_task", 28, 6),
+            "AP-E26" => ("services.second.x-slurm.gpus", 29, 6),
+            "AP-D27" => ("services.first.environment.OMP_NUM_THREADS", 12, 29),
+            "AP-F25" => ("services.second.depends_on.first.condition", 25, 8),
+            other => panic!("unexpected static finding: {other}"),
+        };
+        assert_eq!(finding["field"], field);
+        assert_eq!(diagnostic["range"]["start"]["line"], line, "{diagnostic}");
+        assert_eq!(
+            diagnostic["range"]["start"]["character"], character,
+            "{diagnostic}"
+        );
+        assert_eq!(diagnostic["range"]["end"]["line"], line, "{diagnostic}");
+        let end_character = if finding["code"] == "AP-D27" {
+            character + "'OMP_NUM_THREADS=4'".encode_utf16().count()
+        } else {
+            static_spec
+                .lines()
+                .nth(line)
+                .expect("source line")
+                .encode_utf16()
+                .count()
+        };
+        assert_eq!(
+            diagnostic["range"]["end"]["character"], end_character,
+            "{diagnostic}"
+        );
+    }
 
     write_lsp_message(
         &mut stdin,

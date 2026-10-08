@@ -67,6 +67,33 @@ For a guided version of the first five concepts, run `hpc-compose evolve --outpu
 | Durable training | `training-checkpoints.yaml` or `training-resume.yaml` | Adds artifacts, checkpoints, and resume semantics. |
 | Distributed launch | `multi-node-mpi.yaml`, `multi-node-torchrun.yaml`, or framework-specific examples below | Adds allocation-wide or explicitly placed multi-node services. |
 
+## Static Checks Example
+
+[`static-checks.yaml`](example-source.md#static-checks) is a finite host-backend
+example with one two-CPU task in the allocation and the same explicit request
+for each service. The work stage waits for the input stage to complete
+successfully, so the static model does not count their requests concurrently.
+Its explicit `OMP_NUM_THREADS: "2"` matches the work stage's CPU-per-task request.
+Both stages only print a message; no container image or preparation step is
+needed.
+
+Inspect it without contacting Slurm:
+
+```bash
+hpc-compose --offline validate -f examples/static-checks.yaml
+hpc-compose --offline lint --format json -f examples/static-checks.yaml
+hpc-compose --offline plan --show-script -f examples/static-checks.yaml
+```
+
+An empty `findings` array means no supported rule found a mismatch. Read the
+separate `limitations` array for unresolved comparisons, including omitted GPU
+requests. See [static resource checks](cli-reference.md#what-static-resource-checks-establish)
+for the analysis boundary. To run the example on a Slurm login node, configure
+`CACHE_DIR` as shared storage and any required account or partition, run
+preflight, then submit with `hpc-compose up -f examples/static-checks.yaml`.
+The service logs print `Input stage completed successfully` followed by
+`Work stage launched with OMP_NUM_THREADS=2`.
+
 ## Built-In Starter Templates
 
 Use built-in templates when you want `hpc-compose` to write a fresh `compose.yaml` with your application name filled in for you.
@@ -146,6 +173,7 @@ The matrix below covers the broader set of runnable examples beyond the four pro
 | [`deps-and-assert.yaml`](example-source.md#deps-and-assert) | Repository file | `dependency`, `after-job`, `assert`, `artifacts` | Cross-job after_job dependency plus in-job assert with artifacts_contain. | You need to gate on an earlier job and assert post-conditions on outputs. |
 | [`reservation-licenses.yaml`](example-source.md#reservation-licenses) | Repository file | `reservation`, `licenses`, `sbatch`, `scheduling` | First-class x-slurm.reservation and x-slurm.licenses rendered as #SBATCH directives. | Ops handed you a reservation or your job must hold software licenses. |
 | [`preemptible-checkpoint.yaml`](example-source.md#preemptible-checkpoint) | Repository file | `training`, `preemption`, `requeue`, `signal`, `resume`, `checkpoints` | Requeue-on-preemption plus an x-slurm.signal early-warning SIGUSR1 that drives checkpoint-and-resume. | Your training runs on a preemptible partition and must checkpoint before it is requeued. |
+| [`static-checks.yaml`](example-source.md#static-checks) | Repository file | `beginner`, `host`, `lint`, `resources`, `depends-on`, `finite` | Explicit CPU requests and OpenMP launch settings with a completion dependency. | You want a finite host-backend example for static resource checks. |
 
 Companion notes for the more involved examples live alongside the example assets:
 

@@ -8,7 +8,7 @@ Apply the highest matching authorization tier. `sensitive-output` is an independ
 
 May run automatically when its independent sensitive-output guard is also satisfied.
 
-`cache`, `cache inspect`, `cache list`, `checkpoints`, `completions`, `config`, `context`, `debug`, `diff`, `docs`, `doctor`, `doctor fabric-smoke`, `doctor mpi-smoke`, `doctor readiness`, `examples`, `examples coverage`, `examples list`, `examples recommend`, `examples search`, `experiment`, `experiment show`, `explain`, `feedback`, `inspect`, `jobs`, `jobs list`, `lint`, `logs`, `lsp`, `plan`, `preflight`, `ps`, `pull`, `reach`, `render`, `rendezvous`, `rendezvous list`, `rendezvous resolve`, `replay`, `schema`, `score`, `stats`, `status`, `sweep`, `sweep list`, `sweep results`, `sweep status`, `validate`, `watch`, `weather`, `workspace`.
+`cache`, `cache inspect`, `cache list`, `checkpoints`, `completions`, `config`, `context`, `debug`, `diff`, `docs`, `doctor`, `doctor fabric-smoke`, `doctor mpi-smoke`, `doctor readiness`, `examples`, `examples coverage`, `examples list`, `examples recommend`, `examples search`, `experiment`, `experiment show`, `explain`, `feedback`, `inspect`, `jobs`, `jobs list`, `lint`, `logs`, `lsp`, `plan`, `preflight`, `ps`, `pull`, `reach`, `render`, `rendezvous`, `rendezvous list`, `rendezvous resolve`, `replay`, `scan`, `schema`, `score`, `stats`, `status`, `sweep`, `sweep list`, `sweep results`, `sweep status`, `validate`, `watch`, `weather`, `workspace`.
 
 ## 2. `scoped-local-mutation`
 

@@ -11,6 +11,7 @@ use super::{load_discovered_cluster_profile, resolve_tracked_record};
 use crate::commands::load;
 use crate::output;
 pub(crate) use crate::output::runtime::{DebugLogTail, DebugReport, DebugSummary};
+use crate::rules::RuleSelection;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn debug(
@@ -73,6 +74,7 @@ pub(crate) fn debug(
                 skip_prepare: false,
                 fs_probes: false,
                 fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
+                rules: RuleSelection::from_settings(&preflight_context.lint)?,
                 cluster_profile,
             },
         );

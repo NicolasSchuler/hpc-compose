@@ -1012,7 +1012,10 @@ fn run_doctor(binaries: &ResolvedBinaries, active_cache_dir: Option<&Path>) -> R
     check_cache_dir(&mut items, active_cache_dir);
     check_completions(&mut items);
 
-    Report { items }
+    Report {
+        items,
+        ..Report::default()
+    }
 }
 
 fn print_cluster_profile_summary(profile: &ClusterProfile) {
@@ -1935,7 +1938,7 @@ mod tests {
     #[test]
     fn doctor_outputs_preserve_exact_pretty_json_bytes() {
         let profile = ClusterProfile::default();
-        let diagnostics = Report { items: Vec::new() }.grouped();
+        let diagnostics = Report::default().grouped();
         let profile_json =
             crate::output::to_pretty_json(&profile).expect("serialize cluster profile fixture");
         let diagnostics_json = crate::output::to_pretty_json(&diagnostics)
@@ -2366,6 +2369,7 @@ x-slurm:
             interpolation_vars: BTreeMap::new(),
             interpolation_var_sources: BTreeMap::new(),
             watch: Default::default(),
+            lint: Default::default(),
         };
 
         doctor_mpi_smoke(

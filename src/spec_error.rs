@@ -48,6 +48,14 @@ pub(crate) enum SpecError {
         help_text: String,
     },
 
+    #[error("{field}: {message}")]
+    #[diagnostic(code(hpc_compose::spec::invalid_raw_slurm_option), help("{help_text}"))]
+    InvalidRawSlurmOption {
+        field: String,
+        message: String,
+        help_text: String,
+    },
+
     #[error("{scope} uses unsupported key '{key}'")]
     #[diagnostic(code(hpc_compose::spec::unsupported_key), help("{help_text}"))]
     UnsupportedServiceKey {
@@ -297,6 +305,28 @@ pub(crate) enum SpecError {
         )
     )]
     InvalidSlurmTime { field: String, value: String },
+
+    #[error("{field} value '{value}' is not a valid Slurm memory size")]
+    #[diagnostic(
+        code(hpc_compose::spec::invalid_slurm_memory),
+        help(
+            "Write a whole number with an optional K, M, G or T suffix: `4000` (mebibytes), `512M` or `32G`. Slurm does not accept fractions such as `1.5G`; write `1536M` instead."
+        )
+    )]
+    InvalidSlurmMemory { field: String, value: String },
+
+    #[error("{field} has an invalid GPU request '{value}': {problem}")]
+    #[diagnostic(
+        code(hpc_compose::spec::invalid_gpu_gres),
+        help(
+            "Write GPU GRES entries as `gpu`, `gpu:<count>` or `gpu:<type>:<count>` with a whole count of at least 1, for example `gpu:2` or `gpu:a100:4`."
+        )
+    )]
+    InvalidGpuGres {
+        field: String,
+        value: String,
+        problem: String,
+    },
 
     #[error("{field} has an invalid mount '{value}': {problem}")]
     #[diagnostic(

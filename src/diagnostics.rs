@@ -13,6 +13,8 @@ mod presentation;
 
 use serde::Serialize;
 
+use crate::lint::{AnalysisLimitation, LintFinding, LintLevel};
+
 pub(crate) const CONTEXTUAL_TASK_PROLOG_PREFIX: &str =
     "neither /etc/slurm/task_prolog.hk nor /etc/slurm/task_prolog exists";
 pub(crate) const CONTEXTUAL_PYXIS_HELPER_PREFIX: &str = "site Pyxis helper path is";
@@ -41,9 +43,15 @@ pub(crate) struct Item {
 
 /// A flat diagnostic report before items are grouped for display.
 #[allow(missing_docs)]
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, schemars::JsonSchema)]
 pub(crate) struct Report {
     pub items: Vec<Item>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub static_findings: Vec<LintFinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limitations: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limitation_details: Vec<AnalysisLimitation>,
 }
 
 /// Count summary for a grouped preflight report.
@@ -65,17 +73,31 @@ pub(crate) struct GroupedReport {
     pub actionable_warnings: Vec<Item>,
     pub contextual_warnings: Vec<Item>,
     pub passed_checks: Vec<Item>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub static_findings: Vec<LintFinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limitations: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limitation_details: Vec<AnalysisLimitation>,
 }
 
 impl Report {
     /// Returns `true` when the report contains at least one blocking error.
     pub(crate) fn has_errors(&self) -> bool {
         self.items.iter().any(|item| item.level == Level::Error)
+            || self
+                .static_findings
+                .iter()
+                .any(|finding| finding.level == LintLevel::Error)
     }
 
     /// Returns `true` when the report contains at least one warning.
     pub(crate) fn has_warnings(&self) -> bool {
         self.items.iter().any(|item| item.level == Level::Warn)
+            || self
+                .static_findings
+                .iter()
+                .any(|finding| finding.level == LintLevel::Warning)
     }
 
     /// Renders the report in the default grouped text format.
@@ -106,6 +128,21 @@ impl Report {
             }
         }
 
+        for finding in &self.static_findings {
+            let item = Item {
+                level: match finding.level {
+                    LintLevel::Warning => Level::Warn,
+                    LintLevel::Error => Level::Error,
+                },
+                message: finding_message(finding),
+                remediation: finding.recommendation.clone(),
+            };
+            match finding.level {
+                LintLevel::Warning => actionable_warnings.push(item),
+                LintLevel::Error => blockers.push(item),
+            }
+        }
+
         GroupedReport {
             summary: ReportSummary {
                 blockers: blockers.len(),
@@ -117,7 +154,56 @@ impl Report {
             actionable_warnings,
             contextual_warnings,
             passed_checks,
+            static_findings: self.static_findings.clone(),
+            limitations: self.limitations.clone(),
+            limitation_details: self.limitation_details.clone(),
         }
+    }
+}
+
+fn finding_message(finding: &LintFinding) -> String {
+    match &finding.field {
+        Some(field) => format!(
+            "{}: {} (field: {field})",
+            finding.display_code(),
+            finding.message
+        ),
+        None => format!("{}: {}", finding.display_code(), finding.message),
+    }
+}
+
+/// Emits static findings and host blockers on stderr without disturbing stdout.
+pub(crate) fn emit_report_notices(report: &Report, show_limitations: bool) {
+    for item in report
+        .items
+        .iter()
+        .filter(|item| item.level == Level::Error)
+    {
+        emit(Notice {
+            schema_version: Notice::SCHEMA_VERSION,
+            level: "error",
+            code: None,
+            message: item.message.clone(),
+            remediation: item.remediation.clone(),
+        });
+    }
+    for finding in &report.static_findings {
+        emit(Notice {
+            schema_version: Notice::SCHEMA_VERSION,
+            level: match finding.level {
+                LintLevel::Warning => "warning",
+                LintLevel::Error => "error",
+            },
+            code: Some(finding.code.clone()),
+            message: finding_message(finding),
+            remediation: finding.recommendation.clone(),
+        });
+    }
+    if show_limitations && !report.limitations.is_empty() {
+        notice(format!(
+            "Static analysis: {} limitation categories; use lint --format json for affected services, fields and recommendations. Unknowns are not passed checks.",
+            report.limitations.len()
+        ));
     }
 }
 
@@ -145,7 +231,7 @@ pub(crate) enum NoticeFormat {
 pub(crate) struct Notice {
     pub schema_version: u32,
     pub level: &'static str,
-    pub code: Option<&'static str>,
+    pub code: Option<String>,
     pub message: String,
     pub remediation: Option<String>,
 }
@@ -181,7 +267,7 @@ impl Notice {
     /// Adds a stable code to the notice.
     #[must_use]
     pub(crate) fn with_code(mut self, code: &'static str) -> Self {
-        self.code = Some(code);
+        self.code = Some(code.to_string());
         self
     }
 }
@@ -232,6 +318,45 @@ pub(crate) fn emit(notice: Notice) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_static_checks_are_non_failing_and_never_counted_as_passes() {
+        let mut report = Report {
+            limitations: vec![
+                "CPU demand is undetermined because a task count is inherited.".into(),
+            ],
+            ..Report::default()
+        };
+        assert!(!report.has_errors());
+        assert!(!report.has_warnings());
+        assert_eq!(report.grouped().summary.passed_checks, 0);
+        assert!(
+            report
+                .render()
+                .contains("1 categories of undetermined comparisons")
+        );
+        assert!(!report.render().contains("task count is inherited"));
+        assert!(report.render_verbose().contains("task count is inherited"));
+
+        report.static_findings.push(LintFinding::warning(
+            "HPC012",
+            "OpenMP threads exceed the declared CPU request.",
+            Some("trainer".into()),
+            Some("services.trainer.environment.OMP_NUM_THREADS".into()),
+            "Review the thread count.",
+        ));
+        assert!(report.has_warnings());
+        assert!(!report.has_errors());
+        let grouped = report.grouped();
+        assert_eq!(grouped.summary.actionable_warnings, 1);
+        assert_eq!(grouped.summary.passed_checks, 0);
+        assert_eq!(grouped.actionable_warnings.len(), 1);
+        assert_eq!(grouped.static_findings[0].code, "HPC012");
+        assert_eq!(report.render().matches("HPC012").count(), 1);
+        let json = serde_json::to_value(&grouped).expect("report JSON");
+        assert_eq!(json["static_findings"][0]["service"], "trainer");
+        assert_eq!(json["limitations"].as_array().unwrap().len(), 1);
+    }
 
     #[test]
     fn contextual_warning_classifier_preserves_exact_prefix_boundaries() {
@@ -313,6 +438,7 @@ mod tests {
                     remediation: None,
                 },
             ],
+            ..Report::default()
         };
 
         let serialized = serde_json::to_string_pretty(&report.grouped()).expect("grouped JSON");

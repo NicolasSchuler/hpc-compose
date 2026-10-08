@@ -67,6 +67,7 @@ pub(super) const WORKFLOW_GROUPS: &[(&str, &str, &[&str])] = &[
             "feedback",
             "validate",
             "lint",
+            "scan",
             "lsp",
             "inspect",
             "config",
@@ -1101,7 +1102,10 @@ mod tests {
         // signal surface with issue-template links.
         // Bumped 52 -> 53 for `lsp`, a diagnostics-only editor/agent authoring
         // surface that must be launched as a long-lived stdio server.
-        const MAX_TOP_LEVEL_COMMANDS: usize = 53;
+        // Bumped 53 -> 54 for `scan`, which checks plain Slurm batch and
+        // driver scripts. Every other command reads a compose spec, so it fits
+        // none of them as a subcommand or flag.
+        const MAX_TOP_LEVEL_COMMANDS: usize = 54;
         let count = real_top_level_commands().len();
         assert!(
             count <= MAX_TOP_LEVEL_COMMANDS,

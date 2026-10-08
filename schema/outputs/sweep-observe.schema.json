@@ -138,6 +138,14 @@
           "description": "The objective optimization direction, echoed for interpretation.",
           "type": "string"
         },
+        "knee_axis": {
+          "description": "The largest axis value that still runs at `KNEE_EFFICIENCY` or better,\nwhen a larger value falls below it: past this point more resources buy\nlittle time (AP-B23, AP-B30). `None` while every point scales.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
         "loglog_slope": {
           "description": "Least-squares slope of `ln(objective_mean)` vs `ln(axis_value)` over the\npoints with positive axis and mean. `None` when fewer than two such\npoints exist.",
           "type": [

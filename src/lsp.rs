@@ -377,6 +377,8 @@ mod tests {
     };
 
     const VALID_SPEC: &str = "\
+x-slurm:
+  time: \"00:10:00\"
 services:
   app:
     image: alpine:3.20

@@ -1451,6 +1451,12 @@ fn write_array_status(
             .join(" ");
         writeln!(writer, "  counts: {counts}")?;
     }
+    if let Some(rerun) = &array.rerun_array {
+        writeln!(
+            writer,
+            "  rerun failed tasks: x-slurm.array: \"{rerun}\" (or sbatch --array={rerun})"
+        )?;
+    }
     if array.tasks.is_empty() {
         writeln!(writer, "  tasks: none")?;
         return Ok(());
@@ -3557,9 +3563,9 @@ fn print_watch_final_summary(record: &hpc_compose::job::SubmissionRecord, outcom
     }
     if let Some(remediation) = crate::terminal_state::interpret(state) {
         println!("  what this means: {}", remediation.message);
-        if remediation.suggest_rightsize {
+        if remediation.suggest_accounting {
             println!(
-                "  rightsize: hpc-compose inspect --rightsize -f {} --job-id {}",
+                "  accounting: hpc-compose stats --accounting -f {} --job-id {}",
                 quote_if_needed_for_display(&record.compose_file.display().to_string()),
                 quote_if_needed_for_display(&record.job_id)
             );

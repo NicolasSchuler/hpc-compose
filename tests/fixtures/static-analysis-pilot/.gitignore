@@ -1,0 +1,3 @@
+# Declared calibration profiles are source fixtures, not local application state.
+!contexts/*/.hpc-compose/
+!contexts/*/.hpc-compose/cluster.toml

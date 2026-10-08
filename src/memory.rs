@@ -63,12 +63,43 @@ pub(crate) fn parse_memory_bytes(value: &str) -> Option<u64> {
     }
 }
 
+/// Parses a Slurm memory *request* such as `x-slurm.mem`. Unlike accounting
+/// values, Slurm reads a number without a unit suffix as megabytes (MiB), the
+/// unit HPC009 warns about, so a bare number is scaled instead of being taken
+/// as a byte count.
+#[must_use]
+pub(crate) fn parse_slurm_memory_request_bytes(value: &str) -> Option<u64> {
+    let bytes = parse_memory_bytes(value)?;
+    let trimmed = value.trim();
+    if trimmed.chars().all(|ch| ch.is_ascii_digit() || ch == '.') {
+        Some(bytes.saturating_mul(1_024 * 1_024))
+    } else {
+        Some(bytes)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
     use proptest::string::string_regex;
 
     use super::*;
+
+    #[test]
+    fn slurm_memory_requests_read_bare_numbers_as_megabytes() {
+        // Regression: rightsize and score read a bare x-slurm.mem as bytes.
+        assert_eq!(
+            parse_slurm_memory_request_bytes("4000"),
+            Some(4_000 * 1_024 * 1_024)
+        );
+        assert_eq!(parse_slurm_memory_request_bytes("4G"), Some(4 * GIB));
+        assert_eq!(
+            parse_slurm_memory_request_bytes("512M"),
+            Some(512 * 1_024 * 1_024)
+        );
+        assert_eq!(parse_slurm_memory_request_bytes("0"), Some(0));
+        assert_eq!(parse_slurm_memory_request_bytes("4X"), None);
+    }
 
     fn prop_config() -> ProptestConfig {
         ProptestConfig {
