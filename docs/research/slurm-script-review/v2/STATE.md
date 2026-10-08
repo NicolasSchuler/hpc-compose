@@ -1,10 +1,139 @@
-# v2 review: working state and handoff (2026-10-06, late)
+# v2 review: working state and handoff (2026-10-08)
 
 Read this first when resuming. Directory: `docs/research/slurm-script-review/v2/`. Full texts and fetched pages live outside the repository in `~/icpe-slr-corpus/v2/` (`text/`, `pdf/`, `grey/pages/`, `grey/g1-frame/`, `grey/g2/`, `grey/g4/repos/`).
+
+## State 2026-10-07 (end of session): overall progress and how to resume
+
+Wave 2 checks are finished. Committed 2026-10-08 on branch `slurm-script-detection` (three commits: collector, code, research notes), after a Codex review whose 22 findings were fixed (lint JSON is now `schema_version` 2). Nothing runs in the background.
+
+| Step in `handoff-detection.md` | State |
+| --- | --- |
+| 1 Assessment | Done. 399 entries classified; 105 candidate checks, 44 marked "now". |
+| 2 Implementation | Waves 1 and 2 done, plus a batch of the deferred spec-safe checks (user, 2026-10-07: "continue with the safe to check entries"). "Now" checks: 26 done, 10 partial, 8 not started (all wave 3–4). All checks: 38 done, 22 partial, 45 not started. Deferred until after mining: the `rule(s)` commands, 2c, spec-local suppression, the agent skill, waves 3–4. |
+| 3 Re-assessment | Current. P+L is 179 of 399 entries (after the shell analyzer; 139 before it) (after wave 2: 92; S13: 54). Category table in `handoff-detection.md`. Mining-protocol §2 and §7 updated: 110 of 178 eligible entries are P/L; 29 of the 38 proposed rules (`mining/rule-list.md`) have a P/L prediction. |
+
+- **Done 2026-10-08:** the *undetermined* outcome in `scan` and a development trial on 157 real scripts (`mining/scan-trial.md`; 7.2% of rule × script outcomes undetermined after the precision fixes; the 100 trial repositories in `mining/dev-trial-repositories.json` are excluded from the evaluation corpus).
+- **Next.** The user's H-M0 review of `mining-protocol.md` and H-M1 review of `mining/rule-list.md`, which gate repository mining. Abstract due 2026-11-09.
+- **Decisions for the user (raised 2026-10-07, not yet answered).**
+  - Shipped examples now trip two new rules, both true per Slurm semantics. AP-B32 fires on 4 multi-node examples (torchrun, deepspeed, accelerate, jax): `srun --exact --ntasks-per-node=1 --gpus-per-node=4` without `-c` leaves one CPU core for four GPU workers. AP-D24 fires on 8 examples whose CPU-only client or sidecar inherits all GPUs (benign while it never touches a GPU). Fix the examples (`cpus_per_task`, `gres: none`) or leave them? The B32 case is a paper point: hpc-compose's own examples contain the anti-pattern.
+- **User decisions (2026-10-07/08).** Render defaults (1) done: `OMP_NUM_THREADS`, `PYTHONUNBUFFERED`, `TMPDIR`, `SLURM_EXPORT_ENV=ALL` reset, Apptainer prepare caches (AP-D28, J23, I04, A33 now P; their lint rules removed). Next: the M entries (runtime advice) first, then the R entries with a **Rust shell-text analyzer inside hpc-compose** (lints service command/script/setup/hook text and gets a subcommand for plain `#SBATCH` scripts; the mining study uses it, artifact anonymized for review). This settles mining-protocol §11 decision 3 and replaces the standalone Python detector of §4.
+- **Superseded: render defaults for the user (raised 2026-10-07).** The safe-check batch implemented only the lint form of five checks whose real fix changes generated output: export `PYTHONUNBUFFERED=1` (AP-J23), `OMP_NUM_THREADS` from `cpus_per_task` (AP-D28), `TMPDIR` to the scratch directory (AP-I04), reset `SLURM_EXPORT_ENV=ALL` after `--export=NONE` (AP-A33), Apptainer prepare cache directories (AP-I05). Also still undecided from step 1: Apptainer isolation flags (AP-H41) and a node-local `ENROOT_DATA_PATH` (AP-H56).
+- **Decided (2026-10-07).** Before mining, only the 8 remaining wave 2 checks. `docs/src/lint-rules.md` stays out of `llms.txt`.
+- **Committed (2026-10-08).** Branch `slurm-script-detection`, not merged into `main` or pushed. `.playwright-mcp/` was deleted.
+- **Environment.**
+  - `just docs-check` stops at pa11y, because puppeteer's Chrome is not installed here; every step before it passes.
+  - `target/` is large; `cargo clean` frees it.
+- **Resume.** Read this section and "wave 2, batch 2" below; then wait for or run the H-M0/H-M1 review.
 
 ## Next session: start with `handoff-detection.md` (updated 2026-10-07: assessment by hierarchy category)
 
 User (2026-10-06): before repository mining, assess and implement the detection mechanisms that hpc-compose can support, then use the result to choose mining rules. Full plan, defect list and inputs: [`handoff-detection.md`](handoff-detection.md).
+
+**Step 1 (assessment) done 2026-10-07.**
+
+**Step 2 wave 1 (defects) implemented 2026-10-07.** Not committed.
+
+- **User decisions (2026-10-07).**
+  - Wave 1 first.
+  - Findings are coded by catalog ID (`AP-C03`).
+  - Lint also runs non-blocking in `up`, `preflight`, `test` and `germinate`.
+  - The agent skill is a separate general skill.
+- **Fixed, each with a regression test.**
+  - Defects #1–#9, #11–#15 and the getopt-abbreviation bypass. #7 is done inside `option-conflicts`, whose remaining pairs wait for wave 2.
+  - #13 is documented only.
+  - `checks.json` lists the tests per check (`status: done` or `partial`). CHANGELOG has an Unreleased entry.
+- **#10** (SLURM_*/SRUN_* keys in service environment) moved to wave 2 (`env-var-rules`), because it adds a new lint rule. It is done there as AP-A11 on service environment entries.
+- **Verification.**
+  - `cargo test --locked` passes: library and all nine integration targets. Two library tests failed once each and passed on rerun; both are flaky and in code this wave did not touch.
+  - `cargo clippy --all-targets -D warnings` is clean, and `typos` is clean on the edited docs.
+  - `just check` was not run; `just docs-check` ran with wave 2 (see below).
+- **Step 3 for wave 1.** Coverage records for the entries wave 1 changes are updated (evidence plus a "Wave 1 (2026-10-07)" boundary note) and the catalog is re-rendered. Mining-protocol §2 is not yet revised.
+
+**Step 2 wave 2, batch 1 implemented 2026-10-07.** Not committed.
+
+- **Rule registry** (`src/rules/`).
+  - The catalog is embedded from `src/rules/catalog.json`, generated by `scripts/generate_rule_catalog.py`; `just docs-check` runs its `--check`.
+  - Findings carry the AP code, the HPC alias in `legacy_code`, and the catalog context in `catalog`.
+- **Rule selection.**
+  - Configured in the `[lint]` table of `.hpc-compose/settings.toml` (`select`, `extend_select`, `ignore`, `severity`, `per_service_ignores`) and with `lint --select/--ignore`.
+  - Applied in lint, the language server, preflight and the static notices of the launch paths. A finding raised to `error` blocks preflight.
+- **27 new rules** in `src/rules/checks.rs`.
+  - They run inside `static_analysis::analyze`, so lint, preflight, up and the language server share them.
+  - `rule-map.json` `new` lists each code with its check and function.
+- **Docs.**
+  - New page `docs/src/lint-rules.md` holds the rule table. It is not in `llms.txt`, because `llms-ctx-full.txt` went over its 400 KiB limit with it; findings describe themselves.
+  - CHANGELOG has an Added entry.
+- **checks.json.** 17 done, 12 partial. Partial checks list their uncovered entries in `pending` and their scope gaps in `note`; both are rendered in `check-candidates.md`.
+- **Coverage.**
+  - 27 records updated (evidence plus a "Wave 2" boundary note naming what the rule cannot see).
+  - Primary totals: P 23, L 57, S 127, R 72, M 39, N 81 (S13: P 20, L 34, S 150, R 75). `catalog.md` re-rendered.
+- **Verification.**
+  - `cargo test --locked` passes (2,022 tests) and clippy is clean.
+  - `just docs-check` passes except pa11y, because puppeteer's Chrome is not installed here.
+  - `just examples-check` passes.
+  - Lint over the 52 examples reports no finding from the new rules.
+- **Deferred until after mining (user, 2026-10-07).** The `hpc-compose rule`/`rules` commands; 2c (the older lint-only rules HPC001–HPC007, HPC009 in up and preflight); spec-local suppression (undecided); the separate agent skill (`skills/slurm-job-review`).
+
+**Step 2 wave 2, batch 2 (remaining checks) implemented 2026-10-07.** Not committed.
+
+- **Validation errors** (checked against the cached sbatch/srun manuals in `~/icpe-slr-corpus/v2/grey/g2/`).
+  - `typed-value-grammar` (AP-A05): `mem`/`mem_per_gpu` must be an integer with optional K/M/G/T (a trailing B is tolerated); GPU `gres` entries need a whole count ≥ 1 (MIG type names allowed). New `SpecError` variants `InvalidSlurmMemory`, `InvalidGpuGres`.
+  - `option-conflicts` (AP-A15, AP-E05): `gpus_per_node` with a GPU `gres`; raw `--mem-per-cpu` with typed `mem`/`mem_per_gpu`; raw `--ntasks-per-gpu` with `gpus_per_task`/`ntasks_per_node`; raw core/thread layout options with `hint` (both scopes, `TYPED_RAW_CONFLICTS` in `src/spec/raw_options.rs`). `gpus_per_task` without a task count is a warning instead (AP-E21), since node counts are never ranges here.
+  - `per-task-variable-interpolation` (AP-D18): job-time variables in `environment`, `x-env.env` and exec-form command items are rejected before interpolation. **Correction:** `$$VAR` is no remedy; exec-form args and env values are single-quoted literals in the rendered script, never expanded per task. The AP-G05 advice made the same mistake and is fixed; `checks.json` notes it.
+- **Lint rules** in `src/rules/checks.rs`: AP-E21, AP-D13, AP-D35 (`duplicated-launch-lint`), AP-D47, AP-D46 (`distributed-launch-lint`), AP-B32, AP-E26 within a step, AP-D36, AP-E18 (`gpu-task-mapping-lint`, partial: AP-E25 pending, B32 only fewer cores than GPUs, D36 skips one task on several GPUs), AP-D24, AP-D23 (`concurrent-step-shares`; AP-D22 needs no new rule). AP-J29 (`literal-secret-lint`) lives in `src/lint.rs`, reads the authored spec file, so it runs in lint and the language server only; `is_sensitive_name` moved to `hpc_compose::context`.
+- **Removed:** preflight's untested "does not reference generated distributed rendezvous env" warning (CAP-preflight-31), replaced by AP-D46/AP-D35.
+- **Docs.** `lint-rules.md` rows and a Related Docs footer (the page had none, which failed `docs_examples::content_pages_have_navigation_footer`); spec-reference notes on the grammar, conflicts, `gres: none` and job-time variables; CHANGELOG Added/Changed entries.
+- **Bookkeeping.** `checks.json` (statuses, tests, notes), `rule-map.json` `new` (+12 codes), 20 coverage records ("Wave 2 batch 2" boundary note), `check-candidates.md` and `catalog.md` re-rendered. Primary totals: P 23, L 69, S 115, R 72, M 39, N 81.
+- **Verification.** `cargo test --locked` passes (2,033 tests; the flaky prepare test failed once and passed on rerun), clippy `-D warnings` clean, `just docs-check` passes up to pa11y, `just examples-check` passes. Fixtures adjusted where the new rules correctly fired (planner profile test, two `cli_spec` tests).
+- **Lint over the examples** (new codes only): AP-B32 ×4, AP-D24 ×8, nothing else; see the decision above.
+
+**Shell-text analyzer (R entries) implemented 2026-10-08** (not committed; user decision: Rust inside hpc-compose).
+
+- **Code:** `src/shell_scan/` (lexer: bounded bash command model; directives: `#SBATCH` reading as sbatch does; rules: 89 catalog codes, each with the script kinds it applies to: batch, driver, service, setup, prepare). `src/rules/checks/shell.rs` runs it in lint over spec shell text (service `sh -c`/string commands and `script:`, `x-slurm.setup`, prologue/epilogue/event hooks, prepare commands). New subcommand `hpc-compose scan [--kind auto|batch|driver] [--select/--ignore] [--format json]` for plain scripts; JSON lists `checked_rules` per script. Registered in help, agent policy, manpages, CLI reference, output schema (`schema/outputs/scan.schema.json`); top-level command budget raised 53 -> 54 with a reason in `src/cli/help.rs`.
+- **Coverage:** 40 R entries moved to L (found in spec shell text); `raw_detection: implemented` on 89 entries. Totals: P 29, L 150, S 72, R 32, M 35, N 81 (P+L 179). Mining: `scan` covers 35 of the 38 proposed rules (not AP-D30, AP-J02, AP-A36) and 84 of 178 eligible entries; `rule-list.md` has a Scan column; mining-protocol §4 and §11 updated.
+- **Undetermined outcome (done 2026-10-08):** `scan --format json` reports every checked rule per script as `detected`, `not_detected` or `undetermined` (with reasons). 22 absence rules (`UNDETERMINED_BY` in `src/shell_scan/rules.rs`) are undetermined, whether or not they fired, when the script contains a kind of unread code listed for the rule: a sourced file (environment activation excepted), `eval`, a wrapper script, a command held in a variable, an interpreter program (`python train.py`, for the program-claim rules AP-C12, D28, D35, E18, G05) or a conda module (AP-H04). Rules about what the file itself states stay decided.
+- **Trial on real scripts (done 2026-10-08):** `mining/scan-trial.md` (aggregates only; per-finding output in `target/repository-mining/dev-trial*-scan/`, rerun with `tools/scan_trial.py`). The trial repositories (`mining/dev-trial-repositories.json`) must be excluded from the evaluation corpus.
+- **Example hits from shell text:** AP-H12 x10 (unpinned `pip install` in prepare commands), AP-J31 x1 (TensorBoard on 0.0.0.0).
+- **Verification:** `cargo test --locked --no-fail-fast` 2,069 passed; clippy and fmt clean; `just docs-check` passes up to pa11y (manpages, links, agent assets checked); `just examples-check` passes.
+
+**Render defaults and runtime (M) batch implemented 2026-10-07/08** (not committed).
+
+- **Render defaults (user decision 1):** `OMP_NUM_THREADS`, `PYTHONUNBUFFERED`, `TMPDIR`, `SLURM_EXPORT_ENV=ALL` after a restrictive raw `--export`, Apptainer prepare caches (`src/launch_environment.rs` `LaunchDefaults`, `src/render.rs`, `src/prepare.rs` `sif_cache_env`). AP-D28, J23, I04, A33 are P; their lint rules were removed.
+- **M work:** `inspect --rightsize` increases after OOM/TIMEOUT and for runs without margin (B09, C02, B10) and a per-node memory bound for multi-task jobs (B11, B20 partial); `up` history advice (`src/job/history.rs`: J01, B33, B34); `status --array` `rerun_array` (G42); `sweep observe --scaling` `knee_axis` (B23, B30); batch-output banner and per-service times (J26, J27 now P); lint AP-F09 and AP-F22 (now L). Coverage records carry a new `runtime_detection` field for M entries: 7 implemented, 5 partial, 5 existing, 18 none.
+- **Totals:** P 29, L 110, S 72, R 72, M 35, N 81 (P+L 139). The category table in `handoff-detection.md` is from before this batch; recompute it with the snippet used there.
+- **Verification:** `cargo test --locked --no-fail-fast` 2,055 passed; clippy and fmt clean; output schemas blessed (`status`, `debug`, `sweep-observe`).
+- **Next (user decision 2026-10-07):** the R entries with a Rust shell-text analyzer in hpc-compose.
+
+**Safe-check batch implemented 2026-10-07** (the deferred `strong`/`definite` S entries; not committed).
+
+- **43 entries now L**, in three new modules: `src/rules/checks/raw.rs` (raw `submit_args`/`extra_srun_args` values: A08, A32, A33, A34, A39, A41, B15, C10, D16, E30, E34, E35, G11, I10), `software.rs` (modules, Spack paths, volumes, reserved env names, caches, buffering: H02, H05, H06, H13, J17, H39, H40, J10, I05, D28, J23), `layout.rs` (patterns, names, ports, writers, scratch, affinity, binding, constraints, layout, ranks, phases: A06, J20, J32, I33, I03, I04, I14, E10, E11, E19, E12, E16, A07, B02, D11, B04, G35). AP-A36 is in `src/lint.rs` (needs the project directory; lint and language server only).
+- **Lexer:** `inspect_options` now reports option values; `spec::raw_options()` exposes them (`RawOption`). Shared concurrency helper `concurrent_pairs` in `checks.rs`.
+- **Not done (with reason):** the sweep checks AP-G01/G31/C05 (belong to `sweep submit`, not lint); AP-E08 (a process hint that needs an info severity); the four checks step 1 rejected (`decision: no`); render defaults (see above).
+- **Precision tuning on examples:** AP-H40 limited to code/dataset(s)/models segments (shared/checkpoints/processed were false positives); AP-I05 drops plain torch; AP-D28 limited to MPI services. Remaining example hits: AP-J32 ×9, AP-J23 ×7, AP-B02 ×6 (dask/spark/ray workers get one CPU per node: true), AP-I05 ×4, AP-H40 ×4, and one each of AP-I14, AP-G11, AP-E10, AP-D28.
+- **Guard test:** `generated_shell_variables_are_listed` renders a script and fails if a top-level batch-shell variable is missing from AP-J10's reserved list.
+- **Verification.** `cargo test --locked --no-fail-fast` passes (2,043 + 1 new CLI test; the flaky prepare test failed in some runs and passed alone), clippy and fmt clean, `just examples-check` passes, `just docs-check` passes up to pa11y. Fixtures that set `OMP_NUM_THREADS` without pinning got `OMP_PROC_BIND` (AP-E10 fired correctly).
+- **Bookkeeping.** 43 coverage records ("Safe-check batch" boundary note), `checks.json` statuses, `rule-map.json` (+43 codes), `check-candidates.md`, `catalog.md`, mining files re-rendered.
+
+- **Tool.** `tools/assessment.py` with `input <node>`, `add`, `check` and `render`.
+- **Results.**
+  - `implementation/assessment.json`: 399 rows (class, check, reason).
+  - `implementation/checks.json`: 104 distinct checks (kind, location, fields, size, decision).
+  - `implementation/check-candidates.md`: rendered summary per category, the "now" shortlist in four waves, and the agent-skill view.
+- **Classes.** Prevented 40, definite 11, strong 102 (safe 153), profile 61, raw-only 67, runtime 54, not-safe 64.
+- **Verification.** Sonnet agents in `implementation/verify/`: P/L claims batch 1 has 0 wrong and 8 partial. Two new verified defects came out of it:
+  - #14: a newline in top-level `name` or `x-slurm.runtime_root` injects arbitrary `#SBATCH` lines;
+  - #15: a host-backend argv[0] starting with `-` is parsed by srun as options.
+
+  The getopt-abbreviation bypass of raw guards (`--exclus`, `--het-g`) is also confirmed.
+- **Defect verification** (`implementation/verify/defects.out.md`).
+  - Confirmed: #4, #5, #7, #8, #9, #11, #12, #13, and the generated behaviours a-g.
+  - Partial: #3 (render side true; one CPU per step only on Slurm 22.05-23.02), #6 (steps share GPUs and CPUs under --overlap rather than serialise), #10 (command-line flags win, so only options hpc-compose does not pass are affected).
+  - #12 is severe: a forwarded USR1 kills the launch subshell, orphans srun and fails the job. Fix it first, with the fake-srun test.
+- **User requests (2026-10-07).**
+  - Rule codes and output should reuse the catalog codings, configured ruff-style.
+  - A general agent skill should use the same rules.
+
+  The draft is `implementation/rule-architecture.md`: findings coded by AP ID, selectors by hierarchy node, element, consequence or tier, and HPC codes kept as aliases. It lists four decisions for the user.
 
 ## User direction (standing)
 

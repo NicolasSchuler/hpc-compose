@@ -2,6 +2,8 @@
 
 Read this first in the new session, then `STATE.md` in this directory for the full review state.
 
+**Status (paused 2026-10-07).** Step 1 is done. In step 2, wave 1 is done and wave 2 is about half done. Step 3 is current for the implemented work, except mining-protocol §2 and the H-M0/H-M1 review. Progress and the resume point are in `STATE.md` under "Paused 2026-10-07".
+
 ## Update 2026-10-07: start here
 
 Since this handoff was first written, the catalog has a **mechanism hierarchy** (S16): 7 root classes → 25 categories → 89 groups over the same 399 entries, reviewed by Fable 5.1 and GPT-6-astra. See [`hierarchy.md`](hierarchy.md), `synthesis/hierarchy/tree.json` and `synthesis/hierarchy/assignment.json` (entry → root, category, group, optional secondary group). The user's next question is:
@@ -233,6 +235,46 @@ Fix these first, each with a regression test. "Verified" means checked in code o
 1. For every implemented check or fix, update the affected lines in `synthesis/coverage/<X>.jsonl`. Change `primary` (S→L, or →P for render changes) and add the new code and test references. Record the mapping from new rule ID to AP IDs in `implementation/rule-map.json`.
 2. Run `python3 tools/render_catalog.py` to re-render the catalog, and recompute the coverage-by-category table above from `assignment.json` and the updated coverage files (it becomes the paper's "what hpc-compose can assess" table).
 3. Revise `mining-protocol.md` §2: mark which candidate rules hpc-compose now checks at spec level, and re-rank the mining rules. Then ask the user to review the protocol (H-M0) and the rule list (H-M1).
+
+### Coverage by category (current, 2026-10-08)
+
+Primary coverage class per entry after waves 1 and 2, the safe-check batch, the render defaults, the runtime batch and the shell analyzer, from `synthesis/coverage/*.jsonl` and `synthesis/hierarchy/assignment.json`. P+L: 54 at S13, 92 after wave 2, 135 after the safe-check batch, 179 now. Validation errors and shell-text findings count as L. Records also carry `runtime_detection` (M entries) and `raw_detection` (entries `hpc-compose scan` detects in plain scripts: 89).
+
+| Node | Entries | P | L | S | R | M | N |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **M1 Interpretation gap** | 52 | 12 | 32 | 6 | 1 | 0 | 1 |
+| M1.1 Script text not parsed as intended | 14 | 4 | 10 | 0 | 0 | 0 | 0 |
+| M1.2 Defaults, precedence and option scope | 27 | 7 | 15 | 5 | 0 | 0 | 0 |
+| M1.3 Submission-time state assumed at run time | 11 | 1 | 7 | 1 | 1 | 0 | 1 |
+| **M2 Site and scheduler mismatch** | 32 | 0 | 8 | 15 | 1 | 5 | 3 |
+| M2.1 Site names, entitlements and limits | 12 | 0 | 5 | 5 | 1 | 1 | 0 |
+| M2.2 Node hardware and operating modes | 10 | 0 | 1 | 8 | 0 | 1 | 0 |
+| M2.3 Scheduling delay from request shape and queue handling | 10 | 0 | 2 | 2 | 0 | 3 | 3 |
+| **M3 Workload mismatch** | 82 | 1 | 25 | 17 | 3 | 23 | 13 |
+| M3.1 Quantity sizing | 20 | 0 | 4 | 2 | 0 | 14 | 0 |
+| M3.2 Usable parallelism | 13 | 0 | 1 | 0 | 1 | 8 | 3 |
+| M3.3 Concurrency versus assigned CPUs | 13 | 1 | 5 | 3 | 0 | 0 | 4 |
+| M3.4 Placement and locality | 25 | 0 | 8 | 10 | 1 | 0 | 6 |
+| M3.5 GPU mapping | 11 | 0 | 7 | 2 | 1 | 1 | 0 |
+| **M4 Execution-control gap** | 89 | 4 | 40 | 13 | 11 | 2 | 19 |
+| M4.1 Launch structure | 27 | 1 | 15 | 1 | 6 | 0 | 4 |
+| M4.2 Termination and restart | 19 | 1 | 8 | 6 | 0 | 0 | 4 |
+| M4.3 Failure detection and propagation | 18 | 1 | 6 | 3 | 2 | 2 | 4 |
+| M4.4 Workflow structure | 18 | 1 | 7 | 3 | 2 | 0 | 5 |
+| M4.5 Concurrent instances interfere | 7 | 0 | 4 | 0 | 1 | 0 | 2 |
+| **M5 Environment gap** | 54 | 5 | 17 | 4 | 6 | 1 | 21 |
+| M5.1 Environment construction in the job | 17 | 0 | 8 | 2 | 2 | 0 | 5 |
+| M5.2 Compatibility and runtime settings | 25 | 2 | 6 | 2 | 4 | 1 | 10 |
+| M5.3 Containers | 12 | 3 | 3 | 0 | 0 | 0 | 6 |
+| **M6 Shared-system externality** | 57 | 2 | 15 | 11 | 7 | 2 | 20 |
+| M6.1 Scheduler load and fair use | 19 | 0 | 6 | 2 | 1 | 2 | 8 |
+| M6.2 Shared storage load | 31 | 1 | 4 | 8 | 6 | 0 | 12 |
+| M6.3 Security | 7 | 1 | 5 | 1 | 0 | 0 | 0 |
+| **M7 Fragile or opaque script** | 33 | 5 | 13 | 6 | 3 | 2 | 4 |
+| M7.1 Shell robustness | 8 | 0 | 4 | 2 | 1 | 1 | 0 |
+| M7.2 Missing validation and run evidence | 14 | 4 | 3 | 4 | 1 | 0 | 2 |
+| M7.3 Uncontrolled configuration change | 11 | 1 | 6 | 0 | 1 | 1 | 2 |
+| **Total** | 399 | 29 | 150 | 72 | 32 | 35 | 81 |
 
 ## Still open from the review (not part of this handoff, keep tracking in `STATE.md`)
 

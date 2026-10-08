@@ -1,0 +1,2963 @@
+[
+ {
+  "id": "AP-A01",
+  "group": "M1.1.1",
+  "assessability": "prevented",
+  "check_id": "inert-directive-lines",
+  "reason": "Every generated directive (typed fields, submit_args, burst_buffer) is written in one block before 'set -euo pipefail' (src/render.rs:365-573). Residual: an #SBATCH line pasted into x-slurm.setup or a service script is inert; flag it.",
+  "also": [
+   "fix-header-newline-injection"
+  ]
+ },
+ {
+  "id": "AP-A02",
+  "group": "M1.1.1",
+  "assessability": "prevented",
+  "check_id": "submit-args-inert-entry",
+  "also": [
+   "inert-directive-lines",
+   "fix-header-newline-injection"
+  ],
+  "reason": "Generated prefixes are fixed (src/render/sbatch.rs). Residual: a submit_args entry starting with '#' lexes to zero tokens and renders inert (defect #8); malformed prefixes in setup or script text."
+ },
+ {
+  "id": "AP-A03",
+  "group": "M1.1.1",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "The batch script always starts with one #!/bin/bash line (src/render.rs:365); service commands and hooks run under generated interpreters."
+ },
+ {
+  "id": "AP-A04",
+  "group": "M1.1.2",
+  "assessability": "strong",
+  "check_id": "shell-syntax-in-directives",
+  "reason": "After interpolation, '$', backticks or '~' left in a typed string field or submit_args value are never expanded in an #SBATCH line; benign case (command-line use) does not apply to rendered directives but keeps it a warning."
+ },
+ {
+  "id": "AP-A05",
+  "group": "M1.1.2",
+  "assessability": "definite",
+  "check_id": "typed-value-grammar",
+  "reason": "Time, array, dependency and counts are already rejected at load (L). Remaining grammar violations (decimal or unknown memory suffix, unparseable GPU gres count) are decidable from the field value."
+ },
+ {
+  "id": "AP-A06",
+  "group": "M1.1.2",
+  "assessability": "strong",
+  "check_id": "output-pattern-lint",
+  "reason": "%A/%a without x-slurm.array, %t at batch level and % specifiers in chdir are visible in the fields; effect is odd names or a missing directory, and version support for chdir patterns should be checked, so warn."
+ },
+ {
+  "id": "AP-A07",
+  "group": "M1.1.2",
+  "assessability": "strong",
+  "check_id": "constraint-expression-lint",
+  "reason": "Operator structure of x-slurm.constraint (mixed &/| without parentheses, plain | with nodes > 1) is decidable from the string; whether nodes with different features are acceptable is intent, so warn. Feature names already checked against a profile (L)."
+ },
+ {
+  "id": "AP-A08",
+  "group": "M1.1.2",
+  "assessability": "strong",
+  "check_id": "raw-option-value-lints",
+  "reason": "A bare HH:MM --begin token in submit_args is decidable, but it is a documented form whose effect depends on submission time; warn."
+ },
+ {
+  "id": "AP-A09",
+  "group": "M1.1.1",
+  "assessability": "prevented",
+  "check_id": "inert-directive-lines",
+  "also": [
+   "submit-args-inert-entry",
+   "fix-header-newline-injection"
+  ],
+  "reason": "No foreign directive can be generated. Residual: a migrated #PBS/#BSUB/#$ line in setup, script or a comment-only submit_args entry is silently inert."
+ },
+ {
+  "id": "AP-A10",
+  "group": "M1.2.1",
+  "assessability": "strong",
+  "check_id": "missing-time-request",
+  "also": [
+   "task-layout-lint"
+  ],
+  "reason": "Omitted time and task layout are visible on the resolved plan; benign when the site default equals the intent, so warn and quote the profile default when one exists. Memory omission is handled under AP-B01."
+ },
+ {
+  "id": "AP-A11",
+  "group": "M1.2.2",
+  "assessability": "strong",
+  "check_id": "fix-hpc014-allowlist",
+  "also": [
+   "env-var-rules"
+  ],
+  "reason": "Decided at preflight/submission from the environment hpc-compose sees (HPC014, L partial); deliberate overrides are benign, so warning. Allowlist misses account/partition/qos/time/reservation (defect #9); SLURM_*/SRUN_* keys in service environment are the spec-side variant (defect #10)."
+ },
+ {
+  "id": "AP-A12",
+  "group": "M7.3.2",
+  "assessability": "strong",
+  "check_id": "step-vs-allocation-requests",
+  "reason": "The spec is the only place batch options can be written (P part). Service-only GPU or CPU requests without an allocation counterpart are decidable; command-line overrides are the stated benign case, so warn."
+ },
+ {
+  "id": "AP-A13",
+  "group": "M1.2.3",
+  "assessability": "strong",
+  "check_id": "fix-cpu-bind-scope",
+  "also": [
+   "fix-step-cpus-per-task"
+  ],
+  "reason": "Conflict entry, so never definite. hpc-compose itself puts srun-only --cpu-bind in the header (defect #2) and does not pass allocation cpus_per_task to steps (defect #3); fixing both makes the generated paths correct by construction."
+ },
+ {
+  "id": "AP-A14",
+  "group": "M1.2.5",
+  "assessability": "prevented",
+  "check_id": "fix-header-newline-injection",
+  "reason": "One allocation and one header, so job-level options cannot sit in a non-leader component via typed fields; but a newline in top-level name or runtime_root injects '#SBATCH hetjob' and '--het-g=1' passes the exact-spelling guard (both verified).",
+  "also": [
+   "raw-option-abbreviations"
+  ]
+ },
+ {
+  "id": "AP-A15",
+  "group": "M1.2.2",
+  "assessability": "definite",
+  "check_id": "option-conflicts",
+  "reason": "Mutually exclusive pairs are decidable per scope from typed fields and lexed raw tokens; three typed pairs are already rejected (L), the rest (GPU count with GPU gres, hint with cpu_bind, typed mem with raw --mem-per-cpu, ...) pass.",
+  "also": [
+   "raw-option-abbreviations"
+  ]
+ },
+ {
+  "id": "AP-A16",
+  "group": "M1.2.2",
+  "assessability": "profile",
+  "check_id": "profile-managed-options",
+  "reason": "Which options a site's configuration or submit filter manages is site knowledge; needs a profile list of managed options, then preflight can warn and the renderer can skip its default --output."
+ },
+ {
+  "id": "AP-A17",
+  "group": "M2.1.1",
+  "assessability": "profile",
+  "check_id": "profile-associations",
+  "also": [
+   "presubmit-dry-run"
+  ],
+  "reason": "Whether an account is required or the user has several projects is site and user data; curated slurm.defaults/required already warn (L). Associations from sacctmgr, or a live sbatch --test-only, decide it without curation."
+ },
+ {
+  "id": "AP-A18",
+  "group": "M2.1.3",
+  "assessability": "profile",
+  "check_id": "profile-managed-options",
+  "reason": "Conflict: sites either require a partition or select it themselves; curated policy covers only the first position (L), a managed-options list would cover the second."
+ },
+ {
+  "id": "AP-A19",
+  "group": "M2.1.3",
+  "assessability": "profile",
+  "check_id": "profile-time-fit",
+  "reason": "Conflict and T4. With profile partitions, a partition whose max_time is far above the request while a fitting shorter class exists is decidable; the benefit is observational, so advise."
+ },
+ {
+  "id": "AP-A20",
+  "group": "M2.1.2",
+  "assessability": "profile",
+  "check_id": "profile-node-shape-fit",
+  "also": [
+   "presubmit-dry-run"
+  ],
+  "reason": "time above partition MaxTime is already checked with a profile (L); node count, CPUs and GPUs per node against the recorded partition values are not, and QoS/association limits are not collected."
+ },
+ {
+  "id": "AP-A21",
+  "group": "M2.1.1",
+  "assessability": "profile",
+  "check_id": "profile-associations",
+  "also": [
+   "presubmit-dry-run"
+  ],
+  "reason": "Account/partition/QoS entitlements are association data that is never collected; sbatch --test-only rejects invalid combinations live."
+ },
+ {
+  "id": "AP-A22",
+  "group": "M2.1.2",
+  "assessability": "profile",
+  "check_id": "presubmit-dry-run",
+  "also": [
+   "profile-associations"
+  ],
+  "reason": "Partition, QoS and feature names are checked against a profile snapshot (L); account names never are. A live dry run decides all names without a snapshot."
+ },
+ {
+  "id": "AP-A23",
+  "group": "M6.1.4",
+  "assessability": "profile",
+  "check_id": "profile-node-shape-fit",
+  "reason": "A CPU-only plan on a partition whose profile gres lists GPUs is decidable with the profile; large-memory or special-purpose partitions need a purpose tag. Benign when the special nodes would otherwise idle."
+ },
+ {
+  "id": "AP-A24",
+  "group": "M6.1.4",
+  "assessability": "profile",
+  "check_id": "profile-partition-policy",
+  "reason": "Whether a partition is a debug class needs a profile purpose tag (name patterns are a weak proxy); arrays, sweeps or chains on it are then decidable signals of production work."
+ },
+ {
+  "id": "AP-A25",
+  "group": "M6.1.4",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Test intent is not in the spec; germinate keeps the spec's partition by design."
+ },
+ {
+  "id": "AP-A26",
+  "group": "M2.3.1",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Needs live queue load; the existing weather and when commands are user-invoked advice, and the spec renders one partition."
+ },
+ {
+  "id": "AP-A27",
+  "group": "M1.2.3",
+  "assessability": "strong",
+  "check_id": "partition-list-lint",
+  "reason": "A comma in x-slurm.partition is decidable; multi-partition requests are recommended at some sites (benign), so only an informational note on unordered semantics, plus per-partition limit checks when a profile exists."
+ },
+ {
+  "id": "AP-A28",
+  "group": "M2.3.3",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Needs live reservation state and project intent; single source."
+ },
+ {
+  "id": "AP-A29",
+  "group": "M2.1.4",
+  "assessability": "profile",
+  "check_id": "profile-slurm-config",
+  "also": [
+   "presubmit-dry-run"
+  ],
+  "reason": "Conflict. Supported GPU request forms depend on Slurm version, select/cons_tres and site rules; the profile records a version nothing reads."
+ },
+ {
+  "id": "AP-A30",
+  "group": "M2.1.4",
+  "assessability": "profile",
+  "check_id": "profile-site-rules",
+  "reason": "Which software needs which license, and the count rule, is site knowledge; software use is visible in modules and images, heuristically in commands."
+ },
+ {
+  "id": "AP-A31",
+  "group": "M2.1.4",
+  "assessability": "profile",
+  "check_id": "profile-site-rules",
+  "reason": "Facility triggers in env maps are visible, but the required submission option is site-specific and needs a profile rule table."
+ },
+ {
+  "id": "AP-A32",
+  "group": "M7.2.1",
+  "assessability": "strong",
+  "check_id": "raw-option-value-lints",
+  "reason": "The typed notify path always pairs mail-type with mail-user; a raw --mail-type without --mail-user and without x-slurm.notify.email is decidable, harmful only where account and login names differ (T3), so warn."
+ },
+ {
+  "id": "AP-A33",
+  "group": "M1.3.1",
+  "assessability": "definite",
+  "check_id": "export-option-semantics",
+  "reason": "A raw --export=NONE in submit_args is decidable and propagates to the generated steps (SLURM_EXPORT_ENV), stripping the environment the script builds; the renderer can reset SLURM_EXPORT_ENV=ALL before launching steps (makes it P)."
+ },
+ {
+  "id": "AP-A34",
+  "group": "M1.3.1",
+  "assessability": "strong",
+  "check_id": "export-option-semantics",
+  "reason": "Conflict entry. A raw --export list without ALL/NONE is decidable from tokens; ALL,VAR=value where VAR is set in the submitting shell is decidable at preflight. Typed env maps are the conflict-free remedy, so warn and point to them."
+ },
+ {
+  "id": "AP-A35",
+  "group": "M1.3.1",
+  "assessability": "profile",
+  "check_id": null,
+  "reason": "Needs the site's PropagateResourceLimits and the submit host's soft limits, neither in spec nor profile; single derived source (T4), no check."
+ },
+ {
+  "id": "AP-A36",
+  "group": "M1.3.2",
+  "assessability": "strong",
+  "check_id": "mutable-inputs-in-queued-job",
+  "reason": "Queue delay (array, sweep, after_job/dependency) combined with a volume or working_dir inside the project tree is decidable; editing the batch script itself is benign (stored at submission), and whether files change is unknown, so warn."
+ },
+ {
+  "id": "AP-A37",
+  "group": "M2.2.2",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Matching power or frequency to the job's performance class needs measured utilisation and power (T4); the sampler records GPU power but no rule relates it, and the benign cases are broad."
+ },
+ {
+  "id": "AP-A38",
+  "group": "M2.2.2",
+  "assessability": "profile",
+  "check_id": "profile-slurm-config",
+  "reason": "Whether --cpu-freq is applied depends on TaskPlugin/ConstrainCores, which the profile does not record; the option itself is a raw token."
+ },
+ {
+  "id": "AP-A39",
+  "group": "M2.2.2",
+  "assessability": "strong",
+  "check_id": "raw-option-conflicts",
+  "reason": "Different raw --power-cap values on potentially concurrent services are decidable with the existing concurrency model; equal values are benign."
+ },
+ {
+  "id": "AP-A40",
+  "group": "M2.2.2",
+  "assessability": "profile",
+  "check_id": null,
+  "reason": "Needs available-versus-active node features to detect reboot-forcing modes; KNL-era single source, no check."
+ },
+ {
+  "id": "AP-A41",
+  "group": "M7.2.3",
+  "assessability": "strong",
+  "check_id": "raw-option-value-lints",
+  "reason": "A raw --acctg-freq task interval below the default is decidable from tokens; the default is rarely noticeable (benign), so warn."
+ },
+ {
+  "id": "AP-A42",
+  "group": "M6.1.5",
+  "assessability": "not-safe",
+  "check_id": "scope-limitations-doc",
+  "reason": "Borderline (H3); conflicts with AP-H23 (build before submission). hpc-compose itself runs image import and prepare commands on the submission host, usually a login node; document it and how to move heavy prepare into a job."
+ },
+ {
+  "id": "AP-A43",
+  "group": "M6.1.5",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Borderline (H3): whether interactive use is long, heavy or routine is intent."
+ },
+ {
+  "id": "AP-B01",
+  "group": "M1.2.1",
+  "assessability": "profile",
+  "check_id": "profile-managed-options",
+  "reason": "Conflict: omitting memory is wrong at most sites but required at others (RRZE, RWTH). Only a site profile can decide; slurm.defaults/required already warn when the site expects mem (L), the inverse rule needs a managed-options list."
+ },
+ {
+  "id": "AP-B02",
+  "group": "M1.2.1",
+  "assessability": "strong",
+  "check_id": "task-layout-lint",
+  "reason": "No ntasks/ntasks_per_node with nodes > 1 is decidable; MPI-style jobs that state tasks but not CPUs are benign, so only the task-count half warns."
+ },
+ {
+  "id": "AP-B03",
+  "group": "M1.2.1",
+  "assessability": "strong",
+  "check_id": "gpu-intent-without-request",
+  "reason": "GPU intent visible in fields (runtime.gpu, GPU metrics collector or watchdog, GPU partition or feature in a profile) with no GPU request at any scope is decidable; intent signals vary in precision, so warn."
+ },
+ {
+  "id": "AP-B04",
+  "group": "M1.2.3",
+  "assessability": "strong",
+  "check_id": "declared-scale-consistency",
+  "reason": "The scope misreading is only visible when the spec declares a job-wide figure (parallelism, mpi.expected_ranks, NPROC_PER_NODE) to compare with per-node GPU or task counts x nodes; benign for single-task jobs."
+ },
+ {
+  "id": "AP-B05",
+  "group": "M1.1.2",
+  "assessability": "strong",
+  "check_id": "raw-option-value-lints",
+  "also": [
+   "fix-runtime-mem-units"
+  ],
+  "reason": "HPC009 covers typed mem/mem_per_gpu (L); raw --mem/--mem-per-cpu tokens are not checked. A bare number is valid Slurm (MB), so warning only. rightsize/score read it as bytes (defect #4)."
+ },
+ {
+  "id": "AP-B06",
+  "group": "M1.2.3",
+  "assessability": "strong",
+  "check_id": "mem-zero-without-exclusive",
+  "also": [
+   "fix-hpc002-per-node-mem"
+  ],
+  "reason": "mem 0 without an --exclusive token is decidable; whole-node jobs are the benign case, so warn. HPC002 currently misfires on mem 0 (defect #1)."
+ },
+ {
+  "id": "AP-B07",
+  "group": "M2.2.1",
+  "assessability": "profile",
+  "check_id": "profile-node-shape-fit",
+  "also": [
+   "fix-hpc002-per-node-mem"
+  ],
+  "reason": "Memory/CPU coupling (MaxMemPerCPU, DefMemPerCPU, node memory) is site configuration; the profile has cpus_per_node but no memory fields. HPC002 is only a coarse proxy and miscounts multi-node CPUs (defect #1)."
+ },
+ {
+  "id": "AP-B08",
+  "group": "M3.1.3",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Tool memory flags (-Xmx, --max_memory) live in command text and need a per-tool table; single source."
+ },
+ {
+  "id": "AP-B09",
+  "group": "M3.1.1",
+  "assessability": "runtime",
+  "check_id": "fix-failure-hints",
+  "also": [
+   "rightsize-increase-advice"
+  ],
+  "reason": "Visible only after an OOM end state. The OOM hint names a service-level mem that does not exist and points to rightsize, which gives no advice for failed runs and never proposes an increase (defect #5)."
+ },
+ {
+  "id": "AP-B10",
+  "group": "M3.1.1",
+  "assessability": "runtime",
+  "check_id": "rightsize-increase-advice",
+  "reason": "Needs observed peak memory and elapsed time against the request; rightsize keeps margins on reductions but never flags usage at the limit."
+ },
+ {
+  "id": "AP-B11",
+  "group": "M3.1.2",
+  "assessability": "runtime",
+  "check_id": "rightsize-coverage",
+  "also": [
+   "fix-runtime-mem-units"
+  ],
+  "reason": "Needs recorded peak memory; rightsize reduces memory only for completed single-node, single-service, single-task runs and reads a bare mem as bytes (defect #4)."
+ },
+ {
+  "id": "AP-B12",
+  "group": "M3.1.3",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Conflict. How the user derived a request is invisible; hpc-compose's own advice already avoids mid-run snapshots, OOM-killed runs and summed multi-task RSS."
+ },
+ {
+  "id": "AP-B13",
+  "group": "M3.1.1",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Needs per-task RSS x tasks per node against usable node memory, which the profile does not record; the advice is fewer tasks per node, not more memory."
+ },
+ {
+  "id": "AP-B14",
+  "group": "M2.2.1",
+  "assessability": "profile",
+  "check_id": "profile-node-shape-fit",
+  "also": [
+   "presubmit-dry-run"
+  ],
+  "reason": "Per-node CPU and GPU requests against the partition's cpus_per_node and GRES are decidable once the profile names the partition (fields collected but unused); sbatch --test-only gives the same verdict live without a profile."
+ },
+ {
+  "id": "AP-B15",
+  "group": "M3.4.5",
+  "assessability": "strong",
+  "check_id": "exclusive-small-job",
+  "reason": "Conflict (whole nodes are legitimate for scaling or isolation). A raw --exclusive with one node, no GPU and a small declared CPU demand is decidable; warn."
+ },
+ {
+  "id": "AP-B16",
+  "group": "M3.4.5",
+  "assessability": "profile",
+  "check_id": "profile-partition-policy",
+  "reason": "Whether a partition allocates or bills whole nodes, and whether a shared alternative exists, is site policy not in the profile; 21 families."
+ },
+ {
+  "id": "AP-B17",
+  "group": "M2.3.1",
+  "assessability": "not-safe",
+  "check_id": "scope-limitations-doc",
+  "reason": "Conflict. A fixed node count is a deliberate consequence of hpc-compose's scope (one allocation with node-index partitioning); flexible shapes cannot be expressed, so document the trade-off."
+ },
+ {
+  "id": "AP-B18",
+  "group": "M1.2.3",
+  "assessability": "prevented",
+  "check_id": "raw-option-abbreviations",
+  "reason": "nodes is an integer and raw --nodes is typed-owned (src/spec/raw_options.rs:35-36), so no range can be expressed; an abbreviated raw spelling (--nod=1-4) would still pass.",
+  "also": [
+   "fix-header-newline-injection"
+  ]
+ },
+ {
+  "id": "AP-B19",
+  "group": "M3.4.5",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T5: dedicating a node to a helper is an explicit placement choice, reasonable for isolated measurements; how light the helper is cannot be known statically."
+ },
+ {
+  "id": "AP-B20",
+  "group": "M3.1.2",
+  "assessability": "runtime",
+  "check_id": "rightsize-coverage",
+  "reason": "Needs accounting across resources; verdicts are per job, node counts are never right-sized and multi-task memory is withheld."
+ },
+ {
+  "id": "AP-B21",
+  "group": "M3.1.2",
+  "assessability": "runtime",
+  "check_id": "rightsize-coverage",
+  "also": [
+   "fix-step-cpus-per-task"
+  ],
+  "reason": "Needs CPU efficiency from accounting; rightsize may advise cutting CPUs a step never received (defect #3)."
+ },
+ {
+  "id": "AP-B22",
+  "group": "M3.2.1",
+  "assessability": "runtime",
+  "check_id": "rightsize-coverage",
+  "reason": "Needs CPU efficiency after a run; rightsize handles only cpus_per_task, suggests 2 cores for a fully busy single thread (25 % headroom) and never reduces tasks or nodes."
+ },
+ {
+  "id": "AP-B23",
+  "group": "M3.2.2",
+  "assessability": "runtime",
+  "check_id": "scaling-knee-advice",
+  "reason": "Needs a scaling curve; the sweep scaling report is descriptive, finds no knee and recommends no count."
+ },
+ {
+  "id": "AP-B24",
+  "group": "M3.2.3",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Borderline (H3). Needs an imbalance metric over per-node or per-device telemetry; score averages hide imbalance."
+ },
+ {
+  "id": "AP-B25",
+  "group": "M2.3.2",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Conflict and T4: the size that minimises turnaround depends on live queue state and the run-time trade-off."
+ },
+ {
+  "id": "AP-B26",
+  "group": "M3.2.1",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Needs GPU utilisation over time; the opt-in watchdog and GPU sampler already report idle GPUs (NVIDIA only)."
+ },
+ {
+  "id": "AP-B27",
+  "group": "M3.1.2",
+  "assessability": "runtime",
+  "check_id": "rightsize-coverage",
+  "reason": "Needs GPU utilisation and memory use; rightsize changes only the GPU count and is not MIG- or type-aware."
+ },
+ {
+  "id": "AP-B28",
+  "group": "M3.1.1",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Needs MIG-aware GPU telemetry; single unverified source."
+ },
+ {
+  "id": "AP-B29",
+  "group": "M3.2.1",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Needs per-device activity; rightsize already reduces the gpus field when devices stay idle."
+ },
+ {
+  "id": "AP-B30",
+  "group": "M3.2.2",
+  "assessability": "runtime",
+  "check_id": "scaling-knee-advice",
+  "reason": "Needs single-GPU utilisation and a GPU scaling sweep; active but poorly scaling devices are not flagged."
+ },
+ {
+  "id": "AP-B31",
+  "group": "M2.2.1",
+  "assessability": "profile",
+  "check_id": "profile-node-shape-fit",
+  "reason": "CPUs per GPU above the partition's cpus_per_node/GPU ratio is decidable with the profile; CPU-heavy preprocessing is benign, so warn."
+ },
+ {
+  "id": "AP-B32",
+  "group": "M3.1.1",
+  "assessability": "strong",
+  "check_id": "gpu-task-mapping-lint",
+  "also": [
+   "fix-step-cpus-per-task"
+  ],
+  "reason": "A GPU request without cpus_per_task or cpus_per_gpu at the same scope is decidable (steps do not inherit the allocation value, defect #3); site DefCpuPerGPU may cover it, so warn."
+ },
+ {
+  "id": "AP-B33",
+  "group": "M3.1.3",
+  "assessability": "runtime",
+  "check_id": "submission-history-advice",
+  "reason": "Whether a request was measured is invisible in the spec; tracked history can show that no canary or rightsize step preceded a scale-up."
+ },
+ {
+  "id": "AP-B34",
+  "group": "M3.1.3",
+  "assessability": "runtime",
+  "check_id": "submission-history-advice",
+  "also": [
+   "rightsize-increase-advice"
+  ],
+  "reason": "Conflict. Consecutive submissions of the same compose file with unchanged memory after an OOM are visible only in tracked history."
+ },
+ {
+  "id": "AP-B35",
+  "group": "M3.1.3",
+  "assessability": "runtime",
+  "check_id": "sweep-uniform-requests",
+  "reason": "Needs observed peaks across trials or jobs; sweeps share one x-slurm unless string fields interpolate sweep variables."
+ },
+ {
+  "id": "AP-C01",
+  "group": "M3.1.2",
+  "assessability": "runtime",
+  "check_id": "rightsize-coverage",
+  "reason": "Conflict (moderate over-estimation can help backfill). Needs elapsed time of earlier runs; rightsize reduces time after one completed run only."
+ },
+ {
+  "id": "AP-C02",
+  "group": "M3.1.1",
+  "assessability": "runtime",
+  "check_id": "rightsize-increase-advice",
+  "also": [
+   "time-budget-consistency"
+  ],
+  "reason": "TIMEOUT is visible only after the run, and rightsize withholds advice for it; the static proxy (declared service budgets over the dependency DAG exceed time) is in time-budget-consistency."
+ },
+ {
+  "id": "AP-C03",
+  "group": "M1.2.1",
+  "assessability": "strong",
+  "check_id": "missing-time-request",
+  "reason": "Unset x-slurm.time after resource profiles is decidable; a long default is fine for short jobs (benign), so warn with the profile default_time/max_time when known."
+ },
+ {
+  "id": "AP-C04",
+  "group": "M3.1.2",
+  "assessability": "profile",
+  "check_id": "profile-time-fit",
+  "reason": "time at or near the partition's MaxTime is decidable with the profile's max_time (collected, unused); a first exploratory run is benign, so advise."
+ },
+ {
+  "id": "AP-C05",
+  "group": "M3.1.3",
+  "assessability": "strong",
+  "check_id": "sweep-uniform-requests",
+  "reason": "Across resolved sweep trials, differing size fields with one identical time is decidable at sweep dry-run; a coarse value matching a QoS class is benign, so warn."
+ },
+ {
+  "id": "AP-C06",
+  "group": "M1.1.2",
+  "assessability": "strong",
+  "check_id": "ambiguous-time-format",
+  "reason": "Values such as '24:00' (24 minutes) or a bare integer are decidable from x-slurm.time, time_limit and raw --time tokens; the intended unit is not, so warn and show the normalised reading."
+ },
+ {
+  "id": "AP-C07",
+  "group": "M4.2.1",
+  "assessability": "strong",
+  "check_id": "time-budget-consistency",
+  "reason": "Service time_limit and assert.max_duration_seconds above x-slurm.time minus signal.at_seconds are decidable; the comparison exists only in inspect output, untested. A deliberately different budget is the benign case."
+ },
+ {
+  "id": "AP-C08",
+  "group": "M2.3.2",
+  "assessability": "profile",
+  "check_id": "profile-time-fit",
+  "reason": "A request just above a compatible partition's max_time is decidable with profile partitions; QOS time classes and routing rules are not recorded, so warn."
+ },
+ {
+  "id": "AP-C09",
+  "group": "M2.3.2",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T5: whether the application makes useful progress in a shorter slot is opaque, and --time-min is raw-only."
+ },
+ {
+  "id": "AP-C10",
+  "group": "M4.2.1",
+  "assessability": "strong",
+  "check_id": "time-budget-consistency",
+  "reason": "A raw --time-min token without x-slurm.signal, or service budgets above time-min, is decidable; jobs that finish within time-min are benign, so warn."
+ },
+ {
+  "id": "AP-C11",
+  "group": "M2.3.3",
+  "assessability": "profile",
+  "check_id": "presubmit-dry-run",
+  "reason": "Needs live reservation data (MAINT windows): now + time against the next maintenance start is decidable in preflight with a read-only scontrol show reservation, or from sbatch --test-only's start estimate."
+ },
+ {
+  "id": "AP-C12",
+  "group": "M4.2.2",
+  "assessability": "strong",
+  "check_id": "restart-contract-lint",
+  "reason": "Long time (>= 24 h or the partition maximum) without x-slurm.resume is decidable; applications that checkpoint internally are the benign case, so warn and point to resume + signal + requeue."
+ },
+ {
+  "id": "AP-C13",
+  "group": "M4.2.3",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "A trade-off in both directions (T5): the right segment length depends on checkpoint cost and queue behaviour, found by experiment."
+ },
+ {
+  "id": "AP-C14",
+  "group": "M4.2.2",
+  "assessability": "profile",
+  "check_id": "profile-partition-policy",
+  "reason": "Whether a partition or QOS preempts is site configuration; the profile parses scontrol partition attributes but not PreemptMode."
+ },
+ {
+  "id": "AP-C15",
+  "group": "M4.2.2",
+  "assessability": "strong",
+  "check_id": "restart-contract-lint",
+  "reason": "requeue: true without resume (attempts rerun from scratch) and resume without requeue are decidable; restart safety of commands is opaque, so warn."
+ },
+ {
+  "id": "AP-C16",
+  "group": "M4.2.2",
+  "assessability": "strong",
+  "check_id": "restart-contract-lint",
+  "reason": "Borderline (H3). Only the proxy is decidable: resume declared without a pre-timeout signal, or at_seconds >= time; the interval itself is application logic."
+ },
+ {
+  "id": "AP-C17",
+  "group": "M4.2.2",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Borderline (H3). Checkpoint interval, write cost and failure rate are application and site properties neither declared nor measured."
+ },
+ {
+  "id": "AP-D01",
+  "group": "M4.1.1",
+  "assessability": "strong",
+  "check_id": "unused-allocated-nodes",
+  "reason": "Service programs always run under srun (P part). Allocated nodes that no service's resolved placement covers are decidable from the plan; serial one-node work is the benign case, so warn."
+ },
+ {
+  "id": "AP-D02",
+  "group": "M4.1.1",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "Every service's main program is a named srun step (src/render/command.rs). Main computation placed in setup or host hooks runs in the batch step; telling it apart from preparation is not lexically safe."
+ },
+ {
+  "id": "AP-D03",
+  "group": "M5.2.3",
+  "assessability": "raw-only",
+  "check_id": "command-text-rules",
+  "reason": "Conflict (sites differ on the supported launcher). Typed MPI always uses srun; mpirun/mpiexec at command position is text, comparable with the profile's srun MPI types."
+ },
+ {
+  "id": "AP-D04",
+  "group": "M5.2.3",
+  "assessability": "profile",
+  "check_id": "duplicated-launch-lint",
+  "reason": "Declared MPI services get --mpi and profile checks (L). A multi-rank service without x-slurm.mpi runs with the cluster MpiDefault; the same predicate as AP-D35 (several tasks, no MPI declaration) can name both readings."
+ },
+ {
+  "id": "AP-D05",
+  "group": "M5.2.3",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "The executable's MPI library is image content and mpirun/poe in command text is opaque."
+ },
+ {
+  "id": "AP-D06",
+  "group": "M5.2.3",
+  "assessability": "profile",
+  "check_id": "profile-slurm-config",
+  "reason": "Needs Slurm's PMIx security plugin (not recorded); with it, a pmix service whose image brings its own MPI and sets no PMIX_MCA_psec is decidable."
+ },
+ {
+  "id": "AP-D07",
+  "group": "M4.1.1",
+  "assessability": "raw-only",
+  "check_id": "env-var-rules",
+  "reason": "ssh/pdsh launches live in command text. The decidable spec variant is an env map that sets an SSH bootstrap (HYDRA_BOOTSTRAP=ssh, I_MPI_HYDRA_BOOTSTRAP=ssh, OMPI_MCA_plm_rsh_agent)."
+ },
+ {
+  "id": "AP-D08",
+  "group": "M4.1.1",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "hpc-compose generates host files from the allocation (HPC_COMPOSE_MPI_HOSTFILE); a literal -hostfile in a service command is command text. Mining rule."
+ },
+ {
+  "id": "AP-D09",
+  "group": "M3.3.1",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "The srun task count comes from typed geometry declared once (src/planner.rs:764-788); a larger step count is rejected and a smaller explicit one is intentional. Literal -np inside command text is raw-only."
+ },
+ {
+  "id": "AP-D10",
+  "group": "M1.3.3",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Needs application knowledge of which third-party packages break; visible only in command text. Single source; mining at most."
+ },
+ {
+  "id": "AP-D11",
+  "group": "M1.2.1",
+  "assessability": "strong",
+  "check_id": "task-layout-lint",
+  "reason": "nodes > 1 with ntasks but no ntasks_per_node, or ntasks not a multiple of nodes, is decidable at allocation and service scope; an uneven layout may be intended, so warn (HPC008 covers only '>')."
+ },
+ {
+  "id": "AP-D12",
+  "group": "M1.2.4",
+  "assessability": "strong",
+  "check_id": "step-vs-allocation-requests",
+  "reason": "Explicit single-step excesses are already errors and concurrent sums warnings (L). A service cpus_per_task with no allocation CPU request, or a per-node product above the allocation's, passes; whole-node allocations are benign, so warn.",
+  "also": [
+   "raw-option-abbreviations"
+  ]
+ },
+ {
+  "id": "AP-D13",
+  "group": "M1.2.4",
+  "assessability": "strong",
+  "check_id": "duplicated-launch-lint",
+  "reason": "A service without ntasks inherits the allocation's task count, so a helper or sidecar next to a 64-task job launches 64 copies; decidable from placement and concurrency, but an MPI service may want all tasks, so warn."
+ },
+ {
+  "id": "AP-D14",
+  "group": "M1.2.4",
+  "assessability": "profile",
+  "check_id": "fix-step-cpus-per-task",
+  "reason": "Render side verified: steps get neither -c nor SRUN_CPUS_PER_TASK. Whether the step then runs on one CPU depends on the Slurm version (22.05-23.02 only; 23.11 restored SLURM_CPUS_PER_TASK inheritance), which the profile records but nothing reads; exporting SRUN_CPUS_PER_TASK when set makes it version-independent (defect #3)."
+ },
+ {
+  "id": "AP-D15",
+  "group": "M1.2.3",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "Step-level --exclusive is rejected in extra_srun_args and generated steps use --exact; but the getopt abbreviation '--exclus' passes the exact-spelling guard and renders next to --overlap (verified).",
+  "also": [
+   "raw-option-abbreviations"
+  ]
+ },
+ {
+  "id": "AP-D16",
+  "group": "M1.2.3",
+  "assessability": "strong",
+  "check_id": "raw-option-conflicts",
+  "reason": "--overcommit appears only as a raw token; its combination with ntasks_per_node is decidable, but the hope to share nodes is intent, so warn."
+ },
+ {
+  "id": "AP-D17",
+  "group": "M1.1.2",
+  "assessability": "prevented",
+  "check_id": "fix-command-leading-dash",
+  "reason": "Generated srun lines put all options before the runtime command and extra_srun_args rejects non-option tokens; but a host-backend command whose argv[0] starts with '-' renders as 'srun ... -N 2 hostname' and srun parses it as options (verified, defect #15)."
+ },
+ {
+  "id": "AP-D18",
+  "group": "M1.3.3",
+  "assessability": "definite",
+  "check_id": "per-task-variable-interpolation",
+  "reason": "hpc-compose interpolates unescaped $CUDA_VISIBLE_DEVICES, $SLURM_PROCID, ... in exec-form arguments and env values on the submit host at load time; a reference to a per-task runtime variable is decidable before interpolation and never what the author wants ($$VAR defers it)."
+ },
+ {
+  "id": "AP-D19",
+  "group": "M1.3.3",
+  "assessability": "raw-only",
+  "check_id": "command-text-rules",
+  "reason": "Reads of $SLURM_CPUS_PER_TASK etc. live in command text; cross-checking against the service's rendered options is possible once the text is scanned. Single derived source."
+ },
+ {
+  "id": "AP-D20",
+  "group": "M1.3.3",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Integer use of SLURM_JOB_CPUS_PER_NODE appears only in command text; hpc-compose's own counts do not use it. Mining rule."
+ },
+ {
+  "id": "AP-D21",
+  "group": "M4.1.2",
+  "assessability": "raw-only",
+  "check_id": "interactive-shell-overlap",
+  "reason": "Borderline scope (H3). What the user types in an interactive shell is invisible; hpc-compose's own interactive srun --pty could export SLURM_OVERLAP=1 so nested steps do not hang."
+ },
+ {
+  "id": "AP-D22",
+  "group": "M4.1.2",
+  "assessability": "strong",
+  "check_id": "concurrent-step-shares",
+  "reason": "Generated steps carry --exact and explicit task counts (L/P part). Concurrent services on shared nodes where one omits cpus_per_task leave HPC010 undetermined; steps sized to fit or meant to share are benign, so warn."
+ },
+ {
+  "id": "AP-D23",
+  "group": "M4.1.2",
+  "assessability": "strong",
+  "check_id": "concurrent-step-shares",
+  "also": [
+   "service-step-memory"
+  ],
+  "reason": "Concurrent services always share the job memory: there is no typed per-step memory, only raw --mem in extra_srun_args. Decidable from concurrency and fields; harmless where DefMemPerCPU is configured, so warn."
+ },
+ {
+  "id": "AP-D24",
+  "group": "M4.1.2",
+  "assessability": "strong",
+  "check_id": "concurrent-step-shares",
+  "reason": "In a GPU allocation, concurrent services that declare no GPU field all see the job's GPUs (no --gres=none for helpers); decidable from fields, benign when steps run one at a time."
+ },
+ {
+  "id": "AP-D25",
+  "group": "M4.1.2",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "Concurrent generated steps always get a node count and, unless they span the allocation, an explicit node list; unintended overlap is rejected (src/planner.rs:959-992)."
+ },
+ {
+  "id": "AP-D26",
+  "group": "M4.1.4",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "hpc-compose's own monitors and every declared helper service launch with --overlap, sharing the main step's resources. Monitors started inside command text are raw-only."
+ },
+ {
+  "id": "AP-D27",
+  "group": "M3.3.1",
+  "assessability": "strong",
+  "check_id": "thread-count-lint",
+  "reason": "HPC012 covers OMP_NUM_THREADS above an explicit cpus_per_task (L). Other thread variables (MKL, OpenBLAS, NumExpr) and values below cpus_per_task are decidable from env maps; fewer threads can be intended, so warn."
+ },
+ {
+  "id": "AP-D28",
+  "group": "M3.3.1",
+  "assessability": "strong",
+  "check_id": "omp-threads-default",
+  "reason": "Conflict (RWTH sets OMP_NUM_THREADS itself). A step with cpus_per_task > 1 and no thread variable is decidable; non-OpenMP programs need none, so advisory only."
+ },
+ {
+  "id": "AP-D29",
+  "group": "M3.3.1",
+  "assessability": "strong",
+  "check_id": "thread-count-lint",
+  "also": [
+   "fix-step-cpus-per-task"
+  ],
+  "reason": "A thread variable > 1 with no cpus_per_task at service scope is decidable (today only a limitation); also produced by construction when only the allocation sets cpus_per_task (defect #3)."
+ },
+ {
+  "id": "AP-D30",
+  "group": "M3.3.1",
+  "assessability": "strong",
+  "check_id": "thread-count-lint",
+  "also": [
+   "profile-node-shape-fit"
+  ],
+  "reason": "Tasks per node x threads above the step's per-node CPUs is decidable from declared values (HPC010/HPC012 partly, L); against node hardware it needs the profile. I/O-bound tasks are benign."
+ },
+ {
+  "id": "AP-D31",
+  "group": "M3.3.1",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Conflict and T4: whether ranks call threaded libraries is application knowledge; tuning may justify threads > 1."
+ },
+ {
+  "id": "AP-D32",
+  "group": "M3.3.1",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Pool sizing from the node's CPU count lives in application code; benign when the job owns the node."
+ },
+ {
+  "id": "AP-D33",
+  "group": "M3.2.1",
+  "assessability": "runtime",
+  "check_id": null,
+  "also": [
+   "omp-threads-default"
+  ],
+  "reason": "Needs CPU use after a run; statically only the absence of a thread variable or option token is visible (advisory under omp-threads-default)."
+ },
+ {
+  "id": "AP-D34",
+  "group": "M3.2.1",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T5: whether to enable a tool's threading depends on whether walltime matters more than queueing."
+ },
+ {
+  "id": "AP-D35",
+  "group": "M3.2.1",
+  "assessability": "strong",
+  "check_id": "duplicated-launch-lint",
+  "reason": "A service with more than one task and no MPI, launcher or rank-variable marker, whose argv[0] is a non-MPI interpreter, is decidable; independent copies may be intended, so warn."
+ },
+ {
+  "id": "AP-D36",
+  "group": "M3.5.1",
+  "assessability": "strong",
+  "check_id": "gpu-task-mapping-lint",
+  "reason": "GPUs per node g and tasks per node t are known per step; g > 1 with t != g (unless t = 1 with a framework launcher) is decidable. Several ranks per GPU with MPS is benign, so warn."
+ },
+ {
+  "id": "AP-D37",
+  "group": "M3.4.2",
+  "assessability": "profile",
+  "check_id": "profile-node-shape-fit",
+  "also": [
+   "unused-allocated-nodes"
+  ],
+  "reason": "Conflict (deliberate under-population). Node fill needs the profile's cores per node; the spec-only part (allocated nodes no service uses) is shared with AP-D01."
+ },
+ {
+  "id": "AP-D38",
+  "group": "M3.4.2",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Whether fewer ranks with threads would be faster needs benchmarks at the target scale (T4)."
+ },
+ {
+  "id": "AP-D39",
+  "group": "M3.4.2",
+  "assessability": "profile",
+  "check_id": "profile-slurm-config",
+  "reason": "Needs NUMA regions per node and cores per region, which the profile does not record; whether another split helps is application knowledge."
+ },
+ {
+  "id": "AP-D40",
+  "group": "M2.2.1",
+  "assessability": "profile",
+  "check_id": "profile-node-shape-fit",
+  "reason": "A per-node task x thread product above, or equal to another node size than, the target partition's cpus_per_node needs the profile's node size."
+ },
+ {
+  "id": "AP-D41",
+  "group": "M3.4.2",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T5: whether a core split matches each component's scaling needs intent and measurement."
+ },
+ {
+  "id": "AP-D42",
+  "group": "M3.3.2",
+  "assessability": "profile",
+  "check_id": "profile-slurm-config",
+  "reason": "Needs ThreadsPerCore per partition, which the profile does not record; what the user meant by a CPU is intent."
+ },
+ {
+  "id": "AP-D43",
+  "group": "M3.3.2",
+  "assessability": "profile",
+  "check_id": "profile-slurm-config",
+  "reason": "With ThreadsPerCore known, only the absence of an explicit SMT choice is decidable; the right choice is application-specific."
+ },
+ {
+  "id": "AP-D44",
+  "group": "M3.3.2",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "The benefit of hardware threads needs benchmarks on the target machine (T4)."
+ },
+ {
+  "id": "AP-D45",
+  "group": "M3.3.2",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Whether a code gains from SMT siblings needs benchmarks (T4); the benign cases are the common case."
+ },
+ {
+  "id": "AP-D46",
+  "group": "M4.1.5",
+  "assessability": "strong",
+  "check_id": "distributed-launch-lint",
+  "reason": "Literal MASTER_ADDR/MASTER_PORT/TF_PORT or TF_CONFIG in env maps of multi-node services, and commands that reference none of the generated HPC_COMPOSE_DIST_* values, are decidable; a fixed port can work on exclusive nodes, so warn."
+ },
+ {
+  "id": "AP-D47",
+  "group": "M4.1.5",
+  "assessability": "strong",
+  "check_id": "distributed-launch-lint",
+  "reason": "A framework launcher token (torchrun, deepspeed, accelerate launch, horovodrun) in a service command with resolved tasks per node > 1 is decidable from argv and placement; nproc_per_node=1 per task is a rare intended form, so warn."
+ },
+ {
+  "id": "AP-D48",
+  "group": "M4.1.5",
+  "assessability": "profile",
+  "check_id": null,
+  "reason": "Needs per-partition knowledge of NUMA-complex GPU nodes (Frontier); single source, no profile field."
+ },
+ {
+  "id": "AP-D49",
+  "group": "M5.2.3",
+  "assessability": "prevented",
+  "check_id": "fix-header-newline-injection",
+  "reason": "Heterogeneous jobs cannot be expressed through typed fields or raw options, but a newline in top-level name or x-slurm.runtime_root injects arbitrary header lines such as '#SBATCH hetjob' (verified, defect #14).",
+  "also": [
+   "raw-option-abbreviations"
+  ]
+ },
+ {
+  "id": "AP-D50",
+  "group": "M1.2.5",
+  "assessability": "prevented",
+  "check_id": "fix-header-newline-injection",
+  "reason": "Heterogeneous allocations and steps cannot be expressed (src/spec/raw_options.rs:254-268, src/spec/validation.rs:767-790; scope in docs/src/slurm-capability-scope.md).",
+  "also": [
+   "raw-option-abbreviations"
+  ]
+ },
+ {
+  "id": "AP-D51",
+  "group": "M1.2.5",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "Heterogeneous allocations and steps cannot be expressed, so per-component environment cannot be needed.",
+  "also": [
+   "fix-header-newline-injection"
+  ]
+ },
+ {
+  "id": "AP-E01",
+  "group": "M3.4.1",
+  "assessability": "profile",
+  "check_id": "profile-slurm-config",
+  "reason": "Whether unbound tasks are a problem depends on the site's TaskPlugin/CpuBind defaults and MPI pinning (benign where defaults are adequate); the profile records none of them."
+ },
+ {
+  "id": "AP-E02",
+  "group": "M3.3.1",
+  "assessability": "strong",
+  "check_id": "thread-count-lint",
+  "reason": "Covered for OMP_NUM_THREADS with an explicit cpus_per_task (L). A thread count > 1 without cpus_per_task, other thread variables, and distributed services whose cpus_per_task is below the derived processes per node are decidable."
+ },
+ {
+  "id": "AP-E03",
+  "group": "M3.4.1",
+  "assessability": "raw-only",
+  "check_id": "command-text-rules",
+  "reason": "Self-pinning programs and inner launchers (mpirun, numactl, mdrun -pin on) are command text; the spec only knows the step's cpu_bind."
+ },
+ {
+  "id": "AP-E04",
+  "group": "M1.2.4",
+  "assessability": "profile",
+  "check_id": null,
+  "reason": "Depends on Slurm >= 22.05 implicit --exact semantics and sockets per node, neither of which the profile records or uses; single unverified source, no check."
+ },
+ {
+  "id": "AP-E05",
+  "group": "M3.4.1",
+  "assessability": "strong",
+  "check_id": "option-conflicts",
+  "reason": "Conflict entry (JSC advises against --hint at all). The mixture of hint with cpu_bind or layout options is decidable per scope and documented as mutually exclusive by srun (defect #7)."
+ },
+ {
+  "id": "AP-E06",
+  "group": "M2.2.1",
+  "assessability": "profile",
+  "check_id": "profile-slurm-config",
+  "reason": "Needs TaskPlugin and threads per core, which the profile does not record; the option side (typed hint, raw -B/--threads-per-core) is fully visible."
+ },
+ {
+  "id": "AP-E07",
+  "group": "M3.4.1",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Needs the partition's sharing policy (not in the profile) and whether the layout matters, which is intent."
+ },
+ {
+  "id": "AP-E08",
+  "group": "M7.2.4",
+  "assessability": "strong",
+  "check_id": "binding-verification-hint",
+  "reason": "A service that sets binding options or OMP/MPI affinity variables without any verbose or display-affinity setting is decidable; a missing verification step is a process choice, so info-level."
+ },
+ {
+  "id": "AP-E09",
+  "group": "M7.3.3",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Needs provenance across runs (site or Slurm version changed since the binding was tested); not recorded today."
+ },
+ {
+  "id": "AP-E10",
+  "group": "M3.4.1",
+  "assessability": "strong",
+  "check_id": "binding-lint",
+  "reason": "Conflict (CSCS: unpinned often best). OMP_NUM_THREADS > 1 with no OMP_PROC_BIND/OMP_PLACES in env maps is decidable; info level only."
+ },
+ {
+  "id": "AP-E11",
+  "group": "M3.4.1",
+  "assessability": "strong",
+  "check_id": "binding-lint",
+  "reason": "KMP_AFFINITY/GOMP_CPU_AFFINITY without OMP_PLACES/OMP_PROC_BIND, or MPI placement variables of a library other than the declared mpi.implementation, are decidable; the threading runtime itself is not declared."
+ },
+ {
+  "id": "AP-E12",
+  "group": "M3.4.1",
+  "assessability": "strong",
+  "check_id": "binding-lint",
+  "reason": "Literal map_cpu/mask_cpu lists in typed cpu_bind are decidable (stronger when the step spans nodes); tuning for one architecture is benign."
+ },
+ {
+  "id": "AP-E13",
+  "group": "M3.4.2",
+  "assessability": "profile",
+  "check_id": "profile-slurm-config",
+  "reason": "Needs sockets/NUMA per node; with them only an explicit compact policy on an under-populated node is decidable, at info level."
+ },
+ {
+  "id": "AP-E14",
+  "group": "M3.3.2",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T5: noise sensitivity and whether core specialisation pays off at scale are workload properties."
+ },
+ {
+  "id": "AP-E15",
+  "group": "M3.4.3",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Memory-bandwidth-boundness needs runtime counters; a rule on every spec without mem_bind would not be a diagnosis."
+ },
+ {
+  "id": "AP-E16",
+  "group": "M3.4.3",
+  "assessability": "strong",
+  "check_id": "binding-lint",
+  "reason": "Conflict (AP-E17 recommends prefer on HBM). map_mem/mask_mem/rank/prefer in typed mem_bind are decidable; info with a site exception."
+ },
+ {
+  "id": "AP-E17",
+  "group": "M3.4.3",
+  "assessability": "profile",
+  "check_id": null,
+  "also": [
+   "binding-lint"
+  ],
+  "reason": "Conflict, KNL-era. Flat versus cache mode and HBM node ids are site facts absent from the profile; only map_mem without prefer is decidable (binding-lint)."
+ },
+ {
+  "id": "AP-E18",
+  "group": "M3.5.1",
+  "assessability": "strong",
+  "check_id": "gpu-task-mapping-lint",
+  "reason": "Conflict entry. Several tasks per node with a per-node GPU request and no gpus_per_task, gpu_bind or per-rank visibility variable is decidable; wrappers in commands may select devices, so warn."
+ },
+ {
+  "id": "AP-E19",
+  "group": "M3.5.1",
+  "assessability": "strong",
+  "check_id": "binding-lint",
+  "reason": "Conflict entry. gpus_per_task or gpu_bind together with GPU-aware MPI markers (MPICH_GPU_SUPPORT_ENABLED, OMPI_MCA_*cuda*) in env maps is decidable; info level."
+ },
+ {
+  "id": "AP-E20",
+  "group": "M3.5.1",
+  "assessability": "profile",
+  "check_id": null,
+  "also": [
+   "binding-lint"
+  ],
+  "reason": "A wrong CPU-to-GPU mapping needs GPU-to-NUMA topology the profile lacks; only the absence of a locality-aware form (gpu_bind closest) is decidable, at info level."
+ },
+ {
+  "id": "AP-E21",
+  "group": "M1.2.3",
+  "assessability": "definite",
+  "check_id": "option-conflicts",
+  "reason": "gpus_per_task without ntasks, ntasks_per_node or gpus at allocation scope is a missing required companion option, decidable from the fields; step scope is already covered by construction."
+ },
+ {
+  "id": "AP-E22",
+  "group": "M3.5.1",
+  "assessability": "strong",
+  "check_id": "env-var-rules",
+  "reason": "CUDA_VISIBLE_DEVICES/ROCR_VISIBLE_DEVICES set to a literal list or to $SLURM_JOB_GPUS in env maps is decidable and overrides Slurm's per-step mapping; a deliberate selection on an exclusive node is possible, so warn."
+ },
+ {
+  "id": "AP-E23",
+  "group": "M3.5.1",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Conflict (set_device(local_rank) is a common DDP idiom); device selection lives in application code."
+ },
+ {
+  "id": "AP-E24",
+  "group": "M3.5.1",
+  "assessability": "strong",
+  "check_id": "env-var-rules",
+  "reason": "HIP_VISIBLE_DEVICES without ROCR_VISIBLE_DEVICES in env maps is decidable; AMD-only, so gate on the profile's GPU vendor when known."
+ },
+ {
+  "id": "AP-E25",
+  "group": "M3.5.2",
+  "assessability": "runtime",
+  "check_id": null,
+  "also": [
+   "gpu-task-mapping-lint"
+  ],
+  "reason": "The measured optimum of processes per GPU needs repeated runs and per-GPU process counts (T4); the static part (more tasks than GPUs per node without gpus_per_task) is in gpu-task-mapping-lint."
+ },
+ {
+  "id": "AP-E26",
+  "group": "M3.5.2",
+  "assessability": "strong",
+  "check_id": "fix-hpc011-message",
+  "also": [
+   "gpu-task-mapping-lint"
+  ],
+  "reason": "HPC011 detects concurrent services over the GPU budget (L) but says Slurm may serialize steps, while generated --overlap time-slices GPUs (defect #6); ranks within one step sharing GPUs are decidable from declared counts."
+ },
+ {
+  "id": "AP-E27",
+  "group": "M3.5.2",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Whether the work needs isolation or predictable performance is intent, and cross-user sharing is site configuration."
+ },
+ {
+  "id": "AP-E28",
+  "group": "M3.5.2",
+  "assessability": "raw-only",
+  "check_id": "env-var-rules",
+  "reason": "MPS is started in setup or command text. The spec variant: CUDA_MPS_PIPE_DIRECTORY in env maps is a load-time literal, never job-scoped."
+ },
+ {
+  "id": "AP-E29",
+  "group": "M3.4.5",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Conflict with AP-B15 and intent: performance sensitivity is only visible through weak proxies (scaling sweeps, metrics)."
+ },
+ {
+  "id": "AP-E30",
+  "group": "M3.4.5",
+  "assessability": "strong",
+  "check_id": "raw-option-value-lints",
+  "reason": "A raw --oversubscribe token is decidable (and contradicts a raw --exclusive); whether the job is performance-sensitive is intent."
+ },
+ {
+  "id": "AP-E31",
+  "group": "M3.4.5",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Intel MPI's Hydra launcher and I_MPI_HYDRA_UUID appear only when a command runs mpirun; node sharing across users is site configuration. Single source."
+ },
+ {
+  "id": "AP-E32",
+  "group": "M7.2.3",
+  "assessability": "raw-only",
+  "check_id": "command-text-rules",
+  "reason": "Which profiler runs and whether it is pinned is command text; cross-check with spec fields (--exclusive token, metrics sampler enabled) once the text is scanned."
+ },
+ {
+  "id": "AP-E33",
+  "group": "M3.4.4",
+  "assessability": "profile",
+  "check_id": null,
+  "reason": "Needs switch-group sizes, and --switches trades queue time for locality; communication intensity is only partly declared. No check."
+ },
+ {
+  "id": "AP-E34",
+  "group": "M2.3.1",
+  "assessability": "strong",
+  "check_id": "raw-option-value-lints",
+  "reason": "A raw --switches without @max-wait is decidable from tokens; an exact count can be intended for performance, so warn."
+ },
+ {
+  "id": "AP-E35",
+  "group": "M2.3.1",
+  "assessability": "strong",
+  "check_id": "raw-option-value-lints",
+  "reason": "Conflict. Step scope is prevented by construction; literal host lists in submit_args (--nodelist, --exclude, --nodefile) are decidable, and excluding a known-faulty node is sometimes advised, so warn."
+ },
+ {
+  "id": "AP-E36",
+  "group": "M2.2.1",
+  "assessability": "profile",
+  "check_id": "profile-node-shape-fit",
+  "reason": "A partition mixing GPU types is visible only in the profile's partition gres/features; an untyped GPU request with no constraint there is then decidable."
+ },
+ {
+  "id": "AP-E37",
+  "group": "M3.4.4",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T5 and conflict: the better rank order depends on the communication pattern and sources disagree (block versus round-robin)."
+ },
+ {
+  "id": "AP-E38",
+  "group": "M3.4.4",
+  "assessability": "not-safe",
+  "check_id": null,
+  "also": [
+   "node-local-handoff"
+  ],
+  "reason": "T5: which components exchange data is application knowledge. The decidable bug next to it (a consumer on other nodes than a producer's node-local scratch) is a separate check."
+ },
+ {
+  "id": "AP-E39",
+  "group": "M3.4.2",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T5: memory intensity is unknown before running and data exchange between components is intent; hpc-compose packs helpers on the primary node by design."
+ },
+ {
+  "id": "AP-F01",
+  "group": "M4.1.3",
+  "assessability": "prevented",
+  "check_id": "command-text-rules",
+  "reason": "Generated steps are supervised and waited for. A shell-form command or script that backgrounds work with '&' and no wait inside the step is decidable lexically (T1, 10 families)."
+ },
+ {
+  "id": "AP-F02",
+  "group": "M4.1.2",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "Independent services launch concurrently by construction; serialisation only comes from declared depends_on edges, which are explicit intent."
+ },
+ {
+  "id": "AP-F03",
+  "group": "M4.1.3",
+  "assessability": "strong",
+  "check_id": "shared-writable-path",
+  "reason": "Declared edges are enforced; an undeclared data dependency shows only as two services sharing a host path (one writable) with no depends_on path between them, which may be intended."
+ },
+ {
+  "id": "AP-F04",
+  "group": "M4.1.4",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "Generated helpers (sampler, helper services) are backgrounded by construction; a foreground helper in command text is intent (T5)."
+ },
+ {
+  "id": "AP-F05",
+  "group": "M4.1.2",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Throttled launch loops can only be written in command text; no spec field carries a throttle. Single source; mining at most."
+ },
+ {
+  "id": "AP-F06",
+  "group": "M4.1.3",
+  "assessability": "raw-only",
+  "check_id": "command-text-rules",
+  "reason": "'wait 5s' appears only in command, setup or hook text; exact lexical rule."
+ },
+ {
+  "id": "AP-F07",
+  "group": "M4.1.3",
+  "assessability": "raw-only",
+  "check_id": "command-text-rules",
+  "reason": "nohup/disown appear only in command, setup or hook text; exact lexical rule, and detached processes escape hpc-compose's supervisor."
+ },
+ {
+  "id": "AP-F08",
+  "group": "M4.2.1",
+  "assessability": "strong",
+  "check_id": "restart-contract-lint",
+  "reason": "No x-slurm.signal on a long, requeueable or resume-declaring job, or signal.at_seconds >= time, is decidable from the plan; whether the job needs a warning is intent, so warn."
+ },
+ {
+  "id": "AP-F09",
+  "group": "M4.2.1",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Whether a handler exists is inside the application; only the existing 'hpc-compose test --preemption' drill exercises it, through its observable effect."
+ },
+ {
+  "id": "AP-F10",
+  "group": "M4.2.1",
+  "assessability": "prevented",
+  "check_id": "fix-signal-forwarding",
+  "also": [
+   "command-text-rules"
+  ],
+  "reason": "Generated traps and B: prefixes are consistent, but the forwarding itself is broken (defect #12). Residual: a user trap in setup or hook text with signal.shell != batch, decidable lexically with the spec."
+ },
+ {
+  "id": "AP-F11",
+  "group": "M4.2.1",
+  "assessability": "definite",
+  "check_id": "fix-signal-forwarding",
+  "reason": "hpc-compose generates the failure itself (verified with a fake srun): the batch trap signals the PID of the backgrounded launch subshell, which dies on USR1, so srun is orphaned, the signal never reaches the application and the job ends FAILED at T-N seconds (defect #12). Exec-ing the final srun fixes it."
+ },
+ {
+  "id": "AP-F12",
+  "group": "M1.2.2",
+  "assessability": "definite",
+  "check_id": "raw-option-abbreviations",
+  "reason": "A typed signal plus a raw --signal is rejected (L); a second effective directive can only enter through an abbreviated raw spelling (--sig=), which the lexer does not resolve.",
+  "also": [
+   "fix-header-newline-injection"
+  ]
+ },
+ {
+  "id": "AP-F13",
+  "group": "M6.2.7",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "hpc-compose cleans its own scratch and runtime cache through generated traps; user temp files in command text are untracked (raw-only)."
+ },
+ {
+  "id": "AP-F14",
+  "group": "M4.3.1",
+  "assessability": "prevented",
+  "check_id": "command-text-rules",
+  "reason": "The generated script propagates step failures with per-service steps and logs (failure_policy ignore is explicit). Inside a step, a multi-command script without set -e lets the last command decide; lexical rule over script text."
+ },
+ {
+  "id": "AP-F15",
+  "group": "M4.3.1",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Ad-hoc exit codes and trailing check commands live in command or hook text, and whether a non-zero status on a normal run is a defect is application knowledge."
+ },
+ {
+  "id": "AP-F16",
+  "group": "M4.3.1",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T5: whether outputs are validated elsewhere (follow-on job, workflow) is intent; 'no assert' is decidable but true for most valid specs. Document assert/artifacts_contain as guidance."
+ },
+ {
+  "id": "AP-F17",
+  "group": "M4.3.1",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "The raw flag is rejected in extra_srun_args (src/spec/raw_options.rs:170); nested srun in command text is raw-only."
+ },
+ {
+  "id": "AP-F18",
+  "group": "M4.3.2",
+  "assessability": "profile",
+  "check_id": "kill-on-bad-exit-default",
+  "reason": "A multi-task step without -K/-W is decidable, but the site's KillOnBadExit decides whether it matters. For MPI services hpc-compose can render --kill-on-bad-exit=1 by construction."
+ },
+ {
+  "id": "AP-F19",
+  "group": "M4.2.1",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Whether a step's tasks finish at very different times is application behaviour; treating an early exit as failure is deliberate (benign)."
+ },
+ {
+  "id": "AP-F20",
+  "group": "M4.3.2",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T5: whether independent tasks should be decoupled is user intent; the coupling is inside the application."
+ },
+ {
+  "id": "AP-F21",
+  "group": "M4.3.2",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T5: the expectation to survive a node failure is intent no field states."
+ },
+ {
+  "id": "AP-F22",
+  "group": "M4.3.3",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Stalls need activity measurement; the opt-in sampler and watchdog exist (CAP-runtime-22). Warning on every long job without metrics would be noise."
+ },
+ {
+  "id": "AP-F23",
+  "group": "M4.3.2",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "The timeout is set in application code, the source linter checks a variable PyTorch does not define (checks.md K7), and recent PyTorch enables async error handling by default; an env-var check would mostly misfire."
+ },
+ {
+  "id": "AP-F24",
+  "group": "M4.3.3",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "External workflow drivers are outside the spec; held or lost child jobs need an external watchdog (T4)."
+ },
+ {
+  "id": "AP-F25",
+  "group": "M4.1.4",
+  "assessability": "strong",
+  "check_id": "undeclared-service-dependency",
+  "reason": "HPC001 covers service_started edges (L). A service whose environment or command references another service's host or port variable with no depends_on path is decidable; whether it contacts it at start is intent."
+ },
+ {
+  "id": "AP-F26",
+  "group": "M4.1.4",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "User handover files live in command text, and whether a sync is needed depends on the site filesystem (T3). hpc-compose's own rendezvous file uses atomic publish and bounded retry."
+ },
+ {
+  "id": "AP-F27",
+  "group": "M7.2.3",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Whether a run is a debug run is intent and debug QOS naming is site-specific (T3); single unverified source."
+ },
+ {
+  "id": "AP-F28",
+  "group": "M1.3.3",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Job shrinking is outside hpc-compose's fixed-allocation scope; only opaque setup/command text could run scontrol update. Mining rule."
+ },
+ {
+  "id": "AP-F29",
+  "group": "M4.2.1",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Premise contradicted by slurm.conf(5): InactiveLimit does not apply to batch jobs (checks.md); H3 removal candidate."
+ },
+ {
+  "id": "AP-F30",
+  "group": "M4.1.6",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Borderline (H3), conflict. Idle interactive allocations need activity measurement; hpc-compose returns when the user's shell exits and tracks nothing for it."
+ },
+ {
+  "id": "AP-F31",
+  "group": "M6.1.5",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Borderline, conflict, T5: session behaviour on the login node."
+ },
+ {
+  "id": "AP-F32",
+  "group": "M6.1.5",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Marker words live in command text, and hpc-compose's notebook preset treats batch-hosted notebook servers as a supported use, so a marker scan would flag intended use."
+ },
+ {
+  "id": "AP-F33",
+  "group": "M4.1.6",
+  "assessability": "strong",
+  "check_id": "long-sleep-gpu-job",
+  "reason": "A GPU job with readiness.type sleep >= 60 s or failure_policy.backoff_seconds >= 60 is decidable from the plan; waiting for a slow service may be intended. Sleeps in command text are raw-only."
+ },
+ {
+  "id": "AP-G01",
+  "group": "M6.1.1",
+  "assessability": "strong",
+  "check_id": "sweep-submission-shape",
+  "reason": "hpc-compose is itself a source: a sweep of N trials is N sbatch calls of near-identical scripts, and arrays are blocked for sweeps. Trials whose rendered headers are identical are decidable at dry-run; trials needing different options are benign."
+ },
+ {
+  "id": "AP-G02",
+  "group": "M6.1.1",
+  "assessability": "strong",
+  "check_id": "sweep-submission-shape",
+  "reason": "The --max-trials guard bounds the count (L), but up to 100 sbatch calls run unpaced; pacing and back-off are decidable behaviour of hpc-compose's own submit loop."
+ },
+ {
+  "id": "AP-G03",
+  "group": "M2.1.2",
+  "assessability": "profile",
+  "check_id": "profile-slurm-config",
+  "reason": "Per-user and per-association job limits (MaxSubmitJobs) and the user's live job count are not modelled; with them, array sizes and sweep trial counts become comparable."
+ },
+ {
+  "id": "AP-G04",
+  "group": "M6.1.1",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Peak periods are site-specific and submission time is intent; 'hpc-compose when --between' already offers an off-peak gate."
+ },
+ {
+  "id": "AP-G05",
+  "group": "M4.4.4",
+  "assessability": "strong",
+  "check_id": "array-lint",
+  "also": [
+   "per-task-variable-interpolation"
+  ],
+  "reason": "x-slurm.array with no SLURM_ARRAY_* reference in any command, env or hook text is decidable; the index may be read inside image files, so warn. A ${SLURM_ARRAY_TASK_ID} in exec-form args is interpolated at load (per-task-variable-interpolation)."
+ },
+ {
+  "id": "AP-G06",
+  "group": "M6.1.1",
+  "assessability": "strong",
+  "check_id": "array-lint",
+  "reason": "Task count and the presence of a %N throttle are fully in x-slurm.array; the right limit is site guidance and one source calls it optional, so warn above a threshold."
+ },
+ {
+  "id": "AP-G07",
+  "group": "M2.1.2",
+  "assessability": "profile",
+  "check_id": "profile-slurm-config",
+  "also": [
+   "presubmit-dry-run"
+  ],
+  "reason": "MaxArraySize is a controller setting the profile does not hold; with it the highest x-slurm.array index is decidable, and sbatch --test-only rejects it live."
+ },
+ {
+  "id": "AP-G08",
+  "group": "M4.5.1",
+  "assessability": "strong",
+  "check_id": "array-lint",
+  "also": [
+   "output-pattern-lint"
+  ],
+  "reason": "x-slurm.array with a user output/error pattern lacking %a is decidable: a fixed name makes all tasks share one file, %j only loses the index (checks.md K4). Rendering the default as hpc-compose-%A_%a.out for arrays would make the default case P."
+ },
+ {
+  "id": "AP-G09",
+  "group": "M1.2.5",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "x-slurm.array can only apply to a one-component job; hetjob constructs are rejected.",
+  "also": [
+   "fix-header-newline-injection"
+  ]
+ },
+ {
+  "id": "AP-G10",
+  "group": "M4.4.1",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Consecutive sbatch calls live in external driver scripts; a spec describes one job and holds the predecessor only as an id."
+ },
+ {
+  "id": "AP-G11",
+  "group": "M4.4.1",
+  "assessability": "strong",
+  "check_id": "after-job-lint",
+  "reason": "x-slurm.after_job with afterok and no --kill-on-invalid-dep is decidable; afterany is benign for unconditional follow-ups, so warn and suggest the matching condition."
+ },
+ {
+  "id": "AP-G12",
+  "group": "M4.4.1",
+  "assessability": "raw-only",
+  "check_id": "submit-output-flags",
+  "reason": "Fragile ID capture lives in external drivers; hpc-compose's own capture is robust unless raw --parsable/--quiet in submit_args change sbatch's output format, which is decidable."
+ },
+ {
+  "id": "AP-G13",
+  "group": "M4.4.1",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Whether a predecessor is requeued is a runtime event of another job; the repair (scontrol update) is outside hpc-compose's scope."
+ },
+ {
+  "id": "AP-G14",
+  "group": "M4.4.1",
+  "assessability": "runtime",
+  "check_id": "after-job-lint",
+  "reason": "Needs the predecessor's state and age from the controller or accounting (the when.rs probe exists) and the site's MinJobAge."
+ },
+ {
+  "id": "AP-G15",
+  "group": "M4.4.1",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T5: per-task pairing is intent, the predecessor id may not be an array, and aftercorr is not expressible."
+ },
+ {
+  "id": "AP-G16",
+  "group": "M1.2.3",
+  "assessability": "definite",
+  "check_id": "fix-srun-dependency-flag",
+  "reason": "--dependency/-d in extra_srun_args is never meaningful for a step; add it to the srun-owned flag table with a hint to depends_on and x-slurm.after_job (defect #11)."
+ },
+ {
+  "id": "AP-G17",
+  "group": "M4.4.1",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "The planner rejects dependency cycles and share_with chains with a hard error (src/planner.rs:1298-1341)."
+ },
+ {
+  "id": "AP-G18",
+  "group": "M4.4.1",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "A spec is one group by construction, so convexity holds trivially; grouping DAGs into jobs is a workflow-engine function."
+ },
+ {
+  "id": "AP-G19",
+  "group": "M6.1.2",
+  "assessability": "raw-only",
+  "check_id": "client-polling-backoff",
+  "also": [
+   "metrics-sampler-load"
+  ],
+  "reason": "User polling loops are text. hpc-compose itself polls far below the recommended 60 s (watch 1 s, sampler 5 s, germinate 5 s) without back-off, a generated variant."
+ },
+ {
+  "id": "AP-G20",
+  "group": "M6.1.2",
+  "assessability": "raw-only",
+  "check_id": "metrics-sampler-load",
+  "also": [
+   "command-text-rules"
+  ],
+  "reason": "Conflict. Queries in user text are lexical; when enabled, hpc-compose's in-job sampler itself calls squeue --steps and sstat every few seconds."
+ },
+ {
+  "id": "AP-G21",
+  "group": "M6.1.2",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Engine settings live in engine config files hpc-compose neither reads nor parses."
+ },
+ {
+  "id": "AP-G22",
+  "group": "M4.3.1",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Lives in external driver scripts or engine profiles; hpc-compose's own completion detection uses accounting."
+ },
+ {
+  "id": "AP-G23",
+  "group": "M4.4.3",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Conflict: where drivers may run is site policy; sbatch calls from the batch body or cron entries are text outside the typed spec."
+ },
+ {
+  "id": "AP-G24",
+  "group": "M4.4.3",
+  "assessability": "raw-only",
+  "check_id": "command-text-rules",
+  "reason": "sbatch followed by a wait or poll inside service, setup or hook text is lexical; in-allocation steps are hpc-compose's default."
+ },
+ {
+  "id": "AP-G25",
+  "group": "M4.4.3",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T5: hand orchestration is practice around the tool, not spec content."
+ },
+ {
+  "id": "AP-G26",
+  "group": "M4.2.3",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Conflict; whether reactive chaining costs queue time depends on load and site priority rules, and hpc-compose has no daemon to submit successors early."
+ },
+ {
+  "id": "AP-G27",
+  "group": "M4.2.3",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Overlap depends on queue load at run time (T4) and the source reports no waste; hpc-compose does no proactive submission."
+ },
+ {
+  "id": "AP-G28",
+  "group": "M4.3.4",
+  "assessability": "prevented",
+  "check_id": "command-text-rules",
+  "reason": "hpc-compose's own restarts are capped by failure_policy and sweeps never auto-resubmit. Self-resubmission (sbatch $0, --dependency=afterok:$SLURM_JOB_ID) in hook or epilogue text is a lexical rule."
+ },
+ {
+  "id": "AP-G29",
+  "group": "M2.3.2",
+  "assessability": "runtime",
+  "check_id": "submission-history-advice",
+  "reason": "A cancel-while-pending followed by resubmission spans two invocations; tracked submission records can correlate them."
+ },
+ {
+  "id": "AP-G30",
+  "group": "M4.3.4",
+  "assessability": "runtime",
+  "check_id": "submission-history-advice",
+  "reason": "Behaviour across invocations (T4); tracked submission records could count jobs cancelled before start per compose file. Observed for coding agents, so also skill guidance."
+ },
+ {
+  "id": "AP-G31",
+  "group": "M4.4.2",
+  "assessability": "strong",
+  "check_id": "sweep-submission-shape",
+  "reason": "Conflict and T4. A sweep with many trials and a short time is a decidable proxy for many short jobs, and hpc-compose's sweep submit itself issues one sbatch per trial; benign for long trials, so warn."
+ },
+ {
+  "id": "AP-G32",
+  "group": "M4.4.2",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Conflict and T5: whether iterations are independent and worth splitting is workload knowledge."
+ },
+ {
+  "id": "AP-G33",
+  "group": "M4.4.2",
+  "assessability": "runtime",
+  "check_id": "after-job-lint",
+  "reason": "Needs the predecessor's elapsed time from accounting (T4); with it, merging into one allocation with depends_on can be suggested."
+ },
+ {
+  "id": "AP-G34",
+  "group": "M4.4.2",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Per-item program restarts happen in command text; hpc-compose cannot see how often a program starts."
+ },
+ {
+  "id": "AP-G35",
+  "group": "M3.1.3",
+  "assessability": "strong",
+  "check_id": "phase-demand-lint",
+  "reason": "Phases separated by service_completed_successfully edges give per-phase CPU/GPU demand from the static model; structural headroom (CPU-only phase in a GPU allocation) is decidable, its cost is not (short phases are benign)."
+ },
+ {
+  "id": "AP-G36",
+  "group": "M3.2.3",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "In-allocation dynamic dispatch is outside hpc-compose's scope and task runtimes are unknown (T4); only a script heuristic (N backgrounded commands and one wait) for mining."
+ },
+ {
+  "id": "AP-G37",
+  "group": "M3.2.3",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Task order and sizes are application data; benign when runtimes cannot be estimated."
+ },
+ {
+  "id": "AP-G38",
+  "group": "M3.2.3",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Needs utilisation over the task tail; the watchdog observes whole allocations only and cannot release part of one."
+ },
+ {
+  "id": "AP-G39",
+  "group": "M3.2.3",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "The number of independent runs lives in task files or loop bounds; the spec holds only the allocation."
+ },
+ {
+  "id": "AP-G40",
+  "group": "M4.4.2",
+  "assessability": "raw-only",
+  "check_id": "metrics-sampler-load",
+  "reason": "Per-item srun loops are command text. hpc-compose itself generates the pattern: the multi-node metrics sampler starts one srun step per tick (about 17,000 steps per day at 5 s)."
+ },
+ {
+  "id": "AP-G41",
+  "group": "M6.1.1",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Generated steps are few and launched sequentially; unthrottled launch loops exist only in command text or external scripts."
+ },
+ {
+  "id": "AP-G42",
+  "group": "M4.3.2",
+  "assessability": "runtime",
+  "check_id": "rerun-failed-tasks",
+  "reason": "Needs job outcome per array task or sweep trial; hpc-compose already shows per-task states and could print the failed indices as an --array string or resume only failed trials."
+ },
+ {
+  "id": "AP-G43",
+  "group": "M6.1.3",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T4: the motive for splitting work is intent and policy."
+ },
+ {
+  "id": "AP-G44",
+  "group": "M6.1.3",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T4: placeholder holds and alterations are user actions outside the spec and hpc-compose's command set."
+ },
+ {
+  "id": "AP-G45",
+  "group": "M6.1.3",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Conflict and T4: redundant submission spans separate invocations, and sources disagree on its harm."
+ },
+ {
+  "id": "AP-H01",
+  "group": "M5.1.1",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Conflict. Reliance on the submit shell's PATH or modules shows only in launch lines inside command, setup or hook text; containers carry their own environment."
+ },
+ {
+  "id": "AP-H02",
+  "group": "M5.1.1",
+  "assessability": "strong",
+  "check_id": "module-environment-lint",
+  "reason": "x-env.modules.load without purge and without a raw --export=NONE is decidable; whether the submit shell's modules interfere depends on that shell (visible at preflight), so warn."
+ },
+ {
+  "id": "AP-H03",
+  "group": "M5.1.1",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Reliance on ~/.bashrc is a property of the user's account files, invisible to spec and script; one site recommends it."
+ },
+ {
+  "id": "AP-H04",
+  "group": "M5.1.1",
+  "assessability": "raw-only",
+  "check_id": "command-text-rules",
+  "reason": "Conflict. hpc-compose initialises modules for x-env.modules; conda activate or module calls in setup or host-backend text run uninitialised and are lexical."
+ },
+ {
+  "id": "AP-H05",
+  "group": "M5.1.1",
+  "assessability": "strong",
+  "check_id": "module-environment-lint",
+  "reason": "cpe/ after cray-*/PrgEnv-* in an ordered x-env.modules.load list is decidable (Cray-specific); Lmod hierarchy prerequisites need site module data."
+ },
+ {
+  "id": "AP-H06",
+  "group": "M5.2.1",
+  "assessability": "strong",
+  "check_id": "module-environment-lint",
+  "reason": "Two MPI families or one module name with two versions in the effective x-env load list are decidable; Lmod family swapping makes some combinations harmless, so warn."
+ },
+ {
+  "id": "AP-H07",
+  "group": "M5.2.1",
+  "assessability": "profile",
+  "check_id": null,
+  "reason": "Compatibility of compiler, CUDA, driver and framework versions needs an external table and node driver data."
+ },
+ {
+  "id": "AP-H08",
+  "group": "M5.1.2",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Each service already has its own image and x-env; whether stages need distinct environments is intent."
+ },
+ {
+  "id": "AP-H09",
+  "group": "M5.1.1",
+  "assessability": "strong",
+  "check_id": "env-var-rules",
+  "reason": "PATH, LD_LIBRARY_PATH, PYTHONPATH, ... keys in env maps always replace the runtime value ($PATH would bake the submit host's value); decidable, and a full deliberate PATH is possible, so warn and point to x-env or setup."
+ },
+ {
+  "id": "AP-H10",
+  "group": "M5.1.1",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Which default tool shadows the intended one depends on site module defaults and PATH ordering in user text."
+ },
+ {
+  "id": "AP-H11",
+  "group": "M5.1.1",
+  "assessability": "profile",
+  "check_id": "module-environment-lint",
+  "reason": "Which Cray modules are non-default needs a site list; with it, a load without CRAY_LD_LIBRARY_PATH handling in setup or x-env.env is decidable."
+ },
+ {
+  "id": "AP-H12",
+  "group": "M7.3.1",
+  "assessability": "raw-only",
+  "check_id": "command-text-rules",
+  "also": [
+   "docs-pinned-examples"
+  ],
+  "reason": "Unpinned pip/conda/git installs appear only in prepare, setup or command text; the prepare cache freezes them without recording versions, and the documented prepare example is itself unpinned."
+ },
+ {
+  "id": "AP-H13",
+  "group": "M7.3.1",
+  "assessability": "strong",
+  "check_id": "module-environment-lint",
+  "reason": "An x-env.modules.load entry without '/' or '@' is decidable syntactically; default versions and Lmod aliases are not resolved, so warn."
+ },
+ {
+  "id": "AP-H14",
+  "group": "M7.3.1",
+  "assessability": "strong",
+  "check_id": "image-digest-record",
+  "reason": "HPC007 flags :latest and untagged images (L); explicit version tags pass. Recording the resolved digest at prepare time (and an optional strict lint) closes the rest."
+ },
+ {
+  "id": "AP-H15",
+  "group": "M5.1.2",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "pip install --user exists only as text in prepare, setup or commands; single source."
+ },
+ {
+  "id": "AP-H16",
+  "group": "M5.2.1",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Consecutive pip installs are prepare or setup text; the cost is a cached one-time prepare."
+ },
+ {
+  "id": "AP-H17",
+  "group": "M5.3.3",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T5: whether a stack was hand-built is user history; the host backend is a supported choice."
+ },
+ {
+  "id": "AP-H18",
+  "group": "M5.2.1",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Borderline, T5: needs the option set of the installed tool version."
+ },
+ {
+  "id": "AP-H19",
+  "group": "M5.2.1",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "Software built by x-runtime.prepare runs in the same image it was built in (src/runtime_plan.rs:143-170, src/prepare.rs); the host backend and bind-mounted builds are unconstrained."
+ },
+ {
+  "id": "AP-H20",
+  "group": "M5.2.2",
+  "assessability": "raw-only",
+  "check_id": "command-text-rules",
+  "reason": "Conflict. Build flags are text; -march=native or -xHost in x-runtime.prepare.commands is always suspect because prepare runs on the submission host, not the target partition."
+ },
+ {
+  "id": "AP-H21",
+  "group": "M5.2.2",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Build tuning is a property of the binary or image; benign for portable generic builds."
+ },
+ {
+  "id": "AP-H22",
+  "group": "M5.2.2",
+  "assessability": "profile",
+  "check_id": null,
+  "reason": "Whether a site-optimised build exists is site knowledge; only the host_mpi gap warning exists (MPI only, L partial)."
+ },
+ {
+  "id": "AP-H23",
+  "group": "M4.1.6",
+  "assessability": "raw-only",
+  "check_id": "command-text-rules",
+  "reason": "Conflict (sites differ on where to compile). x-runtime.prepare moves builds off the allocation by construction; make/pip install/conda create/git clone in setup, prologue or script text is lexical and should point to prepare."
+ },
+ {
+  "id": "AP-H24",
+  "group": "M5.1.3",
+  "assessability": "profile",
+  "check_id": null,
+  "reason": "Which host tools exist on compute nodes is node inventory absent from the profile; tools inside images are the same everywhere."
+ },
+ {
+  "id": "AP-H25",
+  "group": "M5.1.3",
+  "assessability": "profile",
+  "check_id": "stage-in-prefetch",
+  "reason": "Whether compute nodes reach the Internet is a site fact; hf stage_in downloads inside the allocation by design, so with a profile flag it is decidable."
+ },
+ {
+  "id": "AP-H26",
+  "group": "M5.2.1",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "A CPU-only build shows only as idle GPUs in the opt-in watchdog (T4)."
+ },
+ {
+  "id": "AP-H27",
+  "group": "M5.2.1",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "pip install mpi4py with conflicting module state is text and site-specific; single source."
+ },
+ {
+  "id": "AP-H28",
+  "group": "M5.2.1",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Framework use is visible only in image names or install text, and host cuda modules do not reach container images."
+ },
+ {
+  "id": "AP-H29",
+  "group": "M5.2.5",
+  "assessability": "profile",
+  "check_id": "profile-network-env",
+  "reason": "Needs a site profile listing the runtime settings per stack; the existing check matches only NCCL_/UCX_/FI_ prefixes and has an untested branch."
+ },
+ {
+  "id": "AP-H30",
+  "group": "M5.2.5",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "The right page setting depends on the application's message pattern and steering programs (T4)."
+ },
+ {
+  "id": "AP-H31",
+  "group": "M5.2.1",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T5: unified-memory use is an application property."
+ },
+ {
+  "id": "AP-H32",
+  "group": "M5.2.5",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Borderline, T5: the plotting backend is application configuration."
+ },
+ {
+  "id": "AP-H33",
+  "group": "M6.2.4",
+  "assessability": "profile",
+  "check_id": "storage-tier-lint",
+  "reason": "Conflict. Host-backend software, a Spack view or a venv mount under a shared root with many ranks is decidable once the profile names shared roots; under normal load it is benign. The Pyxis rootfs default is AP-H56."
+ },
+ {
+  "id": "AP-H34",
+  "group": "M5.1.2",
+  "assessability": "profile",
+  "check_id": "profile-filesystem-purge",
+  "reason": "Conflict. Recommended storage tiers are site knowledge; cache_dir policy is checked for shared visibility (L), not for slow home or purge."
+ },
+ {
+  "id": "AP-H35",
+  "group": "M5.1.2",
+  "assessability": "raw-only",
+  "check_id": "command-text-rules",
+  "reason": "A venv created in setup of a multi-node job runs on one node; visible only in setup text (lexical with x-slurm.nodes > 1)."
+ },
+ {
+  "id": "AP-H36",
+  "group": "M5.1.3",
+  "assessability": "profile",
+  "check_id": null,
+  "reason": "mmap support per file system is a site fact; single source."
+ },
+ {
+  "id": "AP-H37",
+  "group": "M5.3.1",
+  "assessability": "raw-only",
+  "check_id": "command-text-rules",
+  "reason": "docker/podman run can only appear in host-backend command, setup or hook text; exact lexical rule (T1, verified 0.6)."
+ },
+ {
+  "id": "AP-H38",
+  "group": "M6.3.1",
+  "assessability": "prevented",
+  "check_id": "pyxis-passthrough-flags",
+  "reason": "Conflict. The job-time launch never adds --privileged/--fakeroot (src/render.rs:3086-3125). Residual: Pyxis --container-remap-root/--container-writable pass through extra_srun_args, and prepare runs as root by default on the submission host."
+ },
+ {
+  "id": "AP-H39",
+  "group": "M6.3.1",
+  "assessability": "strong",
+  "check_id": "volume-safety-lint",
+  "reason": "Host sources /, /etc, /proc, /sys, /dev, /run, /var (docker.sock) in volumes, host_mpi.bind_paths or prepare.mounts are decidable; host MPI integration legitimately needs some (/etc/slurm, munge), so warn."
+ },
+ {
+  "id": "AP-H40",
+  "group": "M6.3.1",
+  "assessability": "strong",
+  "check_id": "volume-safety-lint",
+  "reason": "A writable mount of a code or dataset path is decidable only by name or a profile shared-root list; low precision, so warn at most."
+ },
+ {
+  "id": "AP-H41",
+  "group": "M6.3.1",
+  "assessability": "definite",
+  "check_id": "apptainer-isolation",
+  "reason": "The renderer emits apptainer exec without --cleanenv, --containall or --no-home for every Apptainer service and no field can add them (generated); declared env relies on that inheritance, so the fix needs env mapping."
+ },
+ {
+  "id": "AP-H42",
+  "group": "M5.3.1",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "Declared environment (environment, env_file, x-env.env, host_mpi.env) is passed into the container explicitly (src/render/command.rs:119-141); exports in setup text are the residual."
+ },
+ {
+  "id": "AP-H43",
+  "group": "M5.3.1",
+  "assessability": "prevented",
+  "check_id": "apptainer-gpu-flag",
+  "reason": "--nv is added automatically when the service requests GPUs (src/render.rs:3109-3157). Residuals: runtime.gpu: none silently drops --nv in a GPU job (verified), and runtime.gpu has no ROCm value, so AMD GPUs get --nv (unverified).",
+  "also": [
+   "gpu-intent-without-request"
+  ]
+ },
+ {
+  "id": "AP-H44",
+  "group": "M5.3.1",
+  "assessability": "definite",
+  "check_id": null,
+  "reason": "Preflight already rejects missing spec-declared images and mount sources on the submission host (L, src/preflight.rs:763-815); paths in command text are raw-only."
+ },
+ {
+  "id": "AP-H45",
+  "group": "M5.3.1",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Where an application writes is application behaviour (T4)."
+ },
+ {
+  "id": "AP-H46",
+  "group": "M5.3.2",
+  "assessability": "strong",
+  "check_id": "container-mpi-lint",
+  "reason": "A multi-task MPI service in an image without host_mpi is decidable independent of a profile; container MPI is viable for small runs (benign), so warn. The profile-based binding hint exists (L)."
+ },
+ {
+  "id": "AP-H47",
+  "group": "M5.2.4",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "ABI and glibc compatibility depend on image contents and the host MPI, which hpc-compose never inspects."
+ },
+ {
+  "id": "AP-H48",
+  "group": "M7.2.4",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Verifying the MPI library at run time is what 'hpc-compose doctor' MPI smoke probes do; their absence before production is a process choice."
+ },
+ {
+  "id": "AP-H49",
+  "group": "M5.3.3",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Whether a deployment was benchmarked is a process question; benign cases are broad."
+ },
+ {
+  "id": "AP-H50",
+  "group": "M5.3.2",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Image contents are never inspected; benign on the system the image was built for."
+ },
+ {
+  "id": "AP-H51",
+  "group": "M5.3.2",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "Borderline (H3). Host MPI integration is declared once per service (host_mpi, profile installations) rather than glued per job; raw Pyxis flags are the residual."
+ },
+ {
+  "id": "AP-H52",
+  "group": "M5.2.4",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "RPATH, RUNPATH and static linkage are binary properties."
+ },
+ {
+  "id": "AP-H53",
+  "group": "M5.2.4",
+  "assessability": "strong",
+  "check_id": "env-var-rules",
+  "reason": "LD_PRELOAD or LD_AUDIT keys in env maps are decidable and process-wide; a tested Cray MPI workaround uses it (benign), so warn and suggest a wrapper."
+ },
+ {
+  "id": "AP-H54",
+  "group": "M4.1.6",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "Images are imported and converted at prepare time on the login node (src/prepare.rs:287-345). The per-job Pyxis unsquash into ENROOT_DATA_PATH is tracked as a generated anti-pattern (AP-H56)."
+ },
+ {
+  "id": "AP-H55",
+  "group": "M6.2.4",
+  "assessability": "strong",
+  "check_id": null,
+  "reason": "Apptainer with many tasks per node is decidable, but the benign cases (several images, faster imports) are strong and Pyxis also starts one container per task; no check."
+ },
+ {
+  "id": "AP-H56",
+  "group": "M6.2.4",
+  "assessability": "strong",
+  "check_id": "enroot-data-path-local",
+  "reason": "Generated: the Pyxis job-time rootfs (ENROOT_DATA_PATH) defaults under the shared cache_dir; whether Pyxis honours it depends on site enroot.conf, so verify on a cluster before calling it definite."
+ },
+ {
+  "id": "AP-H57",
+  "group": "M5.3.3",
+  "assessability": "strong",
+  "check_id": null,
+  "reason": "Borderline and conflict. Image size is decidable after prepare (stat), but start-up cost depends on the runtime's caching; no check."
+ },
+ {
+  "id": "AP-H58",
+  "group": "M5.3.3",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Borderline, T5: tiering is available (base, prepare, volumes); whether code changes often is intent."
+ },
+ {
+  "id": "AP-I01",
+  "group": "M6.2.1",
+  "assessability": "profile",
+  "check_id": "storage-tier-lint",
+  "reason": "Only cache_dir is compared with $HOME today (L). Writable volumes, scratch.base, stage targets, resume.path and chdir under $HOME are decidable, but whether home is a slow tier is site knowledge; minor I/O at start and end is benign."
+ },
+ {
+  "id": "AP-I02",
+  "group": "M6.2.1",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Whether a job is I/O-intensive and node-local storage exists is neither declared nor measured (T4); hpc-compose supplies the remedies (node-local scratch, stage-in/out)."
+ },
+ {
+  "id": "AP-I03",
+  "group": "M6.2.1",
+  "assessability": "strong",
+  "check_id": "storage-tier-lint",
+  "reason": "Conflict. scratch.scope shared, or a TMPDIR-like value pointing at the job directory or a shared volume, is decidable; large files amortise shared sandboxes, so warn."
+ },
+ {
+  "id": "AP-I04",
+  "group": "M6.2.1",
+  "assessability": "strong",
+  "check_id": "scratch-tmpdir-default",
+  "reason": "Conflict. Scratch configured with no TMPDIR in any env map is decidable; where /tmp is already job-specific it is benign. Exporting TMPDIR to the scratch directory by default would make it P."
+ },
+ {
+  "id": "AP-I05",
+  "group": "M5.1.2",
+  "assessability": "strong",
+  "check_id": "prepare-cache-dirs",
+  "also": [
+   "framework-cache-lint"
+  ],
+  "reason": "hpc-compose's Apptainer prepare sets no cache or TMPDIR, so the SIF cache falls back to $HOME (generated). Framework caches (HF_HOME, TORCH_HOME) missing for framework images are decidable heuristically from image names; warn."
+ },
+ {
+  "id": "AP-I06",
+  "group": "M5.1.3",
+  "assessability": "profile",
+  "check_id": "shared-fs-probe-coverage",
+  "reason": "Mount layout of compute nodes is site knowledge; HPC005 and the opt-in probe cover cache_dir, runtime_root, resume and scratch only (L), not volumes, stage paths, export_dir or output directories."
+ },
+ {
+  "id": "AP-I07",
+  "group": "M6.2.7",
+  "assessability": "profile",
+  "check_id": "path-existence-preflight",
+  "reason": "Output sizes are unknown; free space (and site quota tools) of output-bearing paths are live site facts that preflight can compare at submission."
+ },
+ {
+  "id": "AP-I08",
+  "group": "M4.5.2",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T5: whether data change during the job is workflow knowledge; benign for static data."
+ },
+ {
+  "id": "AP-I09",
+  "group": "M4.2.4",
+  "assessability": "strong",
+  "check_id": "scratch-without-stage-out",
+  "reason": "x-slurm.scratch with cleanup always/on_success and no stage_out, or burst-buffer lines without stage_out, is decidable; results may go to a shared volume instead, so warn."
+ },
+ {
+  "id": "AP-I10",
+  "group": "M3.1.1",
+  "assessability": "strong",
+  "check_id": "scratch-capacity-request",
+  "reason": "Node-local scratch under /dev/shm with no memory request, or on local disk with no raw --tmp, is decidable; the amount written is unknown and RAM-backed /tmp is site-dependent, so warn."
+ },
+ {
+  "id": "AP-I11",
+  "group": "M6.2.4",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Per-task copies of the same input happen in command text; hpc-compose offers once-per-node staging without requiring it."
+ },
+ {
+  "id": "AP-I12",
+  "group": "M6.2.4",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Where an executable lives and what counts as large are not modelled; srun/sbcast usage in text, and container images are staged by prepare."
+ },
+ {
+  "id": "AP-I13",
+  "group": "M4.5.1",
+  "assessability": "raw-only",
+  "check_id": "raw-option-value-lints",
+  "also": [
+   "docs-extra-srun-args-literal"
+  ],
+  "reason": "sbcast lives in command text; the --bcast destination in extra_srun_args is a literal after interpolation and decidable. A job-id component cannot be written there because extra_srun_args are never expanded at job time (defect #13)."
+ },
+ {
+  "id": "AP-I14",
+  "group": "M4.1.6",
+  "assessability": "strong",
+  "check_id": "stage-in-prefetch",
+  "reason": "stage_in entries with hf or a remote source are decidable and billed to the allocation; benign for long jobs, so warn. hpc-compose itself offers in-allocation hf downloads; prefetching at prepare time would move it off the allocation."
+ },
+ {
+  "id": "AP-I15",
+  "group": "M6.2.5",
+  "assessability": "profile",
+  "check_id": "stage-in-prefetch",
+  "reason": "Designated transfer nodes are site knowledge; remote stage_in/stage_out entries run on compute nodes by design and are decidable."
+ },
+ {
+  "id": "AP-I16",
+  "group": "M4.2.4",
+  "assessability": "profile",
+  "check_id": "profile-filesystem-purge",
+  "reason": "Purge and backup properties of paths are site knowledge; with a profile filesystem classification, writable volumes, resume.path or export_dir only on purged roots become decidable."
+ },
+ {
+  "id": "AP-I17",
+  "group": "M4.2.4",
+  "assessability": "raw-only",
+  "check_id": "profile-filesystem-purge",
+  "reason": "tar without -m lives in command text. Generated variant: stage_in's default rsync -a keeps old mtimes when staging into a purged scratch base, decidable only with the profile's purge classification."
+ },
+ {
+  "id": "AP-I18",
+  "group": "M6.2.7",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Borderline (H3), T5: which files are no longer needed is intent; hpc-compose's own runtime cache defaults to never being cleaned."
+ },
+ {
+  "id": "AP-I19",
+  "group": "M6.2.7",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Borderline (H3): bulk touch is shell text and needs the purge policy of the target path."
+ },
+ {
+  "id": "AP-I20",
+  "group": "M6.2.2",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Borderline (H3), T4: file counts and metadata rates are seen only at runtime on the file system."
+ },
+ {
+  "id": "AP-I21",
+  "group": "M6.2.2",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Borderline (H3), T4: per-rank files and flat directories are application design; GPFS directory locking makes it benign at some sites."
+ },
+ {
+  "id": "AP-I22",
+  "group": "M6.2.2",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Borderline (H3): an I/O-rate observation or application code pattern; hpc-compose observes neither."
+ },
+ {
+  "id": "AP-I23",
+  "group": "M6.2.3",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Borderline (H3): request sizes need I/O counters."
+ },
+ {
+  "id": "AP-I24",
+  "group": "M6.2.3",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Borderline (H3): shared-file I/O without a parallel library is application design."
+ },
+ {
+  "id": "AP-I25",
+  "group": "M6.2.3",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Borderline (H3): O_APPEND is how the application opens files; generated log appends are single-writer."
+ },
+ {
+  "id": "AP-I26",
+  "group": "M6.2.2",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Recursive scans are shell text; tree size and file system are data and site knowledge."
+ },
+ {
+  "id": "AP-I27",
+  "group": "M6.2.5",
+  "assessability": "strong",
+  "check_id": "input-tree-walk",
+  "reason": "A bounded walk of stage_in.from and read-only volume sources at preflight can count files; batch sizes matter for wide-area transfers (benign), so warn."
+ },
+ {
+  "id": "AP-I28",
+  "group": "M6.2.5",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Borderline (H3): compression trade-offs depend on data, tools and CPUs."
+ },
+ {
+  "id": "AP-I29",
+  "group": "M6.2.3",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "A cat/rm pair over per-rank files is shell text; file counts are not statically known."
+ },
+ {
+  "id": "AP-I30",
+  "group": "M4.5.2",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "mv-based claiming lives in command text and needs a site file-system map; single source."
+ },
+ {
+  "id": "AP-I31",
+  "group": "M6.2.4",
+  "assessability": "runtime",
+  "check_id": null,
+  "also": [
+   "array-lint",
+   "sweep-submission-shape"
+  ],
+  "reason": "I/O intensity is not in the spec (T4); only the absence of a throttle on large arrays or sweeps is visible, which the array and sweep checks cover."
+ },
+ {
+  "id": "AP-I32",
+  "group": "M6.2.4",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Simultaneous start-up reads and staggering happen in command text or scheduler timing."
+ },
+ {
+  "id": "AP-I33",
+  "group": "M4.5.1",
+  "assessability": "strong",
+  "check_id": "shared-writable-path",
+  "also": [
+   "output-pattern-lint"
+  ],
+  "reason": "An output pattern without %j/%A under arrays or sweeps, and one host path mounted writable by two concurrent services, are decidable; one srun collecting task output is benign, and backgrounded redirects in commands are raw-only."
+ },
+ {
+  "id": "AP-I34",
+  "group": "M6.2.3",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Striping appears only as lfs commands in text; file sizes and site defaults are unknown (T4)."
+ },
+ {
+  "id": "AP-I35",
+  "group": "M6.2.6",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Group M6.2.6 deferred to H3. Only 'short' is visible via time; 'little I/O' needs data volume."
+ },
+ {
+  "id": "AP-I36",
+  "group": "M6.2.6",
+  "assessability": "profile",
+  "check_id": null,
+  "reason": "Group M6.2.6 deferred to H3. The backing-partition prefix is site-specific; single source."
+ },
+ {
+  "id": "AP-I37",
+  "group": "M2.1.4",
+  "assessability": "profile",
+  "check_id": "profile-site-rules",
+  "reason": "Which option requests disaggregated storage and which partitions share nodes is site knowledge (single source)."
+ },
+ {
+  "id": "AP-I38",
+  "group": "M6.2.6",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Group M6.2.6 deferred to H3. Needs the job's write or metadata intensity (T4) and site BeeOND options."
+ },
+ {
+  "id": "AP-I39",
+  "group": "M6.2.6",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Group M6.2.6 deferred to H3. Metadata intensity is not declared or measured."
+ },
+ {
+  "id": "AP-J01",
+  "group": "M4.3.4",
+  "assessability": "runtime",
+  "check_id": "submission-history-advice",
+  "reason": "Not visible in the script; tracked submission records (kind, config digest) can show that no canary or completed run preceded a large submission. germinate already provides the small test run."
+ },
+ {
+  "id": "AP-J02",
+  "group": "M4.3.4",
+  "assessability": "prevented",
+  "check_id": "presubmit-dry-run",
+  "reason": "validate and preflight run before every submission, but the rendered text is not checked with bash -n and the request is not dry-run with sbatch --test-only."
+ },
+ {
+  "id": "AP-J03",
+  "group": "M7.3.3",
+  "assessability": "profile",
+  "check_id": "profile-node-shape-fit",
+  "also": [
+   "presubmit-dry-run"
+  ],
+  "reason": "Fit to the target cluster needs profile data (L for partitions, features, GPU GRES); module availability per partition is not collected, and a live dry run covers the scheduler side."
+ },
+ {
+  "id": "AP-J04",
+  "group": "M7.2.4",
+  "assessability": "strong",
+  "check_id": "gpu-visibility-check",
+  "reason": "A GPU request with no GPU probe in any text and no GPU metrics collector is decidable; a missing safeguard rather than a contradiction. A generated fail-fast visibility check would make it P."
+ },
+ {
+  "id": "AP-J05",
+  "group": "M4.3.1",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "The batch script starts with set -euo pipefail (src/render.rs:573); container-side helper scripts use only set -eu or set -u (verified, minor), and service commands are covered under AP-F14."
+ },
+ {
+  "id": "AP-J06",
+  "group": "M4.3.1",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Unchecked cd/mkdir/source exist only in pass-through text; setup and hook lines inherit set -euo pipefail, so the residual is service command text. Mining rule."
+ },
+ {
+  "id": "AP-J07",
+  "group": "M7.1.1",
+  "assessability": "raw-only",
+  "check_id": "command-text-rules",
+  "reason": "Generated deletions are quoted, guarded by set -u and rooted at per-job paths; rm -rf \"$VAR\" in setup, hook or command text is lexical."
+ },
+ {
+  "id": "AP-J08",
+  "group": "M1.1.1",
+  "assessability": "definite",
+  "check_id": "control-chars-in-text",
+  "reason": "CR in rendered shell text or env values is always wrong and visible in the spec; YAML normalises CRLF in the compose file, so the residual paths are escaped \\r, env_file content and invisible Unicode (the latter only a warning).",
+  "also": [
+   "fix-header-newline-injection"
+  ]
+ },
+ {
+  "id": "AP-J09",
+  "group": "M1.1.1",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "The entry gives no concrete form; the decidable variant (backslash followed by whitespace at end of line) is a raw-script lexical rule. Mining only; setup/script text is too rare a carrier to justify a check."
+ },
+ {
+  "id": "AP-J10",
+  "group": "M7.1.2",
+  "assessability": "strong",
+  "check_id": "env-var-rules",
+  "reason": "Upper-case names are conventional for env maps; the decidable hazard is a key that collides with generator-owned batch-shell variables (JOB_ROOT, STATE_FILE, ...) or reserved prefixes (SLURM_*, HPC_COMPOSE_*, ENROOT_*)."
+ },
+ {
+  "id": "AP-J11",
+  "group": "M7.1.2",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Locale-sensitive text processing happens in user payloads; single source with benign agreement in most cases."
+ },
+ {
+  "id": "AP-J12",
+  "group": "M7.1.1",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Whether a loop terminates is undecidable statically; a busy runaway loop looks like work to the watchdog, and monitoring flags were mostly legitimate (benign)."
+ },
+ {
+  "id": "AP-J13",
+  "group": "M4.5.1",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T5: seeding happens inside the application; sweeps already supply a per-trial seed variable."
+ },
+ {
+  "id": "AP-J14",
+  "group": "M1.3.2",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Conflict entry. The generated script is cwd-independent; reliance on the working directory only shows as relative paths in command, script or setup text. Mining rule."
+ },
+ {
+  "id": "AP-J15",
+  "group": "M1.3.2",
+  "assessability": "raw-only",
+  "check_id": "command-text-rules",
+  "reason": "$0/BASH_SOURCE path derivation is visible only in script text; in hpc-compose only setup and hook text can carry it. Precise lexical rule, shared with the raw-script analyzer."
+ },
+ {
+  "id": "AP-J16",
+  "group": "M7.1.3",
+  "assessability": "strong",
+  "check_id": "path-existence-preflight",
+  "reason": "Typed paths are checked for existence on the submission host (L); stage_in sources, chdir, resume.path and absolute argv paths are not. A path created by an earlier service or only on compute nodes is benign, so warn."
+ },
+ {
+  "id": "AP-J17",
+  "group": "M7.3.3",
+  "assessability": "strong",
+  "check_id": "module-environment-lint",
+  "reason": "Hash-bearing Spack install paths in typed path strings (spack.view, volumes, env values) are decidable by pattern; warn and point to modules or a Spack view."
+ },
+ {
+  "id": "AP-J18",
+  "group": "M7.1.3",
+  "assessability": "profile",
+  "check_id": null,
+  "reason": "Site-specific (JSC) project directory variables need site data; single source."
+ },
+ {
+  "id": "AP-J20",
+  "group": "M7.1.2",
+  "assessability": "strong",
+  "check_id": "name-path-charset",
+  "reason": "Whitespace, control or non-ASCII characters in job_name, output/error/chdir, cache_dir, scratch.base or volume paths are decidable; they are legal and quoted by the renderer, so warn."
+ },
+ {
+  "id": "AP-J21",
+  "group": "M7.1.3",
+  "assessability": "strong",
+  "check_id": "path-existence-preflight",
+  "reason": "A user-set output/error directory that does not exist makes Slurm fail before the script runs; decidable on the shared file system at submission. The stated benign case (a linter skipping output files) concerns files, not directories, but keeps the class at strong; hpc-compose can create the directory as it does for the default log."
+ },
+ {
+  "id": "AP-J22",
+  "group": "M7.2.1",
+  "assessability": "prevented",
+  "check_id": "output-pattern-lint",
+  "reason": "Real submissions always bake an explicit --output with %j (src/render.rs:519-541). Residual: a user-set output/error pattern without %j/%A (or %a for arrays)."
+ },
+ {
+  "id": "AP-J23",
+  "group": "M7.2.1",
+  "assessability": "strong",
+  "check_id": "unbuffered-output-default",
+  "reason": "A Python argv[0] without -u and no PYTHONUNBUFFERED is decidable from exec-form commands and env maps; whether live output matters is intent. Exporting PYTHONUNBUFFERED=1 by default in generated steps would make it P."
+ },
+ {
+  "id": "AP-J24",
+  "group": "M7.2.1",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "crontab/scrontab entries are outside hpc-compose's model; /dev/null redirects in command text are raw-only."
+ },
+ {
+  "id": "AP-J25",
+  "group": "M7.2.1",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "A job name is always rendered (src/render.rs:372-377), steps are named hpc-compose:<service>; only its descriptiveness is open."
+ },
+ {
+  "id": "AP-J26",
+  "group": "M7.2.2",
+  "assessability": "prevented",
+  "check_id": "job-context-banner",
+  "reason": "Runtime context is recorded out of band (state.json, submission record, sampler metadata, timestamped service logs); the batch output itself has no banner, which a small render change would add."
+ },
+ {
+  "id": "AP-J27",
+  "group": "M7.2.2",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Per-step timing and usage exist as commands over tracked jobs (stats --accounting, inspect --rightsize, score); commands inside one service string stay untimed."
+ },
+ {
+  "id": "AP-J28",
+  "group": "M7.3.1",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "The rendered script, spec snapshot and submission record are persisted per job id and can be bundled (src/job/bundle.rs); placing them next to results remains a user step."
+ },
+ {
+  "id": "AP-J29",
+  "group": "M6.3.2",
+  "assessability": "strong",
+  "check_id": "literal-secret-lint",
+  "reason": "An env key with a sensitive name (is_sensitive_name) and a literal value rather than a secrets: reference is decidable before interpolation; names are a heuristic, so warn. The rendered script still holds resolved secrets (0600) and the notebook token is in argv."
+ },
+ {
+  "id": "AP-J30",
+  "group": "M6.3.2",
+  "assessability": "raw-only",
+  "check_id": "command-text-rules",
+  "reason": "chmod 777, curl | sh, --insecure and pip --trusted-host appear only in prepare, setup, hook or command text; exact lexical patterns."
+ },
+ {
+  "id": "AP-J31",
+  "group": "M6.3.2",
+  "assessability": "raw-only",
+  "check_id": "notebook-preset-hardening",
+  "reason": "Bind addresses appear only in command text. hpc-compose's own notebook preset binds 0.0.0.0 on a fixed port with the token in argv (generated)."
+ },
+ {
+  "id": "AP-J32",
+  "group": "M4.5.1",
+  "assessability": "strong",
+  "check_id": "fixed-port-lint",
+  "reason": "Literal ports in readiness, env values or exec-form argv are decidable; whether nodes are shared is not in the spec, so warn and suggest a job-derived port. hpc-compose's own rendezvous port is job-derived."
+ },
+ {
+  "id": "AP-J33",
+  "group": "M6.1.3",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T4: intent cannot be read from code or telemetry."
+ },
+ {
+  "id": "AP-J34",
+  "group": "M5.2.5",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "Stack limits are setup text or env values; whether an application is stack-hungry is T3/T4 data."
+ },
+ {
+  "id": "AP-J35",
+  "group": "M5.2.5",
+  "assessability": "raw-only",
+  "check_id": "command-text-rules",
+  "reason": "ulimit -c unlimited lives in setup or command text; combined with the resolved task count from the plan it is decidable; small debug runs are benign."
+ },
+ {
+  "id": "AP-J36",
+  "group": "M7.2.3",
+  "assessability": "runtime",
+  "check_id": null,
+  "reason": "Deciding that the trace buffer is too small needs a summary-run size estimate (T4); tool-specific settings inside user commands."
+ },
+ {
+  "id": "AP-J37",
+  "group": "M7.3.2",
+  "assessability": "prevented",
+  "check_id": null,
+  "reason": "Conflict. Every hpc-compose submission goes through a saved rendered script; raw --wrap is rejected (src/spec/raw_options.rs:154-163)."
+ },
+ {
+  "id": "AP-J38",
+  "group": "M4.4.4",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "T5: whether a literal is an input edited by hand between submissions cannot be decided from one file."
+ },
+ {
+  "id": "AP-J39",
+  "group": "M7.3.2",
+  "assessability": "raw-only",
+  "check_id": null,
+  "reason": "A layout convention for script text; the renderer writes one directive per line and the spec shows the fields side by side with numeric checks."
+ },
+ {
+  "id": "AP-J40",
+  "group": "M7.3.2",
+  "assessability": "not-safe",
+  "check_id": null,
+  "reason": "Borderline (H3), T5: a compose spec holds scheduler fields and sweep parameters in one file by design."
+ }
+]

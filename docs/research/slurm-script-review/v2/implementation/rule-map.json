@@ -1,0 +1,436 @@
+{
+ "about": "Mapping from hpc-compose rule codes to catalog entries (handoff-detection.md step 3). 'existing' maps the current HPC lint codes to the AP entries they detect (primary first; derived from the S13 coverage evidence and the P/L verification), as the alias table for the catalog-coded rule architecture (rule-architecture.md). 'internal' marks rules with no catalog entry. 'new' lists the catalog codes that src/rules/checks.rs emits (wave 2d batch 1, 2026-10-07), with the checks.json check and the function that implements each. Decision 2026-10-07 (user): findings are coded by catalog ID (AP-xxx); the HPC codes stay as aliases.",
+ "existing": {
+  "HPC001": {
+   "primary": "AP-F25",
+   "related": [],
+   "note": "service_started edge on a service with readiness; detects dispatch before readiness"
+  },
+  "HPC002": {
+   "primary": "AP-B07",
+   "related": [
+    "AP-B06"
+   ],
+   "note": "coarse memory-per-CPU band; proxy only, miscounts multi-node CPUs (defect #1)"
+  },
+  "HPC003": {
+   "primary": null,
+   "related": [
+    "AP-F14",
+    "AP-I33"
+   ],
+   "note": "internal: failure_policy ignore with a writable shared mount"
+  },
+  "HPC004": {
+   "primary": "AP-I06",
+   "related": [
+    "AP-H34"
+   ],
+   "note": "cache_dir under a node-local root"
+  },
+  "HPC005": {
+   "primary": "AP-I06",
+   "related": [
+    "AP-H34"
+   ],
+   "note": "volume host path under a node-local root"
+  },
+  "HPC006": {
+   "primary": null,
+   "related": [
+    "AP-F25"
+   ],
+   "note": "internal: implicit depends_on condition (fixable)"
+  },
+  "HPC007": {
+   "primary": "AP-H14",
+   "related": [],
+   "note": "mutable or missing image tag"
+  },
+  "HPC008": {
+   "primary": "AP-D11",
+   "related": [
+    "AP-D12"
+   ],
+   "note": "explicit task total above nodes x ntasks_per_node"
+  },
+  "HPC009": {
+   "primary": "AP-B05",
+   "related": [
+    "AP-A05"
+   ],
+   "note": "bare memory number without unit"
+  },
+  "HPC010": {
+   "primary": "AP-D22",
+   "related": [
+    "AP-D30",
+    "AP-D12"
+   ],
+   "note": "concurrent CPU requests above the allocation or per-node budget"
+  },
+  "HPC011": {
+   "primary": "AP-E26",
+   "related": [
+    "AP-D12"
+   ],
+   "note": "concurrent GPU requests above the budget; message wrong under --overlap (defect #6)"
+  },
+  "HPC012": {
+   "primary": "AP-D27",
+   "related": [
+    "AP-E02",
+    "AP-D30"
+   ],
+   "note": "OMP_NUM_THREADS above explicit cpus_per_task"
+  },
+  "HPC013": {
+   "primary": "AP-F25",
+   "related": [],
+   "note": "service_healthy relying on sleep readiness"
+  },
+  "HPC014": {
+   "primary": "AP-A11",
+   "related": [],
+   "note": "SBATCH_* submission environment overrides (allowlist incomplete, defect #9)"
+  },
+  "HPC900": {
+   "primary": null,
+   "related": [
+    "AP-J03",
+    "AP-A22",
+    "AP-A26",
+    "AP-A20",
+    "AP-A29",
+    "AP-D04",
+    "AP-I06"
+   ],
+   "note": "cluster-profile umbrella, split per warning: backend unavailable AP-J03; unknown partition, QOS or feature AP-A22; partition state AP-A26; time above MaxTime AP-A20; GPUs on a partition without GPU GRES AP-A29; MPI type not offered AP-D04; cache_dir or shared scratch outside shared paths AP-I06"
+  }
+ },
+ "internal": [
+  "HPC003",
+  "HPC006"
+ ],
+ "new": {
+  "AP-A01": {
+   "check": "inert-directive-lines",
+   "function": "src/rules/checks.rs directive_line"
+  },
+  "AP-A04": {
+   "check": "shell-syntax-in-directives",
+   "function": "src/rules/checks.rs shell_syntax_in_directives"
+  },
+  "AP-A06": {
+   "check": "output-pattern-lint",
+   "function": "src/rules/checks/layout.rs filename_patterns"
+  },
+  "AP-A07": {
+   "check": "constraint-expression-lint",
+   "function": "src/rules/checks/layout.rs constraint_expression"
+  },
+  "AP-A08": {
+   "check": "raw-option-value-lints",
+   "function": "src/rules/checks/raw.rs check"
+  },
+  "AP-A09": {
+   "check": "inert-directive-lines",
+   "function": "src/rules/checks.rs directive_line"
+  },
+  "AP-A11": {
+   "check": "fix-hpc014-allowlist",
+   "function": "src/rules/checks.rs environment_variables"
+  },
+  "AP-A12": {
+   "check": "step-vs-allocation-requests",
+   "function": "src/rules/checks.rs service_only_requests"
+  },
+  "AP-A32": {
+   "check": "raw-option-value-lints",
+   "function": "src/rules/checks/raw.rs check"
+  },
+  "AP-A34": {
+   "check": "export-option-semantics",
+   "function": "src/rules/checks/raw.rs export_value"
+  },
+  "AP-A36": {
+   "check": "mutable-inputs-in-queued-job",
+   "function": "src/lint.rs lint_mutable_queued_inputs"
+  },
+  "AP-A39": {
+   "check": "raw-option-conflicts",
+   "function": "src/rules/checks/raw.rs power_caps"
+  },
+  "AP-A41": {
+   "check": "raw-option-value-lints",
+   "function": "src/rules/checks/raw.rs accounting_interval"
+  },
+  "AP-B02": {
+   "check": "task-layout-lint",
+   "function": "src/rules/checks/layout.rs task_layout"
+  },
+  "AP-B03": {
+   "check": "gpu-intent-without-request",
+   "function": "src/rules/checks.rs gpu_intent"
+  },
+  "AP-B04": {
+   "check": "declared-scale-consistency",
+   "function": "src/rules/checks/layout.rs declared_rank_counts"
+  },
+  "AP-B06": {
+   "check": "mem-zero-without-exclusive",
+   "function": "src/rules/checks.rs memory_zero_without_exclusive"
+  },
+  "AP-B15": {
+   "check": "exclusive-small-job",
+   "function": "src/rules/checks/raw.rs exclusive_small_job"
+  },
+  "AP-B32": {
+   "check": "gpu-task-mapping-lint",
+   "function": "src/rules/checks.rs gpu_task_mapping"
+  },
+  "AP-C03": {
+   "check": "missing-time-request",
+   "function": "src/rules/checks.rs time_limits"
+  },
+  "AP-C06": {
+   "check": "ambiguous-time-format",
+   "function": "src/rules/checks.rs time_limits"
+  },
+  "AP-C07": {
+   "check": "time-budget-consistency",
+   "function": "src/rules/checks.rs in_job_time_budgets"
+  },
+  "AP-C10": {
+   "check": "time-budget-consistency",
+   "function": "src/rules/checks/raw.rs check"
+  },
+  "AP-C12": {
+   "check": "restart-contract-lint",
+   "function": "src/rules/checks.rs restart_contract"
+  },
+  "AP-C15": {
+   "check": "restart-contract-lint",
+   "function": "src/rules/checks.rs restart_contract"
+  },
+  "AP-D01": {
+   "check": "unused-allocated-nodes",
+   "function": "src/rules/checks.rs unused_allocated_nodes"
+  },
+  "AP-D07": {
+   "check": "env-var-rules",
+   "function": "src/rules/checks.rs environment_variables"
+  },
+  "AP-D11": {
+   "check": "task-layout-lint",
+   "function": "src/rules/checks/layout.rs task_layout"
+  },
+  "AP-D13": {
+   "check": "duplicated-launch-lint",
+   "function": "src/rules/checks.rs duplicated_launches"
+  },
+  "AP-D16": {
+   "check": "raw-option-conflicts",
+   "function": "src/rules/checks/raw.rs check"
+  },
+  "AP-D23": {
+   "check": "concurrent-step-shares",
+   "function": "src/rules/checks.rs concurrent_step_shares"
+  },
+  "AP-D24": {
+   "check": "concurrent-step-shares",
+   "function": "src/rules/checks.rs concurrent_step_shares"
+  },
+  "AP-D27": {
+   "check": "thread-count-lint",
+   "function": "src/rules/checks.rs thread_counts"
+  },
+  "AP-D29": {
+   "check": "thread-count-lint",
+   "function": "src/rules/checks.rs thread_counts"
+  },
+  "AP-D35": {
+   "check": "duplicated-launch-lint",
+   "function": "src/rules/checks.rs duplicated_launches"
+  },
+  "AP-D36": {
+   "check": "gpu-task-mapping-lint",
+   "function": "src/rules/checks.rs gpu_task_mapping"
+  },
+  "AP-D46": {
+   "check": "distributed-launch-lint",
+   "function": "src/rules/checks.rs distributed_launches"
+  },
+  "AP-D47": {
+   "check": "distributed-launch-lint",
+   "function": "src/rules/checks.rs distributed_launches"
+  },
+  "AP-E10": {
+   "check": "binding-lint",
+   "function": "src/rules/checks/layout.rs thread_affinity"
+  },
+  "AP-E11": {
+   "check": "binding-lint",
+   "function": "src/rules/checks/layout.rs thread_affinity"
+  },
+  "AP-E12": {
+   "check": "binding-lint",
+   "function": "src/rules/checks/layout.rs binding_values"
+  },
+  "AP-E16": {
+   "check": "binding-lint",
+   "function": "src/rules/checks/layout.rs binding_values"
+  },
+  "AP-E18": {
+   "check": "gpu-task-mapping-lint",
+   "function": "src/rules/checks.rs gpu_task_mapping"
+  },
+  "AP-E19": {
+   "check": "binding-lint",
+   "function": "src/rules/checks/layout.rs thread_affinity"
+  },
+  "AP-E21": {
+   "check": "option-conflicts",
+   "function": "src/rules/checks.rs allocation_gpus_per_task"
+  },
+  "AP-E22": {
+   "check": "env-var-rules",
+   "function": "src/rules/checks.rs environment_variables"
+  },
+  "AP-E24": {
+   "check": "env-var-rules",
+   "function": "src/rules/checks.rs environment_variables"
+  },
+  "AP-E26": {
+   "check": "gpu-task-mapping-lint",
+   "function": "src/rules/checks.rs gpu_task_mapping"
+  },
+  "AP-E28": {
+   "check": "env-var-rules",
+   "function": "src/rules/checks.rs environment_variables"
+  },
+  "AP-E30": {
+   "check": "raw-option-value-lints",
+   "function": "src/rules/checks/raw.rs oversubscribe"
+  },
+  "AP-E34": {
+   "check": "raw-option-value-lints",
+   "function": "src/rules/checks/raw.rs check"
+  },
+  "AP-E35": {
+   "check": "raw-option-value-lints",
+   "function": "src/rules/checks/raw.rs check"
+  },
+  "AP-F08": {
+   "check": "restart-contract-lint",
+   "function": "src/rules/checks.rs restart_contract"
+  },
+  "AP-G05": {
+   "check": "array-lint",
+   "function": "src/rules/checks.rs arrays"
+  },
+  "AP-G06": {
+   "check": "array-lint",
+   "function": "src/rules/checks.rs arrays"
+  },
+  "AP-G08": {
+   "check": "array-lint",
+   "function": "src/rules/checks.rs arrays"
+  },
+  "AP-G11": {
+   "check": "after-job-lint",
+   "function": "src/rules/checks/raw.rs after_job_failure_path"
+  },
+  "AP-G35": {
+   "check": "phase-demand-lint",
+   "function": "src/rules/checks/layout.rs phase_demand"
+  },
+  "AP-H02": {
+   "check": "module-environment-lint",
+   "function": "src/rules/checks/software.rs modules"
+  },
+  "AP-H05": {
+   "check": "module-environment-lint",
+   "function": "src/rules/checks/software.rs modules"
+  },
+  "AP-H06": {
+   "check": "module-environment-lint",
+   "function": "src/rules/checks/software.rs modules"
+  },
+  "AP-H09": {
+   "check": "env-var-rules",
+   "function": "src/rules/checks.rs environment_variables"
+  },
+  "AP-H13": {
+   "check": "module-environment-lint",
+   "function": "src/rules/checks/software.rs modules"
+  },
+  "AP-H39": {
+   "check": "volume-safety-lint",
+   "function": "src/rules/checks/software.rs volumes"
+  },
+  "AP-H40": {
+   "check": "volume-safety-lint",
+   "function": "src/rules/checks/software.rs volumes"
+  },
+  "AP-H43": {
+   "check": "apptainer-gpu-flag",
+   "function": "src/rules/checks.rs gpu_intent"
+  },
+  "AP-H53": {
+   "check": "env-var-rules",
+   "function": "src/rules/checks.rs environment_variables"
+  },
+  "AP-I03": {
+   "check": "storage-tier-lint",
+   "function": "src/rules/checks/layout.rs temporary_storage"
+  },
+  "AP-I05": {
+   "check": "prepare-cache-dirs",
+   "function": "src/rules/checks/software.rs framework_caches"
+  },
+  "AP-I09": {
+   "check": "scratch-without-stage-out",
+   "function": "src/rules/checks.rs results_on_job_scoped_storage"
+  },
+  "AP-I10": {
+   "check": "scratch-capacity-request",
+   "function": "src/rules/checks/raw.rs scratch_capacity"
+  },
+  "AP-I14": {
+   "check": "stage-in-prefetch",
+   "function": "src/rules/checks/layout.rs temporary_storage"
+  },
+  "AP-I33": {
+   "check": "shared-writable-path",
+   "function": "src/rules/checks/layout.rs shared_writers"
+  },
+  "AP-J10": {
+   "check": "env-var-rules",
+   "function": "src/rules/checks/software.rs reserved_environment"
+  },
+  "AP-J17": {
+   "check": "module-environment-lint",
+   "function": "src/rules/checks/software.rs spack_paths"
+  },
+  "AP-J20": {
+   "check": "name-path-charset",
+   "function": "src/rules/checks/layout.rs names_and_paths"
+  },
+  "AP-J29": {
+   "check": "literal-secret-lint",
+   "function": "src/lint.rs lint_literal_secrets"
+  },
+  "AP-J32": {
+   "check": "fixed-port-lint",
+   "function": "src/rules/checks/layout.rs fixed_ports"
+  }
+ },
+ "prevented_by_render": {
+  "AP-J23": "src/render.rs render_service (launch_env PYTHONUNBUFFERED=1); src/launch_environment.rs LaunchDefaults",
+  "AP-D28": "src/render.rs render_service (launch_env OMP_NUM_THREADS); src/launch_environment.rs LaunchDefaults",
+  "AP-I04": "src/render.rs render_service (launch_env TMPDIR in the scratch block)",
+  "AP-A33": "src/render.rs submit_args_restrict_export (export SLURM_EXPORT_ENV=ALL)",
+  "AP-I05 (Apptainer prepare cache)": "src/prepare.rs sif_cache_env"
+ }
+}

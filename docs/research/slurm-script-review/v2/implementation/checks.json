@@ -1,0 +1,2031 @@
+{
+ "about": "Distinct checks from the detection assessment (handoff-detection.md step 1). Source of truth for tools/assessment.py render; entries per check are listed in assessment.json.",
+ "checks": [
+  {
+   "id": "submit-args-inert-entry",
+   "title": "Reject submit_args entries that lex to no option (leading '#', comment-only)",
+   "kind": "fix-defect",
+   "defect": 8,
+   "location": "src/spec/raw_options.rs",
+   "fields": [
+    "x-slurm.submit_args"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "Silent loss of a requested option; one-line validation with a clear remedy.",
+   "status": "done",
+   "tests": [
+    "src/spec/tests.rs raw_submit_lexer_rejects_malformed_directives_at_the_entry"
+   ]
+  },
+  {
+   "id": "inert-directive-lines",
+   "title": "Warn on #SBATCH and foreign directive lines (#PBS, #BSUB, #$) in setup, service script/command and hook text",
+   "kind": "lint-warning",
+   "location": "src/lint.rs (new HPC rule) over x-slurm.setup, services.*.script/command, hooks",
+   "fields": [
+    "x-slurm.setup",
+    "services.*.script",
+    "services.*.command",
+    "services.*.x-slurm.hooks"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "Migrated scripts pasted into setup/script keep their headers; the requests are silently lost. Line regex, no false positive beyond deliberate comments.",
+   "status": "partial",
+   "pending": [
+    "AP-A02"
+   ],
+   "tests": [
+    "src/rules/checks/tests.rs directive_lines_in_setup_and_scripts_are_reported"
+   ],
+   "note": "hook text is not yet scanned"
+  },
+  {
+   "id": "control-chars-in-text",
+   "title": "Reject CR in shell text, env values and env_file lines; warn on BOM, NBSP, zero-width and bidi characters",
+   "kind": "validation-error",
+   "location": "src/spec/validation.rs (extend validate_sbatch_safe_string use)",
+   "fields": [
+    "x-slurm.setup",
+    "services.*.command",
+    "services.*.script",
+    "services.*.environment",
+    "services.*.env_file",
+    "hooks"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "YAML already normalises CRLF in the compose file, so incidence in specs is low; worth it mainly for env_file content."
+  },
+  {
+   "id": "shell-syntax-in-directives",
+   "title": "Warn when an #SBATCH value still contains $, backticks or ~ after interpolation",
+   "kind": "lint-warning",
+   "location": "src/lint.rs over the planned #SBATCH values (typed strings and lexed submit_args)",
+   "fields": [
+    "x-slurm.job_name",
+    "x-slurm.output",
+    "x-slurm.error",
+    "x-slurm.chdir",
+    "x-slurm.submit_args",
+    "other typed x-slurm strings"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "T1 with 13 families and F1; values reach #SBATCH verbatim, so the check is exact after interpolation.",
+   "status": "done",
+   "tests": [
+    "src/rules/checks/tests.rs shell_syntax_left_in_directive_values_is_reported"
+   ]
+  },
+  {
+   "id": "typed-value-grammar",
+   "title": "Validate memory and GPU gres grammar of typed fields (integer + K/M/G/T, gpu[:type]:N with N >= 1)",
+   "kind": "validation-error",
+   "location": "src/spec/validation.rs",
+   "fields": [
+    "x-slurm.mem",
+    "x-slurm.mem_per_gpu",
+    "x-slurm.gres",
+    "services.*.x-slurm.mem_per_gpu",
+    "services.*.x-slurm.gres"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "Extends existing load-time grammar checks (time, array, dependency) to the fields that still pass '1.5G' or '4X'; follow Slurm's accepted suffixes exactly.",
+   "status": "done",
+   "tests": [
+    "src/spec/tests.rs gpu_gres_entries_need_a_positive_whole_count",
+    "src/spec/tests.rs memory_sizes_follow_slurm_grammar"
+   ],
+   "note": "A trailing B after the unit (32GB) is accepted, because Slurm reads only the first suffix character."
+  },
+  {
+   "id": "output-pattern-lint",
+   "title": "Lint output/error/chdir patterns (%A/%a without array, %t at batch level, % in chdir)",
+   "kind": "lint-warning",
+   "location": "src/lint.rs",
+   "fields": [
+    "x-slurm.output",
+    "x-slurm.error",
+    "x-slurm.chdir",
+    "x-slurm.array"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Default pattern is already correct; only user-set patterns are affected.",
+   "tests": [
+    "src/rules/checks/tests.rs filename_patterns_names_ports_and_writers_are_checked"
+   ],
+   "status": "partial",
+   "pending": [
+    "AP-J22"
+   ]
+  },
+  {
+   "id": "constraint-expression-lint",
+   "title": "Parse x-slurm.constraint and warn on ambiguous operator structure",
+   "kind": "lint-warning",
+   "location": "src/lint.rs (small constraint parser)",
+   "fields": [
+    "x-slurm.constraint",
+    "x-slurm.nodes"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Needs a grammar parser; few families and constraint expressions are rare in specs.",
+   "tests": [
+    "src/rules/checks/tests.rs constraints_layouts_rank_counts_and_phases_are_checked"
+   ],
+   "status": "done"
+  },
+  {
+   "id": "raw-option-value-lints",
+   "title": "Value lints over lexed submit_args/extra_srun_args tokens (bare memory, bare --begin clock time, ...)",
+   "kind": "lint-warning",
+   "location": "src/lint.rs using src/spec/raw_options.rs lexer",
+   "fields": [
+    "x-slurm.submit_args",
+    "services.*.x-slurm.extra_srun_args"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Raw options are the escape hatch, so incidence is lower than for typed fields; group the value rules into one pass.",
+   "tests": [
+    "src/rules/checks/tests.rs raw_option_values_are_checked"
+   ],
+   "status": "partial",
+   "pending": [
+    "AP-I13"
+   ]
+  },
+  {
+   "id": "ambiguous-time-format",
+   "title": "Warn on MM:SS or bare-minute time values and print the normalised HH:MM:SS reading",
+   "kind": "lint-warning",
+   "location": "src/lint.rs",
+   "fields": [
+    "x-slurm.time",
+    "services.*.x-slurm.time_limit",
+    "raw --time tokens"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "A job killed after 24 minutes instead of 24 hours is a common, costly misreading; exact predicate.",
+   "status": "partial",
+   "tests": [
+    "src/rules/checks/tests.rs missing_and_minutes_seconds_time_limits_are_reported"
+   ],
+   "note": "bare-minute values (time: 60) are not yet flagged"
+  },
+  {
+   "id": "fix-runtime-mem-units",
+   "title": "Read a bare x-slurm.mem as MB in rightsize and score",
+   "kind": "fix-defect",
+   "defect": 4,
+   "location": "src/job/rightsize.rs:425, src/job/score.rs:963",
+   "fields": [
+    "x-slurm.mem"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "Runtime advice disagrees with Slurm and HPC009 by a factor of 2^20.",
+   "status": "done",
+   "tests": [
+    "src/memory.rs slurm_memory_requests_read_bare_numbers_as_megabytes"
+   ]
+  },
+  {
+   "id": "missing-time-request",
+   "title": "Warn when x-slurm.time is unset after resource profiles; quote the profile partition default_time/max_time",
+   "kind": "lint-warning",
+   "location": "src/lint.rs (profile quote in src/preflight.rs)",
+   "fields": [
+    "x-slurm.time",
+    "x-slurm.resources",
+    "profile partitions[].default_time"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "T1 with 13+ families; the profile already records default_time but nothing reads it.",
+   "status": "partial",
+   "pending": [
+    "AP-A10"
+   ],
+   "tests": [
+    "src/rules/checks/tests.rs missing_and_minutes_seconds_time_limits_are_reported"
+   ],
+   "note": "profile default_time/max_time are not yet quoted"
+  },
+  {
+   "id": "task-layout-lint",
+   "title": "Warn on multi-node layouts without ntasks_per_node, ntasks not divisible by nodes, or no task count at all",
+   "kind": "lint-warning",
+   "location": "src/lint.rs (next to HPC008)",
+   "fields": [
+    "x-slurm.nodes",
+    "x-slurm.ntasks",
+    "x-slurm.ntasks_per_node",
+    "services.*.x-slurm.*"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Complements HPC008; uneven layouts are sometimes intended, so value depends on false-positive rate in examples.",
+   "tests": [
+    "src/rules/checks/tests.rs constraints_layouts_rank_counts_and_phases_are_checked"
+   ],
+   "status": "done"
+  },
+  {
+   "id": "gpu-intent-without-request",
+   "title": "Warn when GPU intent (runtime.gpu, GPU metrics or watchdog, GPU partition/feature in a profile) has no GPU request at any scope; inversely, a GPU request with runtime.gpu: none (no --nv/passthrough)",
+   "kind": "lint-warning",
+   "location": "src/lint.rs; profile part in src/preflight.rs",
+   "fields": [
+    "runtime.gpu",
+    "x-slurm.metrics.collectors",
+    "x-slurm.watchdog.gpu",
+    "x-slurm.gpus*",
+    "x-slurm.gres"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "T1, 12 families, F1/F3/F4/F8; the strongest intent signals are typed fields.",
+   "status": "partial",
+   "tests": [
+    "src/rules/checks/tests.rs gpu_intent_and_disabled_passthrough_are_reported"
+   ],
+   "note": "GPU partitions or features from a cluster profile are not yet read"
+  },
+  {
+   "id": "profile-managed-options",
+   "title": "Profile list of site-managed or forbidden options; preflight warns when the spec sets them and the renderer skips its default --output",
+   "kind": "preflight-profile",
+   "location": "src/cluster.rs, src/preflight.rs, src/render.rs",
+   "fields": [
+    "new profile slurm.managed"
+   ],
+   "fields_exist": "no",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Needs a new hand-written profile field; few sources."
+  },
+  {
+   "id": "fix-hpc014-allowlist",
+   "title": "Add SBATCH_ACCOUNT/PARTITION/QOS/TIMELIMIT/RESERVATION (and SBATCH_EXPORT) to the HPC014 allowlist, compare memory after unit normalisation",
+   "kind": "fix-defect",
+   "defect": 9,
+   "location": "src/submission_environment.rs",
+   "fields": [
+    "submission environment"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "The catalog's own example (SBATCH_ACCOUNT in .bashrc) is missed; table extension.",
+   "status": "done",
+   "tests": [
+    "src/submission_environment.rs account_partition_qos_time_and_reservation_overrides_are_reported"
+   ]
+  },
+  {
+   "id": "option-conflicts",
+   "title": "Reject mutually exclusive or incomplete option combinations per scope (GPU count with GPU gres, hint with cpu_bind, typed mem with raw --mem-per-cpu, gpus_per_task without a task count, ...)",
+   "kind": "validation-error",
+   "defect": 7,
+   "location": "src/spec/mod.rs / src/spec/validation.rs (next to the three existing pair checks)",
+   "fields": [
+    "x-slurm.*",
+    "services.*.x-slurm.*",
+    "x-slurm.submit_args"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "Defect #7 (hint with cpu_bind) is done as a validation error; the other pairs (GPU count with GPU gres, typed mem with raw --mem-per-cpu, gpus_per_task without a task count) remain for wave 2, each checked against the manuals first.",
+   "status": "done",
+   "tests": [
+    "src/rules/checks/tests.rs allocation_gpus_per_task_needs_a_task_count",
+    "src/spec/tests.rs gpus_per_node_with_gpu_gres_is_rejected_in_both_scopes",
+    "src/spec/tests.rs raw_options_contradicting_typed_fields_are_rejected",
+    "tests/cli_spec.rs hint_with_cpu_bind_in_one_scope_is_rejected"
+   ],
+   "note": "gpus_per_task without a task count is a warning (AP-E21), since hpc-compose node counts are never ranges. Unchecked: --gpu-freq with MPS/shard GRES, typed versus untyped GRES between job and step."
+  },
+  {
+   "id": "raw-option-abbreviations",
+   "title": "Resolve unambiguous getopt_long abbreviations (--sig=, --nod=, --part=) in the raw option lexer before typed-owned checks",
+   "kind": "fix-defect",
+   "location": "src/spec/raw_options.rs",
+   "fields": [
+    "x-slurm.submit_args",
+    "services.*.x-slurm.extra_srun_args"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "Verified bypasses ('--exclus', '--het-g', '--cpus-per-t') undermine the prevented claims of AP-D15, A14, D49, D50 and the L claims of A15, D12; resolve abbreviations against the sbatch/srun long-option tables (unambiguous prefixes only).",
+   "status": "done",
+   "tests": [
+    "src/spec/tests.rs raw_options_reject_abbreviated_long_option_names"
+   ]
+  },
+  {
+   "id": "fix-cpu-bind-scope",
+   "title": "Stop rendering top-level cpu_bind as #SBATCH --cpu-bind (and for salloc); pass it to service steps or reject it at top level",
+   "kind": "fix-defect",
+   "defect": 2,
+   "location": "src/render.rs:492-494, src/commands/runtime/resources.rs:260, tests/cli_spec.rs:1974, docs/src/spec-reference.md:261",
+   "fields": [
+    "x-slurm.cpu_bind"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "hpc-compose generates the anti-pattern itself (verified against the sbatch manual). Check the other top-level step options (hint, distribution, mem_bind, gpu_bind) for scope in the same change.",
+   "status": "done",
+   "tests": [
+    "tests/cli_spec.rs top_level_cpu_bind_is_exported_for_steps_instead_of_an_sbatch_directive"
+   ]
+  },
+  {
+   "id": "fix-step-cpus-per-task",
+   "title": "Pass allocation cpus_per_task to steps without their own value (SRUN_CPUS_PER_TASK or -c)",
+   "kind": "fix-defect",
+   "defect": 3,
+   "location": "src/render/command.rs:143, src/job/rightsize.rs:526",
+   "fields": [
+    "x-slurm.cpus_per_task",
+    "services.*.x-slurm.cpus_per_task"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "Render side verified; the Slurm effect is version-dependent (22.05-23.02 give steps one CPU, 23.11 restored inheritance), so behaviour differs by site. Export SRUN_CPUS_PER_TASK only when SLURM_CPUS_PER_TASK is set and make rightsize use the same effective value.",
+   "status": "done",
+   "tests": [
+    "src/render/tests.rs allocation_cpus_per_task_reaches_steps_on_every_slurm_version"
+   ]
+  },
+  {
+   "id": "partition-list-lint",
+   "title": "Note unordered semantics of comma-separated partitions; run per-partition profile checks on each element",
+   "kind": "lint-warning",
+   "location": "src/lint.rs, src/cluster.rs",
+   "fields": [
+    "x-slurm.partition"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "no",
+   "reason": "T3 with 2 families and a recommending site; informational value only."
+  },
+  {
+   "id": "declared-scale-consistency",
+   "title": "Compare declared job-wide figures (parallelism, mpi.expected_ranks, NPROC_PER_NODE) with per-node GPU/task counts x nodes",
+   "kind": "lint-warning",
+   "location": "src/spec/validation.rs (validate_parallelism), src/preflight.rs",
+   "fields": [
+    "x-slurm.parallelism",
+    "services.*.x-slurm.mpi.expected_ranks",
+    "services.*.environment.NPROC_PER_NODE",
+    "x-slurm.gpus_per_node",
+    "x-slurm.nodes"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Partly exists (parallelism vs gpus_per_node); generalising needs care to avoid false positives.",
+   "tests": [
+    "src/rules/checks/tests.rs constraints_layouts_rank_counts_and_phases_are_checked"
+   ],
+   "status": "done"
+  },
+  {
+   "id": "mem-zero-without-exclusive",
+   "title": "Warn when x-slurm.mem is 0 (any unit) without an --exclusive token",
+   "kind": "lint-warning",
+   "location": "src/lint.rs",
+   "fields": [
+    "x-slurm.mem",
+    "x-slurm.submit_args"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "T1, 5 families; pairs with the HPC002 mem-0 fix.",
+   "status": "done",
+   "tests": [
+    "src/rules/checks/tests.rs memory_zero_needs_exclusive_nodes"
+   ]
+  },
+  {
+   "id": "fix-hpc002-per-node-mem",
+   "title": "HPC002: divide per-node mem by CPUs per node, not by the allocation total; skip mem 0",
+   "kind": "fix-defect",
+   "defect": 1,
+   "location": "src/lint.rs:369-417, allocation_cpu_count at :538",
+   "fields": [
+    "x-slurm.mem",
+    "x-slurm.nodes",
+    "x-slurm.ntasks_per_node",
+    "x-slurm.cpus_per_task"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "Verified false warnings on multi-node jobs; user deferred it to now.",
+   "status": "done",
+   "tests": [
+    "src/lint.rs hpc002_divides_per_node_memory_by_cpus_per_node_and_skips_mem_zero"
+   ]
+  },
+  {
+   "id": "raw-option-conflicts",
+   "title": "Lint lexed raw tokens against typed fields (--overcommit with ntasks_per_node, --mem-per-cpu with mem, --exclusive vs mem, ...)",
+   "kind": "lint-warning",
+   "location": "src/lint.rs using src/spec/raw_options.rs",
+   "fields": [
+    "x-slurm.submit_args",
+    "services.*.x-slurm.extra_srun_args"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Raw options are the escape hatch; group with raw-option-value-lints.",
+   "tests": [
+    "src/rules/checks/tests.rs raw_options_against_layout_dependencies_and_steps"
+   ],
+   "status": "done"
+  },
+  {
+   "id": "fix-srun-dependency-flag",
+   "title": "Add --dependency/-d to the srun-owned flag table with a depends_on/after_job hint",
+   "kind": "fix-defect",
+   "defect": 11,
+   "location": "src/spec/raw_options.rs:89-112",
+   "fields": [
+    "services.*.x-slurm.extra_srun_args"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "One table entry; the correct constructs already exist.",
+   "status": "done",
+   "tests": [
+    "src/spec/tests.rs service_extra_srun_args_reject_dependency_options"
+   ]
+  },
+  {
+   "id": "step-vs-allocation-requests",
+   "title": "Service step requests without a matching allocation request: service GPUs with no allocation GPU request, service cpus_per_task or per-node CPU products above (or without) the allocation's",
+   "kind": "lint-warning",
+   "location": "src/planner.rs (CAP-plan-08) / src/static_analysis.rs",
+   "fields": [
+    "x-slurm.gpus*",
+    "x-slurm.gres",
+    "x-slurm.cpus_per_task",
+    "x-slurm.ntasks_per_node",
+    "services.*.x-slurm.gpus*",
+    "services.*.x-slurm.cpus_per_task",
+    "services.*.x-slurm.ntasks_per_node"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "validate_step_limit skips an unset allocation (src/planner.rs:840), so a service-only GPU request reaches srun and the step cannot be created; A12 and D12 have 5 families each. Implement after fix-step-cpus-per-task.",
+   "status": "partial",
+   "pending": [
+    "AP-D12"
+   ],
+   "tests": [
+    "src/rules/checks/tests.rs service_only_gpu_and_cpu_requests_are_reported"
+   ]
+  },
+  {
+   "id": "duplicated-launch-lint",
+   "title": "Warn when a service runs more than one task (explicit or inherited from the allocation) and nothing marks it rank-aware (no x-slurm.mpi, no framework launcher, no rank variables in its command)",
+   "kind": "lint-warning",
+   "location": "src/lint.rs / src/static_analysis.rs",
+   "fields": [
+    "x-slurm.ntasks",
+    "x-slurm.ntasks_per_node",
+    "services.*.x-slurm.ntasks",
+    "services.*.x-slurm.placement",
+    "services.*.x-slurm.mpi",
+    "services.*.command"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "D35 (28 families) and D13: inheritance and distributed placement can start a serial program or a sidecar once per task; hpc-compose-specific and cheap with the existing placement model.",
+   "status": "done",
+   "tests": [
+    "src/rules/checks/tests.rs multi_task_services_without_rank_awareness_are_reported"
+   ],
+   "note": "AP-D04 is covered only through the AP-D35/AP-D13 advice. Rank awareness is a text heuristic (rank, slurm_, hpc_compose_, MPI and framework launchers, dask, spark, ray)."
+  },
+  {
+   "id": "export-option-semantics",
+   "title": "Handle raw --export: reset SLURM_EXPORT_ENV=ALL for generated steps after --export=NONE; warn on lists without ALL/NONE; preflight names ALL,VAR overrides set in the submit shell",
+   "kind": "render-change",
+   "location": "src/render.rs (step launch env), src/lint.rs, src/submission_environment.rs",
+   "fields": [
+    "x-slurm.submit_args",
+    "services.*.environment",
+    "x-env.env"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Pending confirmation of how service environment reaches srun (defect #10 verification); sites that recommend --export=NONE would otherwise break generated steps.",
+   "tests": [
+    "src/render/tests.rs render_restores_step_export_after_restrictive_raw_export",
+    "src/rules/checks/tests.rs raw_option_values_are_checked"
+   ],
+   "status": "done",
+   "note": "Render change done: SLURM_EXPORT_ENV=ALL before generated steps when a raw --export exports less than ALL (AP-A33 prevented); AP-A34 stays a lint."
+  },
+  {
+   "id": "mutable-inputs-in-queued-job",
+   "title": "Warn when an array, sweep or dependent job mounts or runs from files inside the project tree",
+   "kind": "lint-warning",
+   "location": "src/lint.rs (repository root from the source snapshot code)",
+   "fields": [
+    "x-slurm.array",
+    "sweep",
+    "x-slurm.after_job",
+    "x-slurm.dependency",
+    "services.*.volumes",
+    "services.*.working_dir"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "8 families but no verified instance; most specs mount the project, so restrict to delayed starts to keep it quiet.",
+   "tests": [
+    "tests/cli_spec.rs lint_warns_when_queued_jobs_read_project_files"
+   ],
+   "status": "done"
+  },
+  {
+   "id": "command-text-rules",
+   "title": "Run the raw-script analyzer's lexical rules over opaque setup, hook, script and shell-form command text",
+   "kind": "command-text",
+   "location": "src/static_analysis.rs (shared with scripts/static_analysis_pilot.py rules)",
+   "fields": [
+    "x-slurm.setup",
+    "services.*.script",
+    "services.*.command",
+    "services.*.x-slurm.hooks",
+    "prologue/epilogue"
+   ],
+   "fields_exist": "yes",
+   "size": "L",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "One engine for mining and spec text; decide after the mining rule list (step 3), so rules are written once.",
+   "status": "done",
+   "tests": [
+    "src/shell_scan/rules/tests.rs"
+   ],
+   "note": "Implemented as src/shell_scan (lexical bash model, 77 catalog codes); lint runs it over spec shell text, `hpc-compose scan` over plain scripts."
+  },
+  {
+   "id": "per-task-variable-interpolation",
+   "title": "Reject unescaped references to per-task runtime variables (CUDA_VISIBLE_DEVICES, SLURM_PROCID, SLURM_LOCALID, ...) in exec-form arguments and env values; suggest $$VAR",
+   "kind": "validation-error",
+   "location": "src/spec/interpolate.rs (referenced_variables) / src/spec/validation.rs",
+   "fields": [
+    "services.*.command (exec form)",
+    "services.*.entrypoint",
+    "services.*.environment",
+    "x-env.env"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "hpc-compose-specific pitfall: load-time interpolation on the submit host silently freezes or errors on a per-task value; precise diagnosis with a one-character fix.",
+   "status": "done",
+   "tests": [
+    "src/spec/tests.rs job_time_variables_in_load_time_fields_are_rejected"
+   ],
+   "note": "Correction: $$VAR is not a remedy. Exec-form arguments and environment values reach the job as literal text, so the error points to string-form command/script or the program. The AP-G05 advice had the same mistake and is fixed."
+  },
+  {
+   "id": "unused-allocated-nodes",
+   "title": "Warn when allocated nodes are covered by no service's resolved placement",
+   "kind": "lint-warning",
+   "location": "src/static_analysis.rs (resolved placement) / src/lint.rs",
+   "fields": [
+    "x-slurm.nodes",
+    "services.*.x-slurm.placement",
+    "services.*.x-slurm.nodes"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "T2, 15 families, F3 waste of whole nodes; the planner already resolves node indices.",
+   "status": "partial",
+   "pending": [
+    "AP-D37"
+   ],
+   "tests": [
+    "src/rules/checks/tests.rs allocated_nodes_without_services_are_reported",
+    "src/rules/checks/tests.rs idle_nodes_of_huge_allocations_are_reported_as_index_ranges"
+   ]
+  },
+  {
+   "id": "env-var-rules",
+   "title": "Table-driven lint over env maps: SLURM_*/SRUN_*/SBATCH_* keys that override step flags (defect #10), literal GPU visibility lists, HIP_VISIBLE_DEVICES without ROCR_VISIBLE_DEVICES, load-time MPS pipe directories, SSH bootstraps; each rule tied to its AP entry",
+   "kind": "lint-warning",
+   "location": "src/lint.rs (rule table), over services.*.environment, env_file, x-env.env, host_mpi.env",
+   "fields": [
+    "services.*.environment",
+    "services.*.env_file",
+    "x-env.env",
+    "services.*.x-slurm.mpi.host_mpi.env"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "Defect #10 verified as partial: srun command-line flags win over env, so the hazard is SLURM_*/SRUN_* keys for options hpc-compose does not pass (SLURM_CPU_BIND, SRUN_EXCLUSIVE, SLURM_JOB_ID, SRUN_EXPORT_ENV, the env twins of rejected flags). One table also covers five more entries (E22 verified 0.67) and pilots the rule-per-AP structure.",
+   "defect": 10,
+   "status": "done",
+   "tests": [
+    "src/rules/checks/tests.rs environment_rules_cover_step_overrides_devices_paths_and_launchers",
+    "src/rules/checks/tests.rs generated_shell_variables_are_listed",
+    "src/rules/checks/tests.rs paths_volumes_and_reserved_names_are_checked"
+   ]
+  },
+  {
+   "id": "interactive-shell-overlap",
+   "title": "Export SLURM_OVERLAP=1 (or pass --overlap) in hpc-compose's interactive srun --pty shell",
+   "kind": "render-change",
+   "location": "src/commands/runtime (shell/alloc)",
+   "fields": [],
+   "fields_exist": "n/a",
+   "size": "S",
+   "scope_fit": "borderline",
+   "decision": "later",
+   "reason": "Borderline scope awaiting H3; small change once decided."
+  },
+  {
+   "id": "concurrent-step-shares",
+   "title": "Warn when concurrent services on shared nodes omit their CPU, memory or GPU share (extend HPC010/HPC011 limitations to warnings)",
+   "kind": "lint-warning",
+   "location": "src/static_analysis.rs (concurrency model)",
+   "fields": [
+    "services.*.x-slurm.cpus_per_task",
+    "services.*.x-slurm.gpus*",
+    "services.*.x-slurm.extra_srun_args",
+    "x-slurm.mem",
+    "services.*.depends_on"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "T2, 14+ families; reuses the existing concurrency model. Implement after fix-step-cpus-per-task, which changes what steps inherit.",
+   "status": "done",
+   "tests": [
+    "src/rules/checks/tests.rs concurrent_steps_share_gpus_and_memory"
+   ],
+   "note": "AP-D22 needs no new rule (generated --exact plus explicit task counts; HPC010 for over-budget sums). AP-D23 compares only parallel workers (several tasks or own GPUs) against a non-zero x-slurm.mem. AP-D24 fires only when another concurrent service has its own GPU request."
+  },
+  {
+   "id": "service-step-memory",
+   "title": "Typed per-service memory (services.*.x-slurm.mem rendered as srun --mem), which also makes the OOM hint valid",
+   "kind": "render-change",
+   "location": "src/spec (new field), src/render/command.rs, docs/src/spec-reference.md",
+   "fields": [
+    "services.*.x-slurm.mem (new)"
+   ],
+   "fields_exist": "no",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Spec extension with docs and examples; decide together with defect #5."
+  },
+  {
+   "id": "shared-writable-path",
+   "title": "Warn when two services share a host path, one writable, with no depends_on path between them (also for output collisions)",
+   "kind": "lint-warning",
+   "location": "src/lint.rs",
+   "fields": [
+    "services.*.volumes",
+    "services.*.depends_on"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Decide with the storage entries (M6.2/M4.5) that share the predicate.",
+   "tests": [
+    "src/rules/checks/tests.rs filename_patterns_names_ports_and_writers_are_checked"
+   ],
+   "status": "partial",
+   "pending": [
+    "AP-F03"
+   ]
+  },
+  {
+   "id": "undeclared-service-dependency",
+   "title": "Warn when a service references another service's host/port variables with no depends_on path",
+   "kind": "lint-warning",
+   "location": "src/lint.rs",
+   "fields": [
+    "services.*.environment",
+    "services.*.command",
+    "services.*.depends_on"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Two families; depends on stable naming of generated service address variables."
+  },
+  {
+   "id": "distributed-launch-lint",
+   "title": "Distributed launch lint: framework launcher with tasks per node > 1; literal rendezvous values or TF_CONFIG in env maps of multi-node services; no reference to HPC_COMPOSE_DIST_* (tested lint for CAP-preflight-31)",
+   "kind": "lint-warning",
+   "location": "src/lint.rs, src/preflight.rs (check_distributed_launch_hints)",
+   "fields": [
+    "services.*.command",
+    "services.*.entrypoint",
+    "services.*.x-slurm.ntasks_per_node",
+    "services.*.environment"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "N-squared torchrun workers and port collisions are common ML failures; hpc-compose targets this workload and already has the preflight hint.",
+   "status": "done",
+   "tests": [
+    "src/rules/checks/tests.rs framework_launchers_need_one_task_per_node_and_a_rendezvous"
+   ],
+   "note": "Replaces the untested preflight 'does not reference generated distributed rendezvous env' warning (CAP-preflight-31). The interface check (NCCL_SOCKET_IFNAME) is not covered."
+  },
+  {
+   "id": "long-sleep-gpu-job",
+   "title": "Warn on readiness sleep or restart backoff >= 60 s in GPU jobs",
+   "kind": "lint-warning",
+   "location": "src/lint.rs (next to HPC013)",
+   "fields": [
+    "services.*.readiness",
+    "services.*.x-slurm.failure_policy.backoff_seconds",
+    "x-slurm.gpus*"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "no",
+   "reason": "Single unverified source; HPC013 already discourages sleep readiness."
+  },
+  {
+   "id": "stage-in-prefetch",
+   "title": "Warn on hf/remote stage_in billed to the allocation; optionally prefetch them at prepare time into the content-addressed cache",
+   "kind": "lint-warning",
+   "location": "src/lint.rs, src/render/stage.rs, src/prepare.rs, src/cache/dataset.rs",
+   "fields": [
+    "x-slurm.stage_in[].hf",
+    "x-slurm.stage_in[].from"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "hpc-compose's own hf stage-in is a generated variant; the prefetch design overlaps the proxy question (generated anti-pattern list).",
+   "tests": [
+    "src/rules/checks/tests.rs scratch_and_staging_are_checked"
+   ],
+   "status": "partial",
+   "pending": [
+    "AP-H25",
+    "AP-I15"
+   ]
+  },
+  {
+   "id": "time-budget-consistency",
+   "title": "Warn when in-job budgets (time_limit, assert.max_duration_seconds) exceed time minus signal lead, or a raw --time-min has no signal",
+   "kind": "lint-warning",
+   "location": "src/lint.rs (promote inspect_time_limit_warnings)",
+   "fields": [
+    "x-slurm.time",
+    "x-slurm.signal.at_seconds",
+    "services.*.x-slurm.time_limit",
+    "services.*.assert.max_duration_seconds",
+    "raw --time-min"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "Existing untested comparison in inspect; promoting it gives a tested rule for two entries.",
+   "status": "done",
+   "tests": [
+    "src/rules/checks/tests.rs in_job_budgets_beyond_the_allocation_are_reported",
+    "src/rules/checks/tests.rs raw_option_values_are_checked"
+   ]
+  },
+  {
+   "id": "restart-contract-lint",
+   "title": "Restart contract lint: requeue without resume, resume without signal, signal.at_seconds >= time, long jobs without resume (reuses validate_preemption_contract)",
+   "kind": "lint-warning",
+   "location": "src/lint.rs, src/commands/runtime/mod.rs:2455 (validate_preemption_contract)",
+   "fields": [
+    "x-slurm.requeue",
+    "x-slurm.resume",
+    "x-slurm.signal",
+    "x-slurm.time"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "C12 (19 families) and F08 (12 families); the contract already exists for the drill, so the lint reuses it.",
+   "status": "partial",
+   "pending": [
+    "AP-C16"
+   ],
+   "tests": [
+    "src/rules/checks/tests.rs restart_contract_gaps_are_reported"
+   ]
+  },
+  {
+   "id": "fix-signal-forwarding",
+   "title": "Exec the final env ... srun in the launch subshell so the recorded PID is srun's (or relay the signal in the subshell); use the same PID in kill_services; add the fake-srun signal test",
+   "kind": "fix-defect",
+   "defect": 12,
+   "location": "src/render.rs:1555-1563, traps :1687, :1745-1750; tests/cli_runtime.rs fake tools",
+   "fields": [
+    "x-slurm.signal"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "Verified: with x-slurm.signal (shell: batch) the forwarded USR1 kills the launch subshell, orphans srun and fails the job at T-N seconds, contradicting docs/src/spec-reference.md:391. Highest-severity defect found; the test sketch uses tests/support/mod.rs from tests/cli_runtime.rs.",
+   "status": "done",
+   "tests": [
+    "tests/cli_runtime.rs batch_signal_is_forwarded_to_the_running_service_step"
+   ]
+  },
+  {
+   "id": "scratch-without-stage-out",
+   "title": "Warn when scratch is cleaned up (always/on_success) or burst-buffer lines exist and no stage_out copies results back",
+   "kind": "lint-warning",
+   "location": "src/lint.rs",
+   "fields": [
+    "x-slurm.scratch.cleanup",
+    "x-slurm.stage_out",
+    "x-slurm.burst_buffer.directives"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "T2, F1 (lost results), 6 families; one predicate over typed fields.",
+   "status": "done",
+   "tests": [
+    "src/rules/checks/tests.rs cleaned_scratch_without_stage_out_is_reported"
+   ]
+  },
+  {
+   "id": "profile-filesystem-purge",
+   "title": "Use profile filesystems[].kind (purged/backed-up) to warn on results, resume or export paths only on purged roots and on rsync -a stage-in into purged scratch",
+   "kind": "preflight-profile",
+   "location": "src/cluster.rs (FilesystemProfile.kind), src/preflight.rs",
+   "fields": [
+    "profile filesystems[].kind",
+    "services.*.volumes",
+    "x-slurm.resume.path",
+    "x-slurm.artifacts.export_dir",
+    "x-slurm.stage_in[].mode"
+   ],
+   "fields_exist": "partial",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "kind exists but has no defined vocabulary; needs site data to be useful."
+  },
+  {
+   "id": "kill-on-bad-exit-default",
+   "title": "Render --kill-on-bad-exit=1 for MPI services (x-slurm.mpi set) unless extra_srun_args choose otherwise; profile KillOnBadExit for the rest",
+   "kind": "render-change",
+   "location": "src/render/command.rs, src/cluster.rs",
+   "fields": [
+    "services.*.x-slurm.mpi",
+    "services.*.x-slurm.extra_srun_args"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Safe for MPI ranks, wrong for independent multi-task steps; 2 families, so after the shortlist."
+  },
+  {
+   "id": "rerun-failed-tasks",
+   "title": "Print failed array indices as an --array string; let sweeps resubmit only failed trials",
+   "kind": "runtime-advice",
+   "location": "src/commands/runtime (status, sweep)",
+   "fields": [
+    "x-slurm.array",
+    "sweep"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Feature rather than check; useful but not a detection result.",
+   "status": "done",
+   "tests": [
+    "src/job/scheduler.rs failed_array_tasks_compress_into_a_rerun_range"
+   ],
+   "note": "status --array prints rerun_array; sweeps cannot yet resubmit only failed trials."
+  },
+  {
+   "id": "submission-history-advice",
+   "title": "At up/sweep submit, warn when a large request has no canary or completed run with the same config digest, and on repeated cancel-before-start cycles",
+   "kind": "runtime-advice",
+   "location": "src/commands/runtime/mod.rs (submission records)",
+   "fields": [
+    "tracked submission records"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "AP-J01 has 18 families; needs a threshold design and a record lookup; also the core advice for the agent skill.",
+   "status": "done",
+   "tests": [
+    "src/job/history.rs large_unproven_and_failed_unchanged_submissions_get_advice"
+   ],
+   "note": "up warns for large unproven configurations and failed unchanged resubmissions; sweep submit is not covered."
+  },
+  {
+   "id": "presubmit-dry-run",
+   "title": "Preflight: bash -n on the rendered script and sbatch --test-only with the planned arguments; surface rejections and the estimated start",
+   "kind": "preflight-live",
+   "location": "src/preflight.rs, src/commands/runtime/mod.rs:1990-2029",
+   "fields": [
+    "rendered script",
+    "sbatch arguments"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "One live check covers site limits, accounts, partitions and QOS without a hand-written profile (M2.1), and catches shell syntax in setup/hook text."
+  },
+  {
+   "id": "unbuffered-output-default",
+   "title": "Export PYTHONUNBUFFERED=1 in generated service environments unless the spec sets it (or warn for Python argv[0] without -u)",
+   "kind": "render-change",
+   "location": "src/render.rs (service launch environment), src/launch_environment.rs",
+   "fields": [
+    "services.*.environment",
+    "services.*.command"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "T1, 9 families, and logs --follow depends on it; changes default behaviour of every job, so it needs a user decision.",
+   "tests": [
+    "src/render/tests.rs render_adds_launch_defaults_that_the_spec_can_override",
+    "src/rules/checks/tests.rs framework_caches_buffering_and_hybrid_threads_are_checked"
+   ],
+   "status": "done",
+   "note": "Render change done: PYTHONUNBUFFERED=1 for every step unless the spec sets it."
+  },
+  {
+   "id": "job-context-banner",
+   "title": "Print a compact allocation banner (job id, nodes, CPUs, GPUs, Slurm version) at the start of the batch output",
+   "kind": "render-change",
+   "location": "src/render.rs",
+   "fields": [],
+   "fields_exist": "n/a",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Context already exists out of band; small UX gain.",
+   "status": "done",
+   "tests": [
+    "src/render/tests.rs render_reports_allocation_context_and_service_times"
+   ],
+   "note": "Allocation banner at the start, per-service wall time at the end of the batch output."
+  },
+  {
+   "id": "binding-verification-hint",
+   "title": "Info when binding options or affinity variables are set without verbose binding or OMP_DISPLAY_AFFINITY",
+   "kind": "lint-warning",
+   "location": "src/lint.rs",
+   "fields": [
+    "services.*.x-slurm.cpu_bind",
+    "services.*.x-slurm.distribution",
+    "services.*.x-slurm.hint",
+    "services.*.environment"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "7 families but a process hint; fits an info severity in the rule architecture."
+  },
+  {
+   "id": "gpu-visibility-check",
+   "title": "Generated fail-fast check that the visible GPU count matches the request at step start (opt-in field)",
+   "kind": "render-change",
+   "location": "src/render.rs, new x-slurm field",
+   "fields": [
+    "x-slurm.gpus*",
+    "x-slurm.gres"
+   ],
+   "fields_exist": "no",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "no",
+   "reason": "Single unverified source; GPU metrics and the watchdog already report afterwards."
+  },
+  {
+   "id": "profile-node-shape-fit",
+   "title": "Preflight against the profile partition: per-node CPUs and GPUs above cpus_per_node/GRES, CPUs per GPU above the node ratio, untyped GPU request in a mixed-type partition (later: node memory)",
+   "kind": "preflight-profile",
+   "location": "src/cluster.rs (validate_runtime_plan), src/preflight.rs",
+   "fields": [
+    "x-slurm.partition",
+    "x-slurm.ntasks_per_node",
+    "x-slurm.cpus_per_task",
+    "x-slurm.gpus*",
+    "profile partitions[].cpus_per_node",
+    "profile partitions[].gres"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "B14 (16 families) and B31 (11); uses profile fields that are collected but never read."
+  },
+  {
+   "id": "profile-slurm-config",
+   "title": "Collect Slurm configuration facts (TaskPlugin, ConstrainCores, KillOnBadExit, JobRequeue, MaxArraySize, DefMemPerCPU, threads per core) into the profile for site-dependent rules",
+   "kind": "preflight-profile",
+   "location": "src/cluster.rs (doctor --cluster-report collector), src/preflight.rs",
+   "fields": [
+    "new profile slurm config fields"
+   ],
+   "fields_exist": "no",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Enabler for several T3 entries with thin evidence; worth it once the rule architecture exists."
+  },
+  {
+   "id": "thread-count-lint",
+   "title": "Extend HPC012: MKL/OpenBLAS/NumExpr thread variables, thread counts > 1 without cpus_per_task, tasks per node x threads above per-node CPUs, distributed cpus_per_task below processes per node",
+   "kind": "lint-warning",
+   "location": "src/static_analysis.rs:788-859 (HPC012), src/launch_environment.rs",
+   "fields": [
+    "services.*.environment",
+    "x-env.env",
+    "services.*.x-slurm.cpus_per_task",
+    "services.*.x-slurm.ntasks_per_node"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "D27 (23 families) and D30 (18); extends an existing rule and its source attribution.",
+   "status": "partial",
+   "pending": [
+    "AP-D30",
+    "AP-E02"
+   ],
+   "tests": [
+    "src/rules/checks/tests.rs thread_counts_follow_cpus_per_task"
+   ]
+  },
+  {
+   "id": "omp-threads-default",
+   "title": "Inject OMP_NUM_THREADS=<cpus_per_task> for steps with cpus_per_task > 1 and no thread variable (opt-out), or advise it",
+   "kind": "render-change",
+   "location": "src/launch_environment.rs, src/render.rs",
+   "fields": [
+    "services.*.x-slurm.cpus_per_task",
+    "services.*.environment"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Conflict entry (sites that set it themselves); a default needs a user decision and an opt-out.",
+   "tests": [
+    "src/render/tests.rs render_adds_launch_defaults_that_the_spec_can_override",
+    "src/rules/checks/tests.rs framework_caches_buffering_and_hybrid_threads_are_checked"
+   ],
+   "status": "done",
+   "note": "Render change done: OMP_NUM_THREADS=<cpus_per_task> for steps above 1 CPU, spec value wins, framework launchers and cpus_per_gpu skipped."
+  },
+  {
+   "id": "binding-lint",
+   "title": "Info-level binding lint over typed cpu_bind/mem_bind and affinity env vars: unpinned OpenMP threads, mismatched affinity variables, literal CPU maps, mandatory or unusual mem_bind types",
+   "kind": "lint-warning",
+   "location": "src/lint.rs",
+   "fields": [
+    "services.*.x-slurm.cpu_bind",
+    "services.*.x-slurm.mem_bind",
+    "services.*.environment",
+    "services.*.x-slurm.mpi.implementation"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Mostly conflict entries with site exceptions; only useful as info severity, which the new rule architecture should provide first.",
+   "tests": [
+    "src/rules/checks/tests.rs affinity_and_binding_values_are_checked"
+   ],
+   "status": "done"
+  },
+  {
+   "id": "node-local-handoff",
+   "title": "Warn when a consumer depends on a producer that writes node-local scratch but runs on disjoint nodes",
+   "kind": "lint-warning",
+   "location": "src/lint.rs (resolved placement + scratch scope)",
+   "fields": [
+    "x-slurm.scratch.scope",
+    "services.*.x-slurm.scratch",
+    "services.*.depends_on",
+    "services.*.x-slurm.placement"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Precise, but no catalog entry has it as its main symptom; decide with the storage categories."
+  },
+  {
+   "id": "exclusive-small-job",
+   "title": "Warn when a raw --exclusive reserves a whole node for a one-node job with a small declared CPU demand and no GPU",
+   "kind": "lint-warning",
+   "location": "src/lint.rs (raw lexer + static-analysis totals)",
+   "fields": [
+    "x-slurm.submit_args",
+    "x-slurm.nodes",
+    "services.*.x-slurm.cpus_per_task"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "16 families but none verified and a conflict entry; raw --exclusive is the only carrier.",
+   "tests": [
+    "src/rules/checks/tests.rs raw_options_against_layout_dependencies_and_steps"
+   ],
+   "status": "done"
+  },
+  {
+   "id": "profile-partition-policy",
+   "title": "Collect partition policy (PreemptMode, OverSubscribe, ExclusiveUser, node-based billing) into the profile; warn for preemptible targets without requeue/resume and sub-node jobs on whole-node partitions",
+   "kind": "preflight-profile",
+   "location": "src/cluster.rs:846-856 (scontrol show partition parser), src/preflight.rs",
+   "fields": [
+    "new profile partitions[].preempt_mode",
+    "new profile partitions[].oversubscribe"
+   ],
+   "fields_exist": "no",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "The collector already parses scontrol partition attributes; B16 has 21 families, C14 5."
+  },
+  {
+   "id": "gpu-task-mapping-lint",
+   "title": "Per step: GPUs per node versus tasks per node (one-rank-per-GPU mismatch, several ranks per GPU without gpus_per_task, gpu_bind or MPS, multi-GPU request with one non-launcher task)",
+   "kind": "lint-warning",
+   "location": "src/static_analysis.rs (per-step GPU arithmetic of HPC011)",
+   "fields": [
+    "services.*.x-slurm.gpus*",
+    "services.*.x-slurm.gres",
+    "services.*.x-slurm.ntasks_per_node",
+    "services.*.x-slurm.gpu_bind",
+    "services.*.command"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "Three entries with 13 families; common in the GPU workloads hpc-compose targets; reuses HPC011 arithmetic.",
+   "status": "partial",
+   "tests": [
+    "src/rules/checks/tests.rs gpu_steps_map_tasks_to_gpus",
+    "src/rules/checks/tests.rs gpu_steps_with_fewer_cores_than_gpus_are_reported"
+   ],
+   "pending": [
+    "AP-E25"
+   ],
+   "note": "AP-B32 fires only when a step has fewer CPU cores than GPUs; a site CPU-per-GPU ratio needs profile data. AP-D36 skips one non-launcher task on several GPUs. Only steps with their own GPU request are checked."
+  },
+  {
+   "id": "fix-hpc011-message",
+   "title": "Reword HPC010/HPC011: generated --overlap steps share CPUs (since 20.11) and GPUs (since 22.05) rather than serialise; mention blocking only for GPUs before 22.05",
+   "kind": "fix-defect",
+   "defect": 6,
+   "location": "src/static_analysis.rs (HPC011), docs/src/cli-reference.md",
+   "fields": [],
+   "fields_exist": "n/a",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "Verified; both rules share the wrong template. The arithmetic finding itself is correct.",
+   "status": "done",
+   "tests": [
+    "src/static_analysis/tests.rs explicit_per_node_gpu_budget_detects_node_only_excess"
+   ]
+  },
+  {
+   "id": "fix-failure-hints",
+   "title": "OOM and timeout hints: name the real field (x-slurm.mem), and stop pointing to rightsize while it withholds advice for failed runs",
+   "kind": "fix-defect",
+   "defect": 5,
+   "location": "src/terminal_state.rs:25-60, src/output/mod.rs:3558",
+   "fields": [
+    "x-slurm.mem",
+    "x-slurm.time"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "The hint names a field that does not exist; message fix.",
+   "status": "done",
+   "tests": [
+    "src/terminal_state.rs maps_known_failure_states"
+   ]
+  },
+  {
+   "id": "rightsize-increase-advice",
+   "title": "rightsize: recommend increases after OOM/TIMEOUT and flag runs whose peak memory or elapsed time sits at the request",
+   "kind": "runtime-advice",
+   "location": "src/job/rightsize.rs",
+   "fields": [
+    "x-slurm.mem",
+    "x-slurm.time"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "B09 (28 families) and C02 (42) are the largest runtime entries; needs a calibrated increase rule.",
+   "status": "done",
+   "tests": [
+    "src/job/rightsize.rs completed_runs_without_margin_get_increase_advice",
+    "src/job/rightsize.rs failed_runs_get_increase_advice"
+   ],
+   "note": "Increases after OUT_OF_MEMORY/TIMEOUT and for completed runs at >= 90% of memory or time."
+  },
+  {
+   "id": "scratch-capacity-request",
+   "title": "Warn when node-local scratch is RAM-backed without a memory request, or on local disk without --tmp",
+   "kind": "lint-warning",
+   "location": "src/lint.rs",
+   "fields": [
+    "x-slurm.scratch.scope",
+    "x-slurm.scratch.base",
+    "x-slurm.mem",
+    "x-slurm.submit_args"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "5 unverified families; RAM-backed /tmp is site-dependent.",
+   "tests": [
+    "src/rules/checks/tests.rs raw_options_against_layout_dependencies_and_steps"
+   ],
+   "status": "done"
+  },
+  {
+   "id": "rightsize-coverage",
+   "title": "Extend rightsize: multi-task/multi-node memory, node counts, GPU type or MIG suggestions, aggregation over earlier runs of the same spec",
+   "kind": "runtime-advice",
+   "location": "src/job/rightsize.rs, src/job/score.rs",
+   "fields": [
+    "tracked runs"
+   ],
+   "fields_exist": "yes",
+   "size": "L",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Runtime advice, not detection; large and needs accounting data to validate.",
+   "status": "partial",
+   "tests": [
+    "src/job/rightsize.rs multi_task_memory_is_bounded_by_task_peaks"
+   ],
+   "note": "Multi-task/multi-service memory via a per-node upper bound. Not done: node counts, GPU type or MIG advice, aggregation over earlier runs."
+  },
+  {
+   "id": "profile-time-fit",
+   "title": "Preflight against the profile partition: time at or near MaxTime, time 0, or just above a shorter compatible partition's limit (time above MaxTime is already checked, src/cluster.rs:399-413)",
+   "kind": "preflight-profile",
+   "location": "src/cluster.rs, src/preflight.rs",
+   "fields": [
+    "x-slurm.time",
+    "x-slurm.partition",
+    "profile partitions[].max_time"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "max_time is collected but never compared; C04 has 15 families."
+  },
+  {
+   "id": "sweep-uniform-requests",
+   "title": "At sweep dry-run, warn when trials differ in size but share one time or memory request; later compare observed peaks across trials",
+   "kind": "lint-warning",
+   "location": "src/commands/runtime/sweep.rs",
+   "fields": [
+    "sweep",
+    "x-slurm.time",
+    "x-slurm.mem"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Sweep-specific; evidence mostly from logs, not scripts."
+  },
+  {
+   "id": "phase-demand-lint",
+   "title": "Per phase (services between completion edges) compare concurrent CPU/GPU demand with the allocation; suggest chained specs when a phase uses a small fraction",
+   "kind": "lint-warning",
+   "location": "src/static_analysis.rs (potentially-active sets)",
+   "fields": [
+    "services.*.depends_on",
+    "services.*.x-slurm.*",
+    "x-slurm.*"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "16 families and unique to hpc-compose's service model; benign cases are broad (short phases, long queues).",
+   "tests": [
+    "src/rules/checks/tests.rs constraints_layouts_rank_counts_and_phases_are_checked"
+   ],
+   "status": "done"
+  },
+  {
+   "id": "scaling-knee-advice",
+   "title": "Sweep scaling report: detect the knee of the efficiency curve and recommend a resource count tied to a typed field",
+   "kind": "runtime-advice",
+   "location": "src/commands/runtime/sweep.rs, scaling report",
+   "fields": [
+    "sweep.objective.scaling_axis"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "B23 has 28 families but it is advice over measurements, not detection.",
+   "status": "done",
+   "tests": [
+    "src/commands/runtime/sweep.rs build_scaling_report_finds_the_efficiency_knee"
+   ],
+   "note": "knee_axis at 70% parallel efficiency; no typed-field recommendation."
+  },
+  {
+   "id": "profile-associations",
+   "title": "Collect the user's associations (account, partition, QoS) read-only via sacctmgr; warn on missing account with several projects, unknown accounts and non-entitled combinations",
+   "kind": "preflight-profile",
+   "location": "src/cluster.rs (collector), src/preflight.rs",
+   "fields": [
+    "x-slurm.account",
+    "x-slurm.partition",
+    "x-slurm.qos",
+    "new profile associations"
+   ],
+   "fields_exist": "no",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "presubmit-dry-run gives the same verdicts live with less code; keep this for offline use."
+  },
+  {
+   "id": "profile-site-rules",
+   "title": "Site rule tables in the profile: trigger (module, image, env var, command regex) -> required option (licenses, facility requests, storage restrictions)",
+   "kind": "preflight-profile",
+   "location": "src/cluster.rs, src/preflight.rs",
+   "fields": [
+    "new profile site rules",
+    "x-slurm.licenses",
+    "services.*.environment",
+    "services.*.image"
+   ],
+   "fields_exist": "no",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Generic and attractive for the rule architecture (site rules as configuration), but each entry has thin evidence."
+  },
+  {
+   "id": "scope-limitations-doc",
+   "title": "Document catalog entries that hpc-compose's scope makes unavoidable or leaves to the user (fixed node shapes, no in-allocation dispatch, ...), with the catalog's best practice",
+   "kind": "docs",
+   "location": "docs/src/slurm-capability-scope.md",
+   "fields": [],
+   "fields_exist": "n/a",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Honest scope statement for users and the paper; written once the assessment is final."
+  },
+  {
+   "id": "after-job-lint",
+   "title": "after_job lint and preflight: afterok without --kill-on-invalid-dep; predecessor unknown or finished long ago; short predecessor plus short job could share one allocation",
+   "kind": "lint-warning",
+   "location": "src/lint.rs, src/preflight.rs (reuse the src/when.rs probe)",
+   "fields": [
+    "x-slurm.after_job",
+    "x-slurm.submit_args"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Few families per entry; the static afterok part is S and could go first.",
+   "tests": [
+    "src/rules/checks/tests.rs raw_options_against_layout_dependencies_and_steps"
+   ],
+   "status": "partial",
+   "pending": [
+    "AP-G14",
+    "AP-G33"
+   ]
+  },
+  {
+   "id": "submit-output-flags",
+   "title": "Reject raw sbatch output-format and blocking flags in submit_args (--parsable, --quiet/-Q, --wait/-W) that the submit path cannot handle",
+   "kind": "validation-error",
+   "location": "src/spec/raw_options.rs",
+   "fields": [
+    "x-slurm.submit_args"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Verify first how the submit path parses sbatch output with these flags as #SBATCH lines."
+  },
+  {
+   "id": "sweep-submission-shape",
+   "title": "Sweep submission: submit trials with identical headers as one array (or pace sbatch calls and respect MaxSubmitJobs); warn when many trials have short time limits",
+   "kind": "runtime-advice",
+   "location": "src/commands/runtime/sweep.rs:279-318",
+   "fields": [
+    "sweep",
+    "x-slurm.time"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "hpc-compose itself issues one unpaced sbatch per trial (G01 14 families, G02 12, G31 26); pacing is S, array submission M."
+  },
+  {
+   "id": "metrics-sampler-load",
+   "title": "Metrics sampler: one long-lived sampler per node instead of an srun step per tick, a larger default interval with a floor, and fewer squeue/sstat RPCs",
+   "kind": "render-change",
+   "location": "src/render/metrics.rs:554, src/spec/validation.rs (interval)",
+   "fields": [
+    "x-slurm.metrics.interval_seconds",
+    "x-slurm.metrics.collectors"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "hpc-compose itself creates thousands of steps and controller RPCs per day on multi-node jobs (F4); a generated anti-pattern in our own output."
+  },
+  {
+   "id": "array-lint",
+   "title": "Array lint: no SLURM_ARRAY_* reference anywhere, no %N throttle on large arrays, output names without %A/%a",
+   "kind": "lint-warning",
+   "location": "src/lint.rs",
+   "fields": [
+    "x-slurm.array",
+    "x-slurm.output",
+    "services.*.command",
+    "services.*.environment"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "Three T1-T2 entries (G05, G06, G08) with one typed field; the default log name can carry %A_%a for arrays.",
+   "status": "partial",
+   "pending": [
+    "AP-I31"
+   ],
+   "tests": [
+    "src/rules/checks/tests.rs arrays_need_a_throttle_indexed_logs_and_a_task_index"
+   ]
+  },
+  {
+   "id": "fixed-port-lint",
+   "title": "Warn on literal server ports (readiness tcp/http, *PORT* env values, --port argv) without exclusive nodes; suggest a job-derived port",
+   "kind": "lint-warning",
+   "location": "src/lint.rs",
+   "fields": [
+    "services.*.readiness.port",
+    "services.*.readiness.url",
+    "services.*.environment",
+    "services.*.command"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Single source; overlaps the rendezvous part of distributed-launch-lint.",
+   "tests": [
+    "src/rules/checks/tests.rs filename_patterns_names_ports_and_writers_are_checked"
+   ],
+   "status": "done"
+  },
+  {
+   "id": "module-environment-lint",
+   "title": "Module lint over x-env.modules: load without purge (and no --export=NONE), cpe/ after other Cray PE modules, profile-listed modules that need library-path handling",
+   "kind": "lint-warning",
+   "location": "src/lint.rs",
+   "fields": [
+    "x-env.modules.purge",
+    "x-env.modules.load",
+    "services.*.x-env.modules",
+    "x-slurm.submit_args"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Matters for the host backend only; containers do not see host modules.",
+   "tests": [
+    "src/rules/checks/tests.rs module_lists_are_checked",
+    "src/rules/checks/tests.rs paths_volumes_and_reserved_names_are_checked"
+   ],
+   "status": "partial",
+   "pending": [
+    "AP-H11"
+   ]
+  },
+  {
+   "id": "prepare-cache-dirs",
+   "title": "Set APPTAINER_CACHEDIR/APPTAINER_TMPDIR (and SINGULARITY_*) for prepare under cache_dir or enroot_temp_dir",
+   "kind": "render-change",
+   "location": "src/prepare.rs",
+   "fields": [
+    "x-slurm.cache_dir",
+    "x-slurm.enroot_temp_dir"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Generated anti-pattern (SIF cache in $HOME); small, but confirm the prepare code path first.",
+   "tests": [
+    "src/prepare/tests.rs sif_prepare_points_apptainer_caches_at_the_cache_dir",
+    "src/rules/checks/tests.rs framework_caches_buffering_and_hybrid_threads_are_checked"
+   ],
+   "status": "done",
+   "note": "Prepare change done: APPTAINER_/SINGULARITY_ CACHEDIR and TMPDIR for SIF prepare; framework caches stay a lint (AP-I05)."
+  },
+  {
+   "id": "framework-cache-lint",
+   "title": "Warn when a framework image (torch, transformers, vllm, ...) or hf stage_in has no HF_HOME/TORCH_HOME-style cache variable",
+   "kind": "lint-warning",
+   "location": "src/lint.rs",
+   "fields": [
+    "services.*.image",
+    "services.*.environment",
+    "x-slurm.stage_in[].hf"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "no",
+   "reason": "Image-name heuristic with unverified evidence; low precision."
+  },
+  {
+   "id": "shared-fs-probe-coverage",
+   "title": "Extend the opt-in shared-fs probe and the node-local rule to volume host paths, stage paths, export_dir and output/error/chdir parents",
+   "kind": "preflight-live",
+   "location": "src/preflight/shared_fs_probe.rs, src/preflight.rs",
+   "fields": [
+    "services.*.volumes",
+    "x-slurm.stage_in",
+    "x-slurm.stage_out",
+    "x-slurm.artifacts.export_dir",
+    "x-slurm.output"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Probe is opt-in; the output-directory part is worth doing first (see M7)."
+  },
+  {
+   "id": "apptainer-gpu-flag",
+   "title": "Choose --rocm instead of --nv for AMD GPUs (runtime.gpu or profile gpu.vendor)",
+   "kind": "fix-defect",
+   "location": "src/render.rs:3109-3157",
+   "fields": [
+    "runtime.gpu",
+    "profile gpu.vendor"
+   ],
+   "fields_exist": "partial",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Reported by the coverage pass, not verified; check the auto policy first."
+  },
+  {
+   "id": "container-mpi-lint",
+   "title": "Warn when a multi-task MPI service runs in an image without host_mpi bindings",
+   "kind": "lint-warning",
+   "location": "src/lint.rs / src/preflight.rs",
+   "fields": [
+    "services.*.x-slurm.mpi",
+    "services.*.x-slurm.mpi.host_mpi",
+    "services.*.image"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "5 families (verified 0.67) but three counterexamples; useful at info level."
+  },
+  {
+   "id": "client-polling-backoff",
+   "title": "Raise hpc-compose's own polling intervals (watch, germinate, sweep observe) with back-off, and query sacct only on state changes",
+   "kind": "fix-defect",
+   "location": "src/commands/runtime (watch, germinate, sweep observe), src/job/scheduler.rs",
+   "fields": [],
+   "fields_exist": "n/a",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Generated variant of a 12-family entry; the watch UX needs a design decision on acceptable latency."
+  },
+  {
+   "id": "pyxis-passthrough-flags",
+   "title": "Warn on Pyxis --container-remap-root/--container-writable in extra_srun_args; report effective prepare.root",
+   "kind": "lint-warning",
+   "location": "src/spec/raw_options.rs:240-248, src/lint.rs",
+   "fields": [
+    "services.*.x-slurm.extra_srun_args",
+    "services.*.x-runtime.prepare.root"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Conflict entry with two families; flag rather than reject."
+  },
+  {
+   "id": "volume-safety-lint",
+   "title": "Warn on sensitive host sources (/, /etc, /proc, /sys, /dev, /run, /var, docker.sock) and writable code/data mounts",
+   "kind": "lint-warning",
+   "location": "src/lint.rs",
+   "fields": [
+    "services.*.volumes",
+    "services.*.x-slurm.mpi.host_mpi.bind_paths",
+    "services.*.x-runtime.prepare.mounts"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Single-source entries; needs an allowlist for host MPI integration paths.",
+   "tests": [
+    "src/rules/checks/tests.rs paths_volumes_and_reserved_names_are_checked"
+   ],
+   "status": "done"
+  },
+  {
+   "id": "apptainer-isolation",
+   "title": "runtime.isolation option rendering --cleanenv/--containall/--no-home with declared env mapped to --env/APPTAINERENV_*",
+   "kind": "render-change",
+   "location": "src/render.rs, src/render/command.rs",
+   "fields": [
+    "runtime.backend",
+    "new runtime isolation field"
+   ],
+   "fields_exist": "no",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Generated anti-pattern, but changing env inheritance affects every Apptainer user; design first."
+  },
+  {
+   "id": "literal-secret-lint",
+   "title": "Warn when a sensitive-named env key has a literal value instead of a secrets: reference",
+   "kind": "lint-warning",
+   "location": "src/lint.rs (reuse is_sensitive_name, src/redaction.rs)",
+   "fields": [
+    "services.*.environment",
+    "x-env.env",
+    "services.*.x-slurm.mpi.host_mpi.env",
+    "secrets"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "F8 with a verified source; reuses the redaction name test and the loader's value source.",
+   "status": "done",
+   "tests": [
+    "tests/cli_spec.rs lint_warns_on_credentials_written_literally_into_the_spec"
+   ],
+   "note": "Runs in lint and the language server only (it reads the authored spec file); command, script and hook text are not scanned. The sensitive-name heuristic moved to hpc_compose::context::is_sensitive_name."
+  },
+  {
+   "id": "notebook-preset-hardening",
+   "title": "Notebook preset: token via environment or config file instead of argv, free port instead of fixed 8888, document the bind address",
+   "kind": "render-change",
+   "location": "src/commands/runtime/notebook.rs:123-141",
+   "fields": [],
+   "fields_exist": "n/a",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "hpc-compose's own preset exposes a token to other users on the node (F8); small change once the preset behaviour is verified."
+  },
+  {
+   "id": "name-path-charset",
+   "title": "Warn on whitespace, control or non-ASCII characters in job names and typed paths",
+   "kind": "lint-warning",
+   "location": "src/lint.rs (validate_sbatch_safe_string call sites)",
+   "fields": [
+    "name",
+    "x-slurm.job_name",
+    "x-slurm.output",
+    "x-slurm.cache_dir",
+    "services.*.volumes"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "F7 only; generated paths are quoted.",
+   "tests": [
+    "src/rules/checks/tests.rs filename_patterns_names_ports_and_writers_are_checked"
+   ],
+   "status": "done"
+  },
+  {
+   "id": "path-existence-preflight",
+   "title": "Preflight: create or reject missing user-set output/error directories; check stage_in sources, chdir and resume.path; optional absolute argv paths",
+   "kind": "preflight-live",
+   "location": "src/preflight.rs, src/job/batch_log.rs:14-66",
+   "fields": [
+    "x-slurm.output",
+    "x-slurm.error",
+    "x-slurm.chdir",
+    "x-slurm.stage_in[].from",
+    "x-slurm.resume.path"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "J21 (8 families) is a silent F1: Slurm cannot open the log and the job fails before running; reuses the existing default log-dir code."
+  },
+  {
+   "id": "docs-pinned-examples",
+   "title": "Pin the versions in the documented prepare example and examples/",
+   "kind": "docs",
+   "location": "docs/src/spec-reference.md:1459-1473, examples/",
+   "fields": [],
+   "fields_exist": "n/a",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "Our own docs show the anti-pattern; trivial fix."
+  },
+  {
+   "id": "image-digest-record",
+   "title": "Record the resolved image digest in the cache manifest at prepare; optional strict lint for tags without a digest",
+   "kind": "render-change",
+   "location": "src/prepare.rs, src/lint.rs (HPC007)",
+   "fields": [
+    "services.*.image"
+   ],
+   "fields_exist": "yes",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Provenance feature; HPC007 already covers the worst cases."
+  },
+  {
+   "id": "storage-tier-lint",
+   "title": "Storage tier lint: data-bearing host paths under $HOME or profile home/backup roots, shared scratch or TMPDIR on shared storage, host software on shared roots with many ranks",
+   "kind": "lint-warning",
+   "location": "src/lint.rs, src/preflight.rs (profile filesystems[])",
+   "fields": [
+    "services.*.volumes",
+    "x-slurm.scratch",
+    "x-slurm.resume.path",
+    "x-slurm.chdir",
+    "services.*.environment",
+    "profile filesystems[]"
+   ],
+   "fields_exist": "partial",
+   "size": "M",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "I01 has 15 families, but most predicates need a profile classification of roots to be precise.",
+   "tests": [
+    "src/rules/checks/tests.rs scratch_and_staging_are_checked"
+   ],
+   "status": "partial",
+   "pending": [
+    "AP-H33",
+    "AP-I01"
+   ]
+  },
+  {
+   "id": "scratch-tmpdir-default",
+   "title": "Export TMPDIR to the job scratch directory when x-slurm.scratch is enabled and no TMPDIR is set",
+   "kind": "render-change",
+   "location": "src/render.rs (scratch), src/launch_environment.rs",
+   "fields": [
+    "x-slurm.scratch",
+    "services.*.environment"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Conflict entry; a sensible default but a behaviour change.",
+   "tests": [
+    "src/render/tests.rs render_adds_launch_defaults_that_the_spec_can_override",
+    "src/rules/checks/tests.rs scratch_and_staging_are_checked"
+   ],
+   "status": "done",
+   "note": "Render change done: TMPDIR to the job scratch directory when scratch is configured, unless the spec sets it."
+  },
+  {
+   "id": "enroot-data-path-local",
+   "title": "Default the Pyxis job-time ENROOT_DATA_PATH to node-local storage (or a field), not the shared cache_dir",
+   "kind": "render-change",
+   "location": "src/render.rs:756-762",
+   "fields": [
+    "x-slurm.cache_dir",
+    "new data-path field"
+   ],
+   "fields_exist": "partial",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "Generated anti-pattern; depends on site enroot.conf, so confirm on a Pyxis cluster first."
+  },
+  {
+   "id": "input-tree-walk",
+   "title": "Preflight bounded walk of stage_in sources and read-only volume sources; warn on very many small files and suggest an archive or squashfs",
+   "kind": "preflight-live",
+   "location": "src/preflight.rs",
+   "fields": [
+    "x-slurm.stage_in[].from",
+    "services.*.volumes"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "no",
+   "reason": "T4 entries with unverified evidence; the threshold would be arbitrary."
+  },
+  {
+   "id": "fix-header-newline-injection",
+   "title": "Reject newlines and control characters in every string rendered into the batch header (top-level name, x-slurm.runtime_root, ...), not only x-slurm.job_name",
+   "kind": "fix-defect",
+   "defect": 14,
+   "location": "src/spec/mod.rs (validate_sbatch_safe_string call sites), src/render.rs",
+   "fields": [
+    "name",
+    "x-slurm.runtime_root"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "Verified twice (newline and CR in top-level name or x-slurm.runtime_root emit '#SBATCH hetjob' next to --array in up --dry-run); it undermines the prevented claims of A01, A02, A09, A14, B18, D49, D50, D51, G09 and the CR check of J08.",
+   "status": "done",
+   "tests": [
+    "src/spec/tests.rs header_strings_from_name_and_runtime_root_reject_line_breaks",
+    "src/render/tests.rs header_values_with_line_breaks_are_rejected_at_render_time"
+   ]
+  },
+  {
+   "id": "profile-network-env",
+   "title": "Compare the profile's per-stack runtime settings (network.nccl_env, ucx_env, ofi_env, distributed.env) with the service environment; extend prefixes to I_MPI_/MPICH_; test CAP-preflight-32",
+   "kind": "preflight-profile",
+   "location": "src/preflight.rs (check_distributed_launch_hints)",
+   "fields": [
+    "profile network.*_env",
+    "services.*.environment"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "later",
+   "reason": "11 families, but only meaningful with a site-authored profile."
+  },
+  {
+   "id": "fix-command-leading-dash",
+   "title": "Reject (or separate with '--') a host-backend command whose argv[0] starts with '-', which srun would parse as its own options",
+   "kind": "fix-defect",
+   "defect": 15,
+   "location": "src/render/command.rs:188, src/spec/validation.rs",
+   "fields": [
+    "services.*.command",
+    "services.*.entrypoint"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "Verified by the P/L check; one validation rule.",
+   "status": "done",
+   "tests": [
+    "src/planner/tests.rs build_execution_rejects_exec_form_starting_with_an_option"
+   ]
+  },
+  {
+   "id": "docs-extra-srun-args-literal",
+   "title": "Document that extra_srun_args are literal argv elements never expanded at job time (and how to pass job-time values instead)",
+   "kind": "docs",
+   "defect": 13,
+   "location": "docs/src/spec-reference.md:1164, :1205-1210",
+   "fields": [
+    "services.*.x-slurm.extra_srun_args"
+   ],
+   "fields_exist": "yes",
+   "size": "S",
+   "scope_fit": "yes",
+   "decision": "now",
+   "reason": "Verified; the docs say literal but not that $$VAR stays unexpanded.",
+   "status": "done",
+   "tests": [
+    "docs/src/spec-reference.md (extra_srun_args section)"
+   ]
+  }
+ ]
+}
