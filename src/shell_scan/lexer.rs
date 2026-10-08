@@ -8,9 +8,19 @@
 /// rules looking for variables do not see `'$HOME'` as one.
 pub(crate) const LITERAL_DOLLAR: char = '\u{E024}';
 
-/// `text` with literal dollars shown as `$` again.
+/// `text` with literal dollars shown as `$` again and control characters
+/// escaped (`\u{1b}`), so script text quoted in a message cannot drive the
+/// terminal it is printed on.
 pub(crate) fn display(text: &str) -> String {
-    text.replace(LITERAL_DOLLAR, "$")
+    let mut shown = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            LITERAL_DOLLAR => shown.push('$'),
+            ch if ch.is_control() => shown.extend(ch.escape_default()),
+            ch => shown.push(ch),
+        }
+    }
+    shown
 }
 
 /// What ends a simple command.

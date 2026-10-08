@@ -782,3 +782,28 @@ fn review_cases_for_the_shell_analyzer() {
         "inline set -e",
     );
 }
+
+#[test]
+fn script_text_in_messages_cannot_carry_control_characters() {
+    use super::super::{Outcome, scan_with_outcomes};
+    let script = "#!/bin/bash\n#SBATCH --time=10\n# SBATCH --mem=1G\x1b]0;x\x07\nsource ./env\x1b[2J.sh\nsrun ./a\n";
+    let (findings, results) = scan_with_outcomes(script, Batch, &Allocation::default());
+    let texts = findings
+        .iter()
+        .map(|finding| finding.message.clone())
+        .chain(
+            results
+                .into_iter()
+                .filter(|result| result.outcome == Outcome::Undetermined)
+                .flat_map(|result| result.reasons),
+        )
+        .collect::<Vec<_>>();
+    assert!(
+        texts.iter().any(|text| text.contains("\\u{1b}")),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().all(|text| !text.chars().any(char::is_control)),
+        "{texts:?}"
+    );
+}
