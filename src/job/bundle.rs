@@ -30,12 +30,15 @@ use super::model::SubmissionRecord;
 const EXPERIMENT_BUNDLE_SCHEMA_VERSION: u32 = 1;
 
 /// Options controlling `hpc-compose experiment bundle` materialization.
-#[allow(missing_docs)]
 #[derive(Debug, Clone)]
 pub struct ExperimentBundleOptions {
+    /// Destination directory where the experiment bundle directory or tarball is written.
     pub into_dir: PathBuf,
+    /// Package the materialized bundle as a `.tar.gz` archive instead of a directory tree.
     pub tarball: bool,
+    /// Copy collected run artifacts into the experiment bundle.
     pub include_artifacts: bool,
+    /// Specific artifact bundle names to include when `include_artifacts` is `true`.
     pub selected_bundles: Vec<String>,
 }
 

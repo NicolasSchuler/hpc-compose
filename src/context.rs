@@ -130,10 +130,10 @@ pub struct BinaryOverrides {
 }
 
 /// Cache path defaults in settings.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CacheSettings {
+    /// Default cache root directory when `x-slurm.cache_dir` is omitted.
     #[serde(default)]
     pub dir: Option<String>,
     /// Directory enroot uses for its temporary extraction scratch
@@ -186,18 +186,22 @@ pub struct WorkspaceSettings {
 pub use crate::spec::ResourceProfile;
 
 /// Shared defaults in settings.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsDefaults {
+    /// Default Compose spec file path when `-f` / `--file` is omitted.
     #[serde(default)]
     pub compose_file: Option<String>,
+    /// Default `.env` files loaded before variable interpolation.
     #[serde(default)]
     pub env_files: Vec<String>,
+    /// Default literal interpolation variables added before profile overrides.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Default executable path overrides for Slurm and runtime tools.
     #[serde(default)]
     pub binaries: BinaryOverrides,
+    /// Shared cache path and Enroot temp-dir defaults.
     #[serde(default)]
     pub cache: CacheSettings,
     /// Shared hpc-workspace (`ws_*`) lifecycle defaults for the `workspace`
@@ -217,18 +221,22 @@ pub struct SettingsDefaults {
 }
 
 /// One named profile in settings.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsProfile {
+    /// Profile-specific Compose spec file path override.
     #[serde(default)]
     pub compose_file: Option<String>,
+    /// Profile-specific `.env` files appended after shared defaults.
     #[serde(default)]
     pub env_files: Vec<String>,
+    /// Profile-specific interpolation variables overriding shared defaults.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Profile-specific binary path overrides.
     #[serde(default)]
     pub binaries: BinaryOverrides,
+    /// Profile-specific cache path overrides.
     #[serde(default)]
     pub cache: CacheSettings,
     /// hpc-workspace (`ws_*`) lifecycle settings for the `workspace` command
@@ -251,7 +259,6 @@ pub struct SettingsProfile {
 /// Values are stored as primitives (parsed by the watch UI) so this lib type
 /// stays decoupled from the binary's TUI enums. Environment variables and CLI
 /// flags still take precedence over these defaults.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct WatchSettings {
@@ -314,22 +321,28 @@ pub enum RuleSeverity {
 }
 
 /// `.hpc-compose/settings.toml` root schema.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    /// Settings file format version.
     #[serde(default = "default_settings_schema_version")]
     pub version: u32,
+    /// Profile selected automatically when `--profile` is omitted.
     #[serde(default)]
     pub default_profile: Option<String>,
+    /// Shared base configuration inherited by all profiles.
     #[serde(default)]
     pub defaults: SettingsDefaults,
+    /// Named settings profiles keyed by profile name.
     #[serde(default)]
     pub profiles: BTreeMap<String, SettingsProfile>,
+    /// Named Slurm resource profiles referenced from `x-slurm.resources`.
     #[serde(default)]
     pub resource_profiles: BTreeMap<String, ResourceProfile>,
+    /// Default watch/replay TUI preferences.
     #[serde(default)]
     pub watch: WatchSettings,
+    /// Repo-level lint rule selection and ignore configuration.
     #[serde(default, skip_serializing_if = "LintSettings::is_empty")]
     pub lint: LintSettings,
 }
@@ -426,14 +439,19 @@ pub struct ResolvedWorkspaceSettings {
 }
 
 /// Effective context used to execute commands.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedContext {
+    /// Working directory from which resolution started.
     pub cwd: PathBuf,
+    /// Discovered or explicitly supplied `settings.toml` path, if any.
     pub settings_path: Option<PathBuf>,
+    /// Base directory containing `settings.toml` for resolving relative settings paths.
     pub settings_base_dir: Option<PathBuf>,
+    /// Active profile name after applying CLI, environment, and default precedence.
     pub selected_profile: Option<String>,
+    /// Resolved Compose file path and provenance.
     pub compose_file: ResolvedValue<PathBuf>,
+    /// Resolved default cache root path and provenance.
     pub cache_dir: ResolvedValue<PathBuf>,
     /// SSH login host used as the `up --remote` delegation destination and shown
     /// in connection hints. Profile overrides defaults; `None` when unset.
@@ -454,7 +472,9 @@ pub struct ResolvedContext {
     /// profile nor the shared defaults define a `workspace` block.
     #[serde(default)]
     pub workspace: Option<ResolvedWorkspaceSettings>,
+    /// Named Slurm resource profiles available to the planner.
     pub resource_profiles: BTreeMap<String, ResourceProfile>,
+    /// Resolved executable paths or commands with provenance.
     pub binaries: ResolvedBinaries,
     /// `huggingface-cli` path used by `hf://` stage-in, executed cluster-side
     /// inside the Slurm allocation. Sourced from the `--huggingface-cli-bin`
@@ -462,7 +482,9 @@ pub struct ResolvedContext {
     /// kept out of [`ResolvedBinaries`] / settings `binaries`.
     #[serde(default = "default_huggingface_cli_bin")]
     pub huggingface_cli_bin: String,
+    /// Merged key-value map supplied to Compose variable interpolation.
     pub interpolation_vars: BTreeMap<String, String>,
+    /// Provenance source for each resolved interpolation variable.
     pub interpolation_var_sources: BTreeMap<String, ValueSource>,
     /// Watch/replay TUI display defaults from settings.
     #[serde(default)]
@@ -483,13 +505,17 @@ impl ResolvedContext {
 }
 
 /// Inputs used when resolving a command context.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default)]
 pub struct ResolveRequest {
+    /// Working directory where command resolution begins.
     pub cwd: PathBuf,
+    /// Explicit `--profile` selection, if provided.
     pub profile: Option<String>,
+    /// Explicit `--settings` file path, if provided.
     pub settings_file: Option<PathBuf>,
+    /// Explicit `-f` / `--file` Compose spec override, if provided.
     pub compose_file_override: Option<PathBuf>,
+    /// CLI-supplied executable path overrides.
     pub binary_overrides: BinaryOverrides,
     /// Explicit `--huggingface-cli-bin` override, when set on the command line.
     pub huggingface_cli_bin: Option<String>,

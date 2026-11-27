@@ -25,9 +25,9 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use crate::docs_search::DocsSearchOutput;
 use hpc_compose::cache::CacheEntryManifest;
 use hpc_compose::diagnostics::{GroupedReport, Notice};
-use hpc_compose::docs_search::DocsSearchOutput;
 use hpc_compose::evolve::EvolveRunReport;
 use hpc_compose::job::{
     ArtifactExportReport, CheckpointHistory, CleanupReport, EfficiencyScoreReport, JobDiffReport,

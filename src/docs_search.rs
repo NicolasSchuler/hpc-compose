@@ -8,7 +8,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 const DOCS_SEARCH_SCHEMA_VERSION: u32 = 1;
-const DEFAULT_LIMIT: usize = 8;
 const SNIPPET_MAX_BYTES: usize = 220;
 const SNIPPET_CONTEXT_BYTES: usize = 90;
 
@@ -30,26 +29,26 @@ include!(concat!(env!("OUT_DIR"), "/docs_search_index.rs"));
 
 /// Search response consumed by text and JSON CLI renderers.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-pub struct DocsSearchOutput {
+pub(crate) struct DocsSearchOutput {
     /// Additive schema version for machine-readable output.
-    pub schema_version: u32,
+    pub(crate) schema_version: u32,
     /// Query string after CLI-level argument joining.
-    pub query: String,
+    pub(crate) query: String,
     /// Ranked matches from the embedded documentation.
-    pub matches: Vec<DocsSearchHit>,
+    pub(crate) matches: Vec<DocsSearchHit>,
 }
 
 /// One ranked documentation match.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-pub struct DocsSearchHit {
+pub(crate) struct DocsSearchHit {
     /// Stable docs location, relative to the mdBook root.
-    pub location: String,
+    pub(crate) location: String,
     /// Page title.
-    pub title: String,
+    pub(crate) title: String,
     /// Best matching section heading, when it is more specific than the page title.
-    pub heading: Option<String>,
+    pub(crate) heading: Option<String>,
     /// Compact query-centered excerpt.
-    pub snippet: String,
+    pub(crate) snippet: String,
     /// Internal relevance score, useful for debugging ranking changes.
     #[serde(skip)]
     score: u32,
@@ -57,7 +56,7 @@ pub struct DocsSearchHit {
 
 impl DocsSearchHit {
     /// Returns a stable human-readable docs location.
-    pub fn location(&self) -> String {
+    pub(crate) fn location(&self) -> String {
         self.location.clone()
     }
 }
@@ -67,7 +66,7 @@ impl DocsSearchHit {
 /// `limit == 0` returns no matches. Empty or whitespace-only queries also return
 /// no matches. The function is pure with respect to runtime state: it only reads
 /// compile-time embedded strings.
-pub fn search_docs(query: &str, limit: usize) -> DocsSearchOutput {
+pub(crate) fn search_docs(query: &str, limit: usize) -> DocsSearchOutput {
     let parsed = ParsedQuery::new(query);
     let effective_limit = limit;
     let matches = if parsed.is_empty() || effective_limit == 0 {
@@ -81,11 +80,6 @@ pub fn search_docs(query: &str, limit: usize) -> DocsSearchOutput {
         query: query.trim().to_string(),
         matches,
     }
-}
-
-/// Searches with the default CLI result limit.
-pub fn search_docs_default(query: &str) -> DocsSearchOutput {
-    search_docs(query, DEFAULT_LIMIT)
 }
 
 #[derive(Debug, Clone)]

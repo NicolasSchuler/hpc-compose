@@ -22,15 +22,21 @@ use crate::tracked_paths::JOB_CONTAINER_DIR;
 const RESERVED_RUNTIME_MOUNT_DESTINATIONS: &[&str] = &[JOB_CONTAINER_DIR];
 
 /// A normalized application plan derived from a compose file.
-#[allow(missing_docs)]
 #[derive(Debug, Clone)]
 pub struct Plan {
+    /// Resolved application / job name.
     pub name: String,
+    /// Project root directory containing the compose file.
     pub project_dir: PathBuf,
+    /// Normalized path to the source compose file.
     pub spec_path: PathBuf,
+    /// Selected container/host runtime configuration.
     pub runtime: RuntimeConfig,
+    /// Shared cache root for base, prepared, and staged artifacts.
     pub cache_dir: PathBuf,
+    /// Top-level Slurm allocation settings.
     pub slurm: SlurmConfig,
+    /// Dependency-ordered list of normalized service plans.
     pub ordered_services: Vec<PlannedService>,
 }
 
@@ -52,21 +58,33 @@ pub struct PlanOptions {
 }
 
 /// A normalized service entry inside a [`Plan`].
-#[allow(missing_docs)]
 #[derive(Debug, Clone)]
 pub struct PlannedService {
+    /// Compose service name.
     pub name: String,
+    /// Resolved image source (`remote` URI or local image path).
     pub image: ImageSource,
+    /// Normalized command/entrypoint execution mode.
     pub execution: ExecutionSpec,
+    /// Resolved `KEY=VALUE` environment variables in launch order.
     pub environment: Vec<(String, String)>,
+    /// Normalized bind-mount specifications (`host:container[:mode]`).
     pub volumes: Vec<String>,
+    /// Container working directory override, if configured.
     pub working_dir: Option<String>,
+    /// Upstream service dependencies and completion conditions.
     pub depends_on: Vec<ServiceDependency>,
+    /// Readiness probe configuration, if configured.
     pub readiness: Option<ReadinessSpec>,
+    /// Post-run service assertion rules, if configured.
     pub assertions: Option<ServiceAssertSpec>,
+    /// Restart and failure propagation policy for this service.
     pub failure_policy: ServiceFailurePolicy,
+    /// Node placement geometry within the Slurm allocation.
     pub placement: ServicePlacement,
+    /// Per-service Slurm step resource overrides.
     pub slurm: ServiceSlurmConfig,
+    /// Optional prepared-image build recipe derived from `x-runtime.prepare`.
     pub prepare: Option<PreparedImageSpec>,
 }
 

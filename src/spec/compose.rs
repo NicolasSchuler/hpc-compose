@@ -13,17 +13,21 @@ use super::validation::{
 use crate::spec_error::SpecError;
 
 /// Top-level compose file accepted by `hpc-compose`.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct ComposeSpec {
+    /// Optional application / Slurm job name.
     #[serde(default)]
     pub name: Option<String>,
+    /// Top-level runtime backend and GPU visibility policy.
     #[serde(default)]
     pub runtime: RuntimeConfig,
+    /// Top-level `x-env` software/module activation defaults.
     #[serde(rename = "x-env", default)]
     pub software_env: SoftwareEnvConfig,
+    /// Top-level `x-slurm` allocation, logging, cache, and lifecycle settings.
     #[serde(rename = "x-slurm", default)]
     pub slurm: SlurmConfig,
+    /// Optional parameter-sweep definition (`sweep:` / `x-sweep:`).
     #[serde(default)]
     pub sweep: Option<SweepConfig>,
     /// Named secrets resolved from local files or environment variables.
@@ -32,6 +36,7 @@ pub struct ComposeSpec {
     /// `config`/`context`/inspect output.
     #[serde(default)]
     pub secrets: BTreeMap<String, SecretSpec>,
+    /// Service definitions keyed by service name.
     pub services: BTreeMap<String, ServiceSpec>,
 }
 

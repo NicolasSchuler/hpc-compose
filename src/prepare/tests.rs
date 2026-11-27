@@ -2022,6 +2022,11 @@ fn keep_failed_prep_and_binary_errors_cover_failure_paths() {
     let err = ensure_binary_available("/definitely/missing/enroot", "missing")
         .expect_err("missing binary");
     assert!(err.to_string().contains("missing"));
+    assert_eq!(
+        crate::exit::classify(&err),
+        crate::exit::ExitCode::Environment
+    );
+    assert_eq!(crate::exit::exit_code_for(&err), 3);
 }
 
 #[test]

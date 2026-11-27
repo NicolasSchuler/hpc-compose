@@ -30,50 +30,70 @@ use crate::domain::parse_node_index_ranges;
 use crate::spec_error::SpecError;
 
 /// Reusable Slurm resource defaults defined in settings and resolved by the planner.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ResourceProfile {
+    /// Default Slurm `--partition` name.
     #[serde(default)]
     pub partition: Option<String>,
+    /// Default Slurm `--account` name.
     #[serde(default)]
     pub account: Option<String>,
+    /// Default Slurm `--qos` quality of service.
     #[serde(default)]
     pub qos: Option<String>,
+    /// Default Slurm `--time` walltime limit string.
     #[serde(default)]
     pub time: Option<String>,
+    /// Default allocation node count (`--nodes`).
     #[serde(default)]
     pub nodes: Option<u32>,
+    /// Default total task count (`--ntasks`).
     #[serde(default)]
     pub ntasks: Option<u32>,
+    /// Default tasks per node (`--ntasks-per-node`).
     #[serde(default)]
     pub ntasks_per_node: Option<u32>,
+    /// Default CPUs allocated per task (`--cpus-per-task`).
     #[serde(default)]
     pub cpus_per_task: Option<u32>,
+    /// Default memory per node (`--mem`).
     #[serde(default)]
     pub mem: Option<String>,
+    /// Default generic resource request (`--gres`).
     #[serde(default)]
     pub gres: Option<String>,
+    /// Default allocation GPU count (`--gpus`).
     #[serde(default)]
     pub gpus: Option<u32>,
+    /// Default GPUs per node (`--gpus-per-node`).
     #[serde(default)]
     pub gpus_per_node: Option<u32>,
+    /// Default GPUs per task (`--gpus-per-task`).
     #[serde(default)]
     pub gpus_per_task: Option<u32>,
+    /// Default CPUs per GPU (`--cpus-per-gpu`).
     #[serde(default)]
     pub cpus_per_gpu: Option<u32>,
+    /// Default memory per GPU (`--mem-per-gpu`).
     #[serde(default)]
     pub mem_per_gpu: Option<String>,
+    /// Default `--gpu-bind` binding policy.
     #[serde(default)]
     pub gpu_bind: Option<String>,
+    /// Default `--cpu-bind` binding policy.
     #[serde(default)]
     pub cpu_bind: Option<String>,
+    /// Default `--mem-bind` binding policy.
     #[serde(default)]
     pub mem_bind: Option<String>,
+    /// Default Slurm `--distribution` task distribution layout.
     #[serde(default)]
     pub distribution: Option<String>,
+    /// Default Slurm `--hint` compute/memory hint.
     #[serde(default)]
     pub hint: Option<String>,
+    /// Default node feature `--constraint` expression.
     #[serde(default)]
     pub constraint: Option<String>,
 }

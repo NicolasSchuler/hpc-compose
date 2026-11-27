@@ -178,11 +178,13 @@ pub struct SlurmSamplerSnapshot {
 }
 
 /// Options for building a metrics snapshot.
-#[allow(missing_docs)]
 #[derive(Debug, Clone)]
 pub struct StatsOptions {
+    /// Scheduler binary overrides used when probing job status and accounting.
     pub scheduler: SchedulerOptions,
+    /// Path or command name for `sstat`.
     pub sstat_bin: String,
+    /// Include `sacct` accounting metrics alongside live/sampler stats.
     pub accounting: bool,
 }
 

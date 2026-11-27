@@ -17,9 +17,9 @@ use crate::runtime_plan::{RuntimePlan, base_image_path_for_backend};
 use crate::time_util::{SECONDS_PER_DAY, unix_timestamp_now};
 
 /// Result returned by cache-pruning operations.
-#[allow(missing_docs)]
 #[derive(Debug, Clone)]
 pub struct CachePruneResult {
+    /// Paths removed during cache pruning.
     pub removed: Vec<PathBuf>,
 }
 

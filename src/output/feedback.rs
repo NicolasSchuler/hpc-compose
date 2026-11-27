@@ -1,6 +1,5 @@
 use serde::Serialize;
 
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub(crate) struct FeedbackOutput {
     pub(crate) schema_version: u32,
@@ -10,7 +9,6 @@ pub(crate) struct FeedbackOutput {
     pub(crate) telemetry_sent: bool,
 }
 
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub(crate) struct FeedbackReport {
     pub(crate) package: String,

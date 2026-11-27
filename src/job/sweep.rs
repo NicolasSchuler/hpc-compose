@@ -24,11 +24,13 @@ use super::model::SweepTrialMetadata;
 pub const SWEEP_MANIFEST_SCHEMA_VERSION: u32 = 3;
 
 /// One generated sweep trial before submission.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SweepExpansionTrial {
+    /// Deterministic trial identifier combining parameter key and replicate index.
     pub trial_id: String,
+    /// Zero-based position of this trial in the expanded sweep matrix.
     pub index: usize,
+    /// Concrete interpolation variable assignments for this trial.
     pub variables: BTreeMap<String, String>,
     /// Stable key identifying the parameter config this trial replicates.
     ///
@@ -45,13 +47,17 @@ pub struct SweepExpansionTrial {
 }
 
 /// Deterministic sweep expansion result.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SweepExpansion {
+    /// Generated or explicit sweep identifier.
     pub sweep_id: String,
+    /// Expansion mode (`grid` or `zip`).
     pub matrix: String,
+    /// Optional RNG seed recorded on replicated or shuffled sweeps.
     pub seed: Option<String>,
+    /// Total number of Cartesian/zipped combinations before replicate expansion.
     pub total_combinations: usize,
+    /// Ordered list of expanded trials ready for submission.
     pub trials: Vec<SweepExpansionTrial>,
 }
 

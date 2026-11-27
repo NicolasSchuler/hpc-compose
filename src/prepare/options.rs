@@ -8,17 +8,21 @@ use serde::Serialize;
 use crate::runtime_plan::RuntimePlan;
 
 /// Options that control image import and prepare behavior.
-#[allow(missing_docs)]
 #[derive(Debug, Clone)]
 pub struct PrepareOptions {
+    /// Path or binary name for `enroot`.
     pub enroot_bin: String,
+    /// Path or binary name for `apptainer`.
     pub apptainer_bin: String,
+    /// Path or binary name for `singularity`.
     pub singularity_bin: String,
     /// `huggingface-cli` used by `hf://` stage-in. Prepare does not download hf
     /// artifacts (that is a cluster-side render step); the name only flows on to
     /// render and doctor advisories.
     pub huggingface_cli_bin: String,
+    /// Keep failed temporary prepare containers/artifacts for debugging instead of cleaning up.
     pub keep_failed_prep: bool,
+    /// Rebuild base and prepared artifacts even when matching cache entries already exist.
     pub force_rebuild: bool,
     /// Override for enroot's temporary extraction scratch directory
     /// (`ENROOT_TEMP_PATH`) sourced from settings (`cache.enroot_temp_dir`).
@@ -319,10 +323,11 @@ pub(super) fn sif_cache_defaults(
 ///
 /// # Errors
 ///
-/// Returns an error when the provided binary path does not exist or the named
-/// binary cannot be found on the current `PATH`.
+/// Returns an [`crate::exit::EnvironmentError`] (mapped to
+/// [`crate::exit::ExitCode::Environment`]) when the provided binary path does
+/// not exist or the named binary cannot be found on the current `PATH`.
 pub fn ensure_binary_available(binary: &str, message: &str) -> Result<()> {
     crate::process_probe::resolve_executable(binary)
         .map(|_| ())
-        .map_err(|_| anyhow::anyhow!(message.to_string()))
+        .map_err(|_| crate::exit::EnvironmentError::new(message).into())
 }

@@ -146,8 +146,8 @@ fn runtime_service(
     source: ImageSource,
     runtime_image: PathBuf,
     prepare: Option<PreparedImageSpec>,
-) -> hpc_compose::prepare::RuntimeService {
-    hpc_compose::prepare::RuntimeService {
+) -> hpc_compose::runtime_plan::RuntimeService {
+    hpc_compose::runtime_plan::RuntimeService {
         name: "svc/name".into(),
         runtime_image,
         execution: ExecutionSpec::Shell("echo hi".into()),
@@ -603,7 +603,7 @@ fn service_names_collect_in_order() {
                 PathBuf::from("/cache/a.sqsh"),
                 None,
             ),
-            hpc_compose::prepare::RuntimeService {
+            hpc_compose::runtime_plan::RuntimeService {
                 name: "worker".into(),
                 ..runtime_service(
                     ImageSource::Remote("docker://python:3.11-slim".into()),
@@ -1458,7 +1458,7 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
     let cache_dir = cache_root.path().to_path_buf();
     let compose = write_valid_compose(tmpdir.path(), &cache_dir);
     let plan = crate::commands::load::load_plan_from_path(&compose).expect("plan");
-    let runtime = hpc_compose::prepare::build_runtime_plan(&plan);
+    let runtime = hpc_compose::runtime_plan::build_runtime_plan(&plan);
     let record = submission_record(tmpdir.path(), &runtime, "12345");
 
     let status = StatusSnapshot {
@@ -2100,7 +2100,7 @@ services:
 "#,
     );
     let plan = crate::commands::load::load_plan_from_path(&compose).expect("plan");
-    let runtime_plan = hpc_compose::prepare::build_runtime_plan(&plan);
+    let runtime_plan = hpc_compose::runtime_plan::build_runtime_plan(&plan);
     let mut out = Vec::new();
     write_plan_inspect_tree(&mut out, &plan, &runtime_plan).expect("tree");
     let text = String::from_utf8(out).expect("utf8");

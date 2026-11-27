@@ -1,17 +1,20 @@
 //! Contributor-facing library surface for `hpc-compose`.
 //!
-//! The binary entrypoint in `main.rs` composes this crate's modules into a
-//! pipeline:
+//! The binary entrypoint in `main.rs` composes this crate's public pipeline and
+//! CLI support modules:
 //!
 //! 1. [`spec`] parses and validates the Compose-like input file.
-//! 2. [`planner`] normalizes that spec into a deterministic plan.
-//! 3. [`runtime_plan`] derives the runtime-ready service model and cache paths.
-//! 4. `preflight` checks the login-node environment.
-//! 5. [`prepare`] imports or rebuilds runtime artifacts when needed.
-//! 6. [`render`] generates the batch script executed by Slurm.
-//! 7. [`job`] tracks submitted jobs, logs, metrics, and exported artifacts.
-//! 8. [`cache`] records reusable image artifacts.
-//! 9. [`init`] exposes the shipped starter templates.
+//! 2. [`context`] resolves settings profiles, env files, and binary overrides.
+//! 3. [`planner`] normalizes the validated spec into a deterministic plan.
+//! 4. [`runtime_plan`] derives the runtime-ready service model and cache paths.
+//! 5. `preflight` (crate-internal) checks login-node and cluster prerequisites.
+//! 6. [`prepare`] imports or rebuilds runtime container artifacts when needed.
+//! 7. [`render`] generates the batch or local script executed by Slurm or host runs.
+//! 8. [`rendezvous`] manages service readiness and peer-discovery coordination.
+//! 9. [`job`] tracks submitted jobs, status, logs, metrics, replay, and artifacts.
+//! 10. [`cache`] records and prunes reusable container, dataset, and source artifacts.
+//! 11. [`exit`] maps typed spec, usage, environment, lint, and child errors to stable exit codes.
+//! 12. [`cli`], [`commands`], [`init`], [`examples`], [`evolve`], and [`manpages`] provide the CLI surface, starter templates, lessons, and generated documentation assets.
 //!
 //! This crate is primarily an implementation detail of the CLI. Public items
 //! are exposed so the binary and integration tests can share the same logic;
@@ -46,7 +49,7 @@ pub(crate) mod cluster;
 pub mod commands;
 pub mod context;
 pub(crate) mod diagnostics;
-pub mod docs_search;
+pub(crate) mod docs_search;
 pub(crate) mod domain;
 pub(crate) mod dotenv;
 pub mod evolve;
@@ -95,7 +98,7 @@ pub(crate) mod tracked_paths;
 pub(crate) mod watch_ui;
 pub(crate) mod weather;
 pub(crate) mod when;
-pub mod workspace;
+pub(crate) mod workspace;
 
 /// Converts a CLI failure into a rendered diagnostic report while preserving
 /// structured spec diagnostics when they are present inside an `anyhow::Error`.

@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use anyhow::Result;
 use hpc_compose::planner::build_plan;
-use hpc_compose::prepare::build_runtime_plan;
 use hpc_compose::render::render_script;
+use hpc_compose::runtime_plan::build_runtime_plan;
 use hpc_compose::spec::ComposeSpec;
 
 const DEFAULT_ITERATIONS: usize = 200;

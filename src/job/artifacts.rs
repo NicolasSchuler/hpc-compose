@@ -112,36 +112,56 @@ pub struct ArtifactEntryMetadata {
 }
 
 /// Per-bundle provenance file written during artifact export.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize)]
 pub struct ArtifactBundleProvenance {
+    /// Provenance document schema version.
     pub schema_version: u32,
+    /// Tracked job identifier that produced the exported artifacts.
     pub job_id: String,
+    /// Resume attempt index recorded in the manifest, if available.
     pub attempt: Option<u32>,
+    /// Whether the recorded attempt was a resumed run.
     pub is_resume: Option<bool>,
+    /// Persistent resume directory used by the run, if configured.
     pub resume_dir: Option<PathBuf>,
+    /// Exported artifact bundle name.
     pub bundle: String,
+    /// Path to the Compose spec associated with the tracked run.
     pub compose_file: PathBuf,
+    /// Path to the submitted batch or launcher script.
     pub script_path: PathBuf,
+    /// Artifact collection policy from the manifest (`always`, `on_success`, etc.).
     pub collect_policy: String,
+    /// Recorded job outcome at artifact collection time.
     pub job_outcome: String,
+    /// RFC 3339 timestamp when the artifacts were collected in the job.
     pub collected_at: String,
+    /// Unix timestamp (seconds) when export completed.
     pub exported_at_unix: u64,
+    /// Destination directory where this bundle was exported.
     pub export_dir: PathBuf,
+    /// Optional `.tar.gz` archive path written when `--tarball` is enabled.
     pub tarball_path: Option<PathBuf>,
+    /// Subset of bundle names requested for this export run.
     pub selected_bundles: Vec<String>,
+    /// Source glob/path patterns declared for the bundle.
     pub declared_source_patterns: Vec<String>,
+    /// Container source paths matched during collection.
     pub matched_source_paths: Vec<String>,
+    /// Manifest-relative payload paths copied into the bundle.
     pub copied_relative_paths: Vec<String>,
+    /// Non-fatal warnings recorded during collection or export.
     pub warnings: Vec<String>,
+    /// Per-file metadata and digests for exported entries.
     pub files: Vec<ArtifactEntryMetadata>,
 }
 
 /// Options controlling tracked artifact export.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default)]
 pub struct ArtifactExportOptions {
+    /// Specific bundle names to export; exports all bundles when empty.
     pub selected_bundles: Vec<String>,
+    /// Write a `.tar.gz` archive alongside each exported bundle directory.
     pub tarball: bool,
 }
 

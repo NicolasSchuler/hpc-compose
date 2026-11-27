@@ -28,7 +28,6 @@ const DEFAULT_RDZV_PORT_BASE: u16 = 29_500;
 const DEFAULT_RDZV_PORT_SPAN: u16 = 1_000;
 
 /// Complete generated cluster profile.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClusterProfile {
@@ -71,7 +70,6 @@ pub struct ClusterProfile {
 }
 
 /// Best-effort MPI installation snapshot discovered from the login-node environment.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MpiInstallationProfile {
@@ -96,7 +94,6 @@ pub struct MpiInstallationProfile {
 }
 
 /// Per-partition capability snapshot.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PartitionProfile {
@@ -122,7 +119,6 @@ pub struct PartitionProfile {
 }
 
 /// Runtime backend availability snapshot.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeAvailability {
@@ -139,7 +135,6 @@ pub struct RuntimeAvailability {
 }
 
 /// Distributed ML launch defaults and fabric environment captured for a cluster.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DistributedProfile {
@@ -164,7 +159,6 @@ impl DistributedProfile {
 }
 
 /// Human-maintained site metadata for support-team distributed profiles.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SiteProfile {
@@ -179,7 +173,6 @@ pub struct SiteProfile {
 }
 
 /// Site software stacks that can be loaded through modules or path views.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SoftwareProfile {
@@ -188,7 +181,6 @@ pub struct SoftwareProfile {
 }
 
 /// One module or software stack advertised by a site profile.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SoftwareModuleProfile {
@@ -202,7 +194,6 @@ pub struct SoftwareModuleProfile {
 }
 
 /// Shared filesystem or scratch hint advertised by a site profile.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FilesystemProfile {
@@ -216,7 +207,6 @@ pub struct FilesystemProfile {
 }
 
 /// GPU and accelerator facts that are stable enough to document for users.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GpuProfile {
@@ -233,7 +223,6 @@ pub struct GpuProfile {
 }
 
 /// Network fabric hints for distributed frameworks and collectives.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkProfile {
@@ -252,7 +241,6 @@ pub struct NetworkProfile {
 }
 
 /// Container runtime and registry policy hints.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ContainerPolicyProfile {
@@ -267,7 +255,6 @@ pub struct ContainerPolicyProfile {
 }
 
 /// Slurm defaults and requirements recommended by the site profile.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SlurmPolicyProfile {
@@ -278,7 +265,6 @@ pub struct SlurmPolicyProfile {
 }
 
 /// One cluster-profile compatibility warning.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ClusterValidationWarning {
     /// Catalog entry the warning detects (for example `AP-A22`); the former
@@ -290,7 +276,6 @@ pub struct ClusterValidationWarning {
 }
 
 /// Result of generating a cluster profile.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ClusterReportGeneration {
     pub profile: ClusterProfile,

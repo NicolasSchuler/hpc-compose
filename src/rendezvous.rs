@@ -38,17 +38,25 @@ pub struct RendezvousRecord {
 }
 
 /// User or renderer input for a provider registration.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RendezvousRegisterRequest {
+    /// Validated rendezvous endpoint identifier.
     pub name: String,
+    /// Submitting Slurm or local job identifier.
     pub job_id: String,
+    /// Optional Compose service name providing the endpoint.
     pub service: Option<String>,
+    /// Reachable hostname or IP address published by the provider.
     pub host: String,
+    /// TCP port published by the provider.
     pub port: u16,
+    /// Application protocol label (for example `tcp` or `http`).
     pub protocol: String,
+    /// Optional base URL path or resource suffix.
     pub path: Option<String>,
+    /// Lifetime of the registration in seconds.
     pub ttl_seconds: u64,
+    /// Arbitrary key-value metadata attached to the registration.
     pub metadata: BTreeMap<String, String>,
 }
 

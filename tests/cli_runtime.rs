@@ -9816,7 +9816,7 @@ fn write_matrix_record(
     compose: &std::path::Path,
     project: &std::path::Path,
     script: &std::path::Path,
-    plan: &hpc_compose::prepare::RuntimePlan,
+    plan: &hpc_compose::runtime_plan::RuntimePlan,
     job_id: &str,
     config_snapshot_yaml: &str,
 ) -> SubmissionRecord {
@@ -10139,7 +10139,7 @@ fn write_spec_diff_record(
     compose: &std::path::Path,
     project: &std::path::Path,
     script: &std::path::Path,
-    plan: &hpc_compose::prepare::RuntimePlan,
+    plan: &hpc_compose::runtime_plan::RuntimePlan,
     job_id: &str,
     lr: &str,
 ) -> SubmissionRecord {

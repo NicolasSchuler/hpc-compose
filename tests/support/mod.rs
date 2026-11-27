@@ -10,8 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hpc_compose::planner::build_plan;
-use hpc_compose::prepare::{RuntimePlan, build_runtime_plan};
 use hpc_compose::render::log_file_name_for_service;
+use hpc_compose::runtime_plan::{RuntimePlan, build_runtime_plan};
 use hpc_compose::spec::ComposeSpec;
 
 pub(crate) fn bin_path() -> PathBuf {

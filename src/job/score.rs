@@ -41,13 +41,17 @@ const COMPUTE_TIME_WEIGHT: f64 = 0.25;
 const ENERGY_WEIGHT: f64 = 0.15;
 
 /// Options for building an efficiency score report.
-#[allow(missing_docs)]
 #[derive(Debug, Clone)]
 pub struct EfficiencyScoreOptions {
+    /// Scheduler binary overrides used to resolve status and accounting.
     pub scheduler: SchedulerOptions,
+    /// Path or command name for `sstat`.
     pub sstat_bin: String,
+    /// Power usage effectiveness factor applied to energy estimates.
     pub pue: f64,
+    /// Assumed per-GPU thermal design power (watts) when direct sensor readings are unavailable.
     pub gpu_tdp_w: f64,
+    /// Assumed watts per allocated CPU core for energy estimation.
     pub cpu_watts_per_core: f64,
 }
 

@@ -2,7 +2,7 @@
 
 use std::io::{self, Write};
 
-use hpc_compose::docs_search::DocsSearchOutput;
+use crate::docs_search::DocsSearchOutput;
 use hpc_compose::term;
 
 pub(crate) fn write_search_results(
@@ -48,7 +48,7 @@ pub(crate) fn write_search_results(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hpc_compose::docs_search::search_docs;
+    use crate::docs_search::search_docs;
 
     #[test]
     fn empty_search_results_preserve_exact_bytes() {

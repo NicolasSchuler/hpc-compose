@@ -1,6 +1,6 @@
+use crate::docs_search::{DocsSearchOutput, search_docs};
 use anyhow::Result;
 use hpc_compose::cli::OutputFormat;
-use hpc_compose::docs_search::{DocsSearchOutput, search_docs};
 
 use crate::output;
 

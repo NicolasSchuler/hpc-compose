@@ -50,6 +50,8 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 - `cache::observation`: privately own read-only artifact-presence, reuse-expectation, and rebuild-reason vocabulary
 - `cache::dataset::manifest`: privately own rebuildable staged-input tracking sidecars and their kind/suffix layout policy
 - `cache::dataset::store`: privately own mutable login-node staged-input CAS publication, completion records, and legacy migration
+- `docs_search`: privately own static offline search over the bundled mdBook index
+- `workspace`: privately own `hpc-workspace` (`ws_*`) lifecycle integration and persisted per-profile state
 - `init`: expose the shipped example templates for `hpc-compose new` plus the legacy `init` alias
 - `schema`: own the checked-in Compose/settings JSON Schema flow
 - `manpages`: own generated section-1 manpage rendering and checks
@@ -85,7 +87,7 @@ A typical spec-rooted submission follows this order; commands that do not need a
 2. The router resolves the command's `context`: settings/profile selection, Compose and project paths, environment inputs, secrets, and binary overrides. Family handlers discover an optional cluster profile from the resolved Compose parent when their workflow needs one.
 3. `ComposeSpec::load` parses YAML, resolves authoring `extends`, validates supported keys, interpolates variables, and applies semantic validation.
 4. `planner::build_plan` resolves paths, command shapes, dependencies, and prepare blocks into a normalized plan.
-5. `runtime_plan::build_runtime_plan` fingerprints each prepared local image immediately before pure service and cache-path derivation, then computes concrete cache artifact locations. The former `prepare::*` paths for this model remain compatibility re-exports.
+5. `runtime_plan::build_runtime_plan` fingerprints each prepared local image immediately before pure service and cache-path derivation, then computes concrete cache artifact locations.
 6. Submission-oriented handlers call `preflight::run` to check login-node prerequisites and cluster policy before mutation.
 7. `prepare::prepare_runtime_plan` imports or rebuilds artifacts when needed.
 8. `render::render_script` emits the batch script consumed by `sbatch`; runtime handlers submit it or adapt the rendered body for an already active or local execution environment.
@@ -93,6 +95,17 @@ A typical spec-rooted submission follows this order; commands that do not need a
 10. Crate-private `output` renders the selected text, JSON, CSV, or JSONL presentation; `main` is the only process-exit site and maps typed failures to the stable exit-code catalog.
 
 `authoring_diagnostics` is an alternate static path rather than a submission step: it overlays the open root YAML buffer, resolves the same spec/plan/runtime-plan core, and reports blocking errors or lint/cluster-profile warnings without prepare, render, Slurm, SSH, or network access.
+
+## Error Taxonomy
+
+The library returns `anyhow::Error` with typed error carriers down-cast by `exit::exit_code_for` at the single process-exit boundary in `main`:
+
+- `spec_error::SpecError` / `spec_error::SpecValidationError` → exit `2` (usage / spec validation), preserving structured `miette::Diagnostic` metadata rendered via `cli_error_report`
+- `exit::UsageError` → exit `2` (semantic CLI flag/argument misuse discovered after Clap parsing)
+- `exit::EnvironmentError` → exit `3` (preflight blockers, failed readiness probes, missing container/runtime prepare binaries in `prepare`, and unreachable `--remote` targets)
+- `exit::LintFindingsError` → exit `4` (opinionated lint findings failing the configured gate)
+- `exit::ExitCodeError` → verbatim child exit status pass-through for direct-execution commands (`run`, `alloc`, `shell`, `notebook`, `reach`, `exec`)
+- Uncategorized `anyhow::Error` → exit `1` (generic I/O or external tool failure)
 
 ## Tracked Runtime Layout
 

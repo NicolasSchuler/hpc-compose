@@ -128,17 +128,25 @@ pub struct RequestedWalltime {
 }
 
 /// Optional metadata attached when building a tracked submission record.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default)]
 pub struct SubmissionRecordBuildOptions {
+    /// Flow kind that created the submission (main, run, canary, sweep trial, or notebook).
     pub kind: SubmissionKind,
+    /// Target service name for single-service `run` submissions.
     pub service_name: Option<String>,
+    /// Explicit CLI command override for single-service `run` submissions.
     pub command_override: Option<Vec<String>>,
+    /// Requested walltime parsed from the spec at submit time.
     pub requested_walltime: Option<RequestedWalltime>,
+    /// Slurm `--array` specification, if submitted as a job array.
     pub slurm_array: Option<String>,
+    /// Sweep trial coordinates attached when `kind` is [`SubmissionKind::SweepTrial`].
     pub sweep: Option<SweepTrialMetadata>,
+    /// Redacted effective Compose YAML snapshot persisted for `diff` and resume checks.
     pub config_snapshot_yaml: Option<String>,
+    /// Cache artifact paths recorded during `prepare` for garbage-collection protection.
     pub cached_artifacts: Vec<PathBuf>,
+    /// Best-effort submit-time provenance (tool version, git state, image refs).
     pub provenance: Option<JobProvenance>,
 }
 

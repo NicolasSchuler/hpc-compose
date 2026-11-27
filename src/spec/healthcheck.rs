@@ -109,20 +109,25 @@ fn validate_readiness_timeout(timeout_seconds: Option<u64>, field: &str) -> Resu
 }
 
 /// Compose-compatible healthcheck block accepted as sugar for `readiness`.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HealthcheckSpec {
+    /// Probe command (`CMD` or `CMD-SHELL`) executed to check readiness.
     #[serde(default)]
     pub test: Option<HealthcheckTest>,
+    /// Probe timeout translated into readiness probe timeout.
     #[serde(default)]
     pub timeout: Option<HealthcheckDuration>,
+    /// Explicitly disables health checking when set to `true`.
     #[serde(default)]
     pub disable: Option<bool>,
+    /// Unsupported Compose `interval` field caught by semantic validation.
     #[serde(default)]
     pub interval: Option<HealthcheckDuration>,
+    /// Unsupported Compose `retries` field caught by semantic validation.
     #[serde(default)]
     pub retries: Option<u32>,
+    /// Unsupported Compose `start_period` field caught by semantic validation.
     #[serde(default)]
     pub start_period: Option<HealthcheckDuration>,
 }

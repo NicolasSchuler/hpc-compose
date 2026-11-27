@@ -56,10 +56,14 @@ pub struct CleanupJobReport {
 }
 
 /// Cleanup selection strategy.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CleanupMode {
-    Age { age_days: u64 },
+    /// Remove tracked records older than `age_days`.
+    Age {
+        /// Minimum record age in whole days required for removal.
+        age_days: u64,
+    },
+    /// Remove every tracked record except the newest entry per submission kind.
     AllExceptLatest,
 }
 

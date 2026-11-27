@@ -32,32 +32,32 @@ use crate::time_util::{SECONDS_PER_DAY, SECONDS_PER_HOUR};
 
 /// File name of the persisted workspace state, stored in the same directory
 /// as `settings.toml`.
-pub const WORKSPACE_STATE_FILE_NAME: &str = "workspace-state.toml";
+pub(crate) const WORKSPACE_STATE_FILE_NAME: &str = "workspace-state.toml";
 
 /// Relative location of the workspace state file from a repo root, used when
 /// no settings file exists yet.
-pub const WORKSPACE_STATE_RELATIVE_PATH: &str = ".hpc-compose/workspace-state.toml";
+pub(crate) const WORKSPACE_STATE_RELATIVE_PATH: &str = ".hpc-compose/workspace-state.toml";
 
 /// Fallback allocation/renewal duration in days when neither the CLI flag nor
 /// the settings `duration_days` is set.
-pub const DEFAULT_WORKSPACE_DURATION_DAYS: u32 = 30;
+pub(crate) const DEFAULT_WORKSPACE_DURATION_DAYS: u32 = 30;
 
 /// State-file map key used when no settings profile is selected.
-pub const DEFAULT_STATE_PROFILE_KEY: &str = "default";
+pub(crate) const DEFAULT_STATE_PROFILE_KEY: &str = "default";
 
 const WORKSPACE_STATE_SCHEMA_VERSION: u32 = 1;
 
 /// Persisted resolved workspace facts, keyed by settings profile name.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct WorkspaceState {
+pub(crate) struct WorkspaceState {
     /// State-file schema version (currently 1).
     #[serde(default = "default_state_schema_version")]
-    pub version: u32,
+    pub(crate) version: u32,
     /// Facts per settings profile; key [`DEFAULT_STATE_PROFILE_KEY`] when no
     /// profile is selected.
     #[serde(default)]
-    pub profiles: BTreeMap<String, WorkspaceStateEntry>,
+    pub(crate) profiles: BTreeMap<String, WorkspaceStateEntry>,
 }
 
 impl Default for WorkspaceState {
@@ -76,28 +76,28 @@ fn default_state_schema_version() -> u32 {
 /// Resolved facts recorded for one profile's workspace.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct WorkspaceStateEntry {
+pub(crate) struct WorkspaceStateEntry {
     /// Workspace name passed to the `ws_*` tools.
-    pub name: String,
+    pub(crate) name: String,
     /// Path printed by `ws_find`.
-    pub path: PathBuf,
+    pub(crate) path: PathBuf,
     /// Absolute expiry time (unix seconds) computed from `ws_list`'s
     /// remaining time; `None` when `ws_list` was unavailable or did not
     /// report a parseable remaining time.
     #[serde(default)]
-    pub expiry_epoch: Option<u64>,
+    pub(crate) expiry_epoch: Option<u64>,
     /// Extensions still available per `ws_list`; `None` when not reported.
     #[serde(default)]
-    pub extensions_remaining: Option<u32>,
+    pub(crate) extensions_remaining: Option<u32>,
     /// Unix time this entry was last refreshed from the `ws_*` tools.
-    pub last_checked: u64,
+    pub(crate) last_checked: u64,
 }
 
 /// Returns the workspace state file path for a resolved context: next to the
 /// discovered `settings.toml` when one exists, otherwise under
 /// `<repo-root-or-cwd>/.hpc-compose/`.
 #[must_use]
-pub fn workspace_state_path(settings_path: Option<&Path>, cwd: &Path) -> PathBuf {
+pub(crate) fn workspace_state_path(settings_path: Option<&Path>, cwd: &Path) -> PathBuf {
     match settings_path.and_then(Path::parent) {
         Some(dir) => dir.join(WORKSPACE_STATE_FILE_NAME),
         None => crate::path_util::repo_root_or_cwd(cwd).join(WORKSPACE_STATE_RELATIVE_PATH),
@@ -118,7 +118,7 @@ pub fn workspace_state_path(settings_path: Option<&Path>, cwd: &Path) -> PathBuf
 ///
 /// Returns an error only when an existing file cannot be read at all (for
 /// example, permission denied) — a genuine I/O failure, not stale content.
-pub fn load_workspace_state(path: &Path) -> Result<WorkspaceState> {
+pub(crate) fn load_workspace_state(path: &Path) -> Result<WorkspaceState> {
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -157,7 +157,7 @@ pub fn load_workspace_state(path: &Path) -> Result<WorkspaceState> {
 /// # Errors
 ///
 /// Returns an error when serialization or the atomic write fails.
-pub fn save_workspace_state(path: &Path, state: &WorkspaceState) -> Result<()> {
+pub(crate) fn save_workspace_state(path: &Path, state: &WorkspaceState) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("failed to create {}", parent.display()))?;
@@ -168,7 +168,7 @@ pub fn save_workspace_state(path: &Path, state: &WorkspaceState) -> Result<()> {
 }
 
 /// Records an observation into the state map under `profile_key`.
-pub fn record_observation(
+pub(crate) fn record_observation(
     state: &mut WorkspaceState,
     profile_key: &str,
     observation: &WorkspaceObservation,
@@ -191,17 +191,17 @@ pub fn record_observation(
 /// `--ws-*-bin` flag (following the `--sbatch-bin` pattern), which is also
 /// what lets fake-tool test fixtures stand in.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspaceTools {
+pub(crate) struct WorkspaceTools {
     /// `ws_find` — prints an existing workspace's path.
-    pub ws_find: String,
+    pub(crate) ws_find: String,
     /// `ws_allocate` — creates an expiring workspace.
-    pub ws_allocate: String,
+    pub(crate) ws_allocate: String,
     /// `ws_extend` — renews an existing workspace.
-    pub ws_extend: String,
+    pub(crate) ws_extend: String,
     /// `ws_release` — frees a workspace.
-    pub ws_release: String,
+    pub(crate) ws_release: String,
     /// `ws_list` — lists workspaces with remaining lifetime.
-    pub ws_list: String,
+    pub(crate) ws_list: String,
 }
 
 fn run_tool(bin: &str, args: &[&str]) -> Result<std::process::Output> {
@@ -241,7 +241,7 @@ fn ensure_success(bin: &str, args: &[&str], output: &std::process::Output) -> Re
 ///
 /// Returns an error only when the tool cannot be executed at all (for
 /// example, not installed / not on PATH).
-pub fn find_workspace(tools: &WorkspaceTools, name: &str) -> Result<Option<PathBuf>> {
+pub(crate) fn find_workspace(tools: &WorkspaceTools, name: &str) -> Result<Option<PathBuf>> {
     let output = run_tool(&tools.ws_find, &[name])?;
     if !output.status.success() {
         return Ok(None);
@@ -263,7 +263,7 @@ pub fn find_workspace(tools: &WorkspaceTools, name: &str) -> Result<Option<PathB
 /// # Errors
 ///
 /// Returns an error when the tool cannot be executed or exits non-zero.
-pub fn allocate_workspace(tools: &WorkspaceTools, name: &str, days: u32) -> Result<()> {
+pub(crate) fn allocate_workspace(tools: &WorkspaceTools, name: &str, days: u32) -> Result<()> {
     let days = days.to_string();
     let args = [name, days.as_str()];
     let output = run_tool(&tools.ws_allocate, &args)?;
@@ -275,7 +275,7 @@ pub fn allocate_workspace(tools: &WorkspaceTools, name: &str, days: u32) -> Resu
 /// # Errors
 ///
 /// Returns an error when the tool cannot be executed or exits non-zero.
-pub fn extend_workspace(tools: &WorkspaceTools, name: &str, days: u32) -> Result<()> {
+pub(crate) fn extend_workspace(tools: &WorkspaceTools, name: &str, days: u32) -> Result<()> {
     let days = days.to_string();
     let args = [name, days.as_str()];
     let output = run_tool(&tools.ws_extend, &args)?;
@@ -287,7 +287,7 @@ pub fn extend_workspace(tools: &WorkspaceTools, name: &str, days: u32) -> Result
 /// # Errors
 ///
 /// Returns an error when the tool cannot be executed or exits non-zero.
-pub fn release_workspace(tools: &WorkspaceTools, name: &str) -> Result<()> {
+pub(crate) fn release_workspace(tools: &WorkspaceTools, name: &str) -> Result<()> {
     let args = [name];
     let output = run_tool(&tools.ws_release, &args)?;
     ensure_success(&tools.ws_release, &args, &output)
@@ -299,7 +299,7 @@ pub fn release_workspace(tools: &WorkspaceTools, name: &str) -> Result<()> {
 /// # Errors
 ///
 /// Returns an error when the tool cannot be executed or exits non-zero.
-pub fn list_workspaces(tools: &WorkspaceTools) -> Result<Vec<WsListEntry>> {
+pub(crate) fn list_workspaces(tools: &WorkspaceTools) -> Result<Vec<WsListEntry>> {
     let output = run_tool(&tools.ws_list, &[])?;
     ensure_success(&tools.ws_list, &[], &output)?;
     Ok(parse_ws_list(&String::from_utf8_lossy(&output.stdout)))
@@ -311,21 +311,21 @@ pub fn list_workspaces(tools: &WorkspaceTools) -> Result<Vec<WsListEntry>> {
 /// hpc-workspace versions and sites, and the parser tolerates missing or
 /// unknown lines rather than failing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct WsListEntry {
+pub(crate) struct WsListEntry {
     /// Workspace id from the `id:` line that starts a block.
-    pub id: String,
+    pub(crate) id: String,
     /// `workspace directory` field.
-    pub directory: Option<PathBuf>,
+    pub(crate) directory: Option<PathBuf>,
     /// Remaining lifetime in seconds computed from the `remaining time`
     /// field; `None` when absent or unparseable.
-    pub remaining_seconds: Option<u64>,
+    pub(crate) remaining_seconds: Option<u64>,
     /// Raw `remaining time` value as printed by `ws_list`.
-    pub remaining_display: Option<String>,
+    pub(crate) remaining_display: Option<String>,
     /// Raw `expiration date` value (locale-formatted, deliberately not
     /// parsed; carried as a display fallback).
-    pub expiration_display: Option<String>,
+    pub(crate) expiration_display: Option<String>,
     /// `available extensions` field.
-    pub available_extensions: Option<u32>,
+    pub(crate) available_extensions: Option<u32>,
 }
 
 /// Parses `ws_list` output: blocks start at `id:` lines (the key before the
@@ -336,7 +336,7 @@ pub struct WsListEntry {
 /// parser never slices at fixed byte offsets, so it cannot panic on
 /// multi-byte UTF-8 input.
 #[must_use]
-pub fn parse_ws_list(raw: &str) -> Vec<WsListEntry> {
+pub(crate) fn parse_ws_list(raw: &str) -> Vec<WsListEntry> {
     let mut entries = Vec::new();
     let mut current: Option<WsListEntry> = None;
     for line in raw.lines() {
@@ -390,7 +390,7 @@ pub fn parse_ws_list(raw: &str) -> Vec<WsListEntry> {
 /// `None` when no duration token matched, so callers can fall back to the
 /// raw display string.
 #[must_use]
-pub fn parse_remaining_time_seconds(raw: &str) -> Option<u64> {
+pub(crate) fn parse_remaining_time_seconds(raw: &str) -> Option<u64> {
     let tokens: Vec<&str> = raw.split_whitespace().collect();
     let mut total: u64 = 0;
     let mut matched = false;
@@ -421,21 +421,21 @@ pub fn parse_remaining_time_seconds(raw: &str) -> Option<u64> {
 /// Live facts about one workspace: the `ws_find` path plus best-effort
 /// expiry details from `ws_list`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspaceObservation {
+pub(crate) struct WorkspaceObservation {
     /// Workspace name.
-    pub name: String,
+    pub(crate) name: String,
     /// Path printed by `ws_find`.
-    pub path: PathBuf,
+    pub(crate) path: PathBuf,
     /// Absolute expiry time (unix seconds) computed as `now` plus the parsed
     /// remaining time; `None` when unavailable.
-    pub expiry_epoch: Option<u64>,
+    pub(crate) expiry_epoch: Option<u64>,
     /// Raw remaining-time string from `ws_list`.
-    pub remaining_display: Option<String>,
+    pub(crate) remaining_display: Option<String>,
     /// Raw expiration-date string from `ws_list`; display fallback when the
     /// remaining time could not be parsed.
-    pub expiry_display: Option<String>,
+    pub(crate) expiry_display: Option<String>,
     /// Extensions still available per `ws_list`.
-    pub extensions_remaining: Option<u32>,
+    pub(crate) extensions_remaining: Option<u32>,
 }
 
 /// Looks up one workspace: `ws_find` decides existence and yields the path;
@@ -445,7 +445,7 @@ pub struct WorkspaceObservation {
 /// # Errors
 ///
 /// Returns an error only when `ws_find` itself cannot be executed.
-pub fn observe_workspace(
+pub(crate) fn observe_workspace(
     tools: &WorkspaceTools,
     name: &str,
     now: u64,
@@ -484,7 +484,7 @@ pub fn observe_workspace(
 /// `workspace release` refuses to free a workspace while any tracked job
 /// still keeps cache or runtime state under it.
 #[must_use]
-pub fn job_ids_blocking_release(
+pub(crate) fn job_ids_blocking_release(
     records: &[crate::job::SubmissionRecord],
     workspace_path: &Path,
 ) -> Vec<String> {

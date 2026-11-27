@@ -1,4 +1,4 @@
-//! Runtime artifact preparation, with compatibility re-exports for runtime plans.
+//! Runtime artifact preparation for container and host backends.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -7,7 +7,11 @@ use anyhow::{Result, bail};
 
 use crate::cache::touch_manifest;
 use crate::planner::ImageSource;
-use crate::runtime_plan::{base_image_cache_key, prepared_image_cache_key};
+use crate::runtime_plan::{
+    RuntimePlan, base_image_cache_key, base_image_path_for_backend, prepared_image_cache_key,
+};
+#[cfg(test)]
+use crate::runtime_plan::{RuntimeService, base_image_path, build_runtime_plan};
 use crate::spec::RuntimeBackend;
 
 mod backend;
@@ -18,10 +22,6 @@ mod transaction;
 use backend::{ContainerPrepareBackend, LocalImageMatch, PyxisBackend, SifBackend};
 use transaction::{run_base_artifact_transaction, run_prepared_artifact_transaction};
 
-pub use crate::runtime_plan::{
-    RuntimePlan, RuntimeService, base_image_path, base_image_path_for_backend,
-    base_image_path_from_source, build_runtime_plan,
-};
 pub use options::{
     ArtifactAction, ArtifactStatus, ENROOT_TEMP_DIR_ENV, NoopPrepareReporter, PREPARE_GPU_ENV,
     PREPARE_VERBOSE_ENV, PrepareOptions, PrepareReporter, PrepareSummary, ServicePrepareResult,

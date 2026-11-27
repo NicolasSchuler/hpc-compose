@@ -1,18 +1,18 @@
 //! The `workspace` command group: status/allocate/extend/release against the
 //! site's hpc-workspace (`ws_*`) tools. Thin orchestration over
-//! [`hpc_compose::workspace`]; Phase 1 runs the tools locally (login node or
+//! `workspace`; Phase 1 runs the tools locally (login node or
 //! dev machine) — up/preflight integration and `--remote` come later.
 
-use anyhow::{Context, Result, bail};
-use hpc_compose::cli::{OutputFormat, WorkspaceCommands, WorkspaceToolArgs};
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::scan_job_records;
-use hpc_compose::workspace::{
+use crate::workspace::{
     DEFAULT_STATE_PROFILE_KEY, DEFAULT_WORKSPACE_DURATION_DAYS, WorkspaceObservation,
     WorkspaceTools, allocate_workspace, extend_workspace, find_workspace, job_ids_blocking_release,
     load_workspace_state, observe_workspace, record_observation, release_workspace,
     save_workspace_state, workspace_state_path,
 };
+use anyhow::{Context, Result, bail};
+use hpc_compose::cli::{OutputFormat, WorkspaceCommands, WorkspaceToolArgs};
+use hpc_compose::context::ResolvedContext;
+use hpc_compose::job::scan_job_records;
 use serde::Serialize;
 
 use crate::commands::confirm;

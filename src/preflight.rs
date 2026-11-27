@@ -33,7 +33,6 @@ use self::shared_fs_probe::{
 pub(crate) use crate::diagnostics::{GroupedReport, Item, Level, Report, ReportSummary};
 
 /// Options controlling which tools and checks preflight should require.
-#[allow(missing_docs)]
 #[derive(Debug, Clone)]
 pub(crate) struct Options {
     pub enroot_bin: String,

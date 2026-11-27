@@ -216,7 +216,7 @@ fn prepare_and_cache_commands_manage_artifacts() {
 
     for artifact in [
         hpc_compose::cache::manifest_path_for(&plan.ordered_services[0].runtime_image),
-        hpc_compose::cache::manifest_path_for(&hpc_compose::prepare::base_image_path(
+        hpc_compose::cache::manifest_path_for(&hpc_compose::runtime_plan::base_image_path(
             &plan.cache_dir,
             &plan.ordered_services[0],
         )),
@@ -1058,7 +1058,7 @@ fn cache_prune_all_unused_keeps_current_plan_artifacts() {
     assert_success(&prepare);
     let runtime_image = plan.ordered_services[0].runtime_image.clone();
     let base_image =
-        hpc_compose::prepare::base_image_path(&plan.cache_dir, &plan.ordered_services[0]);
+        hpc_compose::runtime_plan::base_image_path(&plan.cache_dir, &plan.ordered_services[0]);
     assert!(runtime_image.exists());
     assert!(base_image.exists());
 
@@ -1164,7 +1164,7 @@ services:
     assert!(stdout_text(&prune_unused).contains("removed: 2"));
     assert!(!plan_a.ordered_services[0].runtime_image.exists());
     assert!(
-        !hpc_compose::prepare::base_image_path(&plan_a.cache_dir, &plan_a.ordered_services[0])
+        !hpc_compose::runtime_plan::base_image_path(&plan_a.cache_dir, &plan_a.ordered_services[0])
             .exists()
     );
 }
@@ -1233,7 +1233,7 @@ compose_file = "profile-compose.yaml"
 
     for artifact in [
         hpc_compose::cache::manifest_path_for(&plan.ordered_services[0].runtime_image),
-        hpc_compose::cache::manifest_path_for(&hpc_compose::prepare::base_image_path(
+        hpc_compose::cache::manifest_path_for(&hpc_compose::runtime_plan::base_image_path(
             &plan.cache_dir,
             &plan.ordered_services[0],
         )),
@@ -1273,6 +1273,7 @@ compose_file = "profile-compose.yaml"
     assert_eq!(payload["removed_count"], Value::from(2));
     assert!(!plan.ordered_services[0].runtime_image.exists());
     assert!(
-        !hpc_compose::prepare::base_image_path(&plan.cache_dir, &plan.ordered_services[0]).exists()
+        !hpc_compose::runtime_plan::base_image_path(&plan.cache_dir, &plan.ordered_services[0])
+            .exists()
     );
 }

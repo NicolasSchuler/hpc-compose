@@ -33,7 +33,6 @@ pub(crate) enum Level {
 }
 
 /// One diagnostic finding.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub(crate) struct Item {
     pub level: Level,
@@ -42,7 +41,6 @@ pub(crate) struct Item {
 }
 
 /// A flat diagnostic report before items are grouped for display.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, schemars::JsonSchema)]
 pub(crate) struct Report {
     pub items: Vec<Item>,
@@ -55,7 +53,6 @@ pub(crate) struct Report {
 }
 
 /// Count summary for a grouped preflight report.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub(crate) struct ReportSummary {
     pub blockers: usize,
@@ -65,7 +62,6 @@ pub(crate) struct ReportSummary {
 }
 
 /// Preflight report grouped into blockers, warnings, and passes.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub(crate) struct GroupedReport {
     pub summary: ReportSummary,
@@ -226,7 +222,6 @@ pub(crate) enum NoticeFormat {
 }
 
 /// One user-facing notice emitted on stderr.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub(crate) struct Notice {
     pub schema_version: u32,

@@ -36,7 +36,6 @@ enum EvidenceStatus {
 }
 
 /// A value with an explicit evidence state and reason contract.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 pub(super) struct Evidence<T> {
     status: EvidenceStatus,
@@ -47,7 +46,6 @@ pub(super) struct Evidence<T> {
 }
 
 /// SHA-256 evidence for bounded content.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub(super) struct ContentDigest {
     sha256: String,
@@ -91,7 +89,6 @@ pub(super) enum InputDigestStrategy {
 }
 
 /// One input recorded in an immutable input lock.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub(super) struct InputEvidence {
     pub(super) name: String,
@@ -105,7 +102,6 @@ pub(super) struct InputEvidence {
 }
 
 /// Immutable, schema-versioned input evidence for a run.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub(super) struct InputsLock {
     schema_version: u32,
@@ -114,7 +110,6 @@ pub(super) struct InputsLock {
 }
 
 /// Immutable submit-time identity and evidence for a run.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub(super) struct RunManifest {
     schema_version: u32,
@@ -131,7 +126,6 @@ pub(super) struct RunManifest {
 }
 
 /// Payload of one append-only run event.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum RunEventPayload {
@@ -142,7 +136,6 @@ enum RunEventPayload {
 }
 
 /// One append-only, monotonically sequenced run event.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub(super) struct RunEvent {
     schema_version: u32,
@@ -154,7 +147,6 @@ pub(super) struct RunEvent {
 }
 
 /// One annotation materialized into the current run view.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 struct RunAnnotation {
     sequence: u64,
@@ -163,7 +155,6 @@ struct RunAnnotation {
 }
 
 /// Rebuildable, atomically published projection of a run's event log.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub(super) struct RunView {
     schema_version: u32,
@@ -179,7 +170,6 @@ pub(super) struct RunView {
 }
 
 /// Caller-supplied submit-time evidence used for idempotent initialization.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RunEvidenceSeed {
     pub(super) scheduler_job_id: String,
@@ -194,7 +184,6 @@ pub(super) struct RunEvidenceSeed {
 }
 
 /// Stable paths for one validated per-job evidence directory.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RunEvidencePaths {
     pub(super) root: PathBuf,
@@ -206,7 +195,6 @@ pub(super) struct RunEvidencePaths {
 }
 
 /// Complete currently materialized run evidence.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RunEvidenceState {
     pub(super) manifest: RunManifest,

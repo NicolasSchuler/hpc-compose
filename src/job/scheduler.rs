@@ -18,12 +18,15 @@ const INITIAL_SCHEDULER_LOOKUP_GRACE_SECONDS: u64 = 15;
 const ACCOUNTING_GAP_GRACE_SECONDS: u64 = 15;
 
 /// Live walltime progress derived from a tracked job record and scheduler diagnostics.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalltimeProgress {
+    /// Original walltime limit string from the tracked spec.
     pub original: String,
+    /// Elapsed walltime seconds clamped to `total_seconds`.
     pub elapsed_seconds: u64,
+    /// Total requested walltime in seconds.
     pub total_seconds: u64,
+    /// Remaining walltime in seconds (`total_seconds - elapsed_seconds`).
     pub remaining_seconds: u64,
 }
 
@@ -138,10 +141,11 @@ pub struct BatchLogStatus {
 }
 
 /// External binaries used to query scheduler state.
-#[allow(missing_docs)]
 #[derive(Debug, Clone)]
 pub struct SchedulerOptions {
+    /// Path or command name for `squeue`.
     pub squeue_bin: String,
+    /// Path or command name for `sacct`.
     pub sacct_bin: String,
 }
 
@@ -1300,28 +1304,47 @@ fn normalize_scheduler_state(raw: &str) -> String {
 /// typed lens used at comparison boundaries. [`JobState::as_str`] returns the
 /// byte-identical wire string for every variant so converting in either
 /// direction never perturbs on-disk state files or `--format json` output.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobState {
+    /// Node boot failure reported by Slurm (`BOOT_FAIL`).
     BootFail,
+    /// Job cancelled explicitly or by admin (`CANCELLED`).
     Cancelled,
+    /// Job exited cleanly across all allocated nodes (`COMPLETED`).
     Completed,
+    /// Job terminated after hitting its deadline (`DEADLINE`).
     Deadline,
+    /// Job terminated with a non-zero exit code (`FAILED`).
     Failed,
+    /// Job launch failure reported by Slurm (`LAUNCH_FAILED`).
     LaunchFailed,
+    /// Hardware or node failure during the run (`NODE_FAIL`).
     NodeFail,
+    /// Killed due to exceeding memory limits (`OUT_OF_MEMORY`).
     OutOfMemory,
+    /// Preempted by a higher-priority workload (`PREEMPTED`).
     Preempted,
+    /// Node reconfiguration failure (`RECONFIG_FAIL`).
     ReconfigFail,
+    /// Allocation license or reservation revoked (`REVOKED`).
     Revoked,
+    /// Reached its requested walltime limit (`TIMEOUT`).
     Timeout,
+    /// Waiting in the scheduler queue (`PENDING`).
     Pending,
+    /// Currently executing (`RUNNING`).
     Running,
+    /// Preparing nodes to launch the job (`CONFIGURING`).
     Configuring,
+    /// Tearing down steps and epilog (`COMPLETING`).
     Completing,
+    /// Local synthetic state while newly submitted job is not yet visible in `squeue`/`sacct`.
     WaitingForScheduler,
+    /// Local synthetic state after leaving `squeue` before `sacct` records appear.
     WaitingForAccounting,
+    /// Local host-backend job has not initialized runtime state yet.
     WaitingForLocalRuntime,
+    /// Scheduler state could not be determined (`UNKNOWN`).
     Unknown,
     /// Any state we do not model, preserved uppercased (as today's normalize).
     Other(String),

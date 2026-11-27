@@ -1,5 +1,4 @@
 //! Generated manpage support for the `hpc-compose` CLI.
-#![allow(missing_docs)]
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -11,6 +10,7 @@ use clap::{Arg, Command};
 
 use crate::cli::{build_cli_command, examples_for_path};
 
+/// Default repository output directory for generated section-1 man pages.
 pub const DEFAULT_MANPAGE_DIR: &str = "man/man1";
 
 const SOURCE_LABEL: &str = concat!("hpc-compose ", env!("CARGO_PKG_VERSION"));
@@ -87,12 +87,16 @@ const EXIT_STATUS_SECTION: &[(&str, &str)] = &[
     ),
 ];
 
+/// One rendered roff man page produced from the Clap CLI definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedManPage {
+    /// Target filename (for example, `hpc-compose.1`).
     pub file_name: String,
+    /// Complete roff man page contents.
     pub contents: String,
 }
 
+/// Renders all top-level and subcommand man pages for the CLI.
 pub fn render_manpages() -> Vec<RenderedManPage> {
     std::thread::Builder::new()
         .name("hpc-compose-manpages".to_string())
@@ -112,6 +116,11 @@ fn render_manpages_inner() -> Vec<RenderedManPage> {
     pages
 }
 
+/// Renders and writes all man pages into `dir`, pruning stale `.1` files.
+///
+/// # Errors
+///
+/// Returns an error if `dir` cannot be created, read, or written.
 pub fn write_manpages(dir: &Path) -> Result<()> {
     fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
 
@@ -138,6 +147,11 @@ pub fn write_manpages(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Verifies that the man pages checked into `dir` match [`render_manpages`].
+///
+/// # Errors
+///
+/// Returns an error if any expected man page is missing, stale, or unreadable.
 pub fn check_manpages(dir: &Path) -> Result<()> {
     let pages = render_manpages();
     let mut stale = Vec::new();

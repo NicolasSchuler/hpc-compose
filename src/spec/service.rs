@@ -19,39 +19,54 @@ use crate::spec_error::SpecError;
 use crate::suggest;
 
 /// One service entry from the compose file.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct ServiceSpec {
+    /// Container image reference or `.sqsh` / `.sif` path.
     #[serde(default)]
     pub image: Option<String>,
+    /// Optional command override passed to the container or host runner.
     #[serde(default)]
     pub command: Option<CommandSpec>,
+    /// Optional entrypoint override replacing the image default entrypoint.
     #[serde(default)]
     pub entrypoint: Option<CommandSpec>,
+    /// Multi-line shell script executed via `/bin/sh -lc`.
     #[serde(default)]
     pub script: Option<String>,
+    /// One or more `.env` files read from the project directory at submit time.
     #[serde(default)]
     pub env_file: Option<EnvFileSpec>,
+    /// Service environment variables in mapping or `KEY=VALUE` list form.
     #[serde(default)]
     pub environment: EnvironmentSpec,
+    /// Bind mounts (`host_path:container_path[:ro|rw]`).
     #[serde(default)]
     pub volumes: Vec<String>,
+    /// Container working directory override.
     #[serde(rename = "working_dir", default)]
     pub working_dir: Option<String>,
+    /// Upstream service ordering and condition dependencies.
     #[serde(default)]
     pub depends_on: DependsOnSpec,
+    /// Native readiness probe configuration.
     #[serde(default)]
     pub readiness: Option<ReadinessSpec>,
+    /// Compose-compatible healthcheck block translated into `readiness`.
     #[serde(default)]
     pub healthcheck: Option<HealthcheckSpec>,
+    /// Post-run service assertion checks (`assert:`).
     #[serde(rename = "assert", default)]
     pub assertions: Option<ServiceAssertSpec>,
+    /// Per-service `x-env` environment module and shell-setup configuration.
     #[serde(rename = "x-env", default)]
     pub software_env: SoftwareEnvConfig,
+    /// Per-service `x-slurm` step resources, placement, and failure policy.
     #[serde(rename = "x-slurm", default)]
     pub slurm: ServiceSlurmConfig,
+    /// Per-service `x-runtime` container preparation settings.
     #[serde(rename = "x-runtime", default)]
     pub runtime: ServiceRuntimeConfig,
+    /// Pyxis/Enroot compatibility alias (`x-enroot`) for `x-runtime`.
     #[serde(rename = "x-enroot", default)]
     pub enroot: ServiceEnrootConfig,
 }
@@ -124,34 +139,37 @@ fn normalize_service_assert_artifact_pattern(value: &str) -> String {
 }
 
 /// Per-service backend-neutral runtime configuration.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceRuntimeConfig {
+    /// Image customization steps executed during `prepare`.
     #[serde(default)]
     pub prepare: Option<PrepareSpec>,
 }
 
 /// Per-service `x-enroot` configuration.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceEnrootConfig {
+    /// Pyxis/Enroot compatibility alias for `x-runtime.prepare`.
     #[serde(default)]
     pub prepare: Option<PrepareSpec>,
 }
 
 /// Image customization for rebuilding a runtime artifact on the login node.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrepareSpec {
+    /// Shell commands executed inside the container to build the prepared artifact.
     #[serde(default)]
     pub commands: Vec<String>,
+    /// Bind mounts mounted temporarily while running prepare commands.
     #[serde(default)]
     pub mounts: Vec<String>,
+    /// Environment variables exposed while running prepare commands.
     #[serde(default)]
     pub env: EnvironmentSpec,
+    /// Run prepare commands as container root when `true`.
     #[serde(default = "default_true")]
     pub root: bool,
 }
@@ -170,10 +188,10 @@ pub enum DependsOnSpec {
 }
 
 /// Dependency condition declared for one dependency edge.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DependsOnConditionSpec {
+    /// Required Compose condition (`service_started`, `service_healthy`, or `service_completed_successfully`).
     #[serde(default)]
     pub condition: Option<String>,
 }
