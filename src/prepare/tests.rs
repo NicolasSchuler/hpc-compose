@@ -18,6 +18,49 @@ use crate::spec::{
 };
 use crate::test_support::env_lock;
 
+struct ScopedEnvVar {
+    key: &'static str,
+    previous: Option<std::ffi::OsString>,
+}
+
+impl ScopedEnvVar {
+    fn capture(key: &'static str) -> Self {
+        Self {
+            key,
+            previous: env::var_os(key),
+        }
+    }
+
+    fn set(&self, value: impl AsRef<std::ffi::OsStr>) {
+        unsafe {
+            env::set_var(self.key, value);
+        }
+    }
+
+    fn remove(&self) {
+        unsafe {
+            env::remove_var(self.key);
+        }
+    }
+}
+
+impl Drop for ScopedEnvVar {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(value) => unsafe { env::set_var(self.key, value) },
+            None => unsafe { env::remove_var(self.key) },
+        }
+    }
+}
+
+fn test_prepare_options() -> PrepareOptions {
+    PrepareOptions {
+        verbose: Some(false),
+        gpu_hook: Some(false),
+        ..PrepareOptions::default()
+    }
+}
+
 fn fake_service(tmpdir: &Path) -> RuntimeService {
     RuntimeService {
         name: "svc".into(),
@@ -482,7 +525,7 @@ fn prepare_pipeline_imports_and_exports() {
         enroot_bin: fake.display().to_string(),
         keep_failed_prep: false,
         force_rebuild: false,
-        ..PrepareOptions::default()
+        ..test_prepare_options()
     };
 
     let summary = prepare_runtime_plan(&plan, &options).expect("prepare");
@@ -517,7 +560,7 @@ fn cached_prepared_image_skips_rebuild_without_mounts() {
         enroot_bin: fake.display().to_string(),
         keep_failed_prep: false,
         force_rebuild: false,
-        ..PrepareOptions::default()
+        ..test_prepare_options()
     };
 
     prepare_runtime_plan(&plan, &options).expect("prepare once");
@@ -554,7 +597,7 @@ fn failed_export_target_is_not_reused_without_committed_manifest() {
     };
     let options = PrepareOptions {
         enroot_bin: fake.display().to_string(),
-        ..PrepareOptions::default()
+        ..test_prepare_options()
     };
 
     prepare_runtime_plan(&plan, &options).expect_err("first export fails after writing output");
@@ -607,7 +650,7 @@ fn concurrent_same_key_prepares_wait_for_one_committed_artifact() {
     });
     let options = Arc::new(PrepareOptions {
         enroot_bin: fake.display().to_string(),
-        ..PrepareOptions::default()
+        ..test_prepare_options()
     });
     let (finished_tx, finished_rx) = std::sync::mpsc::channel();
 
@@ -678,7 +721,7 @@ fn replacing_local_image_bytes_invalidates_prepared_reuse() {
     };
     let options = PrepareOptions {
         enroot_bin: fake.display().to_string(),
-        ..PrepareOptions::default()
+        ..test_prepare_options()
     };
 
     prepare_runtime_plan(&plan, &options).expect("first prepare");
@@ -728,12 +771,13 @@ exit 47
     perms.set_mode(0o755);
     fs::set_permissions(&helper, perms).expect("chmod");
 
-    let error = run_enroot(
+    let error = run_container_command(
         helper.to_str().expect("helper path"),
         &[],
         Vec::new(),
         "run chatty failing prepare",
         &StreamCtx::quiet(&NoopPrepareReporter, "test"),
+        false,
     )
     .expect_err("helper fails");
     let message = error.to_string();
@@ -750,7 +794,7 @@ fn streamed_command_reports_start_before_spawn_and_uses_the_caller_thread() {
     let caller_thread = thread::current().id();
     let spawn_reporter = RecordingReporter::default();
     let missing_bin = "/definitely/missing/hpc-compose-stream-test";
-    let spawn_error = run_streamed_command(
+    let spawn_error = run_streamed_command_with_verbose(
         Command::new(missing_bin),
         missing_bin,
         "spawn missing streamed tool",
@@ -760,6 +804,7 @@ fn streamed_command_reports_start_before_spawn_and_uses_the_caller_thread() {
             phase: "spawn-phase",
             target: None,
         },
+        false,
     )
     .expect_err("missing command must fail to spawn");
     assert!(spawn_error.to_string().contains("failed to execute"));
@@ -774,7 +819,7 @@ fn streamed_command_reports_start_before_spawn_and_uses_the_caller_thread() {
     );
 
     let reporter = RecordingReporter::default();
-    run_streamed_command(
+    run_streamed_command_with_verbose(
         stream_test_command(
             "printf 'stdout padded \\t  \\n'; printf '\\n'; printf 'stdout final'; \
              printf 'stderr padded \\t  \\n' >&2; printf '\\n' >&2; printf 'stderr final' >&2",
@@ -787,6 +832,7 @@ fn streamed_command_reports_start_before_spawn_and_uses_the_caller_thread() {
             phase: "streaming",
             target: None,
         },
+        false,
     )
     .expect("streaming command");
 
@@ -827,11 +873,12 @@ fn streamed_command_reports_start_before_spawn_and_uses_the_caller_thread() {
     );
 
     let event_count = events.len();
-    run_streamed_command(
+    run_streamed_command_with_verbose(
         stream_test_command("printf 'quiet stdout\\n'; printf 'quiet stderr\\n' >&2"),
         "/bin/sh",
         "quiet output",
         &StreamCtx::quiet(&reporter, "svc"),
+        false,
     )
     .expect("quiet command");
     assert_eq!(reporter.events().len(), event_count);
@@ -840,7 +887,7 @@ fn streamed_command_reports_start_before_spawn_and_uses_the_caller_thread() {
 #[test]
 fn streamed_command_failure_boundary_is_stderr_only_and_fully_drained() {
     let stream = StreamCtx::quiet(&NoopPrepareReporter, "test");
-    let error = run_streamed_command(
+    let error = run_streamed_command_with_verbose(
         stream_test_command(
             "printf 'STDOUT-MUST-NOT-APPEAR\\n'; printf 'first stderr\\n' >&2; \
              (sleep 0.05; printf 'final stderr\\n' >&2) & exit 23",
@@ -848,6 +895,7 @@ fn streamed_command_failure_boundary_is_stderr_only_and_fully_drained() {
         "/bin/sh",
         "exercise streamed failure",
         &stream,
+        false,
     )
     .expect_err("command must fail");
     assert_eq!(
@@ -856,28 +904,31 @@ fn streamed_command_failure_boundary_is_stderr_only_and_fully_drained() {
     );
     assert!(!error.to_string().contains("STDOUT-MUST-NOT-APPEAR"));
 
-    run_streamed_command(
+    run_streamed_command_with_verbose(
         stream_test_command("printf 'successful stderr is diagnostic-only\\n' >&2"),
         "/bin/sh",
         "successful stderr",
         &stream,
+        false,
     )
     .expect("stderr does not make a successful command fail");
 
-    let empty = run_streamed_command(
+    let empty = run_streamed_command_with_verbose(
         stream_test_command("exit 17"),
         "/bin/sh",
         "empty stderr",
         &stream,
+        false,
     )
     .expect_err("empty stderr failure");
     assert_eq!(empty.to_string(), "failed to empty stderr: ");
 
-    let nonempty = run_streamed_command(
+    let nonempty = run_streamed_command_with_verbose(
         stream_test_command("printf '  first bytes  \\nlast bytes\\t\\n' >&2; exit 18"),
         "/bin/sh",
         "nonempty stderr",
         &stream,
+        false,
     )
     .expect_err("nonempty stderr failure");
     assert_eq!(
@@ -1009,7 +1060,7 @@ fn failure_markers_are_detected_when_phrases_cross_observe_boundaries() {
 #[test]
 fn streamed_command_reads_verbose_env_per_call_and_preserves_failure_mode() {
     let _guard = env_lock().lock().expect("env lock");
-    let previous_verbose = env::var_os(PREPARE_VERBOSE_ENV);
+    let verbose_env = ScopedEnvVar::capture(PREPARE_VERBOSE_ENV);
     let reporter = RecordingReporter::default();
     let stream = |phase: &'static str| StreamCtx {
         reporter: &reporter,
@@ -1018,21 +1069,21 @@ fn streamed_command_reads_verbose_env_per_call_and_preserves_failure_mode() {
         target: None,
     };
 
-    unsafe { env::remove_var(PREPARE_VERBOSE_ENV) };
+    verbose_env.remove();
     let captured_first = run_streamed_command(
         stream_test_command("printf 'captured first\\n'"),
         "/bin/sh",
         "captured first",
         &stream("captured-first"),
     );
-    unsafe { env::set_var(PREPARE_VERBOSE_ENV, "1") };
+    verbose_env.set("1");
     let verbose_success = run_streamed_command(
         stream_test_command("printf 'verbose stdout\\n'; printf 'verbose stderr\\n' >&2"),
         "/bin/sh",
         "verbose success",
         &stream("verbose-success"),
     );
-    unsafe { env::remove_var(PREPARE_VERBOSE_ENV) };
+    verbose_env.remove();
     let captured_second = run_streamed_command(
         stream_test_command("printf 'captured second\\n'"),
         "/bin/sh",
@@ -1045,7 +1096,7 @@ fn streamed_command_reads_verbose_env_per_call_and_preserves_failure_mode() {
         "captured failure",
         &stream("captured-failure"),
     );
-    unsafe { env::set_var(PREPARE_VERBOSE_ENV, "true") };
+    verbose_env.set("true");
     let verbose_failure = run_streamed_command(
         stream_test_command("printf 'VERBOSE-TAIL\\n' >&2; exit 20"),
         "/bin/sh",
@@ -1053,10 +1104,7 @@ fn streamed_command_reads_verbose_env_per_call_and_preserves_failure_mode() {
         &stream("verbose-failure"),
     );
 
-    match previous_verbose {
-        Some(value) => unsafe { env::set_var(PREPARE_VERBOSE_ENV, value) },
-        None => unsafe { env::remove_var(PREPARE_VERBOSE_ENV) },
-    }
+    drop(verbose_env);
 
     captured_first.expect("first captured call");
     verbose_success.expect("verbose success");
@@ -1107,7 +1155,7 @@ fn stale_handle_marker_survives_tail_eviction_and_triggers_retry() {
     let target = tmpdir.path().join("base.sqsh");
     let temp_dir = tmpdir.path().join("scratch");
 
-    import_base_image(
+    import_base_image_with_verbose(
         importer.to_str().expect("importer path"),
         &[],
         "docker://example.invalid/image:missing",
@@ -1115,6 +1163,7 @@ fn stale_handle_marker_survives_tail_eviction_and_triggers_retry() {
         &temp_dir,
         "svc",
         &NoopPrepareReporter,
+        false,
     )
     .expect("early stale marker must trigger one retry");
 
@@ -1138,7 +1187,7 @@ fn missing_image_marker_survives_tail_eviction_and_adds_remediation() {
     let target = tmpdir.path().join("base.sqsh");
     let temp_dir = tmpdir.path().join("scratch");
 
-    let error = import_base_image(
+    let error = import_base_image_with_verbose(
         importer.to_str().expect("importer path"),
         &[],
         "docker://example.invalid/image:missing",
@@ -1146,6 +1195,7 @@ fn missing_image_marker_survives_tail_eviction_and_adds_remediation() {
         &temp_dir,
         "svc",
         &NoopPrepareReporter,
+        false,
     )
     .expect_err("import must fail");
 
@@ -1181,7 +1231,7 @@ fn prepare_mounts_force_rebuild_even_with_existing_image() {
         enroot_bin: fake.display().to_string(),
         keep_failed_prep: false,
         force_rebuild: false,
-        ..PrepareOptions::default()
+        ..test_prepare_options()
     };
 
     prepare_runtime_plan(&plan, &options).expect("prepare");
@@ -1266,7 +1316,7 @@ fn force_rebuild_refreshes_one_shared_remote_base_per_backend() {
 
         let mut options = PrepareOptions {
             force_rebuild: true,
-            ..PrepareOptions::default()
+            ..test_prepare_options()
         };
         match backend {
             RuntimeBackend::Pyxis => options.enroot_bin = runtime_bin.display().to_string(),
@@ -1371,7 +1421,7 @@ fn failed_prepare_cleans_up_by_default() {
         enroot_bin: fake.display().to_string(),
         keep_failed_prep: false,
         force_rebuild: false,
-        ..PrepareOptions::default()
+        ..test_prepare_options()
     };
 
     let err = prepare_runtime_plan(&plan, &options).expect_err("should fail");
@@ -1402,7 +1452,7 @@ fn force_rebuild_option_rebuilds_prepared_images() {
             enroot_bin: fake.display().to_string(),
             keep_failed_prep: false,
             force_rebuild: false,
-            ..PrepareOptions::default()
+            ..test_prepare_options()
         },
     )
     .expect("prepare once");
@@ -1415,7 +1465,7 @@ fn force_rebuild_option_rebuilds_prepared_images() {
             enroot_bin: fake.display().to_string(),
             keep_failed_prep: false,
             force_rebuild: true,
-            ..PrepareOptions::default()
+            ..test_prepare_options()
         },
     )
     .expect("prepare twice");
@@ -1447,7 +1497,7 @@ fn pyxis_prepared_action_and_note_contract_covers_reuse_force_and_mounts() {
     };
     let normal_options = PrepareOptions {
         enroot_bin: normal_fake.display().to_string(),
-        ..PrepareOptions::default()
+        ..test_prepare_options()
     };
 
     prepare_runtime_plan(&normal_plan, &normal_options).expect("initial Pyxis prepare");
@@ -1485,7 +1535,7 @@ fn pyxis_prepared_action_and_note_contract_covers_reuse_force_and_mounts() {
     };
     let mount_options = PrepareOptions {
         enroot_bin: mount_fake.display().to_string(),
-        ..PrepareOptions::default()
+        ..test_prepare_options()
     };
     prepare_runtime_plan(&mount_plan, &mount_options).expect("initial mounted Pyxis prepare");
     let mount_forced =
@@ -1518,7 +1568,7 @@ fn sif_prepared_action_and_note_contract_covers_reuse_force_and_mounts() {
     let normal_plan = fake_sif_prepared_plan(&tmpdir.path().join("normal"), false);
     let normal_options = PrepareOptions {
         apptainer_bin: fake.display().to_string(),
-        ..PrepareOptions::default()
+        ..test_prepare_options()
     };
 
     prepare_runtime_plan(&normal_plan, &normal_options).expect("initial SIF prepare");
@@ -1779,7 +1829,7 @@ fn prepare_runtime_plan_covers_local_missing_and_remote_without_prepare() {
             enroot_bin: fake.display().to_string(),
             keep_failed_prep: false,
             force_rebuild: false,
-            ..PrepareOptions::default()
+            ..test_prepare_options()
         },
     )
     .expect("local present");
@@ -1820,7 +1870,7 @@ fn prepare_runtime_plan_covers_local_missing_and_remote_without_prepare() {
             enroot_bin: fake.display().to_string(),
             keep_failed_prep: false,
             force_rebuild: false,
-            ..PrepareOptions::default()
+            ..test_prepare_options()
         },
     )
     .expect_err("local missing");
@@ -1854,7 +1904,7 @@ fn prepare_runtime_plan_covers_local_missing_and_remote_without_prepare() {
             enroot_bin: fake.display().to_string(),
             keep_failed_prep: false,
             force_rebuild: false,
-            ..PrepareOptions::default()
+            ..test_prepare_options()
         },
     )
     .expect("remote no prepare");
@@ -1910,7 +1960,7 @@ fn local_sqsh_prepare_and_helper_failures_cover_remaining_branches() {
             enroot_bin: fake.display().to_string(),
             keep_failed_prep: false,
             force_rebuild: false,
-            ..PrepareOptions::default()
+            ..test_prepare_options()
         },
     )
     .expect("local prepare");
@@ -1927,12 +1977,13 @@ fn local_sqsh_prepare_and_helper_failures_cover_remaining_branches() {
     let err = ensure_parent_dir(Path::new("/")).expect_err("root has no parent");
     assert!(err.to_string().contains("does not have a parent directory"));
 
-    let err = run_enroot(
+    let err = run_container_command(
         "/definitely/missing/enroot",
         &[],
         vec!["version".to_string()],
         "probe missing binary",
         &StreamCtx::quiet(&NoopPrepareReporter, "test"),
+        false,
     )
     .expect_err("missing binary execution");
     assert!(err.to_string().contains("failed to execute"));
@@ -1959,7 +2010,7 @@ fn keep_failed_prep_and_binary_errors_cover_failure_paths() {
             enroot_bin: fake.display().to_string(),
             keep_failed_prep: true,
             force_rebuild: false,
-            ..PrepareOptions::default()
+            ..test_prepare_options()
         },
     )
     .expect_err("should fail");
@@ -2007,36 +2058,32 @@ fn helper_paths_binary_search_and_run_failures_are_reported() {
     let mut perms = fs::metadata(&helper).expect("meta").permissions();
     perms.set_mode(0o755);
     fs::set_permissions(&helper, perms).expect("chmod");
-    let old_path = env::var_os("PATH");
+    let path_env = ScopedEnvVar::capture("PATH");
     let joined = env::join_paths(
-        std::iter::once(bin_dir.clone())
-            .chain(old_path.as_ref().into_iter().flat_map(env::split_paths)),
+        std::iter::once(bin_dir.clone()).chain(
+            path_env
+                .previous
+                .as_ref()
+                .into_iter()
+                .flat_map(env::split_paths),
+        ),
     )
     .expect("join path");
-    unsafe {
-        env::set_var("PATH", joined);
-    }
+    path_env.set(joined);
     ensure_binary_available("enroot-ok", "missing in path").expect("binary on path");
-    let err = run_enroot(
+    let err = run_container_command(
         helper.to_str().expect("helper"),
         &[],
         vec!["fail".to_string()],
         "run failing command",
         &StreamCtx::quiet(&NoopPrepareReporter, "test"),
+        false,
     )
     .expect_err("failing helper");
     assert!(
         err.to_string()
             .contains("failed to run failing command: boom")
     );
-    match old_path {
-        Some(value) => unsafe {
-            env::set_var("PATH", value);
-        },
-        None => unsafe {
-            env::remove_var("PATH");
-        },
-    }
 }
 
 #[test]
@@ -2075,7 +2122,7 @@ fn sif_remote_base_builds_reuses_and_writes_manifest() {
     let runtime_plan = build_runtime_plan(&plan);
     let options = PrepareOptions {
         apptainer_bin: fake.display().to_string(),
-        ..PrepareOptions::default()
+        ..test_prepare_options()
     };
 
     let first = prepare_runtime_plan(&runtime_plan, &options).expect("first prepare");
@@ -2149,7 +2196,7 @@ fn sif_local_images_are_validated_for_sif_backends() {
         &present,
         &PrepareOptions {
             singularity_bin: fake.display().to_string(),
-            ..PrepareOptions::default()
+            ..test_prepare_options()
         },
     )
     .expect("local sif present");
@@ -2176,7 +2223,7 @@ fn sif_local_images_are_validated_for_sif_backends() {
         &missing,
         &PrepareOptions {
             singularity_bin: fake.display().to_string(),
-            ..PrepareOptions::default()
+            ..test_prepare_options()
         },
     )
     .expect_err("missing local sif");
@@ -2196,7 +2243,7 @@ fn sif_local_images_are_validated_for_sif_backends() {
         &wrong_format,
         &PrepareOptions {
             singularity_bin: fake.display().to_string(),
-            ..PrepareOptions::default()
+            ..test_prepare_options()
         },
     )
     .expect_err("sqsh rejected by sif backend");
@@ -2250,7 +2297,7 @@ fn sif_prepare_sequence_uses_sandbox_flags_and_backend_cache_key() {
         &runtime_plan,
         &PrepareOptions {
             apptainer_bin: fake.display().to_string(),
-            ..PrepareOptions::default()
+            ..test_prepare_options()
         },
     )
     .expect("sif prepare");
@@ -2336,7 +2383,7 @@ fn failed_sif_prepare_cleanup_respects_keep_failed_prep() {
             &PrepareOptions {
                 apptainer_bin: fake.display().to_string(),
                 keep_failed_prep,
-                ..PrepareOptions::default()
+                ..test_prepare_options()
             },
         )
         .expect_err("prepare failure");
@@ -2479,13 +2526,11 @@ fn resolve_enroot_temp_dir_applies_precedence_and_default() {
 #[test]
 fn prepare_truthy_flags_preserve_case_whitespace_and_false_value_parity() {
     let _guard = env_lock().lock().expect("env lock");
-    let previous_gpu = env::var_os(PREPARE_GPU_ENV);
-    let previous_verbose = env::var_os(PREPARE_VERBOSE_ENV);
+    let gpu_env = ScopedEnvVar::capture(PREPARE_GPU_ENV);
+    let verbose_env = ScopedEnvVar::capture(PREPARE_VERBOSE_ENV);
 
-    unsafe {
-        env::remove_var(PREPARE_GPU_ENV);
-        env::remove_var(PREPARE_VERBOSE_ENV);
-    }
+    gpu_env.remove();
+    verbose_env.remove();
     let defaults = (
         gpu_flag_enabled(None),
         prepare_gpu_enabled(),
@@ -2508,10 +2553,8 @@ fn prepare_truthy_flags_preserve_case_whitespace_and_false_value_parity() {
         ("  ", false),
         ("maybe", false),
     ] {
-        unsafe {
-            env::set_var(PREPARE_GPU_ENV, value);
-            env::set_var(PREPARE_VERBOSE_ENV, value);
-        }
+        gpu_env.set(value);
+        verbose_env.set(value);
         observations.push((
             value,
             expected,
@@ -2521,14 +2564,8 @@ fn prepare_truthy_flags_preserve_case_whitespace_and_false_value_parity() {
         ));
     }
 
-    match previous_gpu {
-        Some(value) => unsafe { env::set_var(PREPARE_GPU_ENV, value) },
-        None => unsafe { env::remove_var(PREPARE_GPU_ENV) },
-    }
-    match previous_verbose {
-        Some(value) => unsafe { env::set_var(PREPARE_VERBOSE_ENV, value) },
-        None => unsafe { env::remove_var(PREPARE_VERBOSE_ENV) },
-    }
+    drop(gpu_env);
+    drop(verbose_env);
 
     assert_eq!(defaults, (false, false, false));
     for (value, expected, pure, gpu_env, verbose_env) in observations {
@@ -2591,7 +2628,7 @@ fn sif_prepare_points_apptainer_caches_at_the_cache_dir() {
         &plan,
         &PrepareOptions {
             apptainer_bin: wrapper.display().to_string(),
-            ..PrepareOptions::default()
+            ..test_prepare_options()
         },
     )
     .expect("SIF prepare");
@@ -2634,4 +2671,23 @@ fn sif_cache_defaults_keep_either_spelling_the_user_set() {
         names(&["APPTAINER_TMPDIR"]),
         ["APPTAINER_CACHEDIR", "SINGULARITY_CACHEDIR"]
     );
+}
+
+#[test]
+fn prepare_options_explicit_verbose_and_gpu_hook_override_environment_without_reading_env() {
+    let options = PrepareOptions {
+        verbose: Some(false),
+        gpu_hook: Some(true),
+        ..PrepareOptions::default()
+    };
+    assert!(!options.effective_verbose());
+    assert!(options.effective_gpu_hook());
+
+    let strict = PrepareOptions {
+        verbose: Some(true),
+        gpu_hook: Some(false),
+        ..PrepareOptions::default()
+    };
+    assert!(strict.effective_verbose());
+    assert!(!strict.effective_gpu_hook());
 }

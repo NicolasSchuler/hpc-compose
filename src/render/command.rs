@@ -67,7 +67,8 @@ pub(super) fn build_srun_command_for_backend_with_extra_container_env(
     if let Some(ntasks_per_node) = service.placement.ntasks_per_node {
         args.push(format!("--ntasks-per-node={ntasks_per_node}"));
     }
-    if backend == RuntimeBackend::Pyxis && matches!(service.execution, ExecutionSpec::ImageDefault)
+    if backend.uses_srun_container_flags()
+        && matches!(service.execution, ExecutionSpec::ImageDefault)
     {
         args.push("--container-entrypoint".to_string());
     }
@@ -138,7 +139,7 @@ pub(super) fn build_srun_command_for_backend_with_extra_container_env(
     env_names.extend(extra_container_env.iter().map(String::as_str));
     env_names.sort_unstable();
     env_names.dedup();
-    if backend == RuntimeBackend::Pyxis {
+    if backend.uses_srun_container_flags() {
         args.push(format!("--container-env={}", env_names.join(",")));
     }
     if let Some(cpus) = service.slurm.cpus_per_task {

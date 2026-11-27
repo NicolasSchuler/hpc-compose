@@ -13,8 +13,60 @@ use anyhow::Result;
 use hpc_compose::cluster::ClusterProfile;
 use hpc_compose::context::{ResolvedContext, ResourceProfile};
 use hpc_compose::planner::{Plan, PlanOptions, build_plan_with_options};
+use hpc_compose::prepare::PrepareOptions;
 use hpc_compose::runtime_plan::{RuntimePlan, build_runtime_plan};
 use hpc_compose::spec::{ComposeSpec, EffectiveComposeConfig};
+
+#[derive(Clone, Copy)]
+pub(crate) struct LoadRequest<'a> {
+    pub(crate) path: &'a Path,
+    pub(crate) vars: &'a BTreeMap<String, String>,
+    pub(crate) cache_dir_default: Option<&'a Path>,
+    pub(crate) resource_profiles: &'a BTreeMap<String, ResourceProfile>,
+}
+
+impl<'a> LoadRequest<'a> {
+    pub(crate) fn from_context(context: &'a ResolvedContext) -> Self {
+        Self {
+            path: &context.compose_file.value,
+            vars: &context.interpolation_vars,
+            cache_dir_default: Some(&context.cache_dir.value),
+            resource_profiles: &context.resource_profiles,
+        }
+    }
+
+    pub(crate) fn with_path(mut self, path: &'a Path) -> Self {
+        self.path = path;
+        self
+    }
+
+    pub(crate) fn with_vars(mut self, vars: &'a BTreeMap<String, String>) -> Self {
+        self.vars = vars;
+        self
+    }
+}
+
+pub(crate) struct LoadedSubmission {
+    pub(crate) effective_config: EffectiveComposeConfig,
+    pub(crate) runtime_plan: RuntimePlan,
+}
+
+pub(crate) fn prepare_options(
+    context: &ResolvedContext,
+    keep_failed_prep: bool,
+    force_rebuild: bool,
+) -> PrepareOptions {
+    PrepareOptions {
+        enroot_bin: context.binaries.enroot.value.clone(),
+        apptainer_bin: context.binaries.apptainer.value.clone(),
+        singularity_bin: context.binaries.singularity.value.clone(),
+        huggingface_cli_bin: context.huggingface_cli_bin.clone(),
+        keep_failed_prep,
+        force_rebuild,
+        enroot_temp_dir: context.enroot_temp_dir.clone(),
+        ..PrepareOptions::default()
+    }
+}
 
 pub(crate) fn load_discovered_cluster_profile(
     context: &ResolvedContext,
@@ -28,48 +80,73 @@ pub(crate) fn load_discovered_cluster_profile(
 }
 
 #[cfg(test)]
-pub(crate) fn load_plan(path: &Path) -> Result<Plan> {
+pub(crate) fn load_plan_from_path(path: &Path) -> Result<Plan> {
     let spec = ComposeSpec::load(path)?;
     hpc_compose::planner::build_plan(path, spec)
 }
 
-pub(crate) fn load_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-    path: &Path,
-    vars: &BTreeMap<String, String>,
-    cache_dir_default: Option<&Path>,
-    resource_profiles: &BTreeMap<String, ResourceProfile>,
-) -> Result<Plan> {
-    let spec = ComposeSpec::load_with_interpolation_vars(path, vars)?;
-    build_plan_with_options(
-        path,
-        spec,
+#[cfg(test)]
+pub(crate) fn load_runtime_plan_from_path(path: &Path) -> Result<RuntimePlan> {
+    let plan = load_plan_from_path(path)?;
+    Ok(build_runtime_plan(&plan))
+}
+
+fn load_spec_and_plan(request: LoadRequest<'_>) -> Result<(ComposeSpec, Plan)> {
+    let spec = ComposeSpec::load_with_interpolation_vars(request.path, request.vars)?;
+    let plan = build_plan_with_options(
+        request.path,
+        spec.clone(),
         PlanOptions {
-            cache_dir_default: cache_dir_default.map(Path::to_path_buf),
-            resource_profiles: resource_profiles.clone(),
+            cache_dir_default: request.cache_dir_default.map(Path::to_path_buf),
+            resource_profiles: request.resource_profiles.clone(),
             ..PlanOptions::default()
         },
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn load_runtime_plan(path: &Path) -> Result<RuntimePlan> {
-    let plan = load_plan(path)?;
-    Ok(build_runtime_plan(&plan))
-}
-
-pub(crate) fn load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-    path: &Path,
-    vars: &BTreeMap<String, String>,
-    cache_dir_default: Option<&Path>,
-    resource_profiles: &BTreeMap<String, ResourceProfile>,
-) -> Result<RuntimePlan> {
-    let plan = load_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-        path,
-        vars,
-        cache_dir_default,
-        resource_profiles,
     )?;
+    Ok((spec, plan))
+}
+
+fn effective_config_from_spec_and_plan(
+    mut spec: ComposeSpec,
+    plan: &Plan,
+) -> Result<EffectiveComposeConfig> {
+    spec.slurm = plan.slurm.clone();
+    let normalized_policies = plan
+        .ordered_services
+        .iter()
+        .map(|service| (service.name.clone(), service.failure_policy.clone()))
+        .collect::<BTreeMap<_, _>>();
+    spec.effective_config(&plan.cache_dir, &normalized_policies)
+}
+
+pub(crate) fn load_plan(request: LoadRequest<'_>) -> Result<Plan> {
+    let (_, plan) = load_spec_and_plan(request)?;
+    Ok(plan)
+}
+
+pub(crate) fn load_runtime_plan(request: LoadRequest<'_>) -> Result<RuntimePlan> {
+    let plan = load_plan(request)?;
     Ok(build_runtime_plan(&plan))
+}
+
+pub(crate) fn load_plan_and_runtime(request: LoadRequest<'_>) -> Result<(Plan, RuntimePlan)> {
+    let plan = load_plan(request)?;
+    let runtime_plan = build_runtime_plan(&plan);
+    Ok((plan, runtime_plan))
+}
+
+pub(crate) fn load_effective_config(request: LoadRequest<'_>) -> Result<EffectiveComposeConfig> {
+    let (spec, plan) = load_spec_and_plan(request)?;
+    effective_config_from_spec_and_plan(spec, &plan)
+}
+
+pub(crate) fn load_submission_inputs(request: LoadRequest<'_>) -> Result<LoadedSubmission> {
+    let (spec, plan) = load_spec_and_plan(request)?;
+    let effective_config = effective_config_from_spec_and_plan(spec, &plan)?;
+    let runtime_plan = build_runtime_plan(&plan);
+    Ok(LoadedSubmission {
+        effective_config,
+        runtime_plan,
+    })
 }
 
 /// Rebuilds a runtime plan from the effective configuration persisted with a
@@ -95,47 +172,6 @@ pub(crate) fn load_runtime_plan_from_effective_snapshot(
         },
     )?;
     Ok(build_runtime_plan(&plan))
-}
-
-pub(crate) fn load_effective_config_with_interpolation_vars_cache_default_and_resource_profiles(
-    path: &Path,
-    vars: &BTreeMap<String, String>,
-    cache_dir_default: Option<&Path>,
-    resource_profiles: &BTreeMap<String, ResourceProfile>,
-) -> Result<EffectiveComposeConfig> {
-    let mut spec = ComposeSpec::load_with_interpolation_vars(path, vars)?;
-    let plan = build_plan_with_options(
-        path,
-        spec.clone(),
-        PlanOptions {
-            cache_dir_default: cache_dir_default.map(Path::to_path_buf),
-            resource_profiles: resource_profiles.clone(),
-            ..PlanOptions::default()
-        },
-    )?;
-    spec.slurm = plan.slurm.clone();
-    let normalized_policies = plan
-        .ordered_services
-        .iter()
-        .map(|service| (service.name.clone(), service.failure_policy.clone()))
-        .collect::<BTreeMap<_, _>>();
-    spec.effective_config(&plan.cache_dir, &normalized_policies)
-}
-
-pub(crate) fn load_plan_and_runtime_with_interpolation_vars_cache_default_and_resource_profiles(
-    path: &Path,
-    vars: &BTreeMap<String, String>,
-    cache_dir_default: Option<&Path>,
-    resource_profiles: &BTreeMap<String, ResourceProfile>,
-) -> Result<(Plan, RuntimePlan)> {
-    let plan = load_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-        path,
-        vars,
-        cache_dir_default,
-        resource_profiles,
-    )?;
-    let runtime_plan = build_runtime_plan(&plan);
-    Ok((plan, runtime_plan))
 }
 
 pub(crate) fn run_static_preflight(

@@ -419,7 +419,7 @@ fn finish_watch_requires_a_terminal_scheduler_result() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let cache = safe_cache_dir();
     let compose = write_valid_compose(tmpdir.path(), cache.path());
-    let plan = crate::commands::load::load_runtime_plan(&compose).expect("runtime plan");
+    let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("runtime plan");
     let record = submission_record(tmpdir.path(), &plan, "12345");
     finish_watch(
         &record,
@@ -1457,7 +1457,7 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
     let cache_root = safe_cache_dir();
     let cache_dir = cache_root.path().to_path_buf();
     let compose = write_valid_compose(tmpdir.path(), &cache_dir);
-    let plan = crate::commands::load::load_plan(&compose).expect("plan");
+    let plan = crate::commands::load::load_plan_from_path(&compose).expect("plan");
     let runtime = hpc_compose::prepare::build_runtime_plan(&plan);
     let record = submission_record(tmpdir.path(), &runtime, "12345");
 
@@ -2099,7 +2099,7 @@ services:
         condition: service_started
 "#,
     );
-    let plan = crate::commands::load::load_plan(&compose).expect("plan");
+    let plan = crate::commands::load::load_plan_from_path(&compose).expect("plan");
     let runtime_plan = hpc_compose::prepare::build_runtime_plan(&plan);
     let mut out = Vec::new();
     write_plan_inspect_tree(&mut out, &plan, &runtime_plan).expect("tree");

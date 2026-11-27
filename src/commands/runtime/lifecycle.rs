@@ -408,12 +408,6 @@ fn active_cleanup_cache_dir(context: &ResolvedContext) -> Result<PathBuf> {
     if context.compose_file.source == ValueSource::Builtin && !context.compose_file.value.exists() {
         return Ok(context.cache_dir.value.clone());
     }
-    let runtime_plan =
-        load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+    let runtime_plan = load::load_runtime_plan(load::LoadRequest::from_context(context))?;
     Ok(runtime_plan.cache_dir)
 }

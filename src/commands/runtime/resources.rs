@@ -177,6 +177,7 @@ pub(crate) fn build_synthetic_service_plan(
             resource_profiles: context.resource_profiles.clone(),
             project_dir_override: Some(context.cwd.clone()),
             allow_missing_spec_path: true,
+            ..PlanOptions::default()
         },
     )?;
     Ok(build_runtime_plan(&plan))

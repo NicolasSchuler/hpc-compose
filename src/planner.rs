@@ -45,6 +45,10 @@ pub struct PlanOptions {
     pub project_dir_override: Option<PathBuf>,
     /// Allow planning against a synthetic spec path that does not exist on disk.
     pub allow_missing_spec_path: bool,
+    /// Explicit home directory used for `~` expansion and the fallback
+    /// `<home>/.cache/hpc-compose` cache path. When `None`, reads `$HOME`
+    /// once at the planning boundary.
+    pub home_dir: Option<PathBuf>,
 }
 
 /// A normalized service entry inside a [`Plan`].
@@ -235,10 +239,17 @@ fn build_plan_with_options_inner(
         bail!("spec must define at least one service");
     }
 
-    let cache_dir = resolve_cache_dir(
+    let home_dir = options
+        .home_dir
+        .as_deref()
+        .map(|path| path.to_string_lossy().into_owned())
+        .or_else(|| env::var("HOME").ok());
+
+    let cache_dir = resolve_cache_dir_with_home(
         &spec.slurm,
         &project_dir,
         options.cache_dir_default.as_deref(),
+        home_dir.as_deref(),
     )?;
 
     let mut planned_services = BTreeMap::new();
@@ -260,19 +271,19 @@ fn build_plan_with_options_inner(
             .and_then(|mpi| mpi.host_mpi.as_ref())
             .map(|host_mpi| host_mpi.bind_paths.len())
             .unwrap_or_default();
-        if spec.runtime.backend == RuntimeBackend::Host && !service.volumes.is_empty() {
+        if !spec.runtime.backend.supports_bind_mounts() && !service.volumes.is_empty() {
             bail!(
                 "service '{name}' uses volumes with runtime.backend=host; host runtime does not apply container bind mounts"
             );
         }
-        if spec.runtime.backend == RuntimeBackend::Host && host_mpi_bind_paths > 0 {
+        if !spec.runtime.backend.supports_bind_mounts() && host_mpi_bind_paths > 0 {
             bail!(
                 "service '{name}' uses x-slurm.mpi.host_mpi.bind_paths with runtime.backend=host; host runtime does not apply container bind mounts"
             );
         }
         let mut volumes = Vec::with_capacity(service.volumes.len());
         for mount in &service.volumes {
-            let mount = normalize_mount(mount, &project_dir)?;
+            let mount = normalize_mount_with_home(mount, &project_dir, home_dir.as_deref())?;
             ensure_runtime_mount_destination_allowed(name, &mount)?;
             volumes.push(mount);
         }
@@ -283,7 +294,7 @@ fn build_plan_with_options_inner(
             .and_then(|mpi| mpi.host_mpi.as_ref())
         {
             for mount in &host_mpi.bind_paths {
-                let mount = normalize_mount(mount, &project_dir)?;
+                let mount = normalize_mount_with_home(mount, &project_dir, home_dir.as_deref())?;
                 ensure_runtime_mount_destination_allowed(name, &mount)?;
                 volumes.push(mount);
             }
@@ -297,14 +308,12 @@ fn build_plan_with_options_inner(
             working_dir.as_deref(),
             name,
         )?;
-        if spec.runtime.backend == RuntimeBackend::Host
-            && matches!(execution, ExecutionSpec::ImageDefault)
-        {
+        if spec.runtime.backend.is_host() && matches!(execution, ExecutionSpec::ImageDefault) {
             bail!(
                 "service '{name}' uses runtime.backend=host without an explicit command or entrypoint"
             );
         }
-        if spec.runtime.backend == RuntimeBackend::Host && service.slurm.has_container_hook() {
+        if !spec.runtime.backend.supports_container_hooks() && service.slurm.has_container_hook() {
             bail!(
                 "service '{name}' uses a container-context x-slurm prologue/epilogue hook with runtime.backend=host"
             );
@@ -314,18 +323,20 @@ fn build_plan_with_options_inner(
                 "service '{name}' uses a container-context x-slurm prologue/epilogue hook without an explicit command or entrypoint; define one so hpc-compose can wrap it"
             );
         }
-        let image = normalize_image(
+        let image = normalize_image_with_home(
             service.image.as_deref(),
             spec.runtime.backend,
             &project_dir,
             name,
+            home_dir.as_deref(),
         )?;
-        let prepare = normalize_prepare(
+        let prepare = normalize_prepare_with_home(
             service.runtime.prepare.clone(),
             service.enroot.prepare.clone(),
             spec.runtime.backend,
             &project_dir,
             name,
+            home_dir.as_deref(),
         )?;
         let failure_policy = service.slurm.normalized_failure_policy(name)?;
 
@@ -1004,14 +1015,16 @@ fn service_allocation_indices(
     }
 }
 
-fn normalize_prepare(
+fn normalize_prepare_with_home(
     runtime_prepare: Option<PrepareSpec>,
     enroot_prepare: Option<PrepareSpec>,
     backend: RuntimeBackend,
     project_dir: &Path,
     service_name: &str,
+    home_dir: Option<&str>,
 ) -> Result<Option<PreparedImageSpec>> {
-    if backend == RuntimeBackend::Host && (runtime_prepare.is_some() || enroot_prepare.is_some()) {
+    if !backend.supports_image_prepare() && (runtime_prepare.is_some() || enroot_prepare.is_some())
+    {
         bail!("service '{service_name}' uses image prepare with runtime.backend=host");
     }
     let (prepare, label) = match (runtime_prepare, enroot_prepare) {
@@ -1022,21 +1035,33 @@ fn normalize_prepare(
         }
         (Some(_), Some(_)) => unreachable!("validated earlier"),
     };
-    if backend != RuntimeBackend::Pyxis && label == "x-enroot.prepare" {
+    if !backend.supports_enroot_prepare_alias() && label == "x-enroot.prepare" {
         bail!(
             "service '{service_name}' uses x-enroot.prepare with runtime.backend={}; use x-runtime.prepare",
             backend.as_str()
         );
     }
-    let prepare = build_prepare_plan(prepare, project_dir, service_name, label)?;
+    let prepare =
+        build_prepare_plan_with_home(prepare, project_dir, service_name, label, home_dir)?;
     Ok(Some(prepare))
 }
 
+#[cfg(test)]
 fn build_prepare_plan(
     prepare: PrepareSpec,
     project_dir: &Path,
     service_name: &str,
     label: &str,
+) -> Result<PreparedImageSpec> {
+    build_prepare_plan_with_home(prepare, project_dir, service_name, label, None)
+}
+
+fn build_prepare_plan_with_home(
+    prepare: PrepareSpec,
+    project_dir: &Path,
+    service_name: &str,
+    label: &str,
+    home_dir: Option<&str>,
 ) -> Result<PreparedImageSpec> {
     if prepare.commands.is_empty() {
         bail!("service '{service_name}' uses {label} but does not define any prepare.commands");
@@ -1044,7 +1069,7 @@ fn build_prepare_plan(
 
     let mut mounts = Vec::with_capacity(prepare.mounts.len());
     for mount in &prepare.mounts {
-        mounts.push(normalize_mount(mount, project_dir)?);
+        mounts.push(normalize_mount_with_home(mount, project_dir, home_dir)?);
     }
 
     Ok(PreparedImageSpec {
@@ -1056,13 +1081,24 @@ fn build_prepare_plan(
     })
 }
 
+#[cfg(test)]
 fn normalize_image(
     image: Option<&str>,
     backend: RuntimeBackend,
     project_dir: &Path,
     service_name: &str,
 ) -> Result<ImageSource> {
-    if backend == RuntimeBackend::Host {
+    normalize_image_with_home(image, backend, project_dir, service_name, None)
+}
+
+fn normalize_image_with_home(
+    image: Option<&str>,
+    backend: RuntimeBackend,
+    project_dir: &Path,
+    service_name: &str,
+    home_dir: Option<&str>,
+) -> Result<ImageSource> {
+    if backend.is_host() {
         return Ok(ImageSource::Host);
     }
 
@@ -1093,10 +1129,18 @@ fn normalize_image(
         );
     }
     if looks_like_local_sqsh(image) {
-        return Ok(ImageSource::LocalSqsh(resolve_path(image, project_dir)?));
+        return Ok(ImageSource::LocalSqsh(resolve_path_with_home(
+            image,
+            project_dir,
+            home_dir,
+        )?));
     }
     if looks_like_local_sif(image) {
-        return Ok(ImageSource::LocalSif(resolve_path(image, project_dir)?));
+        return Ok(ImageSource::LocalSif(resolve_path_with_home(
+            image,
+            project_dir,
+            home_dir,
+        )?));
     }
 
     if looks_like_explicit_local_path(image) {
@@ -1112,9 +1156,18 @@ fn looks_like_local_sif(value: &str) -> bool {
     value.ends_with(".sif") || (looks_like_explicit_local_path(value) && value.contains(".sif"))
 }
 
+#[cfg(test)]
 fn normalize_mount(mount: &str, project_dir: &Path) -> Result<String> {
+    normalize_mount_with_home(mount, project_dir, None)
+}
+
+fn normalize_mount_with_home(
+    mount: &str,
+    project_dir: &Path,
+    home_dir: Option<&str>,
+) -> Result<String> {
     let parsed = ParsedMount::parse(mount)?;
-    let host_path = resolve_path(parsed.host, project_dir)?;
+    let host_path = resolve_path_with_home(parsed.host, project_dir, home_dir)?;
     Ok(match parsed.mode {
         Some(mode) => format!("{}:{}:{mode}", host_path.display(), parsed.container),
         None => format!("{}:{}", host_path.display(), parsed.container),
@@ -1170,10 +1223,20 @@ impl<'a> ParsedMount<'a> {
     }
 }
 
+#[cfg(test)]
 fn resolve_cache_dir(
     slurm: &SlurmConfig,
     project_dir: &Path,
     default_cache_dir: Option<&Path>,
+) -> Result<PathBuf> {
+    resolve_cache_dir_with_home(slurm, project_dir, default_cache_dir, None)
+}
+
+fn resolve_cache_dir_with_home(
+    slurm: &SlurmConfig,
+    project_dir: &Path,
+    default_cache_dir: Option<&Path>,
+    home_dir: Option<&str>,
 ) -> Result<PathBuf> {
     let raw = match slurm.cache_dir.clone() {
         Some(cache_dir) => cache_dir,
@@ -1181,14 +1244,11 @@ fn resolve_cache_dir(
             if let Some(cache_dir) = default_cache_dir {
                 return Ok(crate::path_util::normalize_path(cache_dir.to_path_buf()));
             }
-            let home = match env::var("HOME") {
-                Ok(home) => home,
-                Err(_) => "~".to_string(),
-            };
+            let home = home_dir.unwrap_or("~");
             format!("{home}/.cache/hpc-compose")
         }
     };
-    resolve_path(&raw, project_dir)
+    resolve_path_with_home(&raw, project_dir, home_dir)
 }
 
 /// Returns a user-facing issue for cache paths that violate cluster policy.
@@ -1227,8 +1287,17 @@ fn looks_like_explicit_local_path(value: &str) -> bool {
         || value.starts_with("~/")
 }
 
+#[cfg(test)]
 fn resolve_path(value: &str, project_dir: &Path) -> Result<PathBuf> {
-    let expanded = expand_home(value);
+    resolve_path_with_home(value, project_dir, None)
+}
+
+fn resolve_path_with_home(
+    value: &str,
+    project_dir: &Path,
+    home_dir: Option<&str>,
+) -> Result<PathBuf> {
+    let expanded = expand_home(value, home_dir);
     let raw = PathBuf::from(expanded);
     let path = if raw.is_absolute() {
         raw
@@ -1238,15 +1307,12 @@ fn resolve_path(value: &str, project_dir: &Path) -> Result<PathBuf> {
     Ok(crate::path_util::normalize_path(path))
 }
 
-fn expand_home(value: &str) -> String {
+fn expand_home(value: &str, home_dir: Option<&str>) -> String {
     if value == "~" {
-        return match env::var("HOME") {
-            Ok(home) => home,
-            Err(_) => "~".to_string(),
-        };
+        return home_dir.unwrap_or("~").to_string();
     }
     if let Some(rest) = value.strip_prefix("~/")
-        && let Ok(home) = env::var("HOME")
+        && let Some(home) = home_dir
     {
         return format!("{home}/{rest}");
     }

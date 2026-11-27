@@ -535,6 +535,7 @@ fn diagnose_document_inner(
             resource_profiles: context.resource_profiles.clone(),
             project_dir_override: Some(project_dir.clone()),
             allow_missing_spec_path: true,
+            ..PlanOptions::default()
         },
     )
     .map_err(|source| Error::from(AuthoringPhaseError::new(CODE_PLAN, REC_PLAN, source)))?;

@@ -20,7 +20,7 @@ use hpc_compose::job::{
     sweep_manifest_path_for, write_sweep_manifest,
 };
 use hpc_compose::preflight::Options as PreflightOptions;
-use hpc_compose::prepare::{PrepareOptions, prepare_runtime_plan_with_reporter};
+use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
 use hpc_compose::render::{RenderOptions, render_script_with_options};
 use hpc_compose::spec::ComposeSpec;
 use serde::Serialize;
@@ -528,12 +528,7 @@ fn validate_sweep_trial_plan(
 ) -> Result<()> {
     let vars = sweep_interpolation_vars(context, sweep_id, trial);
     let runtime_plan =
-        load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+        load::load_runtime_plan(load::LoadRequest::from_context(context).with_vars(&vars))?;
     if runtime_plan.slurm.array.is_some() {
         bail!(
             "sweep submit does not support x-slurm.array; each sweep trial is already a separate allocation"
@@ -582,22 +577,16 @@ fn submit_sweep_trial(
 ) -> Result<SubmissionRecord> {
     let vars = sweep_interpolation_vars(context, sweep_id, trial);
     let file = context.compose_file.value.clone();
-    let effective_config =
-        load::load_effective_config_with_interpolation_vars_cache_default_and_resource_profiles(
-            &file,
-            &vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+    let load::LoadedSubmission {
+        effective_config,
+        runtime_plan,
+    } = load::load_submission_inputs(
+        load::LoadRequest::from_context(context)
+            .with_path(&file)
+            .with_vars(&vars),
+    )?;
     let effective_config_yaml =
         crate::job::effective_config_snapshot_yaml(&effective_config, &context.secret_values())?;
-    let runtime_plan =
-        load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-            &file,
-            &vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
     if runtime_plan.slurm.array.is_some() {
         bail!(
             "sweep submit does not support x-slurm.array; each sweep trial is already a separate allocation"
@@ -656,15 +645,7 @@ fn submit_sweep_trial(
         let summary = prepare_progress.run(format!("Preparing {}", trial.trial_id), || {
             prepare_runtime_plan_with_reporter(
                 &runtime_plan,
-                &PrepareOptions {
-                    enroot_bin: context.binaries.enroot.value.clone(),
-                    apptainer_bin: context.binaries.apptainer.value.clone(),
-                    singularity_bin: context.binaries.singularity.value.clone(),
-                    huggingface_cli_bin: context.huggingface_cli_bin.clone(),
-                    keep_failed_prep: false,
-                    force_rebuild,
-                    enroot_temp_dir: context.enroot_temp_dir.clone(),
-                },
+                &load::prepare_options(context, false, force_rebuild),
                 &prepare_progress,
             )
         })?;
@@ -2032,11 +2013,10 @@ fn trial_efficiency_report(
         .with_context(|| format!("no tracked record for trial job {job_id}"))?;
     let vars =
         manifest_trial_interpolation_vars(&context.interpolation_vars, &manifest.sweep_id, trial);
-    let plan = load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-        &record.compose_file,
-        &vars,
-        Some(&context.cache_dir.value),
-        &context.resource_profiles,
+    let plan = load::load_runtime_plan(
+        load::LoadRequest::from_context(context)
+            .with_path(&record.compose_file)
+            .with_vars(&vars),
     )?;
     build_efficiency_score_report(&plan, &record, options)
 }

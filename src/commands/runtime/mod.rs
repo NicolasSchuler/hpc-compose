@@ -49,7 +49,7 @@ use hpc_compose::job::{
 };
 use hpc_compose::planner::{ImageSource, ServicePlacementMode};
 use hpc_compose::preflight::Options as PreflightOptions;
-use hpc_compose::prepare::{PrepareOptions, prepare_runtime_plan_with_reporter};
+use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
 use hpc_compose::render::{
     LocalRenderOptions, RenderOptions, render_local_script_with_options, render_script_with_options,
 };
@@ -1197,22 +1197,12 @@ where
         no_preflight,
     } = flags;
     let file = context.compose_file.value.clone();
-    let effective_config =
-        load::load_effective_config_with_interpolation_vars_cache_default_and_resource_profiles(
-            &file,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+    let load::LoadedSubmission {
+        effective_config,
+        runtime_plan,
+    } = load::load_submission_inputs(load::LoadRequest::from_context(context).with_path(&file))?;
     let effective_config_yaml =
         crate::job::effective_config_snapshot_yaml(&effective_config, &context.secret_values())?;
-    let runtime_plan =
-        load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
     precheck(&runtime_plan)?;
     let submit_dir = env::current_dir().context("failed to determine submit working directory")?;
     let progress = ProgressReporter::new(!quiet && output_format == OutputFormat::Text);
@@ -1283,15 +1273,7 @@ where
         let summary = prepare_progress.run("Preparing runtime artifacts", || {
             prepare_runtime_plan_with_reporter(
                 &runtime_plan,
-                &PrepareOptions {
-                    enroot_bin: context.binaries.enroot.value.clone(),
-                    apptainer_bin: context.binaries.apptainer.value.clone(),
-                    singularity_bin: context.binaries.singularity.value.clone(),
-                    huggingface_cli_bin: context.huggingface_cli_bin.clone(),
-                    keep_failed_prep,
-                    force_rebuild,
-                    enroot_temp_dir: context.enroot_temp_dir.clone(),
-                },
+                &load::prepare_options(context, keep_failed_prep, force_rebuild),
                 &prepare_progress,
             )
         })?;
@@ -1651,22 +1633,12 @@ where
         no_preflight,
     } = flags;
     let file = context.compose_file.value.clone();
-    let effective_config =
-        load::load_effective_config_with_interpolation_vars_cache_default_and_resource_profiles(
-            &file,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+    let load::LoadedSubmission {
+        effective_config,
+        mut runtime_plan,
+    } = load::load_submission_inputs(load::LoadRequest::from_context(context).with_path(&file))?;
     let effective_config_yaml =
         crate::job::effective_config_snapshot_yaml(&effective_config, &context.secret_values())?;
-    let mut runtime_plan =
-        load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
     if let Some(time) = time_override {
         runtime_plan.slurm.time = Some(time);
     }
@@ -1750,15 +1722,7 @@ where
         let summary = prepare_progress.run("Preparing runtime artifacts", || {
             prepare_runtime_plan_with_reporter(
                 &runtime_plan,
-                &PrepareOptions {
-                    enroot_bin: context.binaries.enroot.value.clone(),
-                    apptainer_bin: context.binaries.apptainer.value.clone(),
-                    singularity_bin: context.binaries.singularity.value.clone(),
-                    huggingface_cli_bin: context.huggingface_cli_bin.clone(),
-                    keep_failed_prep,
-                    force_rebuild,
-                    enroot_temp_dir: context.enroot_temp_dir.clone(),
-                },
+                &load::prepare_options(context, keep_failed_prep, force_rebuild),
                 &prepare_progress,
             )
         })?;
@@ -1955,22 +1919,12 @@ pub(crate) fn launch(
         quiet,
     } = options;
     let file = context.compose_file.value.clone();
-    let effective_config =
-        load::load_effective_config_with_interpolation_vars_cache_default_and_resource_profiles(
-            &file,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+    let load::LoadedSubmission {
+        effective_config,
+        mut runtime_plan,
+    } = load::load_submission_inputs(load::LoadRequest::from_context(&context).with_path(&file))?;
     let effective_config_yaml =
         crate::job::effective_config_snapshot_yaml(&effective_config, &context.secret_values())?;
-    let mut runtime_plan =
-        load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
     // Apply per-run metrics overrides (`up --metrics-interval` / `--no-metrics`)
     // before preflight/prepare/render so they take effect for this invocation.
     metrics_overrides.apply(&mut runtime_plan);
@@ -2071,15 +2025,7 @@ pub(crate) fn launch(
         let summary = prepare_progress.run("Preparing runtime artifacts", || {
             prepare_runtime_plan_with_reporter(
                 &runtime_plan,
-                &PrepareOptions {
-                    enroot_bin: context.binaries.enroot.value.clone(),
-                    apptainer_bin: context.binaries.apptainer.value.clone(),
-                    singularity_bin: context.binaries.singularity.value.clone(),
-                    huggingface_cli_bin: context.huggingface_cli_bin.clone(),
-                    keep_failed_prep,
-                    force_rebuild,
-                    enroot_temp_dir: context.enroot_temp_dir.clone(),
-                },
+                &load::prepare_options(&context, keep_failed_prep, force_rebuild),
                 &prepare_progress,
             )
         })?;

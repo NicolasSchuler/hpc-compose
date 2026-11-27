@@ -2989,3 +2989,49 @@ fn registry_host_handles_colon_host_without_dot() {
         "myhost:5000"
     );
 }
+
+#[test]
+fn build_plan_with_explicit_home_dir_expands_home_and_cache_purely() {
+    let mut services = BTreeMap::new();
+    let mut app = service("~/images/app.sqsh");
+    app.volumes = vec!["~/data:/data:ro".into(), "~:/home:rw".into()];
+    services.insert("app".to_string(), app);
+
+    let spec = ComposeSpec {
+        secrets: BTreeMap::new(),
+        name: Some("explicit-home".to_string()),
+        runtime: RuntimeConfig::default(),
+        software_env: crate::spec::SoftwareEnvConfig::default(),
+        slurm: SlurmConfig::default(),
+        services,
+        sweep: None,
+    };
+
+    let plan = build_plan_with_options(
+        Path::new("synthetic/compose.yaml"),
+        spec,
+        PlanOptions {
+            allow_missing_spec_path: true,
+            project_dir_override: Some(PathBuf::from("/work/project")),
+            home_dir: Some(PathBuf::from("/explicit/home")),
+            ..PlanOptions::default()
+        },
+    )
+    .expect("plan with explicit home dir");
+
+    assert_eq!(
+        plan.cache_dir,
+        PathBuf::from("/explicit/home/.cache/hpc-compose")
+    );
+    assert_eq!(
+        plan.ordered_services[0].image,
+        ImageSource::LocalSqsh(PathBuf::from("/explicit/home/images/app.sqsh"))
+    );
+    assert_eq!(
+        plan.ordered_services[0].volumes,
+        vec![
+            "/explicit/home/data:/data:ro".to_string(),
+            "/explicit/home:/home:rw".to_string(),
+        ]
+    );
+}

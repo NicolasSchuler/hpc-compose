@@ -24,9 +24,10 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 - `preflight::shared_fs_probe`: privately own active shared-filesystem target selection, Slurm submission/cancellation, probe scripts, deadlines, and result parsing
 - `readiness_analysis`: privately own pure readiness locality classification, effective probe defaults, and static TCP/HTTP endpoint derivation
 - `readiness_util`: own host-side readiness probe description and execution
-- `runtime_plan`: resolve prepared-local content fingerprints through a narrow filesystem adapter, then derive the runtime-ready service model, per-service configured-scratch eligibility, and deterministic cache artifact paths with pure service logic
-- `prepare`: import base images and rebuild prepared runtime artifacts described by a runtime plan
-- `prepare::stream`: privately own prepare-specific subprocess draining, bounded lossy output decoding and stderr tails, and streamed failure classification
+- `planner`: normalize Compose services, resolve mounts, placements, and home/cache paths once through `PlanOptions::home_dir`
+- `runtime_plan`: resolve prepared-local content fingerprints through an explicit `build_runtime_plan_with_fingerprinter` adapter, then derive the runtime-ready service model, per-service configured-scratch eligibility, and deterministic cache artifact paths with pure service logic
+- `prepare`: layered acyclic submodules unifying Pyxis/Enroot and SIF preparation through the `ContainerPrepareBackend` strategy, isolated transaction staging/locking, and explicit `PrepareOptions::{verbose, gpu_hook}` overrides
+- `prepare::stream`: privately own prepare-specific subprocess draining, bounded lossy output decoding and stderr tails, shared `run_container_command` dispatch, and streamed failure classification
 - `render`: layered acyclic submodules generating structured `RenderedScript` sections (`shebang`, `header_comments`, `sbatch_directives`, `body`, `spans`) and target-specific script serialization (`RenderTarget::Sbatch`, `RenderTarget::ActiveAllocation`); `render::local` embeds `RenderedScript::to_embedded_body()` into the local launcher wrapper
 - `job`: track submissions, logs, metrics, replay, status, and artifact export
 - `job::config_snapshot`: privately own redacted effective-config YAML serialization persisted for resume and diff comparisons
@@ -42,14 +43,14 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
   append-only annotation events, and rebuildable materialized run view
 - `tracked_paths`: centralize the `.hpc-compose/` layout used by render and job tracking
 - `time_util`: centralize equivalent crate-internal current Unix seconds, milliseconds, and full-nanoseconds reads, system-time conversion, and shared duration constants; secure-I/O subsecond temp names and the notebook token's distinct error fallback remain protocol-local
-- `cache`: persist cache manifests for imported/prepared images and expose the stable staged-input vocabulary, derivation, and rendering facade
+- `cache`: layered acyclic facade re-exporting sidecar manifest operations (`cache::manifest`), scanning/pruning (`cache::prune`), content-addressed staged inputs (`cache::dataset`), source snapshots (`cache::source`), and read-only cache observation (`cache::observation`)
 - `cache::observation`: privately own read-only artifact-presence, reuse-expectation, and rebuild-reason vocabulary
 - `cache::dataset::manifest`: privately own rebuildable staged-input tracking sidecars and their kind/suffix layout policy
 - `cache::dataset::store`: privately own mutable login-node staged-input CAS publication, completion records, and legacy migration
 - `init`: expose the shipped example templates for `hpc-compose new` plus the legacy `init` alias
 - `schema`: own the checked-in Compose/settings JSON Schema flow
 - `manpages`: own generated section-1 manpage rendering and checks
-- `commands::load`: share compose-to-plan/runtime-plan/effective-config orchestration and compose-parent cluster-profile discovery between command families
+- `commands::load`: provide `LoadRequest`, single-pass `load_submission_inputs`, `prepare_options`, and compose-parent cluster-profile discovery shared across command families
 - `commands/spec`: own spec-rooted schema, validation, planning, rendering, explanation, inspection, config/context, prepare, and preflight handlers
 - `commands/runtime`: submission, tracked-run, and local-development commands such as `up`, `when`, `run`, `alloc`, `debug`, `status`, `ps`, `watch`, `replay`, `stats`, `logs`, `artifacts`, `down`, `cancel`, `clean`, `dev`, `tmux`, `test`, `sweep`, `experiment`, `notebook`, `pull`, `reach`, `germinate`, and rendezvous operations
 - `commands/cache`: cache inspection and pruning; private `commands::cache::inspect_report` owns fallible cache-inspect filesystem queries and report assembly
@@ -67,7 +68,7 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 
 ## Known retained boundaries
 
-- `tests/architecture_contracts.rs` (wired into `project_contracts`) enforces the top-level module DAG so only the `commands`/`output` cycle remains, core/leaf modules stay quarantined from temporary analysis modules (`shell_scan`, `rules`, `static_analysis`), `spec`/`planner`/`diagnostics`/`context`/`preflight` layering does not regress, and both `src/spec/` and `src/render/` submodules form strict internal acyclic DAGs without facade back-edges.
+- `tests/architecture_contracts.rs` (wired into `project_contracts`) enforces the top-level module DAG so only the `commands`/`output` cycle remains, core/leaf modules stay quarantined from temporary analysis modules (`shell_scan`, `rules`, `static_analysis`), `spec`/`planner`/`diagnostics`/`context`/`preflight` layering does not regress, and `src/spec/`, `src/render/`, `src/prepare/`, and `src/cache/` submodules each form strict internal acyclic DAGs without facade back-edges.
 - The public observation model in `job::{accounting,scheduler,stats,verify,watchdog}` is a deliberate compatibility SCC. Public snapshots embed module-owned nominal types and their builders preserve scheduler fallback, diagnostic, and probe ordering. Neutral parsing policy may move into leaf modules such as `job::analytics`, but the public types and high-level assembly stay in their current owners.
 - `job::record` and `job::deep_clean` deliberately retain a narrow public cleanup SCC. `CleanupReport` embeds deep-clean details, while deep cleanup consumes record-owned mode/report/build/run behavior. Moving either side changes public type names, Schemars schema IDs, or function-item provenance; deep execution also preserves base cleanup before rendezvous pruning before orphan-directory removal.
 - Seven schema-registered execution/result models remain command-owned: sweep status, observe, results, and score; doctor MPI and fabric smoke; and runtime smoke-test output. Their fields still drive scheduling, rollups, or command failure. Moving only their declarations would put execution policy in presentation; split a neutral result model first if a future behavior-backed refactor justifies it.

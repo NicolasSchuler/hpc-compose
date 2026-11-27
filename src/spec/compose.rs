@@ -112,6 +112,12 @@ impl RuntimeBackend {
         !matches!(self, Self::Host)
     }
 
+    /// Returns true when this backend runs directly on the host without containers.
+    #[must_use]
+    pub fn is_host(self) -> bool {
+        matches!(self, Self::Host)
+    }
+
     /// Returns true when this backend uses Enroot/Pyxis image artifacts.
     #[must_use]
     pub fn uses_pyxis(self) -> bool {
@@ -122,6 +128,88 @@ impl RuntimeBackend {
     #[must_use]
     pub fn uses_sif(self) -> bool {
         matches!(self, Self::Apptainer | Self::Singularity)
+    }
+
+    /// Returns true when this backend supports container bind-mount volumes.
+    #[must_use]
+    pub fn supports_bind_mounts(self) -> bool {
+        self.is_containerized()
+    }
+
+    /// Returns true when this backend supports container-context prologue/epilogue hooks.
+    #[must_use]
+    pub fn supports_container_hooks(self) -> bool {
+        self.is_containerized()
+    }
+
+    /// Returns true when this backend supports image prepare blocks.
+    #[must_use]
+    pub fn supports_image_prepare(self) -> bool {
+        self.is_containerized()
+    }
+
+    /// Returns true when this backend accepts the legacy `x-enroot.prepare` alias.
+    #[must_use]
+    pub fn supports_enroot_prepare_alias(self) -> bool {
+        self.uses_pyxis()
+    }
+
+    /// Returns true when Slurm steps pass `--container-*` Pyxis flags.
+    #[must_use]
+    pub fn uses_srun_container_flags(self) -> bool {
+        self.uses_pyxis()
+    }
+
+    /// Returns the human-readable CLI name of the container runtime binary, if any.
+    #[must_use]
+    pub fn binary_display_name(self) -> Option<&'static str> {
+        match self {
+            Self::Pyxis => Some("Enroot"),
+            Self::Apptainer => Some("Apptainer"),
+            Self::Singularity => Some("Singularity"),
+            Self::Host => None,
+        }
+    }
+
+    /// Returns the CLI flag used to override this backend's runtime binary, if any.
+    #[must_use]
+    pub fn binary_flag_name(self) -> Option<&'static str> {
+        match self {
+            Self::Pyxis => Some("--enroot-bin"),
+            Self::Apptainer => Some("--apptainer-bin"),
+            Self::Singularity => Some("--singularity-bin"),
+            Self::Host => None,
+        }
+    }
+
+    /// Selects the configured binary path for this backend when it uses one.
+    #[must_use]
+    pub fn select_binary<'a>(
+        self,
+        enroot: &'a str,
+        apptainer: &'a str,
+        singularity: &'a str,
+    ) -> Option<&'a str> {
+        match self {
+            Self::Pyxis => Some(enroot),
+            Self::Apptainer => Some(apptainer),
+            Self::Singularity => Some(singularity),
+            Self::Host => None,
+        }
+    }
+
+    /// Selects the configured SIF runtime binary path when this backend uses SIF images.
+    #[must_use]
+    pub fn select_sif_binary<'a>(
+        self,
+        apptainer: &'a str,
+        singularity: &'a str,
+    ) -> Option<&'a str> {
+        match self {
+            Self::Apptainer => Some(apptainer),
+            Self::Singularity => Some(singularity),
+            Self::Pyxis | Self::Host => None,
+        }
     }
 }
 
@@ -177,7 +265,9 @@ impl ComposeSpec {
                 }
                 .into());
             }
-            if self.runtime.backend != RuntimeBackend::Pyxis && service.enroot.prepare.is_some() {
+            if !self.runtime.backend.supports_enroot_prepare_alias()
+                && service.enroot.prepare.is_some()
+            {
                 return Err(SpecError::EnrootPrepareRequiresPyxis {
                     service: name.clone(),
                     backend: self.runtime.backend.as_str().to_string(),

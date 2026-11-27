@@ -86,11 +86,8 @@ pub(crate) fn collect_experiment_show_output(
                 record.job_id,
                 record.compose_file.display()
             ));
-            load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-                &record.compose_file,
-                &context.interpolation_vars,
-                Some(&context.cache_dir.value),
-                &context.resource_profiles,
+            load::load_runtime_plan(
+                load::LoadRequest::from_context(context).with_path(&record.compose_file),
             )
             .with_context(|| {
                 format!(

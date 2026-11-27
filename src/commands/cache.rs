@@ -55,13 +55,7 @@ pub(crate) fn inspect(
     service: Option<String>,
     format: Option<OutputFormat>,
 ) -> Result<()> {
-    let runtime_plan =
-        load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+    let runtime_plan = load::load_runtime_plan(load::LoadRequest::from_context(&context))?;
     let report = inspect_report::build(&runtime_plan, service.as_deref())?;
     match output_common::resolve_output_format(format) {
         OutputFormat::Text => output_cache::print_cache_inspect(&report)?,
@@ -98,13 +92,7 @@ pub(crate) fn prune(
         }
     } else {
         debug_assert!(all_unused);
-        let runtime_plan =
-            load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-                &context.compose_file.value,
-                &context.interpolation_vars,
-                Some(&context.cache_dir.value),
-                &context.resource_profiles,
-            )?;
+        let runtime_plan = load::load_runtime_plan(load::LoadRequest::from_context(&context))?;
         let target = cache_dir.unwrap_or_else(|| runtime_plan.cache_dir.clone());
         let result = prune_all_unused(&target, &runtime_plan)?;
         output_cache::CachePruneReport {
@@ -134,13 +122,7 @@ pub(crate) fn plan_all_unused(
     context: &ResolvedContext,
     cache_dir: Option<PathBuf>,
 ) -> Result<output_cache::CachePruneReport> {
-    let runtime_plan =
-        load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+    let runtime_plan = load::load_runtime_plan(load::LoadRequest::from_context(context))?;
     let target = cache_dir.unwrap_or_else(|| runtime_plan.cache_dir.clone());
     let result = plan_prune_all_unused(&target, &runtime_plan)?;
     Ok(output_cache::CachePruneReport {
@@ -176,13 +158,7 @@ fn active_cache_dir(context: &ResolvedContext) -> Result<PathBuf> {
     if context.compose_file.source == ValueSource::Builtin && !context.compose_file.value.exists() {
         return Ok(context.cache_dir.value.clone());
     }
-    let runtime_plan =
-        load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+    let runtime_plan = load::load_runtime_plan(load::LoadRequest::from_context(context))?;
     Ok(runtime_plan.cache_dir)
 }
 

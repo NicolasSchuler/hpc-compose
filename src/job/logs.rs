@@ -729,7 +729,7 @@ mod tests {
         )
         .expect("compose");
         let runtime_plan =
-            crate::commands::load::load_runtime_plan(&compose).expect("runtime plan");
+            crate::commands::load::load_runtime_plan_from_path(&compose).expect("runtime plan");
         let script_path = tmpdir.path().join("job.local.sh");
         let record = build_submission_record_with_backend(
             &compose,

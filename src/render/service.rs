@@ -17,8 +17,8 @@ use crate::launch_environment::{LaunchDefaults, LaunchEnvironment};
 use crate::planner::ExecutionSpec;
 use crate::runtime_plan::{RuntimeService, service_allows_configured_scratch};
 use crate::spec::{
-    RuntimeBackend, RuntimeConfig, RuntimeGpuPolicy, ServiceHookContext, SlurmConfig,
-    SoftwareEnvConfig, gres_requests_gpu,
+    RuntimeConfig, RuntimeGpuPolicy, ServiceHookContext, SlurmConfig, SoftwareEnvConfig,
+    gres_requests_gpu,
 };
 use crate::tracked_paths;
 
@@ -342,7 +342,7 @@ fn render_service_command_and_mounts(
     out.push_str("  local runtime_mounts\n");
     out.push_str("  local HPC_COMPOSE_SERVICE_SCRATCH_ENABLED=\"$scratch_enabled\"\n");
     out.push_str("  runtime_mounts=$(build_pyxis_mounts \"${service_mounts[@]}\")\n");
-    if context.runtime.backend == RuntimeBackend::Pyxis {
+    if context.runtime.backend.uses_srun_container_flags() {
         out.push_str("  srun_cmd+=(--container-image=");
         out.push_str(&shell_quote(&service.runtime_image.display().to_string()));
         out.push_str(")\n");
@@ -512,7 +512,7 @@ fn render_service_launch_env(
     // under $HPC_COMPOSE_JOB_DIR keeps the same spec working on both backends and
     // lands files where artifact collection looks (paths beneath the reserved job
     // container root remap to $JOB_TMP on the host).
-    if context.runtime.backend == RuntimeBackend::Host {
+    if context.runtime.backend.is_host() {
         out.push_str("  launch_env+=(\"HPC_COMPOSE_JOB_DIR=$JOB_TMP\")\n");
     } else {
         out.push_str(&format!(
@@ -557,14 +557,14 @@ fn render_service_launch_env(
         }
     }
     out.push_str("  if [[ \"$scratch_enabled\" == \"1\" ]]; then\n");
-    if context.runtime.backend == RuntimeBackend::Host {
+    if context.runtime.backend.is_host() {
         out.push_str("    launch_env+=(\"HPC_COMPOSE_SCRATCH_DIR=$SCRATCH_HOST_PATH\")\n");
     } else {
         out.push_str("    launch_env+=(\"HPC_COMPOSE_SCRATCH_DIR=$SCRATCH_CONTAINER_PATH\")\n");
     }
     out.push_str("    launch_env+=(\"HPC_COMPOSE_SCRATCH_HOST_PATH=$SCRATCH_HOST_PATH\")\n");
     if launch_defaults.scratch_tmpdir {
-        if context.runtime.backend == RuntimeBackend::Host {
+        if context.runtime.backend.is_host() {
             out.push_str("    launch_env+=(\"TMPDIR=$SCRATCH_HOST_PATH\")\n");
         } else {
             out.push_str("    launch_env+=(\"TMPDIR=$SCRATCH_CONTAINER_PATH\")\n");
@@ -600,7 +600,7 @@ fn render_service_launch_env(
     // above: $RESUME_CONTAINER_PATH (/hpc-compose/resume) is only bind-mounted under
     // container backends, so the host backend must see $RESUME_HOST_PATH directly
     // (mkdir'd above) — otherwise a resuming host service reads an unmounted path.
-    if context.runtime.backend == RuntimeBackend::Host {
+    if context.runtime.backend.is_host() {
         out.push_str("    launch_env+=(\"HPC_COMPOSE_RESUME_DIR=$RESUME_HOST_PATH\")\n");
     } else {
         out.push_str("    launch_env+=(\"HPC_COMPOSE_RESUME_DIR=$RESUME_CONTAINER_PATH\")\n");
@@ -735,37 +735,32 @@ fn render_runtime_command(
     render_options: &RenderOptions,
     allocation_gpu_requested: bool,
 ) {
-    match runtime.backend {
-        RuntimeBackend::Pyxis | RuntimeBackend::Host => {
-            out.push_str("    local -a runtime_cmd=(\"${service_cmd[@]}\")\n");
+    if let Some(binary) = runtime.backend.select_sif_binary(
+        &render_options.apptainer_bin,
+        &render_options.singularity_bin,
+    ) {
+        let subcommand = if matches!(service.execution, ExecutionSpec::ImageDefault) {
+            "run"
+        } else {
+            "exec"
+        };
+        out.push_str(&format!(
+            "    local -a runtime_cmd=({} {})\n",
+            shell_quote(binary),
+            shell_quote(subcommand)
+        ));
+        if service_needs_nv(service, runtime, allocation_gpu_requested) {
+            out.push_str("    runtime_cmd+=(--nv)\n");
         }
-        RuntimeBackend::Apptainer | RuntimeBackend::Singularity => {
-            let binary = match runtime.backend {
-                RuntimeBackend::Apptainer => render_options.apptainer_bin.as_str(),
-                RuntimeBackend::Singularity => render_options.singularity_bin.as_str(),
-                RuntimeBackend::Pyxis | RuntimeBackend::Host => unreachable!(),
-            };
-            let subcommand = if matches!(service.execution, ExecutionSpec::ImageDefault) {
-                "run"
-            } else {
-                "exec"
-            };
-            out.push_str(&format!(
-                "    local -a runtime_cmd=({} {})\n",
-                shell_quote(binary),
-                shell_quote(subcommand)
-            ));
-            if service_needs_nv(service, runtime, allocation_gpu_requested) {
-                out.push_str("    runtime_cmd+=(--nv)\n");
-            }
-            out.push_str("    if [[ -n \"$runtime_mounts\" ]]; then\n");
-            out.push_str("      runtime_cmd+=(--bind \"$runtime_mounts\")\n");
-            out.push_str("    fi\n");
-            out.push_str("    runtime_cmd+=(");
-            out.push_str(&shell_quote(&service.runtime_image.display().to_string()));
-            out.push_str(")\n");
-            out.push_str("    runtime_cmd+=(\"${service_cmd[@]}\")\n");
-        }
+        out.push_str("    if [[ -n \"$runtime_mounts\" ]]; then\n");
+        out.push_str("      runtime_cmd+=(--bind \"$runtime_mounts\")\n");
+        out.push_str("    fi\n");
+        out.push_str("    runtime_cmd+=(");
+        out.push_str(&shell_quote(&service.runtime_image.display().to_string()));
+        out.push_str(")\n");
+        out.push_str("    runtime_cmd+=(\"${service_cmd[@]}\")\n");
+    } else {
+        out.push_str("    local -a runtime_cmd=(\"${service_cmd[@]}\")\n");
     }
 }
 

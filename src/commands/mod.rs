@@ -636,12 +636,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     let context =
                         resolve_command_context(options, Some(file), binary_overrides, None)?;
                     let runtime_plan =
-                        load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-                            &context.compose_file.value,
-                            &context.interpolation_vars,
-                            Some(&context.cache_dir.value),
-                            &context.resource_profiles,
-                        )?;
+                        load::load_runtime_plan(load::LoadRequest::from_context(&context))?;
                     doctor::doctor(
                         format,
                         &context.binaries,

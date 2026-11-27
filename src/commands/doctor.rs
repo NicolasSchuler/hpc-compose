@@ -15,7 +15,7 @@ use hpc_compose::cluster::{
 use hpc_compose::context::{ResolvedBinaries, ResolvedContext};
 use hpc_compose::diagnostics::{Item, Level, Report};
 use hpc_compose::planner::ExecutionSpec;
-use hpc_compose::prepare::{PrepareOptions, prepare_runtime_plan};
+use hpc_compose::prepare::prepare_runtime_plan;
 use hpc_compose::process_probe;
 use hpc_compose::readiness_util::{
     ReadinessProbeDescription, ReadinessProbeResult, describe_readiness_probe, run_readiness_probe,
@@ -74,12 +74,7 @@ pub(crate) fn doctor_mpi_smoke(
         bail!("doctor --mpi-smoke --timeout must be at least 1s when --submit is used");
     }
     let output_format = output::resolve_output_format(format);
-    let plan = load::load_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-        &context.compose_file.value,
-        &context.interpolation_vars,
-        Some(&context.cache_dir.value),
-        &context.resource_profiles,
-    )?;
+    let plan = load::load_plan(load::LoadRequest::from_context(&context))?;
     let runtime_plan = build_runtime_plan(&plan);
     let service = select_mpi_service(&runtime_plan, service_name.as_deref())?;
     let expected_ranks = mpi_expected_ranks(service);
@@ -144,18 +139,7 @@ pub(crate) fn doctor_mpi_smoke(
     }
 
     let submit_result = if submit {
-        prepare_runtime_plan(
-            &smoke_plan,
-            &PrepareOptions {
-                enroot_bin: context.binaries.enroot.value.clone(),
-                apptainer_bin: context.binaries.apptainer.value.clone(),
-                singularity_bin: context.binaries.singularity.value.clone(),
-                huggingface_cli_bin: context.huggingface_cli_bin.clone(),
-                keep_failed_prep: false,
-                force_rebuild: false,
-                enroot_temp_dir: context.enroot_temp_dir.clone(),
-            },
-        )?;
+        prepare_runtime_plan(&smoke_plan, &load::prepare_options(&context, false, false))?;
         let script_file = match wrote_script.clone() {
             Some(path) => SmokeScriptFile::Explicit(path),
             None => SmokeScriptFile::temporary("mpi", &script)?,
@@ -285,12 +269,7 @@ pub(crate) fn doctor_fabric_smoke(
     }
     let selected_checks = FabricCheckSelection::parse(checks.as_deref())?;
     let output_format = output::resolve_output_format(format);
-    let plan = load::load_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-        &context.compose_file.value,
-        &context.interpolation_vars,
-        Some(&context.cache_dir.value),
-        &context.resource_profiles,
-    )?;
+    let plan = load::load_plan(load::LoadRequest::from_context(&context))?;
     let runtime_plan = build_runtime_plan(&plan);
     let service = select_mpi_service(&runtime_plan, service_name.as_deref())?;
     let expected_ranks = mpi_expected_ranks(service);
@@ -361,18 +340,7 @@ pub(crate) fn doctor_fabric_smoke(
     }
 
     let submit_result = if submit {
-        prepare_runtime_plan(
-            &smoke_plan,
-            &PrepareOptions {
-                enroot_bin: context.binaries.enroot.value.clone(),
-                apptainer_bin: context.binaries.apptainer.value.clone(),
-                singularity_bin: context.binaries.singularity.value.clone(),
-                huggingface_cli_bin: context.huggingface_cli_bin.clone(),
-                keep_failed_prep: false,
-                force_rebuild: false,
-                enroot_temp_dir: context.enroot_temp_dir.clone(),
-            },
-        )?;
+        prepare_runtime_plan(&smoke_plan, &load::prepare_options(&context, false, false))?;
         let script_file = match wrote_script.clone() {
             Some(path) => SmokeScriptFile::Explicit(path),
             None => SmokeScriptFile::temporary("fabric", &script)?,
@@ -505,12 +473,7 @@ pub(crate) fn doctor_readiness(
         bail!("doctor readiness --timeout must be at least 1s");
     }
     let output_format = output::resolve_output_format(format);
-    let plan = load::load_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-        &context.compose_file.value,
-        &context.interpolation_vars,
-        Some(&context.cache_dir.value),
-        &context.resource_profiles,
-    )?;
+    let plan = load::load_plan(load::LoadRequest::from_context(&context))?;
     let runtime_plan = build_runtime_plan(&plan);
     let service = select_readiness_service(&runtime_plan, service_name.as_deref())?;
     let readiness = service

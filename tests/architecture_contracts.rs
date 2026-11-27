@@ -644,6 +644,9 @@ fn build_submodule_graph(module_name: &str) -> SubmoduleGraph {
         let rel = path
             .strip_prefix(&module_dir)
             .expect("relative to submodule dir");
+        let is_direct_child_module = rel.components().count() == 1
+            || (rel.components().count() == 2
+                && rel.file_name().and_then(|n| n.to_str()) == Some("mod.rs"));
         let first = rel
             .components()
             .next()
@@ -657,18 +660,20 @@ fn build_submodule_graph(module_name: &str) -> SubmoduleGraph {
         let source = fs::read_to_string(&path).expect("read submodule source file");
         let sanitized = sanitize_rust_tokens(&source);
 
-        let mut super_idents = Vec::new();
-        collect_prefixed_idents(&sanitized, b"super::", &mut super_idents);
-        for ident in super_idents {
-            if submodules.contains(&ident) {
-                if ident != current {
-                    graph.entry(current.clone()).or_default().insert(ident);
+        if is_direct_child_module {
+            let mut super_idents = Vec::new();
+            collect_prefixed_idents(&sanitized, b"super::", &mut super_idents);
+            for ident in super_idents {
+                if submodules.contains(&ident) {
+                    if ident != current {
+                        graph.entry(current.clone()).or_default().insert(ident);
+                    }
+                } else {
+                    facade_super_refs
+                        .entry(current.clone())
+                        .or_default()
+                        .push(ident);
                 }
-            } else {
-                facade_super_refs
-                    .entry(current.clone())
-                    .or_default()
-                    .push(ident);
             }
         }
 
@@ -780,5 +785,89 @@ fn render_submodules_form_strict_acyclic_dag() {
                 "only `render::local` may depend on `render::script`, found `{source}`"
             );
         }
+    }
+}
+
+#[test]
+fn prepare_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("prepare");
+    assert!(
+        facade_super_refs.is_empty(),
+        "prepare submodules must import directly from sibling submodules rather than through the prepare.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "prepare submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    let options_deps = &graph["options"];
+    assert!(
+        options_deps.is_empty(),
+        "layer-0 prepare leaf `options` must have zero sibling dependencies, found {options_deps:?}"
+    );
+
+    for layer1 in ["stream", "transaction"] {
+        let deps = &graph[layer1];
+        assert!(
+            deps.iter().all(|dep| dep == "options"),
+            "layer-1 prepare module `{layer1}` may depend only on `options`, found {deps:?}"
+        );
+    }
+
+    for (source, deps) in &graph {
+        assert!(
+            !deps.contains("backend"),
+            "prepare submodule `{source}` must not depend on top-level submodule `backend`"
+        );
+    }
+}
+
+#[test]
+fn cache_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("cache");
+    assert!(
+        facade_super_refs.is_empty(),
+        "cache submodules must import directly from sibling submodules rather than through the mod.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "cache submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    for leaf in ["manifest", "observation"] {
+        let deps = &graph[leaf];
+        assert!(
+            deps.is_empty(),
+            "layer-0 cache leaf `{leaf}` must have zero sibling dependencies, found {deps:?}"
+        );
+    }
+
+    let dataset_deps = &graph["dataset"];
+    assert!(
+        dataset_deps.iter().all(|dep| dep == "manifest"),
+        "`cache::dataset` may depend only on `manifest`, found {dataset_deps:?}"
+    );
+
+    let source_deps = &graph["source"];
+    assert!(
+        source_deps.iter().all(|dep| dep == "dataset"),
+        "`cache::source` may depend only on `dataset`, found {source_deps:?}"
+    );
+
+    for (source, deps) in &graph {
+        assert!(
+            !deps.contains("prune") && !deps.contains("source"),
+            "cache submodule `{source}` must not depend on top-level submodule `prune` or `source`"
+        );
     }
 }

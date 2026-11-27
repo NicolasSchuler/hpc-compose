@@ -368,7 +368,7 @@ mod tests {
         })
         .expect("reuse and heal");
         assert_eq!(action, StagedInputAction::Reused);
-        let manifest = crate::cache::read_staged_manifest_for_test(&sidecar);
+        let manifest = crate::cache::manifest::read_staged_manifest_for_test(&sidecar);
         assert_eq!(manifest.content_digest.as_deref(), Some("sha256:payload"));
     }
 
@@ -423,7 +423,7 @@ mod tests {
             )
         );
         let sidecar = sidecar_manifest_path_for_suffix(&dir, "dataset");
-        let manifest = crate::cache::read_staged_manifest_for_test(&sidecar);
+        let manifest = crate::cache::manifest::read_staged_manifest_for_test(&sidecar);
         assert_eq!(manifest.content_digest.as_deref(), Some("sha256:legacy"));
     }
 
@@ -446,7 +446,7 @@ mod tests {
             )
             .expect("legacy sidecar");
             let sidecar = sidecar_manifest_path_for_suffix(&dir, "dataset");
-            let mut manifest = crate::cache::read_staged_manifest_for_test(&sidecar);
+            let mut manifest = crate::cache::manifest::read_staged_manifest_for_test(&sidecar);
             match field {
                 "kind" => manifest.kind = CacheEntryKind::Model,
                 "cache_key" => manifest.cache_key = "different-key".into(),
@@ -604,7 +604,7 @@ mod tests {
         .expect("recover sidecar from published completion");
         assert_eq!(reused_dir, dir);
         assert_eq!(action, StagedInputAction::Reused);
-        let manifest = crate::cache::read_staged_manifest_for_test(&sidecar);
+        let manifest = crate::cache::manifest::read_staged_manifest_for_test(&sidecar);
         assert_eq!(manifest.content_digest.as_deref(), Some("sha256:published"));
     }
 
@@ -720,7 +720,7 @@ mod tests {
             .expect("read completion")
             .expect("completion exists");
         let sidecar = sidecar_manifest_path_for_suffix(dir, "dataset");
-        let manifest = crate::cache::read_staged_manifest_for_test(&sidecar);
+        let manifest = crate::cache::manifest::read_staged_manifest_for_test(&sidecar);
         let expected = format!("digest-{winner}");
         assert_eq!(
             completion.content_digest.as_deref(),

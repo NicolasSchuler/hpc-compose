@@ -1,0 +1,515 @@
+//! Artifact manifest sidecar storage, locking, and compatibility helpers.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::planner::{ImageSource, PreparedImageSpec};
+use crate::runtime_plan::RuntimeService;
+use crate::time_util::unix_timestamp_now;
+
+/// The kind of artifact tracked in the cache manifest.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheEntryKind {
+    /// A base image imported directly from a remote reference.
+    Base,
+    /// A prepared runtime image derived from a base image.
+    Prepared,
+    /// A staged dataset materialized into the content-addressed store.
+    Dataset,
+    /// A staged model materialized into the content-addressed store.
+    Model,
+    /// A content-addressed snapshot of a project's working-tree source.
+    Source,
+    /// A kind produced by a newer (or older) tool version. Kept so that
+    /// [`scan_cache`] never fails on a manifest it does not recognize and the
+    /// entry still round-trips through deserialize/serialize.
+    #[allow(rustdoc::broken_intra_doc_links)]
+    #[serde(other)]
+    Unknown,
+}
+
+/// Metadata stored next to a cached artifact.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CacheEntryManifest {
+    pub kind: CacheEntryKind,
+    pub artifact_path: String,
+    pub service_names: Vec<String>,
+    pub cache_key: String,
+    pub source_image: String,
+    pub registry: Option<String>,
+    pub prepare_commands: Vec<String>,
+    pub prepare_env: Vec<String>,
+    pub prepare_root: Option<bool>,
+    pub prepare_mounts: Vec<String>,
+    pub force_rebuild_due_to_mounts: bool,
+    pub created_at: u64,
+    pub last_used_at: u64,
+    pub tool_version: String,
+    /// Source URI of a staged input (e.g. `hf://org/model`). Only set for
+    /// `Dataset`/`Model` entries; omitted from image-manifest JSON so existing
+    /// `Base`/`Prepared` manifests serialize byte-identically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    /// Pinned revision of a staged input (e.g. a git tag or commit). Only set
+    /// for `Dataset`/`Model` entries; omitted when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// Content digest recorded after a staged input is materialized, when the
+    /// materializer can compute one. Only set for `Dataset`/`Model` entries;
+    /// omitted when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_digest: Option<String>,
+}
+
+/// How long [`with_manifest_lock`] waits for the advisory lock before degrading
+/// to a lock-free read-modify-write (so a dead holder can never wedge the CLI).
+const MANIFEST_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Maximum time a second prepare waits for the process currently materializing
+/// the same image artifact. Image imports/builds can legitimately take several
+/// minutes; a crashed process releases `flock` automatically.
+const ARTIFACT_BUILD_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// Returns the JSON manifest path stored next to an artifact file.
+#[must_use]
+pub fn manifest_path_for(artifact_path: &Path) -> PathBuf {
+    let filename = artifact_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("artifact.sqsh");
+    artifact_path.with_file_name(format!("{filename}.json"))
+}
+
+/// Path of the sidecar advisory-lock file for an artifact's manifest
+/// (`<manifest>.lock`). Kept separate from the manifest so the manifest itself
+/// is still replaced via atomic rename, and excluded from cache scans by its
+/// non-`.json` extension.
+pub(super) fn manifest_lock_path_for(artifact_path: &Path) -> PathBuf {
+    let manifest_path = manifest_path_for(artifact_path);
+    let mut name = manifest_path
+        .file_name()
+        .map(OsStr::to_os_string)
+        .unwrap_or_default();
+    name.push(".lock");
+    manifest_path.with_file_name(name)
+}
+
+/// Path of the persistent, per-artifact build lock. This is intentionally
+/// distinct from the short-lived manifest read-modify-write lock: prepare holds
+/// it across the external image build and the subsequent manifest commit.
+fn artifact_build_lock_path_for(artifact_path: &Path) -> PathBuf {
+    let mut name = artifact_path
+        .file_name()
+        .map(OsStr::to_os_string)
+        .unwrap_or_default();
+    name.push(".build.lock");
+    artifact_path.with_file_name(name)
+}
+
+/// Strictly serializes builders of one concrete image artifact.
+///
+/// Unlike manifest timestamp/service-name refreshes, image publication must not
+/// degrade to an unlocked operation: an unlocked second writer could expose or
+/// overwrite the first writer's in-flight output.
+pub(crate) fn acquire_image_artifact_build_lock(
+    artifact_path: &Path,
+) -> Result<crate::secure_io::StrictFlockGuard> {
+    let lock_path = artifact_build_lock_path_for(artifact_path);
+    if let Some(parent) = lock_path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    crate::secure_io::acquire_flock_strict(
+        &lock_path,
+        crate::secure_io::LockKind::Exclusive,
+        ARTIFACT_BUILD_LOCK_TIMEOUT,
+    )
+    .with_context(|| format!("failed to acquire image build lock {}", lock_path.display()))
+}
+
+/// Whether an image artifact and its sidecar form a committed cache entry for
+/// the requested kind/key.
+///
+/// A bare artifact file is never sufficient: external tools can create their
+/// output before failing, and a killed process may leave that output partial.
+/// The manifest is written only after a staged artifact is atomically published,
+/// so the matching sidecar acts as the cache commit marker.
+pub(crate) fn image_artifact_is_committed(
+    artifact_path: &Path,
+    kind: CacheEntryKind,
+    cache_key: &str,
+) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(artifact_path) else {
+        return false;
+    };
+    if !metadata.file_type().is_file() {
+        return false;
+    }
+    matches!(
+        read_manifest(artifact_path),
+        Ok(manifest) if image_manifest_matches(&manifest, artifact_path, &kind, cache_key)
+    )
+}
+
+fn image_manifest_matches(
+    manifest: &CacheEntryManifest,
+    artifact_path: &Path,
+    kind: &CacheEntryKind,
+    cache_key: &str,
+) -> bool {
+    manifest.kind == *kind
+        && manifest.cache_key == cache_key
+        && Path::new(&manifest.artifact_path) == artifact_path
+}
+
+/// Loads metadata that can safely be refreshed for the just-committed image.
+///
+/// A malformed or incompatible sidecar is not a committed cache entry. Once the
+/// external image build has succeeded, its manifest upsert is the recovery
+/// boundary: start fresh instead of letting stale metadata wedge every retry.
+fn load_compatible_image_manifest(
+    artifact_path: &Path,
+    kind: &CacheEntryKind,
+    cache_key: &str,
+) -> Option<CacheEntryManifest> {
+    let manifest = load_manifest_if_exists(artifact_path).ok().flatten()?;
+    image_manifest_matches(&manifest, artifact_path, kind, cache_key).then_some(manifest)
+}
+
+/// Runs a manifest read-modify-write `f` under an exclusive advisory lock on the
+/// manifest's sidecar `.lock` file.
+///
+/// The cache dir is a shared cluster filesystem where multiple jobs may upsert
+/// the same manifest concurrently. [`write_manifest`] already makes each
+/// individual write atomic, but the surrounding load-modify-write can still lose
+/// an update (two writers both load `N` service names, each appends one, the
+/// later write clobbers the earlier). Serializing the whole sequence under the
+/// lock closes that window on filesystems where `flock` works. It is
+/// best-effort: see [`crate::secure_io::with_flock`] for the
+/// degrade-on-unsupported / degrade-on-timeout semantics (no cross-node
+/// guarantee on NFS-without-lockd or Lustre-without-`-o flock`).
+pub(in crate::cache) fn with_manifest_lock<T>(
+    artifact_path: &Path,
+    f: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let lock_path = manifest_lock_path_for(artifact_path);
+    if let Some(parent) = lock_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    crate::secure_io::with_flock(
+        &lock_path,
+        crate::secure_io::LockKind::Exclusive,
+        MANIFEST_LOCK_TIMEOUT,
+        f,
+    )
+}
+
+/// Creates or updates the manifest for an imported base image.
+///
+/// # Errors
+///
+/// Returns an error when the updated manifest cannot be serialized or written.
+/// A corrupt or incompatible existing sidecar is replaced because it does not
+/// represent committed cache state.
+pub fn upsert_base_manifest(
+    artifact_path: &Path,
+    service_name: &str,
+    source: &ImageSource,
+    cache_key: &str,
+) -> Result<CacheEntryManifest> {
+    with_manifest_lock(artifact_path, || {
+        upsert_base_manifest_locked(artifact_path, service_name, source, cache_key)
+    })
+}
+
+pub(super) fn upsert_base_manifest_locked(
+    artifact_path: &Path,
+    service_name: &str,
+    source: &ImageSource,
+    cache_key: &str,
+) -> Result<CacheEntryManifest> {
+    let mut manifest =
+        load_compatible_image_manifest(artifact_path, &CacheEntryKind::Base, cache_key)
+            .unwrap_or_else(|| new_base_manifest(artifact_path, source, cache_key));
+    manifest.kind = CacheEntryKind::Base;
+    refresh_manifest_common(
+        &mut manifest,
+        artifact_path,
+        service_name,
+        source,
+        cache_key,
+    );
+    write_manifest(&manifest)?;
+    Ok(manifest)
+}
+
+/// Creates or updates the manifest for a prepared runtime image.
+///
+/// # Errors
+///
+/// Returns an error when the updated manifest cannot be serialized or written.
+/// A corrupt or incompatible existing sidecar is replaced because it does not
+/// represent committed cache state.
+pub fn upsert_prepared_manifest(
+    artifact_path: &Path,
+    service_name: &str,
+    source: &ImageSource,
+    cache_key: &str,
+    prepare: &PreparedImageSpec,
+) -> Result<CacheEntryManifest> {
+    with_manifest_lock(artifact_path, || {
+        let mut manifest =
+            load_compatible_image_manifest(artifact_path, &CacheEntryKind::Prepared, cache_key)
+                .unwrap_or_else(|| {
+                    new_prepared_manifest(artifact_path, source, cache_key, prepare)
+                });
+        manifest.kind = CacheEntryKind::Prepared;
+        refresh_manifest_common(
+            &mut manifest,
+            artifact_path,
+            service_name,
+            source,
+            cache_key,
+        );
+        refresh_prepare_metadata(&mut manifest, prepare);
+        write_manifest(&manifest)?;
+        Ok(manifest)
+    })
+}
+
+/// Refreshes the `last_used_at` timestamp for an existing manifest.
+///
+/// # Errors
+///
+/// Returns an error when an existing manifest cannot be read or the refreshed
+/// manifest cannot be written back to disk.
+pub fn touch_manifest(artifact_path: &Path) -> Result<()> {
+    with_manifest_lock(artifact_path, || {
+        let Some(mut manifest) = load_manifest_if_exists(artifact_path)? else {
+            return Ok(());
+        };
+        manifest.last_used_at = unix_timestamp_now();
+        write_manifest(&manifest)
+    })
+}
+
+/// Test-only: read a staged-input sidecar manifest at an explicit path.
+#[cfg(test)]
+pub(in crate::cache) fn read_staged_manifest_for_test(manifest_path: &Path) -> CacheEntryManifest {
+    let raw = fs::read_to_string(manifest_path).expect("read staged manifest");
+    serde_json::from_str(&raw).expect("parse staged manifest")
+}
+
+pub(in crate::cache) fn read_manifest_file_if_exists(
+    manifest_path: &Path,
+) -> Result<Option<CacheEntryManifest>> {
+    if !manifest_path.exists() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(manifest_path)
+        .context(format!("failed to read {}", manifest_path.display()))?;
+    serde_json::from_str(&raw)
+        .map(Some)
+        .context(format!("failed to parse {}", manifest_path.display()))
+}
+
+/// Reads the manifest stored next to an artifact path.
+///
+/// # Errors
+///
+/// Returns an error when the manifest file cannot be read or parsed as JSON.
+pub fn read_manifest(artifact_path: &Path) -> Result<CacheEntryManifest> {
+    let manifest_path = manifest_path_for(artifact_path);
+    let raw = fs::read_to_string(&manifest_path)
+        .context(format!("failed to read {}", manifest_path.display()))?;
+    serde_json::from_str(&raw).context(format!("failed to parse {}", manifest_path.display()))
+}
+
+/// Reads a manifest when it exists and returns `None` when it does not.
+///
+/// # Errors
+///
+/// Returns an error when the manifest exists but cannot be read or parsed.
+pub fn load_manifest_if_exists(artifact_path: &Path) -> Result<Option<CacheEntryManifest>> {
+    let manifest_path = manifest_path_for(artifact_path);
+    if !manifest_path.exists() {
+        return Ok(None);
+    }
+    read_manifest(artifact_path).map(Some)
+}
+
+/// Returns the legacy descriptive cache-key representation for one service.
+///
+/// This compatibility helper does not return the hashed keys used by current
+/// runtime-plan paths or cache manifests. Those keys are derived by the
+/// runtime-plan and prepare pipelines from their complete backend-specific
+/// inputs. Unsupported entry kinds, and prepared services without a prepare
+/// specification, retain the historical empty-string result.
+#[must_use]
+pub fn cache_key_for_service(service: &RuntimeService, kind: CacheEntryKind) -> String {
+    match kind {
+        CacheEntryKind::Base => {
+            let source = image_source_string(&service.source);
+            format!("base:{}:{}", source, env!("CARGO_PKG_VERSION"))
+        }
+        CacheEntryKind::Prepared => {
+            let Some(prepare) = &service.prepare else {
+                return String::new();
+            };
+            let mut parts = vec![
+                "prepared".to_string(),
+                env!("CARGO_PKG_VERSION").to_string(),
+                image_source_string(&service.source),
+            ];
+            parts.extend(prepare.commands.iter().cloned());
+            parts.extend(prepare.mounts.iter().cloned());
+            parts.extend(prepare.env.iter().map(format_env_entry));
+            parts.push(format!("root={}", prepare.root));
+            parts.join("|")
+        }
+        // Staged inputs are keyed by `dataset::dataset_cache_key`, not by a
+        // service; there is no image cache key for them.
+        CacheEntryKind::Dataset
+        | CacheEntryKind::Model
+        | CacheEntryKind::Source
+        | CacheEntryKind::Unknown => String::new(),
+    }
+}
+
+/// Returns the remote registry hostname associated with an image source.
+#[must_use]
+pub fn parse_remote_registry(source: &ImageSource) -> Option<String> {
+    let ImageSource::Remote(remote) = source else {
+        return None;
+    };
+    Some(crate::domain::registry_host_for_remote(remote))
+}
+
+fn image_source_string(source: &ImageSource) -> String {
+    match source {
+        ImageSource::LocalSqsh(path) => path.display().to_string(),
+        ImageSource::LocalSif(path) => path.display().to_string(),
+        ImageSource::Remote(remote) => remote.clone(),
+        ImageSource::Host => "host".to_string(),
+    }
+}
+
+/// Writes the cache manifest atomically.
+///
+/// The `cache_dir` lives on a shared cluster filesystem where multiple jobs may
+/// write the same manifest concurrently. A plain `fs::write` truncates then
+/// rewrites in place, so a crash or a concurrent reader can observe a torn,
+/// half-written JSON file that then fails to parse and breaks later runs. We
+/// delegate to [`crate::secure_io::write_atomic`], which writes to a unique,
+/// `O_EXCL` temp file in the same directory and renames it over the destination
+/// (atomic on POSIX, and resistant to symlink/pre-existing-entry attacks in the
+/// shared directory).
+///
+/// Note: this makes each individual write atomic. The surrounding
+/// read-modify-write in the `upsert_*`/`touch_manifest` path is serialized
+/// separately by [`with_manifest_lock`] to also close the lost-update window
+/// (best-effort where `flock` is supported); the manifest that lands is always a
+/// complete, valid one regardless.
+pub(super) fn write_manifest(manifest: &CacheEntryManifest) -> Result<()> {
+    let artifact = Path::new(&manifest.artifact_path);
+    write_manifest_to(&manifest_path_for(artifact), manifest)
+}
+
+/// Atomically writes `manifest` to an explicit sidecar path. Used directly for
+/// staged-input sidecars whose path (`<dir>.{dataset,model}.json`) does not
+/// follow the `<artifact>.json` derivation [`write_manifest`] uses.
+pub(in crate::cache) fn write_manifest_to(
+    manifest_path: &Path,
+    manifest: &CacheEntryManifest,
+) -> Result<()> {
+    if let Some(parent) = manifest_path.parent() {
+        fs::create_dir_all(parent).context(format!("failed to create {}", parent.display()))?;
+    }
+    let raw =
+        serde_json::to_string_pretty(manifest).context("failed to serialize cache manifest")?;
+    crate::secure_io::write_atomic(manifest_path, raw.as_bytes(), false)
+        .context(format!("failed to write {}", manifest_path.display()))
+}
+
+fn format_env_entry((key, value): &(String, String)) -> String {
+    format!("{key}={value}")
+}
+
+pub(super) fn new_base_manifest(
+    artifact_path: &Path,
+    source: &ImageSource,
+    cache_key: &str,
+) -> CacheEntryManifest {
+    CacheEntryManifest {
+        kind: CacheEntryKind::Base,
+        artifact_path: artifact_path.display().to_string(),
+        service_names: Vec::new(),
+        cache_key: cache_key.to_string(),
+        source_image: image_source_string(source),
+        registry: parse_remote_registry(source),
+        prepare_commands: Vec::new(),
+        prepare_env: Vec::new(),
+        prepare_root: None,
+        prepare_mounts: Vec::new(),
+        force_rebuild_due_to_mounts: false,
+        created_at: unix_timestamp_now(),
+        last_used_at: unix_timestamp_now(),
+        tool_version: env!("CARGO_PKG_VERSION").to_string(),
+        uri: None,
+        revision: None,
+        content_digest: None,
+    }
+}
+
+fn new_prepared_manifest(
+    artifact_path: &Path,
+    source: &ImageSource,
+    cache_key: &str,
+    prepare: &PreparedImageSpec,
+) -> CacheEntryManifest {
+    let mut manifest = new_base_manifest(artifact_path, source, cache_key);
+    manifest.kind = CacheEntryKind::Prepared;
+    refresh_prepare_metadata(&mut manifest, prepare);
+    manifest
+}
+
+fn refresh_manifest_common(
+    manifest: &mut CacheEntryManifest,
+    artifact_path: &Path,
+    service_name: &str,
+    source: &ImageSource,
+    cache_key: &str,
+) {
+    merge_service_name(&mut manifest.service_names, service_name);
+    manifest.last_used_at = unix_timestamp_now();
+    manifest.artifact_path = artifact_path.display().to_string();
+    manifest.cache_key = cache_key.to_string();
+    manifest.source_image = image_source_string(source);
+    manifest.registry = parse_remote_registry(source);
+    manifest.tool_version = env!("CARGO_PKG_VERSION").to_string();
+}
+
+fn refresh_prepare_metadata(manifest: &mut CacheEntryManifest, prepare: &PreparedImageSpec) {
+    manifest.prepare_commands = prepare.commands.clone();
+    manifest.prepare_env = prepare.env.iter().map(format_env_entry).collect();
+    manifest.prepare_root = Some(prepare.root);
+    manifest.prepare_mounts = prepare.mounts.clone();
+    manifest.force_rebuild_due_to_mounts = prepare.force_rebuild;
+}
+
+fn merge_service_name(service_names: &mut Vec<String>, service_name: &str) {
+    if service_names
+        .iter()
+        .any(|existing| existing == service_name)
+    {
+        return;
+    }
+    service_names.push(service_name.to_string());
+    service_names.sort();
+}

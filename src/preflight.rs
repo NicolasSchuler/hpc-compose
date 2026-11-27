@@ -21,7 +21,7 @@ use crate::planner::ImageSource;
 use crate::process_probe;
 use crate::readiness_analysis::readiness_uses_implicit_localhost;
 use crate::runtime_plan::RuntimePlan;
-use crate::spec::{MetricsCollector, MpiProfile, ReadinessSpec, RuntimeBackend};
+use crate::spec::{MetricsCollector, MpiProfile, ReadinessSpec};
 
 use self::shared_fs_probe::{
     fs_probe_timeout_from_env, run_shared_fs_probe, shared_fs_probe_targets,
@@ -99,7 +99,7 @@ pub(crate) fn run(plan: &RuntimePlan, options: &Options) -> Report {
             );
         }
         if srun_available {
-            if plan.runtime.backend == RuntimeBackend::Pyxis {
+            if plan.runtime.backend.uses_pyxis() {
                 check_pyxis_support(&mut report, &options.srun_bin);
             }
             check_mpi_support(
@@ -109,7 +109,7 @@ pub(crate) fn run(plan: &RuntimePlan, options: &Options) -> Report {
                 options.cluster_profile.as_ref(),
             );
         }
-        if plan.runtime.backend == RuntimeBackend::Pyxis {
+        if plan.runtime.backend.uses_pyxis() {
             check_haicore_mount_helpers(&mut report);
         }
     }
@@ -140,32 +140,27 @@ pub(crate) fn run(plan: &RuntimePlan, options: &Options) -> Report {
 }
 
 fn check_runtime_backend(report: &mut Report, plan: &RuntimePlan, options: &Options) {
-    match plan.runtime.backend {
-        RuntimeBackend::Pyxis => {
+    let backend = plan.runtime.backend;
+    match (
+        backend.select_binary(
+            &options.enroot_bin,
+            &options.apptainer_bin,
+            &options.singularity_bin,
+        ),
+        backend.binary_display_name(),
+        backend.binary_flag_name(),
+    ) {
+        (Some(bin), Some(display), Some(flag)) => {
             check_binary(
                 report,
-                &options.enroot_bin,
-                "Enroot is available",
-                "Install Enroot on the login node or pass --enroot-bin with the correct path.",
+                bin,
+                &format!("{display} is available"),
+                &format!(
+                    "Install {display} on the login node or pass {flag} with the correct path."
+                ),
             );
         }
-        RuntimeBackend::Apptainer => {
-            check_binary(
-                report,
-                &options.apptainer_bin,
-                "Apptainer is available",
-                "Install Apptainer on the login node or pass --apptainer-bin with the correct path.",
-            );
-        }
-        RuntimeBackend::Singularity => {
-            check_binary(
-                report,
-                &options.singularity_bin,
-                "Singularity is available",
-                "Install Singularity on the login node or pass --singularity-bin with the correct path.",
-            );
-        }
-        RuntimeBackend::Host => report.items.push(Item {
+        _ => report.items.push(Item {
             level: Level::Ok,
             message: "host runtime selected; no container runtime required".to_string(),
             remediation: None,
@@ -1055,7 +1050,7 @@ fn check_software_environment(report: &mut Report, plan: &RuntimePlan) {
                 ),
             });
         }
-        if plan.runtime.backend != RuntimeBackend::Host {
+        if plan.runtime.backend.is_containerized() {
             report.items.push(Item {
                 level: Level::Warn,
                 message: "x-env.modules is host-side; container filesystem visibility remains explicit".to_string(),
@@ -1085,7 +1080,7 @@ fn check_software_environment(report: &mut Report, plan: &RuntimePlan) {
                 ),
             });
         }
-        if plan.runtime.backend != RuntimeBackend::Host {
+        if plan.runtime.backend.is_containerized() {
             report.items.push(Item {
                 level: Level::Warn,
                 message: format!("{label} Spack view is host-side; container bind mounts remain explicit"),
@@ -1291,7 +1286,7 @@ fn check_haicore_mount_helpers_with_paths(
 }
 
 fn check_registry_credentials(report: &mut Report, plan: &RuntimePlan) {
-    if plan.runtime.backend != RuntimeBackend::Pyxis {
+    if !plan.runtime.backend.uses_pyxis() {
         return;
     }
     let credential_path = enroot_credentials_path();

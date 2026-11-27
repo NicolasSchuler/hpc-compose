@@ -12,7 +12,7 @@ use hpc_compose::job::{
     build_rightsize_report, build_status_snapshot, parse_log_since_duration,
 };
 use hpc_compose::preflight::Options as PreflightOptions;
-use hpc_compose::prepare::{PrepareOptions, prepare_runtime_plan_with_reporter};
+use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
 use hpc_compose::render::{RenderOptions, render_script_with_options};
 use hpc_compose::runtime_plan::RuntimePlan;
 use hpc_compose::spec::{
@@ -69,22 +69,12 @@ pub(crate) fn germinate(
 
     let file = context.compose_file.value.clone();
     let output_format = output::resolve_output_format(format);
-    let effective_config =
-        load::load_effective_config_with_interpolation_vars_cache_default_and_resource_profiles(
-            &file,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+    let load::LoadedSubmission {
+        effective_config,
+        runtime_plan: original_plan,
+    } = load::load_submission_inputs(load::LoadRequest::from_context(&context).with_path(&file))?;
     let effective_config_yaml =
         crate::job::effective_config_snapshot_yaml(&effective_config, &context.secret_values())?;
-    let original_plan =
-        load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
     if original_plan.slurm.array.is_some() {
         bail!("germinate does not support x-slurm.array; submit one representative task instead");
     }
@@ -152,15 +142,7 @@ pub(crate) fn germinate(
         let summary = prepare_progress.run("Preparing canary runtime artifacts", || {
             prepare_runtime_plan_with_reporter(
                 &canary_plan,
-                &PrepareOptions {
-                    enroot_bin: context.binaries.enroot.value.clone(),
-                    apptainer_bin: context.binaries.apptainer.value.clone(),
-                    singularity_bin: context.binaries.singularity.value.clone(),
-                    huggingface_cli_bin: context.huggingface_cli_bin.clone(),
-                    keep_failed_prep,
-                    force_rebuild,
-                    enroot_temp_dir: context.enroot_temp_dir.clone(),
-                },
+                &load::prepare_options(&context, keep_failed_prep, force_rebuild),
                 &prepare_progress,
             )
         })?;

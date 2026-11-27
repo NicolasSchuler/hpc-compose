@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::cache::CacheEntryKind;
+use super::manifest::CacheEntryKind;
 use crate::domain::{artifact_cache_key, short_digest_prefix};
 
 mod manifest;
@@ -390,7 +390,7 @@ mod tests {
         assert!(sidecar.is_file(), "COMPLETE sidecar written");
 
         // Sidecar records the spec + proof.
-        let manifest = crate::cache::read_staged_manifest_for_test(&sidecar);
+        let manifest = crate::cache::manifest::read_staged_manifest_for_test(&sidecar);
         assert_eq!(manifest.kind, CacheEntryKind::Dataset);
         assert_eq!(manifest.uri.as_deref(), Some("hf://org/cifar10"));
         assert_eq!(manifest.revision.as_deref(), Some("v1"));
@@ -405,7 +405,7 @@ mod tests {
         .expect("second ensure");
         assert_eq!(reuse_action, StagedInputAction::Reused);
         assert_eq!(reused_dir, dir);
-        let manifest_after_reuse = crate::cache::read_staged_manifest_for_test(&sidecar);
+        let manifest_after_reuse = crate::cache::manifest::read_staged_manifest_for_test(&sidecar);
         assert!(
             manifest_after_reuse.last_used_at >= first_used,
             "reuse bumps last_used_at"

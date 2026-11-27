@@ -58,12 +58,31 @@ pub(crate) fn service_allows_configured_scratch(service: &RuntimeService) -> boo
         .unwrap_or(true)
 }
 
+/// Fingerprint sentinel recorded when a prepared local image cannot be opened or read.
+pub const UNAVAILABLE_LOCAL_IMAGE_FINGERPRINT: &str = "sha256:unavailable";
+
 /// Converts a normalized [`Plan`] into a runtime plan with cache artifact paths.
 ///
 /// Prepared local images are fingerprinted immediately before their service is
 /// derived. The remaining service and cache-path derivation is pure.
 #[must_use]
 pub fn build_runtime_plan(plan: &Plan) -> RuntimePlan {
+    build_runtime_plan_with_fingerprinter(plan, fingerprint_local_image)
+}
+
+/// Converts a normalized [`Plan`] into a runtime plan using an explicit local
+/// image fingerprinting callback.
+///
+/// The callback is invoked only for services that define `prepare` over a local
+/// `.sqsh` or `.sif` source image; all other path derivation is pure.
+#[must_use]
+pub fn build_runtime_plan_with_fingerprinter<F>(
+    plan: &Plan,
+    mut fingerprint_local_image_fn: F,
+) -> RuntimePlan
+where
+    F: FnMut(&Path) -> String,
+{
     RuntimePlan {
         name: plan.name.clone(),
         cache_dir: plan.cache_dir.clone(),
@@ -73,7 +92,8 @@ pub fn build_runtime_plan(plan: &Plan) -> RuntimePlan {
             .ordered_services
             .iter()
             .map(|service| {
-                let local_image_fingerprint = prepared_local_image_fingerprint(service);
+                let local_image_fingerprint =
+                    prepared_local_image_fingerprint_with(service, &mut fingerprint_local_image_fn);
                 derive_runtime_service(plan, service, local_image_fingerprint.as_deref())
             })
             .collect(),
@@ -234,15 +254,24 @@ fn prepared_image_cache_key_parts(
     artifact_cache_key(&parts.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
-fn prepared_local_image_fingerprint(service: &PlannedService) -> Option<String> {
+fn prepared_local_image_fingerprint_with<F>(
+    service: &PlannedService,
+    fingerprint: &mut F,
+) -> Option<String>
+where
+    F: FnMut(&Path) -> String,
+{
     service.prepare.as_ref()?;
-    local_image_fingerprint_for_source(&service.image)
+    match &service.image {
+        ImageSource::LocalSqsh(path) | ImageSource::LocalSif(path) => Some(fingerprint(path)),
+        ImageSource::Remote(_) | ImageSource::Host => None,
+    }
 }
 
 fn local_image_fingerprint_for_source(source: &ImageSource) -> Option<String> {
     match source {
         ImageSource::LocalSqsh(path) | ImageSource::LocalSif(path) => {
-            Some(local_image_content_fingerprint(path))
+            Some(fingerprint_local_image(path))
         }
         ImageSource::Remote(_) | ImageSource::Host => None,
     }
@@ -251,11 +280,13 @@ fn local_image_fingerprint_for_source(source: &ImageSource) -> Option<String> {
 /// Returns an exact, streaming content fingerprint for a local image.
 ///
 /// Prepared-image paths are derived before prepare performs its normal source
-/// validation, so this helper stays infallible. A missing/unreadable path gets a
-/// stable sentinel and prepare later reports the actionable filesystem error.
-fn local_image_content_fingerprint(path: &Path) -> String {
+/// validation, so this helper stays infallible. A missing/unreadable path gets
+/// [`UNAVAILABLE_LOCAL_IMAGE_FINGERPRINT`] and prepare later reports the actionable
+/// filesystem error.
+#[must_use]
+pub fn fingerprint_local_image(path: &Path) -> String {
     let Ok(mut file) = File::open(path) else {
-        return "sha256:unavailable".to_string();
+        return UNAVAILABLE_LOCAL_IMAGE_FINGERPRINT.to_string();
     };
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
@@ -263,7 +294,7 @@ fn local_image_content_fingerprint(path: &Path) -> String {
         match file.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => hasher.update(&buffer[..read]),
-            Err(_) => return "sha256:unavailable".to_string(),
+            Err(_) => return UNAVAILABLE_LOCAL_IMAGE_FINGERPRINT.to_string(),
         }
     }
     format!("sha256:{}", hex::encode(hasher.finalize()))
@@ -539,8 +570,8 @@ mod tests {
         let service = &plan.ordered_services[0];
 
         assert_eq!(
-            local_image_content_fingerprint(&missing),
-            "sha256:unavailable"
+            fingerprint_local_image(&missing),
+            UNAVAILABLE_LOCAL_IMAGE_FINGERPRINT
         );
         let expected_key = artifact_cache_key(&[
             "prepared",
@@ -619,5 +650,58 @@ mod tests {
             ))
         );
         assert_eq!(runtime.ordered_services[2].runtime_image, PathBuf::new());
+    }
+
+    #[test]
+    fn build_runtime_plan_with_fingerprinter_invokes_callback_only_for_prepared_local_images() {
+        let local_prepared = PathBuf::from("/images/local-prepared.sqsh");
+        let local_unprepared = PathBuf::from("/images/local-unprepared.sqsh");
+        let plan = plan(
+            PathBuf::from("/shared/cache"),
+            vec![
+                planned_service(
+                    "local-prepared",
+                    ImageSource::LocalSqsh(local_prepared.clone()),
+                    Some(prepared_spec()),
+                ),
+                planned_service(
+                    "local-unprepared",
+                    ImageSource::LocalSqsh(local_unprepared),
+                    None,
+                ),
+                planned_service(
+                    "remote-prepared",
+                    ImageSource::Remote("docker://redis:7".into()),
+                    Some(prepared_spec()),
+                ),
+                planned_service("host", ImageSource::Host, None),
+            ],
+        );
+
+        let mut fingerprinted_paths = Vec::new();
+        let runtime = build_runtime_plan_with_fingerprinter(&plan, |path| {
+            fingerprinted_paths.push(path.to_path_buf());
+            "sha256:injected-digest".to_string()
+        });
+
+        assert_eq!(fingerprinted_paths, vec![local_prepared.clone()]);
+        let expected_key = artifact_cache_key(&[
+            "prepared",
+            env!("CARGO_PKG_VERSION"),
+            RuntimeBackend::Pyxis.as_str(),
+            &local_prepared.to_string_lossy(),
+            "sha256:injected-digest",
+            "echo prepare",
+            "/shared/input:/input:ro",
+            "MODE=test",
+            "root=true",
+        ]);
+        assert_eq!(
+            runtime.ordered_services[0].runtime_image,
+            plan.cache_dir.join("prepared").join(format!(
+                "{}-local-prepared.sqsh",
+                short_digest_prefix(&expected_key)
+            ))
+        );
     }
 }

@@ -7735,3 +7735,87 @@ fn job_time_variables_in_load_time_fields_are_rejected() {
             .unwrap_or_else(|error| panic!("{fragment} should load: {error:#}"));
     }
 }
+
+#[test]
+fn runtime_backend_capability_and_binary_matrix() {
+    for backend in [
+        RuntimeBackend::Pyxis,
+        RuntimeBackend::Apptainer,
+        RuntimeBackend::Singularity,
+        RuntimeBackend::Host,
+    ] {
+        let is_container = backend != RuntimeBackend::Host;
+        assert_eq!(backend.is_containerized(), is_container);
+        assert_eq!(backend.is_host(), !is_container);
+        assert_eq!(backend.supports_bind_mounts(), is_container);
+        assert_eq!(backend.supports_container_hooks(), is_container);
+        assert_eq!(backend.supports_image_prepare(), is_container);
+        assert_eq!(
+            backend.supports_enroot_prepare_alias(),
+            backend == RuntimeBackend::Pyxis
+        );
+        assert_eq!(
+            backend.uses_srun_container_flags(),
+            backend == RuntimeBackend::Pyxis
+        );
+    }
+
+    assert_eq!(RuntimeBackend::Pyxis.binary_display_name(), Some("Enroot"));
+    assert_eq!(
+        RuntimeBackend::Apptainer.binary_display_name(),
+        Some("Apptainer")
+    );
+    assert_eq!(
+        RuntimeBackend::Singularity.binary_display_name(),
+        Some("Singularity")
+    );
+    assert_eq!(RuntimeBackend::Host.binary_display_name(), None);
+
+    assert_eq!(
+        RuntimeBackend::Pyxis.binary_flag_name(),
+        Some("--enroot-bin")
+    );
+    assert_eq!(
+        RuntimeBackend::Apptainer.binary_flag_name(),
+        Some("--apptainer-bin")
+    );
+    assert_eq!(
+        RuntimeBackend::Singularity.binary_flag_name(),
+        Some("--singularity-bin")
+    );
+    assert_eq!(RuntimeBackend::Host.binary_flag_name(), None);
+
+    assert_eq!(
+        RuntimeBackend::Pyxis.select_binary("enroot-bin", "appt-bin", "sing-bin"),
+        Some("enroot-bin")
+    );
+    assert_eq!(
+        RuntimeBackend::Apptainer.select_binary("enroot-bin", "appt-bin", "sing-bin"),
+        Some("appt-bin")
+    );
+    assert_eq!(
+        RuntimeBackend::Singularity.select_binary("enroot-bin", "appt-bin", "sing-bin"),
+        Some("sing-bin")
+    );
+    assert_eq!(
+        RuntimeBackend::Host.select_binary("enroot-bin", "appt-bin", "sing-bin"),
+        None
+    );
+
+    assert_eq!(
+        RuntimeBackend::Pyxis.select_sif_binary("appt-bin", "sing-bin"),
+        None
+    );
+    assert_eq!(
+        RuntimeBackend::Apptainer.select_sif_binary("appt-bin", "sing-bin"),
+        Some("appt-bin")
+    );
+    assert_eq!(
+        RuntimeBackend::Singularity.select_sif_binary("appt-bin", "sing-bin"),
+        Some("sing-bin")
+    );
+    assert_eq!(
+        RuntimeBackend::Host.select_sif_binary("appt-bin", "sing-bin"),
+        None
+    );
+}

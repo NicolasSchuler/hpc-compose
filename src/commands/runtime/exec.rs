@@ -24,7 +24,7 @@ use hpc_compose::job::{
 };
 use hpc_compose::planner::{ExecutionSpec, apply_resource_profile_defaults};
 use hpc_compose::preflight::Options as PreflightOptions;
-use hpc_compose::prepare::{PrepareOptions, prepare_runtime_plan_with_reporter};
+use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
 use hpc_compose::render::{
     RenderOptions, RenderTarget, render_local_script_with_options, render_script_for_target,
     render_script_with_options,
@@ -62,13 +62,7 @@ pub(crate) fn alloc(
         force_rebuild,
         no_preflight,
     } = flags;
-    let runtime_plan =
-        load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+    let runtime_plan = load::load_runtime_plan(load::LoadRequest::from_context(&context))?;
     if runtime_plan.slurm.array.is_some() {
         bail!(
             "alloc does not support x-slurm.array; interactive allocations run one compose allocation"
@@ -131,15 +125,7 @@ pub(crate) fn alloc(
         let summary = prepare_progress.run("Preparing runtime artifacts", || {
             prepare_runtime_plan_with_reporter(
                 &runtime_plan,
-                &PrepareOptions {
-                    enroot_bin: context.binaries.enroot.value.clone(),
-                    apptainer_bin: context.binaries.apptainer.value.clone(),
-                    singularity_bin: context.binaries.singularity.value.clone(),
-                    huggingface_cli_bin: context.huggingface_cli_bin.clone(),
-                    keep_failed_prep,
-                    force_rebuild,
-                    enroot_temp_dir: context.enroot_temp_dir.clone(),
-                },
+                &load::prepare_options(&context, keep_failed_prep, force_rebuild),
                 &prepare_progress,
             )
         })?;
@@ -195,13 +181,7 @@ pub(crate) fn run_service(
     let file = context.compose_file.value.clone();
     let progress = ProgressReporter::new(!quiet);
     let active_allocation_job_id = active_allocation_job_id();
-    let mut runtime_plan =
-        load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+    let mut runtime_plan = load::load_runtime_plan(load::LoadRequest::from_context(&context))?;
     let submit_dir = env::current_dir().context("failed to determine submit working directory")?;
     let Some(mut service) = runtime_plan
         .ordered_services
@@ -283,15 +263,7 @@ pub(crate) fn run_service(
         let summary = prepare_progress.run("Preparing runtime artifacts", || {
             prepare_runtime_plan_with_reporter(
                 &runtime_plan,
-                &PrepareOptions {
-                    enroot_bin: context.binaries.enroot.value.clone(),
-                    apptainer_bin: context.binaries.apptainer.value.clone(),
-                    singularity_bin: context.binaries.singularity.value.clone(),
-                    huggingface_cli_bin: context.huggingface_cli_bin.clone(),
-                    keep_failed_prep,
-                    force_rebuild,
-                    enroot_temp_dir: context.enroot_temp_dir.clone(),
-                },
+                &load::prepare_options(&context, keep_failed_prep, force_rebuild),
                 &prepare_progress,
             )
         })?;
@@ -571,15 +543,7 @@ pub(crate) fn run_ephemeral(
         let summary = prepare_progress.run("Preparing runtime artifacts", || {
             prepare_runtime_plan_with_reporter(
                 &runtime_plan,
-                &PrepareOptions {
-                    enroot_bin: context.binaries.enroot.value.clone(),
-                    apptainer_bin: context.binaries.apptainer.value.clone(),
-                    singularity_bin: context.binaries.singularity.value.clone(),
-                    huggingface_cli_bin: context.huggingface_cli_bin.clone(),
-                    keep_failed_prep,
-                    force_rebuild,
-                    enroot_temp_dir: context.enroot_temp_dir.clone(),
-                },
+                &load::prepare_options(&context, keep_failed_prep, force_rebuild),
                 &prepare_progress,
             )
         })?;
@@ -977,15 +941,7 @@ pub(crate) fn notebook(
         let summary = prepare_progress.run("Preparing runtime artifacts", || {
             prepare_runtime_plan_with_reporter(
                 &runtime_plan,
-                &PrepareOptions {
-                    enroot_bin: context.binaries.enroot.value.clone(),
-                    apptainer_bin: context.binaries.apptainer.value.clone(),
-                    singularity_bin: context.binaries.singularity.value.clone(),
-                    huggingface_cli_bin: context.huggingface_cli_bin.clone(),
-                    keep_failed_prep,
-                    force_rebuild,
-                    enroot_temp_dir: context.enroot_temp_dir.clone(),
-                },
+                &load::prepare_options(&context, keep_failed_prep, force_rebuild),
                 &prepare_progress,
             )
         })?;

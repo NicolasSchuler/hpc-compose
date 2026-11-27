@@ -13,7 +13,7 @@ use hpc_compose::lint::{LintFinding, LintLevel};
 use hpc_compose::lint_fix::{self, AppliedFix};
 use hpc_compose::planner::ImageSource;
 use hpc_compose::preflight::Options as PreflightOptions;
-use hpc_compose::prepare::{PrepareOptions, prepare_runtime_plan_with_reporter};
+use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
 use hpc_compose::render::{
     ProvenanceSpan, RenderOptions, render_script_annotated, render_script_with_options,
 };
@@ -71,12 +71,7 @@ pub(crate) fn validate(
     quiet: bool,
     format: Option<OutputFormat>,
 ) -> Result<()> {
-    let plan = load::load_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-        &context.compose_file.value,
-        &context.interpolation_vars,
-        Some(&context.cache_dir.value),
-        &context.resource_profiles,
-    )?;
+    let plan = load::load_plan(load::LoadRequest::from_context(&context))?;
     let runtime_plan = build_runtime_plan(&plan);
     let cluster_warnings = load_discovered_cluster_profile(&context)?
         .map(|profile| {
@@ -154,12 +149,7 @@ pub(crate) fn lint(
     let selection = hpc_compose::rules::RuleSelection::new(&context.lint, &select, &ignore)
         .map_err(|error| hpc_compose::exit::UsageError::new(format!("{error:#}")))?;
     let (plan, runtime_plan) =
-        load::load_plan_and_runtime_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+        load::load_plan_and_runtime(load::LoadRequest::from_context(&context))?;
     if strict_env {
         let missing =
             missing_defaulted_variables(&context.compose_file.value, &context.interpolation_vars)?;
@@ -225,31 +215,26 @@ pub(crate) fn lint(
             })?;
             // Safety gate: reload the spec to confirm the rewrite is still
             // valid and to refresh findings. Roll back on any failure.
-            let reload = load::load_plan_and_runtime_with_interpolation_vars_cache_default_and_resource_profiles(
-                &context.compose_file.value,
-                &context.interpolation_vars,
-                Some(&context.cache_dir.value),
-                &context.resource_profiles,
-            )
-            .and_then(|(plan2, runtime_plan2)| {
-                let mut analysis_after = hpc_compose::lint::analyze_plan(
-                    &plan2,
-                    &runtime_plan2,
-                    cluster_profile.as_ref(),
-                );
-                analysis_after.findings = hpc_compose::lint::select_findings(
-                    std::mem::take(&mut analysis_after.findings),
-                    &selection,
-                );
-                lint_fix::restrict_fixes_to_leaf_source(
-                    &context.compose_file.value,
-                    &new_text,
-                    &plan2,
-                    &context.interpolation_vars,
-                    &mut analysis_after.findings,
-                )?;
-                Ok(analysis_after)
-            });
+            let reload = load::load_plan_and_runtime(load::LoadRequest::from_context(&context))
+                .and_then(|(plan2, runtime_plan2)| {
+                    let mut analysis_after = hpc_compose::lint::analyze_plan(
+                        &plan2,
+                        &runtime_plan2,
+                        cluster_profile.as_ref(),
+                    );
+                    analysis_after.findings = hpc_compose::lint::select_findings(
+                        std::mem::take(&mut analysis_after.findings),
+                        &selection,
+                    );
+                    lint_fix::restrict_fixes_to_leaf_source(
+                        &context.compose_file.value,
+                        &new_text,
+                        &plan2,
+                        &context.interpolation_vars,
+                        &mut analysis_after.findings,
+                    )?;
+                    Ok(analysis_after)
+                });
             match reload {
                 Ok(analysis_after) => {
                     displayed_findings = analysis_after.findings;
@@ -545,12 +530,7 @@ pub(crate) fn render(
     annotate: bool,
     format: Option<OutputFormat>,
 ) -> Result<()> {
-    let plan = load::load_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-        &context.compose_file.value,
-        &context.interpolation_vars,
-        Some(&context.cache_dir.value),
-        &context.resource_profiles,
-    )?;
+    let plan = load::load_plan(load::LoadRequest::from_context(&context))?;
     let runtime_plan = build_runtime_plan(&plan);
     let cluster_profile = load_discovered_cluster_profile(&context)?;
     let script = render_script_with_options(
@@ -608,12 +588,7 @@ pub(crate) fn plan(
     format: Option<OutputFormat>,
 ) -> Result<()> {
     let (plan, runtime_plan) =
-        load::load_plan_and_runtime_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+        load::load_plan_and_runtime(load::LoadRequest::from_context(&context))?;
     if strict_env {
         let missing =
             missing_defaulted_variables(&context.compose_file.value, &context.interpolation_vars)?;
@@ -825,12 +800,7 @@ pub(crate) fn explain(
     line: Option<usize>,
     format: Option<OutputFormat>,
 ) -> Result<()> {
-    let plan = load::load_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-        &context.compose_file.value,
-        &context.interpolation_vars,
-        Some(&context.cache_dir.value),
-        &context.resource_profiles,
-    )?;
+    let plan = load::load_plan(load::LoadRequest::from_context(&context))?;
     let runtime_plan = build_runtime_plan(&plan);
     let cluster_profile = load_discovered_cluster_profile(&context)?;
     // Render exactly the preview script that `render` and `plan --show-script`
@@ -1013,27 +983,13 @@ pub(crate) fn prepare(
     quiet: bool,
 ) -> Result<()> {
     let output_format = output_common::resolve_output_format(format);
-    let runtime_plan =
-        load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+    let runtime_plan = load::load_runtime_plan(load::LoadRequest::from_context(&context))?;
     let prepare_progress =
         PrepareProgress::new(&runtime_plan, !quiet && output_format == OutputFormat::Text);
     let summary = prepare_progress.run("Preparing runtime artifacts", || {
         prepare_runtime_plan_with_reporter(
             &runtime_plan,
-            &PrepareOptions {
-                enroot_bin: context.binaries.enroot.value.clone(),
-                apptainer_bin: context.binaries.apptainer.value.clone(),
-                singularity_bin: context.binaries.singularity.value.clone(),
-                huggingface_cli_bin: context.huggingface_cli_bin.clone(),
-                keep_failed_prep,
-                force_rebuild: force,
-                enroot_temp_dir: context.enroot_temp_dir.clone(),
-            },
+            &load::prepare_options(&context, keep_failed_prep, force),
             &prepare_progress,
         )
     })?;
@@ -1068,13 +1024,7 @@ pub(crate) fn preflight(
 ) -> Result<()> {
     let output_format = output_common::resolve_output_format(format);
     let progress = ProgressReporter::new(!quiet && output_format == OutputFormat::Text);
-    let runtime_plan =
-        load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+    let runtime_plan = load::load_runtime_plan(load::LoadRequest::from_context(&context))?;
     let cluster_profile = load_discovered_cluster_profile(&context)?;
     let rules = RuleSelection::from_settings(&context.lint)?;
     let report = progress.run_checked_result(
@@ -1147,12 +1097,7 @@ pub(crate) fn inspect(
     format: Option<OutputFormat>,
 ) -> Result<()> {
     let (plan, runtime_plan) =
-        load::load_plan_and_runtime_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+        load::load_plan_and_runtime(load::LoadRequest::from_context(&context))?;
     if rightsize {
         let record = load_submission_record(&context.compose_file.value, job_id.as_deref())
             .with_context(|| {
@@ -1266,13 +1211,7 @@ pub(crate) fn config(
     variables: bool,
     show_values: bool,
 ) -> Result<()> {
-    let mut config =
-        load::load_effective_config_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+    let mut config = load::load_effective_config(load::LoadRequest::from_context(&context))?;
     // Redact sensitive service env values before any output. Secrets declared
     // via the top-level `secrets:` block (ValueSource::Secret) and any value
     // matching a resolved secret are hidden unless --show-values is passed.
@@ -1371,41 +1310,49 @@ pub(crate) fn context(
         .unwrap_or_else(|| std::path::Path::new("."))
         .to_path_buf();
     let current_submit_dir = context.cwd.clone();
-    let (cache_dir, spec_enroot_temp, plan_cache_dir, resume_dir, artifact_export_dir, compose_load_error) =
-        match load::load_plan_and_runtime_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        ) {
-            Ok((plan, runtime_plan)) => (
-                Some(ResolvedValue {
-                    value: runtime_plan.cache_dir.clone(),
-                    source: if plan.slurm.cache_dir.is_some() {
-                        ValueSource::Compose
-                    } else {
-                        context.cache_dir.source
-                    },
-                }),
-                runtime_plan.slurm.enroot_temp_dir.clone(),
-                runtime_plan.cache_dir.clone(),
-                runtime_plan.slurm.resume_dir().map(|value| ResolvedValue {
-                    value: PathBuf::from(value),
+    let (
+        cache_dir,
+        spec_enroot_temp,
+        plan_cache_dir,
+        resume_dir,
+        artifact_export_dir,
+        compose_load_error,
+    ) = match load::load_plan_and_runtime(load::LoadRequest::from_context(&context)) {
+        Ok((plan, runtime_plan)) => (
+            Some(ResolvedValue {
+                value: runtime_plan.cache_dir.clone(),
+                source: if plan.slurm.cache_dir.is_some() {
+                    ValueSource::Compose
+                } else {
+                    context.cache_dir.source
+                },
+            }),
+            runtime_plan.slurm.enroot_temp_dir.clone(),
+            runtime_plan.cache_dir.clone(),
+            runtime_plan.slurm.resume_dir().map(|value| ResolvedValue {
+                value: PathBuf::from(value),
+                source: ValueSource::Compose,
+            }),
+            runtime_plan
+                .slurm
+                .artifacts
+                .as_ref()
+                .and_then(|artifacts| artifacts.export_dir.clone())
+                .map(|value| ResolvedValue {
+                    value,
                     source: ValueSource::Compose,
                 }),
-                runtime_plan
-                    .slurm
-                    .artifacts
-                    .as_ref()
-                    .and_then(|artifacts| artifacts.export_dir.clone())
-                    .map(|value| ResolvedValue {
-                        value,
-                        source: ValueSource::Compose,
-                    }),
-                None,
-            ),
-            Err(err) => (None, None, context.cache_dir.value.clone(), None, None, Some(format!("{err:#}"))),
-        };
+            None,
+        ),
+        Err(err) => (
+            None,
+            None,
+            context.cache_dir.value.clone(),
+            None,
+            None,
+            Some(format!("{err:#}")),
+        ),
+    };
     let enroot_temp_dir = resolve_enroot_temp_display(
         spec_enroot_temp.as_deref(),
         context.enroot_temp_dir.as_deref(),

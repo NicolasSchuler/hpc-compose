@@ -419,7 +419,7 @@ pub(crate) struct SetupOutput {
 
 #[cfg(test)]
 pub(crate) fn render_from_path(path: &Path) -> Result<String> {
-    let runtime = crate::commands::load::load_runtime_plan(path)?;
+    let runtime = crate::commands::load::load_runtime_plan_from_path(path)?;
     hpc_compose::render::render_script(&runtime)
 }
 

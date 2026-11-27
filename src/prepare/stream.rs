@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-use super::{PrepareReporter, prepare_verbose_enabled};
+use super::options::PrepareReporter;
+#[cfg(test)]
+use super::options::prepare_verbose_enabled;
 
 /// Maximum stderr retained for a failing prepare subprocess. Output is still
 /// drained and forwarded live; only the diagnostic copied into the final error
@@ -291,6 +293,39 @@ impl BoundedStderrTail {
     }
 }
 
+/// Runs a prepare subprocess, reading [`super::options::PREPARE_VERBOSE_ENV`]
+/// for backwards-compatible unit tests and delegating to
+/// [`run_streamed_command_with_verbose`].
+#[cfg(test)]
+pub(super) fn run_streamed_command(
+    command: Command,
+    bin: &str,
+    context: &str,
+    stream: &StreamCtx<'_>,
+) -> Result<()> {
+    run_streamed_command_with_verbose(command, bin, context, stream, prepare_verbose_enabled())
+}
+
+/// Runs a container runtime command (`enroot`, `apptainer`, or `singularity`)
+/// with the given environment overrides and explicit verbosity flag.
+pub(super) fn run_container_command<I>(
+    bin: &str,
+    envs: &[(String, String)],
+    args: I,
+    context: &str,
+    stream: &StreamCtx<'_>,
+    verbose: bool,
+) -> Result<()>
+where
+    I: IntoIterator<Item = String>,
+{
+    let args_vec = args.into_iter().collect::<Vec<_>>();
+    let mut command = Command::new(bin);
+    command.args(&args_vec);
+    command.envs(envs.iter().map(|(key, value)| (key, value)));
+    run_streamed_command_with_verbose(command, bin, context, stream, verbose)
+}
+
 /// Runs a prepare subprocess, forwarding its live stdout/stderr to the
 /// reporter and best-effort byte progress of the target artifact, while
 /// preserving the buffered stderr tail for the failure message.
@@ -298,18 +333,19 @@ impl BoundedStderrTail {
 /// Both pipes are drained on dedicated threads to avoid pipe-buffer deadlock on
 /// chatty tools (enroot import prints a lot); the reporter is only ever called
 /// on this (the calling) thread, so it need not be `Send`.
-pub(super) fn run_streamed_command(
+pub(super) fn run_streamed_command_with_verbose(
     mut command: Command,
     bin: &str,
     context: &str,
     stream: &StreamCtx<'_>,
+    verbose: bool,
 ) -> Result<()> {
     if !stream.phase.is_empty() {
         stream.reporter.step_started(stream.service, stream.phase);
     }
     // Verbose mode: hand the tool this process's stdout/stderr so its raw output
     // (including carriage-return progress bars) streams straight through.
-    if prepare_verbose_enabled() {
+    if verbose {
         command.stdin(Stdio::null());
         let status = command
             .status()

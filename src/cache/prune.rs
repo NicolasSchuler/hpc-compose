@@ -1,0 +1,451 @@
+//! Cache scanning, reference calculation, and pruning operations.
+
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+
+use super::dataset;
+use super::manifest::{
+    CacheEntryKind, CacheEntryManifest, acquire_image_artifact_build_lock, manifest_path_for,
+    read_manifest_file_if_exists, with_manifest_lock,
+};
+use crate::planner::ImageSource;
+use crate::runtime_plan::{RuntimePlan, base_image_path_for_backend};
+use crate::time_util::{SECONDS_PER_DAY, unix_timestamp_now};
+
+/// Result returned by cache-pruning operations.
+#[allow(missing_docs)]
+#[derive(Debug, Clone)]
+pub struct CachePruneResult {
+    pub removed: Vec<PathBuf>,
+}
+
+/// Scans a cache directory recursively for tracked artifact manifests.
+///
+/// # Errors
+///
+/// Returns an error when cache directories cannot be traversed or a discovered
+/// manifest cannot be read or parsed.
+pub fn scan_cache(cache_dir: &Path) -> Result<Vec<CacheEntryManifest>> {
+    let mut manifests = Vec::new();
+    if !cache_dir.exists() {
+        return Ok(manifests);
+    }
+    let mut stack = vec![cache_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(err).context(format!("failed to read {}", dir.display()));
+            }
+        };
+        for entry in entries {
+            let entry = entry.context(format!("failed to read entry in {}", dir.display()))?;
+            let path = entry.path();
+            if entry
+                .file_type()
+                .context(format!("failed to read file type for {}", path.display()))?
+                .is_dir()
+            {
+                // Never recurse into a staged-input directory: its tracking
+                // sidecar is a SIBLING (`<dir>.{dataset,model}.json`), and its
+                // contents may include unrelated `*.json` (e.g. a model
+                // snapshot's `config.json`, or even a data file literally named
+                // `x.dataset.json`) that must not be parsed as a manifest.
+                if is_staged_input_dir(&path) {
+                    // A cluster-side hf:// download leaves only an in-dir
+                    // completion marker (no sibling sidecar); synthesize its
+                    // manifest so `cache list`/`prune` see it. A dir WITH a
+                    // sidecar is listed via that sidecar file below instead.
+                    if let Some(manifest) = staged_input_manifest_from_marker(&path)? {
+                        manifests.push(manifest);
+                    }
+                    continue;
+                }
+                stack.push(path);
+                continue;
+            }
+            let is_manifest = path.extension() == Some(OsStr::new("json"));
+            if !is_manifest {
+                continue;
+            }
+            if !looks_like_manifest_path(&path) {
+                continue;
+            }
+            let artifact = artifact_path_from_manifest_path(&path);
+            // A staged-input sidecar is only valid when its reconstructed
+            // artifact directory actually exists as a sibling: this rejects a
+            // stray `<x>.dataset.json` data file inside an unrelated tree.
+            if is_staged_input_sidecar(&path) && !artifact.is_dir() {
+                continue;
+            }
+            let raw =
+                fs::read_to_string(&path).context(format!("failed to read {}", path.display()))?;
+            let mut manifest: CacheEntryManifest = serde_json::from_str(&raw)
+                .context(format!("failed to parse {}", path.display()))?;
+            manifest.artifact_path = artifact.display().to_string();
+            manifests.push(manifest);
+        }
+    }
+    manifests.sort_by(|a, b| a.artifact_path.cmp(&b.artifact_path));
+    Ok(manifests)
+}
+
+/// Removes cached artifacts whose last-use time is older than the cutoff.
+///
+/// # Errors
+///
+/// Returns an error when cache manifests cannot be scanned or when a stale
+/// manifest or artifact cannot be removed.
+pub fn prune_by_age(cache_dir: &Path, age_days: u64) -> Result<CachePruneResult> {
+    prune_by_age_with_hook(cache_dir, age_days, |_| {})
+}
+
+pub(super) fn prune_by_age_with_hook(
+    cache_dir: &Path,
+    age_days: u64,
+    mut before_remove: impl FnMut(&CacheEntryManifest),
+) -> Result<CachePruneResult> {
+    let cutoff = unix_timestamp_now().saturating_sub(age_days.saturating_mul(SECONDS_PER_DAY));
+    let manifests = scan_cache(cache_dir)?;
+    let mut removed = Vec::new();
+    for manifest in manifests {
+        let last = manifest.last_used_at.max(manifest.created_at);
+        if last > cutoff {
+            continue;
+        }
+        before_remove(&manifest);
+        if remove_manifest_and_artifact_if(cache_dir, &manifest, |current| {
+            current.last_used_at.max(current.created_at) <= cutoff
+        })? {
+            removed.push(PathBuf::from(&manifest.artifact_path));
+        }
+    }
+    Ok(CachePruneResult { removed })
+}
+
+/// Removes cached artifacts that are not referenced by the given runtime plan.
+///
+/// # Errors
+///
+/// Returns an error when cache manifests cannot be scanned or when an unused
+/// manifest or artifact cannot be removed.
+pub fn prune_all_unused(cache_dir: &Path, plan: &RuntimePlan) -> Result<CachePruneResult> {
+    let referenced = referenced_artifacts(plan);
+    let manifests = scan_cache(cache_dir)?;
+    let mut removed = Vec::new();
+    for manifest in manifests {
+        let artifact = PathBuf::from(&manifest.artifact_path);
+        if referenced.contains(&artifact) {
+            continue;
+        }
+        if remove_manifest_and_artifact_if(cache_dir, &manifest, |current| {
+            !referenced.contains(Path::new(&current.artifact_path))
+        })? {
+            removed.push(artifact);
+        }
+    }
+    Ok(CachePruneResult { removed })
+}
+
+/// Plans cached artifact removal for artifacts not referenced by the runtime plan.
+///
+/// This does not delete anything; it returns the same artifact set
+/// [`prune_all_unused`] would remove at the time of the scan.
+///
+/// # Errors
+///
+/// Returns an error when cache manifests cannot be scanned.
+pub fn plan_prune_all_unused(cache_dir: &Path, plan: &RuntimePlan) -> Result<CachePruneResult> {
+    let manifests = unused_cache_manifests(cache_dir, plan)?;
+    Ok(CachePruneResult {
+        removed: manifests
+            .into_iter()
+            .map(|manifest| PathBuf::from(manifest.artifact_path))
+            .collect(),
+    })
+}
+
+fn unused_cache_manifests(cache_dir: &Path, plan: &RuntimePlan) -> Result<Vec<CacheEntryManifest>> {
+    let referenced = referenced_artifacts(plan);
+    let manifests = scan_cache(cache_dir)?;
+    let mut unused = Vec::new();
+    for manifest in manifests {
+        let artifact = PathBuf::from(&manifest.artifact_path);
+        if referenced.contains(&artifact) {
+            continue;
+        }
+        unused.push(manifest);
+    }
+    Ok(unused)
+}
+
+/// Returns the artifact paths referenced by a runtime plan.
+#[must_use]
+pub fn referenced_artifacts(plan: &RuntimePlan) -> HashSet<PathBuf> {
+    let mut referenced = HashSet::new();
+    for service in &plan.ordered_services {
+        if !matches!(service.source, ImageSource::Host)
+            && !service.runtime_image.as_os_str().is_empty()
+        {
+            referenced.insert(service.runtime_image.clone());
+        }
+        if matches!(service.source, ImageSource::Remote(_)) {
+            referenced.insert(base_image_path_for_backend(
+                &plan.cache_dir,
+                service,
+                plan.runtime.backend,
+            ));
+        }
+    }
+    // Staged inputs referenced by an hf:// stage_in must not be reclaimed by
+    // `prune --unused` while a tracked spec still references them. Mirror the
+    // key/dir derivation the renderer uses (render/stage.rs).
+    for entry in &plan.slurm.stage_in {
+        if let Some(hf) = &entry.hf {
+            let kind = hf.as_staged_input_kind();
+            let spec = dataset::StagedInputSpec::new(kind, hf.uri(), Some(hf.revision.clone()));
+            let key = dataset::dataset_cache_key(&spec);
+            referenced.insert(dataset::staged_input_dir(&plan.cache_dir, kind, &key));
+        }
+    }
+    referenced
+}
+
+fn remove_manifest_and_artifact_if(
+    cache_dir: &Path,
+    selected: &CacheEntryManifest,
+    should_remove: impl FnOnce(&CacheEntryManifest) -> bool,
+) -> Result<bool> {
+    let artifact = PathBuf::from(&selected.artifact_path);
+    // Image prepare publishes under the strict build lock and then commits its
+    // sidecar under the manifest lock. Destructive cache operations must take
+    // those locks in the same order so prune cannot remove the freshly renamed
+    // artifact in the short artifact->manifest commit window.
+    let _build_lock = matches!(
+        &selected.kind,
+        CacheEntryKind::Base | CacheEntryKind::Prepared | CacheEntryKind::Unknown
+    )
+    .then(|| acquire_image_artifact_build_lock(&artifact))
+    .transpose()?;
+    with_manifest_lock(&artifact, || {
+        let manifest_path = sidecar_manifest_path_for_kind(&artifact, &selected.kind);
+        let mut current = match read_manifest_file_if_exists(&manifest_path)? {
+            Some(current) => current,
+            None => match staged_input_manifest_from_marker(&artifact)? {
+                Some(current) => current,
+                None => return Ok(false),
+            },
+        };
+        current.artifact_path = artifact.display().to_string();
+        if current.kind != selected.kind
+            || current.cache_key != selected.cache_key
+            || !should_remove(&current)
+        {
+            return Ok(false);
+        }
+        remove_manifest_and_artifact_unlocked(cache_dir, &current)?;
+        Ok(true)
+    })
+}
+
+fn remove_manifest_and_artifact_unlocked(
+    cache_dir: &Path,
+    manifest: &CacheEntryManifest,
+) -> Result<()> {
+    let artifact = Path::new(&manifest.artifact_path);
+    let manifest_path = sidecar_manifest_path_for_kind(artifact, &manifest.kind);
+    // Staged inputs (`Dataset`/`Model`) are directories; image artifacts are
+    // single files. `symlink_metadata` avoids following a dangling symlink.
+    match fs::symlink_metadata(artifact) {
+        Ok(meta) if meta.is_dir() => {
+            fs::remove_dir_all(artifact)
+                .context(format!("failed to remove {}", artifact.display()))?;
+        }
+        Ok(_) => {
+            fs::remove_file(artifact)
+                .context(format!("failed to remove {}", artifact.display()))?;
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err).context(format!("failed to stat {}", artifact.display()));
+        }
+    }
+    if manifest_path.exists() {
+        fs::remove_file(&manifest_path)
+            .context(format!("failed to remove {}", manifest_path.display()))?;
+    }
+    // Advisory lock sidecars are permanent by contract. Unlinking one while a
+    // writer holds it lets another process lock a different inode and defeats
+    // mutual exclusion. The empty file is harmless after its entry is pruned.
+    prune_empty_parents(cache_dir, artifact.parent());
+    Ok(())
+}
+
+/// Resolves the sidecar-manifest path for an artifact given its kind. Image
+/// entries (`Base`/`Prepared`/`Unknown`) use the `<artifact>.json` sibling;
+/// staged inputs use the `<staged_dir>.{dataset,model}.json` sidecar so the
+/// directory artifact itself stays free of metadata.
+fn sidecar_manifest_path_for_kind(artifact: &Path, kind: &CacheEntryKind) -> PathBuf {
+    dataset::sidecar_path_for_cache_kind(artifact, kind)
+        .unwrap_or_else(|| manifest_path_for(artifact))
+}
+
+/// Collision-safe removal of now-empty parent dirs after an artifact entry is
+/// reaped. Walks upward from `start` calling `rmdir` (never recursive), stops at
+/// (and never removes) `cache_dir`, and swallows `DirectoryNotEmpty`/`NotFound`
+/// so a concurrent writer repopulating a dir, or a racing reaper, is benign
+/// (TOCTOU-safe: we rely on rmdir's atomic empty-check, not a prior is_empty).
+pub(super) fn prune_empty_parents(cache_dir: &Path, start: Option<&Path>) {
+    let cache_dir = crate::path_util::normalize_path(cache_dir.to_path_buf());
+    let mut current = match start {
+        Some(path) => crate::path_util::normalize_path(path.to_path_buf()),
+        None => return,
+    };
+    loop {
+        if current == cache_dir || !current.starts_with(&cache_dir) {
+            return;
+        }
+        match fs::remove_dir(&current) {
+            Ok(()) => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::NotFound
+                ) =>
+            {
+                return;
+            }
+            Err(_) => return,
+        }
+        match current.parent() {
+            Some(parent) => current = parent.to_path_buf(),
+            None => return,
+        }
+    }
+}
+
+fn looks_like_manifest_path(path: &Path) -> bool {
+    dataset::is_sidecar_path(path)
+        || path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| {
+                name.ends_with(".sqsh.json")
+                    || name.ends_with(".squashfs.json")
+                    || name.ends_with(".sif.json")
+            })
+            .unwrap_or(false)
+}
+
+/// Whether `path`'s file name is a staged-input sidecar
+/// (`<dir>.dataset.json`/`<dir>.model.json`/`<dir>.source.json`).
+fn is_staged_input_sidecar(path: &Path) -> bool {
+    dataset::is_sidecar_path(path)
+}
+
+/// Whether `dir` is a staged-input store directory, detected by either a
+/// sibling `<dir>.{dataset,model}.json` tracking sidecar, the atomic in-dir CAS
+/// completion record, or the cluster-side hf:// completion marker.
+fn is_staged_input_dir(dir: &Path) -> bool {
+    dataset::has_sidecar(dir)
+        || dir.join(dataset::STAGED_COMPLETE_MARKER).is_file()
+        || dir.join(dataset::HF_COMPLETE_MARKER).is_file()
+}
+
+/// Synthesizes a cache manifest for a cluster-staged hf:// directory that has
+/// only the in-dir completion marker (no sibling sidecar), so `cache list` and
+/// `prune` track it. Returns `None` for a dir that has a sidecar (it is listed
+/// via that sidecar file instead, avoiding a double count) or that is not a
+/// recognized `datasets`/`models` staged dir.
+fn staged_input_manifest_from_marker(dir: &Path) -> Result<Option<CacheEntryManifest>> {
+    let completion = dataset::read_staged_completion(dir)?;
+    if dataset::has_sidecar(dir) {
+        return Ok(None);
+    }
+    if let Some(completion) = completion {
+        let marker = dir.join(dataset::STAGED_COMPLETE_MARKER);
+        let used = fs::metadata(&marker)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        return Ok(Some(CacheEntryManifest {
+            kind: dataset::staged_input_manifest_kind(completion.kind),
+            artifact_path: dir.display().to_string(),
+            service_names: Vec::new(),
+            cache_key: completion.cache_key,
+            source_image: completion.uri.clone(),
+            registry: None,
+            prepare_commands: Vec::new(),
+            prepare_env: Vec::new(),
+            prepare_root: None,
+            prepare_mounts: Vec::new(),
+            force_rebuild_due_to_mounts: false,
+            created_at: used,
+            last_used_at: used,
+            tool_version: env!("CARGO_PKG_VERSION").to_string(),
+            uri: Some(completion.uri),
+            revision: completion.revision,
+            content_digest: completion.content_digest,
+        }));
+    }
+
+    let marker = dir.join(dataset::HF_COMPLETE_MARKER);
+    if !marker.is_file() {
+        return Ok(None);
+    }
+    let kind = match dir.parent().and_then(|p| p.file_name()?.to_str()) {
+        Some("datasets") => CacheEntryKind::Dataset,
+        Some("models") => CacheEntryKind::Model,
+        _ => return Ok(None),
+    };
+    let used = fs::metadata(&marker)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    Ok(Some(CacheEntryManifest {
+        kind,
+        artifact_path: dir.display().to_string(),
+        service_names: Vec::new(),
+        cache_key: dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string(),
+        source_image: String::new(),
+        registry: None,
+        prepare_commands: Vec::new(),
+        prepare_env: Vec::new(),
+        prepare_root: None,
+        prepare_mounts: Vec::new(),
+        force_rebuild_due_to_mounts: false,
+        created_at: used,
+        last_used_at: used,
+        tool_version: env!("CARGO_PKG_VERSION").to_string(),
+        uri: None,
+        revision: None,
+        content_digest: None,
+    }))
+}
+
+fn artifact_path_from_manifest_path(path: &Path) -> PathBuf {
+    if let Some(artifact) = dataset::artifact_path_from_sidecar(path) {
+        return artifact;
+    }
+    let filename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    // Staged-input sidecars are `<staged_dir>.{dataset,model}.json` siblings of
+    // the staged DIRECTORY: stripping the full suffix reconstructs that
+    // directory, not a phantom `<staged_dir>.dataset` file. Image manifests are
+    // `<artifact>.json` and strip only the trailing `.json`.
+    let artifact_filename = filename.strip_suffix(".json").unwrap_or(filename);
+    path.with_file_name(artifact_filename)
+}

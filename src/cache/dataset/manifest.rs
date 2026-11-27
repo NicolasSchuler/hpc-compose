@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use super::StagedInputKind;
-use crate::cache::{self, CacheEntryKind, CacheEntryManifest};
+use crate::cache::manifest::{self, CacheEntryKind, CacheEntryManifest};
 use crate::time_util::unix_timestamp_now;
 
 const STAGED_INPUT_KINDS: [StagedInputKind; 3] = [
@@ -23,7 +23,7 @@ pub(in crate::cache) fn upsert(
     content_digest: Option<&str>,
 ) -> Result<CacheEntryManifest> {
     let manifest_path = tracking_sidecar_path(staged_dir, &kind);
-    cache::with_manifest_lock(staged_dir, || {
+    manifest::with_manifest_lock(staged_dir, || {
         let now = unix_timestamp_now();
         let mut manifest = read_if_exists(&manifest_path)?.unwrap_or_else(|| CacheEntryManifest {
             kind: kind.clone(),
@@ -53,24 +53,24 @@ pub(in crate::cache) fn upsert(
         manifest.content_digest = content_digest.map(str::to_string);
         manifest.last_used_at = now;
         manifest.tool_version = env!("CARGO_PKG_VERSION").to_string();
-        cache::write_manifest_to(&manifest_path, &manifest)?;
+        manifest::write_manifest_to(&manifest_path, &manifest)?;
         Ok(manifest)
     })
 }
 
 pub(in crate::cache) fn touch(staged_dir: &Path, kind: CacheEntryKind) -> Result<()> {
     let manifest_path = tracking_sidecar_path(staged_dir, &kind);
-    cache::with_manifest_lock(staged_dir, || {
+    manifest::with_manifest_lock(staged_dir, || {
         let Some(mut manifest) = read_if_exists(&manifest_path)? else {
             return Ok(());
         };
         manifest.last_used_at = unix_timestamp_now();
-        cache::write_manifest_to(&manifest_path, &manifest)
+        manifest::write_manifest_to(&manifest_path, &manifest)
     })
 }
 
 pub(super) fn read_if_exists(manifest_path: &Path) -> Result<Option<CacheEntryManifest>> {
-    cache::read_manifest_file_if_exists(manifest_path)
+    manifest::read_manifest_file_if_exists(manifest_path)
 }
 
 pub(super) fn sidecar_path_for_staged_kind(staged_dir: &Path, kind: StagedInputKind) -> PathBuf {

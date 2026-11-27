@@ -168,20 +168,16 @@ pub(crate) fn score(
 ) -> Result<()> {
     let record = resolve_tracked_record(&context, job_id.as_deref())?
         .with_context(|| tracked_job_hint(job_id.as_deref()))?;
-    let runtime_plan =
-        load::load_runtime_plan_with_interpolation_vars_cache_default_and_resource_profiles(
-            &record.compose_file,
-            &context.interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
+    let runtime_plan = load::load_runtime_plan(
+        load::LoadRequest::from_context(&context).with_path(&record.compose_file),
+    )
+    .with_context(|| {
+        format!(
+            "failed to load runtime plan for tracked job {} from {}",
+            record.job_id,
+            record.compose_file.display()
         )
-        .with_context(|| {
-            format!(
-                "failed to load runtime plan for tracked job {} from {}",
-                record.job_id,
-                record.compose_file.display()
-            )
-        })?;
+    })?;
     let report = build_efficiency_score_report(
         &runtime_plan,
         &record,
@@ -313,13 +309,9 @@ pub(crate) fn diff_against_spec(
     if let Some(sweep) = &record.sweep {
         interpolation_vars.extend(interpolation_vars_for_sweep_metadata(sweep));
     }
-    let effective_config =
-        load::load_effective_config_with_interpolation_vars_cache_default_and_resource_profiles(
-            &context.compose_file.value,
-            &interpolation_vars,
-            Some(&context.cache_dir.value),
-            &context.resource_profiles,
-        )?;
+    let effective_config = load::load_effective_config(
+        load::LoadRequest::from_context(&context).with_vars(&interpolation_vars),
+    )?;
     let current_yaml =
         crate::job::effective_config_snapshot_yaml(&effective_config, &context.secret_values())?;
     let mut report = build_spec_diff_report(
