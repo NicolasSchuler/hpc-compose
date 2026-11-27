@@ -33,3 +33,13 @@ Match the existing history: short, imperative subjects such as `Fix SBATCH direc
 ## Scope & Configuration Notes
 
 Preserve the project’s intended scope: one Slurm allocation per application, supporting single-node jobs, full-allocation distributed steps, and explicit node-index partitioning within the allocation. Do not broaden it into dynamic scheduling or bin packing across nodes, heterogeneous jobs, or cluster administration. Keep README, docs, examples, and parser behavior aligned when spec semantics change. Treat `x-slurm.cache_dir` as shared storage visible to login and compute nodes; do not assume `/tmp`-style local paths are valid. In examples and docs, prefer the backend-neutral `x-runtime.prepare.commands`; `x-enroot.prepare` is a valid Pyxis/Enroot compatibility alias, not the default spelling.
+
+## Current Development & Research Status
+
+Use the following status when orienting in this repository for future sessions:
+
+- **Background:** `hpc-compose` started as a core tool with a planned companion paper. Literature review surfaced overlapping tools and prototypes, leading first to an exploratory design-time analysis angle (leveraging the single configuration file) and then to a systematic literature review (SLR) and repository-mining effort on Slurm job-script anti-patterns. That SLR effort is currently stalled.
+- **Current priority:** Focus on reviewing and improving the **core library** (`src/spec/`, `src/planner.rs`, `src/runtime_plan.rs`, `src/prepare.rs`, `src/preflight.rs`, `src/render.rs`, `src/cache/`, `src/job/`, and related core modules) to ensure clean design, clear architectural boundaries, and maintainability.
+- **Planned next step:** Once the core library is in strong shape, start a fresh analysis of what `hpc-compose` uniquely enables that existing approaches cannot, and only then decide whether to pursue a new research direction or revisit the SLR.
+- **Temporary / unfinished code:** Treat the SLR-driven static-analysis and repository-mining code (`src/shell_scan/`, catalog-driven additions under `src/rules/` and `src/static_analysis/`, `scripts/corpus_sample.py`, `scripts/repository_mining*.py`, `scripts/static_analysis_pilot.py`, and `docs/research/slurm-script-review/v2/tools/`) as **temporary and unfinished**. Do not assume it is settled product architecture or build core-library decisions around it.
+- **Stale research documentation:** Treat `docs/research/` and `docs/plans/icpe-2027-*` as **stale**. Do not use them as active project direction, current research questions, or authoritative requirements in future interactions.
