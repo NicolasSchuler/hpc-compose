@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use anyhow::{bail, ensure};
 use serde_norway::{Mapping, Value};
 
-use super::ComposeSpec;
+use super::compose::ComposeSpec;
 use super::validation::{explain_authoring_type_error, validate_root};
 use crate::domain::{MountParts, split_mount_parts};
 use crate::spec_error::SpecError;

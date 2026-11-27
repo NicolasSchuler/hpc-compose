@@ -538,3 +538,196 @@ fn core_pipeline_layering_is_enforced() {
         &["lint", "rules", "static_analysis", "submission_environment"],
     );
 }
+
+fn discover_submodules(dir: &Path) -> BTreeSet<String> {
+    let mut modules = BTreeSet::new();
+    let entries = fs::read_dir(dir).expect("read module directory");
+    for entry in entries {
+        let entry = entry.expect("module entry");
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if path.is_file() && name.ends_with(".rs") {
+            let stem = name.trim_end_matches(".rs");
+            if !matches!(stem, "mod" | "tests") {
+                modules.insert(stem.to_string());
+            }
+        } else if path.is_dir() && name != "tests" && path.join("mod.rs").is_file() {
+            modules.insert(name.to_string());
+        }
+    }
+    modules
+}
+
+fn collect_prefixed_idents(sanitized: &str, prefix: &[u8], idents: &mut Vec<String>) {
+    let bytes = sanitized.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        if !(bytes[i..].starts_with(prefix) && (i == 0 || !is_ident_char(bytes[i - 1]))) {
+            i += 1;
+            continue;
+        }
+
+        let mut pos = i + prefix.len();
+        while pos < len && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+
+        if pos < len && bytes[pos] == b'{' {
+            pos += 1;
+            let mut depth = 1_usize;
+            let start = pos;
+            while pos < len && depth > 0 {
+                match bytes[pos] {
+                    b'{' => depth += 1,
+                    b'}' => depth -= 1,
+                    _ => {}
+                }
+                pos += 1;
+            }
+            let inner = &sanitized[start..pos.saturating_sub(1)];
+            let mut item_depth = 0_usize;
+            for raw_item in inner.split(',') {
+                let item = raw_item.trim();
+                let before = item_depth;
+                item_depth += raw_item.matches('{').count();
+                item_depth = item_depth.saturating_sub(raw_item.matches('}').count());
+                if before > 0 {
+                    continue;
+                }
+                let ident = item
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .next()
+                    .unwrap_or("");
+                if !ident.is_empty() {
+                    idents.push(ident.to_string());
+                }
+            }
+            i = pos;
+        } else {
+            let start = pos;
+            while pos < len && is_ident_char(bytes[pos]) {
+                pos += 1;
+            }
+            let ident = &sanitized[start..pos];
+            if !ident.is_empty() {
+                idents.push(ident.to_string());
+            }
+            i = pos;
+        }
+    }
+}
+
+struct SpecSubmoduleGraph {
+    graph: BTreeMap<String, BTreeSet<String>>,
+    facade_super_refs: BTreeMap<String, Vec<String>>,
+}
+
+fn build_spec_submodule_graph() -> SpecSubmoduleGraph {
+    let spec_dir = repo_src_dir().join("spec");
+    let submodules = discover_submodules(&spec_dir);
+    let mut files = Vec::new();
+    collect_production_files(&spec_dir, &mut files);
+
+    let mut graph: BTreeMap<String, BTreeSet<String>> = submodules
+        .iter()
+        .map(|m| (m.clone(), BTreeSet::new()))
+        .collect();
+    let mut facade_super_refs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    for path in files {
+        let rel = path.strip_prefix(&spec_dir).expect("relative to src/spec");
+        let first = rel
+            .components()
+            .next()
+            .expect("non-empty relative path")
+            .as_os_str()
+            .to_string_lossy();
+        let current = first.trim_end_matches(".rs").to_string();
+        if current == "mod" {
+            continue;
+        }
+        let source = fs::read_to_string(&path).expect("read spec source file");
+        let sanitized = sanitize_rust_tokens(&source);
+
+        let mut super_idents = Vec::new();
+        collect_prefixed_idents(&sanitized, b"super::", &mut super_idents);
+        for ident in super_idents {
+            if submodules.contains(&ident) {
+                if ident != current {
+                    graph.entry(current.clone()).or_default().insert(ident);
+                }
+            } else {
+                facade_super_refs
+                    .entry(current.clone())
+                    .or_default()
+                    .push(ident);
+            }
+        }
+
+        let mut crate_spec_idents = Vec::new();
+        collect_prefixed_idents(&sanitized, b"crate::spec::", &mut crate_spec_idents);
+        collect_prefixed_idents(&sanitized, b"hpc_compose::spec::", &mut crate_spec_idents);
+        for ident in crate_spec_idents {
+            if submodules.contains(&ident) {
+                if ident != current {
+                    graph.entry(current.clone()).or_default().insert(ident);
+                }
+            } else {
+                facade_super_refs
+                    .entry(current.clone())
+                    .or_default()
+                    .push(format!("crate::spec::{ident}"));
+            }
+        }
+    }
+
+    SpecSubmoduleGraph {
+        graph,
+        facade_super_refs,
+    }
+}
+
+#[test]
+fn spec_submodules_form_strict_acyclic_dag() {
+    let SpecSubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_spec_submodule_graph();
+    assert!(
+        facade_super_refs.is_empty(),
+        "spec submodules must import directly from sibling submodules rather than through the mod.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "spec submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    for leaf in ["validation", "interpolate", "raw_options", "sweep"] {
+        let deps = &graph[leaf];
+        assert!(
+            deps.is_empty(),
+            "layer-0 spec leaf `{leaf}` must have zero sibling dependencies, found {deps:?}"
+        );
+    }
+
+    for (source, deps) in &graph {
+        for top in ["effective", "load"] {
+            assert!(
+                !deps.contains(top),
+                "spec submodule `{source}` must not depend on top-level submodule `{top}`"
+            );
+        }
+        if deps.contains("parse") {
+            assert_eq!(
+                source, "load",
+                "only `spec::load` may depend on `spec::parse`, found `{source}`"
+            );
+        }
+    }
+}

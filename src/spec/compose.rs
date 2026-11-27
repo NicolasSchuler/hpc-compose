@@ -1,0 +1,206 @@
+use std::collections::BTreeMap;
+
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
+
+use super::env::SoftwareEnvConfig;
+use super::service::ServiceSpec;
+use super::slurm::SlurmConfig;
+use super::sweep::SweepConfig;
+use super::validation::{
+    validate_mount_syntax, validate_safe_env_name, validate_sbatch_safe_string,
+};
+use crate::spec_error::SpecError;
+
+/// Top-level compose file accepted by `hpc-compose`.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Deserialize)]
+pub struct ComposeSpec {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub runtime: RuntimeConfig,
+    #[serde(rename = "x-env", default)]
+    pub software_env: SoftwareEnvConfig,
+    #[serde(rename = "x-slurm", default)]
+    pub slurm: SlurmConfig,
+    #[serde(default)]
+    pub sweep: Option<SweepConfig>,
+    /// Named secrets resolved from local files or environment variables.
+    /// Each resolved value feeds the interpolation map tagged as a secret, so
+    /// `${secret_name}` works in `environment:` and is redacted in
+    /// `config`/`context`/inspect output.
+    #[serde(default)]
+    pub secrets: BTreeMap<String, SecretSpec>,
+    pub services: BTreeMap<String, ServiceSpec>,
+}
+
+/// One declared secret under the top-level `secrets:` block.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SecretSpec {
+    /// Read the secret value from this file (contents are trimmed).
+    #[serde(default)]
+    pub file: Option<String>,
+    /// Read the secret value from this named environment variable.
+    #[serde(default)]
+    pub env: Option<String>,
+}
+
+impl SecretSpec {
+    /// Exactly one of `file` or `env` must be set.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when both or neither source is configured.
+    pub fn validate(&self, name: &str) -> Result<()> {
+        validate_safe_env_name(name, "secrets")?;
+        match (&self.file, &self.env) {
+            (Some(_), None) => Ok(()),
+            (None, Some(_)) => Ok(()),
+            (Some(_), Some(_)) => {
+                bail!("secret '{name}' must set exactly one of 'file' or 'env', not both")
+            }
+            (None, None) => bail!("secret '{name}' must set either 'file' or 'env'"),
+        }
+    }
+}
+
+/// Top-level runtime backend configuration.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeConfig {
+    #[serde(default)]
+    pub backend: RuntimeBackend,
+    #[serde(default)]
+    pub gpu: RuntimeGpuPolicy,
+}
+
+/// Runtime backend used to launch each service inside a Slurm step.
+#[derive(
+    Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeBackend {
+    /// Pyxis/Enroot through Slurm `srun --container-*` flags.
+    #[default]
+    Pyxis,
+    /// Apptainer SIF images launched through `apptainer exec/run`.
+    Apptainer,
+    /// Singularity SIF images launched through `singularity exec/run`.
+    Singularity,
+    /// Host runtime without a container image.
+    Host,
+}
+
+impl RuntimeBackend {
+    /// Returns the config spelling for this backend.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pyxis => "pyxis",
+            Self::Apptainer => "apptainer",
+            Self::Singularity => "singularity",
+            Self::Host => "host",
+        }
+    }
+
+    /// Returns true when this backend launches a container image.
+    #[must_use]
+    pub fn is_containerized(self) -> bool {
+        !matches!(self, Self::Host)
+    }
+
+    /// Returns true when this backend uses Enroot/Pyxis image artifacts.
+    #[must_use]
+    pub fn uses_pyxis(self) -> bool {
+        matches!(self, Self::Pyxis)
+    }
+
+    /// Returns true when this backend uses SIF image artifacts.
+    #[must_use]
+    pub fn uses_sif(self) -> bool {
+        matches!(self, Self::Apptainer | Self::Singularity)
+    }
+}
+
+/// GPU passthrough policy for container backends that need an explicit flag.
+#[derive(
+    Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeGpuPolicy {
+    /// Enable backend GPU passthrough when the job or service requests GPUs.
+    #[default]
+    Auto,
+    /// Do not add backend GPU passthrough flags.
+    None,
+    /// Always use NVIDIA GPU passthrough flags for supported backends.
+    Nvidia,
+}
+
+impl ComposeSpec {
+    /// Runs full semantic validation and normalization of the spec.
+    ///
+    /// This is the interpolation-independent half of `load`: it validates every
+    /// invariant the planner and renderer assume and normalizes services
+    /// (script/command promotion, healthcheck-into-readiness). It is idempotent
+    /// -- running it again on an already-normalized spec is a no-op and never
+    /// errors -- so the planner can re-run it as an enforcement chokepoint even
+    /// after `load` already validated once.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when any semantic validation rule is violated.
+    pub(crate) fn validate(&mut self) -> Result<()> {
+        // `name` is the job-name fallback rendered into the #SBATCH header.
+        validate_sbatch_safe_string(self.name.as_deref(), "name")?;
+        self.software_env.validate("x-env")?;
+        if let Some(sweep) = &self.sweep {
+            sweep.validate()?;
+        }
+        for (name, secret) in &self.secrets {
+            secret.validate(name)?;
+        }
+        self.slurm.software_env = self.software_env.clone();
+        self.slurm.validate()?;
+        for (name, service) in &mut self.services {
+            service.normalize_script_and_command(name)?;
+            service.normalize_healthcheck(name)?;
+            if let Some(readiness) = &service.readiness {
+                readiness.validate(name)?;
+            }
+            if service.runtime.prepare.is_some() && service.enroot.prepare.is_some() {
+                return Err(SpecError::DuplicatePrepareHook {
+                    service: name.clone(),
+                }
+                .into());
+            }
+            if self.runtime.backend != RuntimeBackend::Pyxis && service.enroot.prepare.is_some() {
+                return Err(SpecError::EnrootPrepareRequiresPyxis {
+                    service: name.clone(),
+                    backend: self.runtime.backend.as_str().to_string(),
+                }
+                .into());
+            }
+            for (index, volume) in service.volumes.iter().enumerate() {
+                validate_mount_syntax(volume, &format!("service '{name}' volumes[{index}]"))?;
+            }
+            service
+                .environment
+                .validate_names(&format!("service '{name}' environment"))?;
+            service
+                .software_env
+                .validate(&format!("service '{name}' x-env"))?;
+            if let Some(assertions) = &service.assertions {
+                assertions.validate(name)?;
+            }
+            service.slurm.software_env = service.software_env.clone();
+            service.slurm.validate(name)?;
+            service.runtime.validate(name)?;
+            service.enroot.validate(name)?;
+        }
+        Ok(())
+    }
+}

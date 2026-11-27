@@ -307,13 +307,23 @@ fn effective_config_maps_every_slurm_field_with_no_silent_drop() {
     // resume-diff output with no compiler help. This pins that every field is read
     // in the mapping, so adding one forces a conscious decision: map it, or list it
     // as intentionally excluded here.
-    let source = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/spec/mod.rs"))
-        .expect("source");
+    let effective_source = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/spec/effective.rs"
+    ))
+    .expect("effective source");
+    let slurm_source =
+        fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/spec/slurm.rs"))
+            .expect("slurm source");
     let body = {
-        let start = source
+        let impl_start = effective_source
+            .find("impl ComposeSpec {")
+            .expect("ComposeSpec impl present");
+        let after_impl = &effective_source[impl_start..];
+        let start = after_impl
             .find("pub fn effective_config(")
             .expect("effective_config present");
-        let rest = &source[start..];
+        let rest = &after_impl[start..];
         // The method body closes at the first 4-space-indented `}` (impl method).
         let end = rest.find("\n    }\n").map_or(rest.len(), |i| i + 6);
         // Collapse whitespace so multi-line method chains like
@@ -326,7 +336,7 @@ fn effective_config_maps_every_slurm_field_with_no_silent_drop() {
     //  - cache_dir:    replaced by the resolved `cache_dir` parameter.
     //  - enroot_temp_dir: prepare-time scratch knob, not part of the run config.
     let slurm_exempt = ["software_env", "cache_dir", "enroot_temp_dir"];
-    for field in struct_field_names(&source, "pub struct SlurmConfig {") {
+    for field in struct_field_names(&slurm_source, "pub struct SlurmConfig {") {
         if slurm_exempt.contains(&field.as_str()) {
             continue;
         }
@@ -340,7 +350,7 @@ fn effective_config_maps_every_slurm_field_with_no_silent_drop() {
     //  - software_env: #[serde(skip)] internal field.
     //  - failure_policy: derived from the normalized failure policies, not the raw field.
     let service_exempt = ["software_env", "failure_policy"];
-    for field in struct_field_names(&source, "pub struct ServiceSlurmConfig {") {
+    for field in struct_field_names(&slurm_source, "pub struct ServiceSlurmConfig {") {
         if service_exempt.contains(&field.as_str()) {
             continue;
         }

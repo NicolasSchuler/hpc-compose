@@ -1,0 +1,587 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use super::env::{EnvFileSpec, EnvironmentSpec, SoftwareEnvConfig};
+use super::healthcheck::{HealthcheckSpec, ReadinessSpec};
+use super::interpolate::{
+    InterpolationVars, ParseEnvFileError, interpolate_optional_string, interpolate_string,
+    interpolate_vec_strings, job_time_variable_reference, parse_env_file,
+};
+use super::slurm::ServiceSlurmConfig;
+use super::validation::{
+    default_true, validate_mount_syntax, validate_service_assert_artifact_pattern,
+    validate_service_script,
+};
+use crate::spec_error::SpecError;
+use crate::suggest;
+
+/// One service entry from the compose file.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Deserialize)]
+pub struct ServiceSpec {
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub command: Option<CommandSpec>,
+    #[serde(default)]
+    pub entrypoint: Option<CommandSpec>,
+    #[serde(default)]
+    pub script: Option<String>,
+    #[serde(default)]
+    pub env_file: Option<EnvFileSpec>,
+    #[serde(default)]
+    pub environment: EnvironmentSpec,
+    #[serde(default)]
+    pub volumes: Vec<String>,
+    #[serde(rename = "working_dir", default)]
+    pub working_dir: Option<String>,
+    #[serde(default)]
+    pub depends_on: DependsOnSpec,
+    #[serde(default)]
+    pub readiness: Option<ReadinessSpec>,
+    #[serde(default)]
+    pub healthcheck: Option<HealthcheckSpec>,
+    #[serde(rename = "assert", default)]
+    pub assertions: Option<ServiceAssertSpec>,
+    #[serde(rename = "x-env", default)]
+    pub software_env: SoftwareEnvConfig,
+    #[serde(rename = "x-slurm", default)]
+    pub slurm: ServiceSlurmConfig,
+    #[serde(rename = "x-runtime", default)]
+    pub runtime: ServiceRuntimeConfig,
+    #[serde(rename = "x-enroot", default)]
+    pub enroot: ServiceEnrootConfig,
+}
+
+/// Per-service post-run assertion contract.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceAssertSpec {
+    #[serde(default)]
+    pub exit_code: Option<u16>,
+    #[serde(default)]
+    pub artifacts_contain: Option<String>,
+    #[serde(default)]
+    pub max_duration_seconds: Option<u64>,
+}
+
+impl ServiceAssertSpec {
+    /// Returns true when at least one assertion is configured.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.exit_code.is_none()
+            && self.artifacts_contain.is_none()
+            && self.max_duration_seconds.is_none()
+    }
+
+    /// Returns the container-rooted artifact glob used by the runtime script.
+    ///
+    /// Relative patterns resolve under `/hpc-compose/job`.
+    #[must_use]
+    pub fn normalized_artifacts_contain(&self) -> Option<String> {
+        self.artifacts_contain
+            .as_deref()
+            .map(normalize_service_assert_artifact_pattern)
+    }
+
+    pub(super) fn validate(&self, service_name: &str) -> Result<()> {
+        if self.is_empty() {
+            bail!("service '{service_name}' assert must configure at least one assertion");
+        }
+        if let Some(exit_code) = self.exit_code
+            && exit_code > 255
+        {
+            bail!("service '{service_name}' assert.exit_code must be between 0 and 255");
+        }
+        if let Some(pattern) = self.artifacts_contain.as_deref() {
+            validate_service_assert_artifact_pattern(
+                pattern,
+                &format!("service '{service_name}' assert.artifacts_contain"),
+            )?;
+        }
+        if matches!(self.max_duration_seconds, Some(0)) {
+            bail!("service '{service_name}' assert.max_duration_seconds must be at least 1");
+        }
+        Ok(())
+    }
+
+    pub(super) fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
+        interpolate_optional_string(&mut self.artifacts_contain, vars)?;
+        Ok(())
+    }
+}
+
+fn normalize_service_assert_artifact_pattern(value: &str) -> String {
+    if value.starts_with('/') {
+        value.to_string()
+    } else {
+        crate::tracked_paths::under_job_container_dir(value)
+    }
+}
+
+/// Per-service backend-neutral runtime configuration.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceRuntimeConfig {
+    #[serde(default)]
+    pub prepare: Option<PrepareSpec>,
+}
+
+/// Per-service `x-enroot` configuration.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceEnrootConfig {
+    #[serde(default)]
+    pub prepare: Option<PrepareSpec>,
+}
+
+/// Image customization for rebuilding a runtime artifact on the login node.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrepareSpec {
+    #[serde(default)]
+    pub commands: Vec<String>,
+    #[serde(default)]
+    pub mounts: Vec<String>,
+    #[serde(default)]
+    pub env: EnvironmentSpec,
+    #[serde(default = "default_true")]
+    pub root: bool,
+}
+
+/// Accepted `depends_on` shapes.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(untagged)]
+pub enum DependsOnSpec {
+    /// No dependencies were declared.
+    #[default]
+    None,
+    /// Compose list shorthand, which implies `service_started`.
+    List(Vec<String>),
+    /// Mapping form with explicit dependency conditions.
+    Map(BTreeMap<String, DependsOnConditionSpec>),
+}
+
+/// Dependency condition declared for one dependency edge.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DependsOnConditionSpec {
+    #[serde(default)]
+    pub condition: Option<String>,
+}
+
+/// Normalized dependency conditions understood by the planner.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyCondition {
+    /// Wait only until the upstream service is started.
+    ServiceStarted,
+    /// Wait until the upstream service reports readiness.
+    ServiceHealthy,
+    /// Wait until the upstream service exits successfully.
+    ServiceCompletedSuccessfully,
+}
+
+/// A normalized service dependency edge.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct ServiceDependency {
+    pub name: String,
+    pub condition: DependencyCondition,
+    /// `true` when the author omitted the condition (list-form `depends_on` or
+    /// mapping form without an explicit `condition:` key). Lint uses this to
+    /// recommend making the implicit `service_started` default explicit.
+    #[serde(default)]
+    pub implicit: bool,
+}
+
+/// Accepted command or entrypoint syntaxes.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum CommandSpec {
+    /// Shell form command.
+    String(String),
+    /// Exec form argv vector.
+    Vec(Vec<String>),
+}
+
+impl DependsOnSpec {
+    /// Normalizes the dependency declaration into explicit dependency edges.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a dependency condition uses an unsupported value.
+    pub fn entries(&self) -> Result<Vec<ServiceDependency>> {
+        match self {
+            DependsOnSpec::None => Ok(Vec::new()),
+            DependsOnSpec::List(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for name in items {
+                    out.push(ServiceDependency {
+                        name: name.clone(),
+                        condition: DependencyCondition::ServiceStarted,
+                        implicit: true,
+                    });
+                }
+                Ok(out)
+            }
+            DependsOnSpec::Map(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for (name, cfg) in items {
+                    let (condition, implicit) = match cfg.condition.as_deref() {
+                        None => (DependencyCondition::ServiceStarted, true),
+                        Some("service_started") => (DependencyCondition::ServiceStarted, false),
+                        Some("service_healthy") => (DependencyCondition::ServiceHealthy, false),
+                        Some("service_completed_successfully") => {
+                            (DependencyCondition::ServiceCompletedSuccessfully, false)
+                        }
+                        Some(other) => {
+                            let candidates = [
+                                "service_started",
+                                "service_healthy",
+                                "service_completed_successfully",
+                            ];
+                            let help_text = match suggest::nearest_default(other, &candidates) {
+                                Some(s) => format!(
+                                    "Use one of the three supported Compose dependency conditions. Did you mean \"{s}\"?"
+                                ),
+                                None => {
+                                    "Use one of the three supported Compose dependency conditions."
+                                        .to_string()
+                                }
+                            };
+                            return Err(SpecError::InvalidDependencyCondition {
+                                service: name.clone(),
+                                got: other.to_string(),
+                                help_text,
+                            }
+                            .into());
+                        }
+                    };
+                    out.push(ServiceDependency {
+                        name: name.clone(),
+                        condition,
+                        implicit,
+                    });
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    /// Returns only the dependency names, discarding their conditions.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`DependsOnSpec::entries`] when the dependency
+    /// declaration uses unsupported conditions.
+    pub fn names(&self) -> Result<Vec<String>> {
+        let entries = self.entries()?;
+        Ok(entries.into_iter().map(|entry| entry.name).collect())
+    }
+}
+
+impl CommandSpec {
+    /// Returns `true` when this command uses shell-string form.
+    #[must_use]
+    pub fn is_string(&self) -> bool {
+        matches!(self, CommandSpec::String(_))
+    }
+
+    /// Returns the shell-form string when this command uses string form.
+    #[must_use]
+    pub fn as_string(&self) -> Option<&str> {
+        match self {
+            CommandSpec::String(value) => Some(value),
+            CommandSpec::Vec(_) => None,
+        }
+    }
+
+    /// Returns the exec-form argv when this command uses vector form.
+    #[must_use]
+    pub fn as_vec(&self) -> Option<&[String]> {
+        match self {
+            CommandSpec::String(_) => None,
+            CommandSpec::Vec(value) => Some(value),
+        }
+    }
+
+    fn interpolate_if_vec(&mut self, vars: &InterpolationVars) -> Result<()> {
+        match self {
+            CommandSpec::String(_) => Ok(()),
+            CommandSpec::Vec(items) => {
+                for item in items.iter_mut() {
+                    *item = interpolate_string(item, vars)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl ServiceSpec {
+    /// Rejects job-time variables in fields that are interpolated on the
+    /// submission host and then passed literally (AP-D18): the value would be
+    /// frozen at load time, or the load fails on a variable that only the job
+    /// sets. An escaped `$$VAR` is no remedy, because exec-form arguments and
+    /// environment values are never expanded at job time.
+    fn reject_job_time_variables(&self) -> Result<()> {
+        let mut fields = Vec::new();
+        for (label, spec) in [("command", &self.command), ("entrypoint", &self.entrypoint)] {
+            if let Some(CommandSpec::Vec(items)) = spec {
+                fields.extend(
+                    items
+                        .iter()
+                        .enumerate()
+                        .map(|(index, item)| (format!("{label}[{index}]"), item.as_str())),
+                );
+            }
+        }
+        match &self.environment {
+            EnvironmentSpec::None => {}
+            EnvironmentSpec::Map(map) => fields.extend(
+                map.iter()
+                    .map(|(key, value)| (format!("environment.{key}"), value.as_str())),
+            ),
+            EnvironmentSpec::List(items) => fields.extend(items.iter().filter_map(|item| {
+                let (key, value) = item.split_once('=')?;
+                Some((format!("environment.{key}"), value))
+            })),
+        }
+        fields.extend(
+            self.software_env
+                .env
+                .iter()
+                .map(|(key, value)| (format!("x-env.env.{key}"), value.as_str())),
+        );
+        for (field, value) in fields {
+            if let Some(name) = job_time_variable_reference(value) {
+                bail!(
+                    "{field} references ${name}, which is set only inside the running job, but this field is interpolated on the submission host when the spec is loaded and passed to the job literally; read ${name} at run time in a string-form command or script (for example `python train.py --rank ${name}`) or in the program itself"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
+        self.reject_job_time_variables()?;
+        interpolate_optional_string(&mut self.image, vars)
+            .context("failed to interpolate image")?;
+        if let Some(command) = &mut self.command {
+            command
+                .interpolate_if_vec(vars)
+                .context("failed to interpolate command")?;
+        }
+        if let Some(entrypoint) = &mut self.entrypoint {
+            entrypoint
+                .interpolate_if_vec(vars)
+                .context("failed to interpolate entrypoint")?;
+        }
+        self.environment.interpolate_values(vars)?;
+        if let Some(env_file) = &mut self.env_file {
+            env_file.interpolate_paths(vars)?;
+        }
+        interpolate_vec_strings(&mut self.volumes, vars)?;
+        interpolate_optional_string(&mut self.working_dir, vars)?;
+        if let Some(healthcheck) = &mut self.healthcheck {
+            healthcheck.interpolate(vars)?;
+        }
+        if let Some(assertions) = &mut self.assertions {
+            assertions.interpolate(vars)?;
+        }
+        self.software_env.interpolate(vars)?;
+        self.slurm.interpolate(vars)?;
+        self.runtime.interpolate(vars)?;
+        self.enroot.interpolate(vars)?;
+        Ok(())
+    }
+
+    /// Folds any declared `env_file:` into [`Self::environment`] and clears the
+    /// field, so the rest of the pipeline (planner, redaction, `config`) sees a
+    /// single merged environment. Files are read from the submit host relative
+    /// to `project_dir` (the compose file's directory) with **literal**
+    /// contents. Merge precedence, lowest to highest: env_file entries in list
+    /// order, then inline `environment:` (docker-compose compatible).
+    ///
+    /// Paths must already be interpolated (see [`Self::interpolate`]); the
+    /// contents are never interpolated.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpecError::EnvFileNotFound`] when a referenced file is missing
+    /// and [`SpecError::EnvFileMalformedLine`] when a line is not `KEY=VALUE`.
+    pub(super) fn resolve_env_file(
+        &mut self,
+        service_name: &str,
+        project_dir: &Path,
+    ) -> Result<()> {
+        // Snapshot the (already-interpolated) paths so the borrow of
+        // `self.env_file` ends before we overwrite `self.environment`.
+        let paths: Vec<String> = match &self.env_file {
+            None => return Ok(()),
+            Some(env_file) => env_file.paths().into_iter().map(str::to_string).collect(),
+        };
+        let mut merged: BTreeMap<String, String> = BTreeMap::new();
+        for rel in paths {
+            let path = project_dir.join(&rel);
+            if !path.exists() {
+                return Err(SpecError::EnvFileNotFound {
+                    service: service_name.to_string(),
+                    path,
+                }
+                .into());
+            }
+            let vars = parse_env_file(&path)
+                .map_err(|error| map_env_file_parse_error(service_name, &path, error))?;
+            merged.extend(vars);
+        }
+        // Inline `environment:` overrides env_file values.
+        for (key, value) in self.environment.to_pairs()? {
+            merged.insert(key, value);
+        }
+        self.env_file = None;
+        self.environment = EnvironmentSpec::Map(merged);
+        Ok(())
+    }
+
+    pub(super) fn normalize_script_and_command(&mut self, name: &str) -> Result<()> {
+        if let Some(script) = self.script.take() {
+            if self.command.is_some() {
+                return Err(SpecError::ScriptCommandConflict {
+                    service: name.to_string(),
+                    conflict: "command".into(),
+                }
+                .into());
+            }
+            if self.entrypoint.is_some() {
+                return Err(SpecError::ScriptCommandConflict {
+                    service: name.to_string(),
+                    conflict: "entrypoint".into(),
+                }
+                .into());
+            }
+            validate_service_script(&script, &format!("service '{name}' script"))?;
+            self.command = Some(CommandSpec::Vec(vec![
+                "/bin/sh".into(),
+                "-lc".into(),
+                script,
+            ]));
+        }
+
+        let Some(CommandSpec::String(command)) = self.command.as_ref() else {
+            return Ok(());
+        };
+        if !command.contains('\n') {
+            return Ok(());
+        }
+        let command = match self.entrypoint.take() {
+            None => command.clone(),
+            Some(CommandSpec::String(entrypoint)) => format!("{entrypoint} {command}"),
+            Some(CommandSpec::Vec(_)) => {
+                return Err(SpecError::MixedCommandForms {
+                    service: name.to_string(),
+                    form_a: "array".into(),
+                    form_b: "string".into(),
+                }
+                .into());
+            }
+        };
+        self.command = Some(CommandSpec::Vec(vec![
+            "/bin/sh".into(),
+            "-lc".into(),
+            command,
+        ]));
+        Ok(())
+    }
+
+    pub(super) fn normalize_healthcheck(&mut self, name: &str) -> Result<()> {
+        if self.readiness.is_some() && self.healthcheck.is_some() {
+            return Err(SpecError::ReadinessHealthcheckConflict {
+                service: name.to_string(),
+            }
+            .into());
+        }
+        let Some(healthcheck) = self.healthcheck.take() else {
+            return Ok(());
+        };
+        self.readiness = healthcheck.into_readiness(name)?;
+        Ok(())
+    }
+}
+
+/// Maps a low-level [`ParseEnvFileError`] to a user-facing error for a
+/// specific service's `env_file:` entry. Malformed lines become a miette
+/// [`SpecError::EnvFileMalformedLine`] carrying the line number and reason; a
+/// post-existence-check I/O failure (e.g. a race or a permissions problem) is
+/// reported with the file path for context.
+fn map_env_file_parse_error(service: &str, path: &Path, error: ParseEnvFileError) -> anyhow::Error {
+    match error {
+        ParseEnvFileError::Io(io) => anyhow::Error::new(io).context(format!(
+            "service '{service}' env_file '{}' could not be read",
+            path.display()
+        )),
+        ParseEnvFileError::Line(line_error) => SpecError::EnvFileMalformedLine {
+            service: service.to_string(),
+            path: path.to_path_buf(),
+            line: line_error.line,
+            reason: line_error.kind.reason().to_string(),
+        }
+        .into(),
+    }
+}
+
+impl ServiceEnrootConfig {
+    pub(super) fn validate(&self, service_name: &str) -> Result<()> {
+        if let Some(prepare) = &self.prepare {
+            prepare.validate(&format!("service '{service_name}' x-enroot.prepare"))?;
+        }
+        Ok(())
+    }
+
+    fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
+        if let Some(prepare) = &mut self.prepare {
+            prepare.interpolate(vars)?;
+        }
+        Ok(())
+    }
+}
+
+impl ServiceRuntimeConfig {
+    pub(super) fn validate(&self, service_name: &str) -> Result<()> {
+        if let Some(prepare) = &self.prepare {
+            prepare.validate(&format!("service '{service_name}' x-runtime.prepare"))?;
+        }
+        Ok(())
+    }
+
+    fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
+        if let Some(prepare) = &mut self.prepare {
+            prepare.interpolate(vars)?;
+        }
+        Ok(())
+    }
+}
+
+impl PrepareSpec {
+    fn validate(&self, field: &str) -> Result<()> {
+        for (index, mount) in self.mounts.iter().enumerate() {
+            validate_mount_syntax(mount, &format!("{field}.mounts[{index}]"))?;
+        }
+        self.env.validate_names(&format!("{field}.env"))
+    }
+
+    fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
+        interpolate_vec_strings(&mut self.mounts, vars)?;
+        self.env.interpolate_values(vars)?;
+        Ok(())
+    }
+}

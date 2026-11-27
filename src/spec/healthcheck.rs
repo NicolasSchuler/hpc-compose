@@ -1,62 +1,154 @@
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 
+use super::interpolate::{InterpolationVars, interpolate_string, interpolate_vec_strings};
 use super::validation::{
     parse_duration_seconds, parse_healthcheck_argv, parse_http_probe, parse_nc_probe,
 };
-use super::{
-    HealthcheckDuration, HealthcheckSpec, HealthcheckTest, InterpolationVars, ReadinessSpec,
-    ServiceSpec, interpolate_string, interpolate_vec_strings,
-};
 use crate::spec_error::SpecError;
 
-impl ServiceSpec {
-    pub(super) fn normalize_healthcheck(&mut self, name: &str) -> Result<()> {
-        if self.readiness.is_some() && self.healthcheck.is_some() {
-            return Err(SpecError::ReadinessHealthcheckConflict {
-                service: name.to_string(),
-            }
-            .into());
-        }
+/// Readiness checks supported by `hpc-compose`.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReadinessSpec {
+    /// Wait for a fixed amount of time.
+    Sleep {
+        /// Number of seconds to sleep.
+        seconds: u64,
+    },
+    /// Poll a TCP port.
+    Tcp {
+        /// Port to connect to.
+        port: u16,
+        /// Optional host; defaults to localhost inside the job.
+        #[serde(default)]
+        host: Option<String>,
+        /// Optional readiness timeout.
+        #[serde(default)]
+        timeout_seconds: Option<u64>,
+    },
+    /// Wait until a pattern appears in the service log.
+    Log {
+        /// Literal pattern to look for in the log.
+        pattern: String,
+        /// Optional readiness timeout.
+        #[serde(default)]
+        timeout_seconds: Option<u64>,
+    },
+    /// Poll an HTTP endpoint.
+    Http {
+        /// URL to request.
+        url: String,
+        /// Expected success status code.
+        #[serde(default = "default_http_status_code")]
+        status_code: u16,
+        /// Optional readiness timeout.
+        #[serde(default)]
+        timeout_seconds: Option<u64>,
+    },
+}
 
-        let Some(healthcheck) = self.healthcheck.take() else {
-            return Ok(());
-        };
-        if healthcheck.disable.unwrap_or(false) {
-            self.readiness = None;
-            return Ok(());
-        }
-        if healthcheck.interval.is_some() {
-            return Err(SpecError::HealthcheckUnsupportedField {
-                service: name.to_string(),
-                field: "interval".into(),
+impl ReadinessSpec {
+    pub(super) fn validate(&self, service_name: &str) -> Result<()> {
+        let field = format!("service '{service_name}' readiness");
+        match self {
+            ReadinessSpec::Sleep { .. } => Ok(()),
+            ReadinessSpec::Tcp {
+                port,
+                host,
+                timeout_seconds,
+            } => {
+                if *port == 0 {
+                    bail!("{field}.port must be at least 1");
+                }
+                if host.as_deref().is_some_and(|host| host.trim().is_empty()) {
+                    bail!("{field}.host must not be empty");
+                }
+                if host.as_deref().is_some_and(|host| host.contains('\0')) {
+                    bail!("{field}.host must not contain null bytes");
+                }
+                validate_readiness_timeout(*timeout_seconds, &field)
             }
-            .into());
-        }
-        if healthcheck.retries.is_some() {
-            return Err(SpecError::HealthcheckUnsupportedField {
-                service: name.to_string(),
-                field: "retries".into(),
+            ReadinessSpec::Log {
+                pattern,
+                timeout_seconds,
+            } => {
+                if pattern.trim().is_empty() {
+                    bail!("{field}.pattern must not be empty");
+                }
+                if pattern.contains('\0') {
+                    bail!("{field}.pattern must not contain null bytes");
+                }
+                validate_readiness_timeout(*timeout_seconds, &field)
             }
-            .into());
-        }
-        if healthcheck.start_period.is_some() {
-            return Err(SpecError::HealthcheckUnsupportedField {
-                service: name.to_string(),
-                field: "start_period".into(),
+            ReadinessSpec::Http {
+                url,
+                status_code,
+                timeout_seconds,
+            } => {
+                if url.trim().is_empty() {
+                    bail!("{field}.url must not be empty");
+                }
+                if url.contains('\0') {
+                    bail!("{field}.url must not contain null bytes");
+                }
+                if !(100..=599).contains(status_code) {
+                    bail!("{field}.status_code must be between 100 and 599");
+                }
+                validate_readiness_timeout(*timeout_seconds, &field)
             }
-            .into());
         }
-        let timeout_seconds = healthcheck
-            .timeout
-            .as_ref()
-            .map(HealthcheckDuration::to_seconds)
-            .transpose()?;
-        let test = healthcheck
-            .test
-            .context("healthcheck.test is required unless healthcheck.disable is true")?;
-        self.readiness = Some(test.to_readiness(timeout_seconds)?);
-        Ok(())
     }
+}
+
+fn validate_readiness_timeout(timeout_seconds: Option<u64>, field: &str) -> Result<()> {
+    if matches!(timeout_seconds, Some(0)) {
+        bail!("{field}.timeout_seconds must be at least 1");
+    }
+    Ok(())
+}
+
+/// Compose-compatible healthcheck block accepted as sugar for `readiness`.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HealthcheckSpec {
+    #[serde(default)]
+    pub test: Option<HealthcheckTest>,
+    #[serde(default)]
+    pub timeout: Option<HealthcheckDuration>,
+    #[serde(default)]
+    pub disable: Option<bool>,
+    #[serde(default)]
+    pub interval: Option<HealthcheckDuration>,
+    #[serde(default)]
+    pub retries: Option<u32>,
+    #[serde(default)]
+    pub start_period: Option<HealthcheckDuration>,
+}
+
+/// Supported healthcheck `test` syntaxes.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum HealthcheckTest {
+    /// Compose exec-array form.
+    Vec(Vec<String>),
+    /// String form, treated like a shell probe.
+    String(String),
+}
+
+/// Supported healthcheck duration syntaxes.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum HealthcheckDuration {
+    /// Numeric seconds.
+    Seconds(u64),
+    /// Compose duration string such as `30s` or `1m30s`.
+    String(String),
+}
+
+fn default_http_status_code() -> u16 {
+    200
 }
 
 impl HealthcheckSpec {
@@ -65,6 +157,42 @@ impl HealthcheckSpec {
             test.interpolate(vars)?;
         }
         Ok(())
+    }
+
+    pub(super) fn into_readiness(self, service_name: &str) -> Result<Option<ReadinessSpec>> {
+        if self.disable.unwrap_or(false) {
+            return Ok(None);
+        }
+        if self.interval.is_some() {
+            return Err(SpecError::HealthcheckUnsupportedField {
+                service: service_name.to_string(),
+                field: "interval".into(),
+            }
+            .into());
+        }
+        if self.retries.is_some() {
+            return Err(SpecError::HealthcheckUnsupportedField {
+                service: service_name.to_string(),
+                field: "retries".into(),
+            }
+            .into());
+        }
+        if self.start_period.is_some() {
+            return Err(SpecError::HealthcheckUnsupportedField {
+                service: service_name.to_string(),
+                field: "start_period".into(),
+            }
+            .into());
+        }
+        let timeout_seconds = self
+            .timeout
+            .as_ref()
+            .map(HealthcheckDuration::to_seconds)
+            .transpose()?;
+        let test = self
+            .test
+            .context("healthcheck.test is required unless healthcheck.disable is true")?;
+        Ok(Some(test.to_readiness(timeout_seconds)?))
     }
 }
 

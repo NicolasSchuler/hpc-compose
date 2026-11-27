@@ -5,8 +5,8 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 ## Module map
 
 - `cli`: define and parse the Clap command tree and its typed arguments
-- `spec`: parse, interpolate, and validate the supported Compose subset
-- `planner`: normalize the parsed spec into a deterministic plan
+- `spec`: thin public facade over an acyclic submodule DAG: layer-0 leaves (`validation`, `interpolate`, `raw_options`, `sweep`), domain modules (`env`, `healthcheck`, `storage`, `observability`, `rendezvous`, `mpi`, `slurm`, `service`, `compose`), and top-level loaders/projections (`parse`, `load`, `effective`). `spec` owns YAML schema shape, authoring `extends` resolution, interpolation, single-scope semantic validation, and idempotent service normalization (`ComposeSpec::validate`)
+- `planner`: applies settings resource-profile defaults (`x-slurm.resources`), re-runs `ComposeSpec::validate` as an enforcement chokepoint, and resolves project-relative paths, backend compatibility, multi-service placement geometry, and dependency order into a deterministic `Plan`
 - `lint`: run opinionated static checks over validated plans
 - `authoring_diagnostics`: diagnose one in-memory YAML document for editor and agent authoring loops
 - `lsp`: diagnostics-only stdio Language Server adapter over `authoring_diagnostics`
@@ -67,7 +67,7 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 
 ## Known retained boundaries
 
-- `tests/architecture_contracts.rs` (wired into `project_contracts`) enforces the top-level module DAG so only the `commands`/`output` cycle remains, core/leaf modules stay quarantined from temporary analysis modules (`shell_scan`, `rules`, `static_analysis`), and `spec`/`planner`/`diagnostics`/`context`/`preflight` layering does not regress.
+- `tests/architecture_contracts.rs` (wired into `project_contracts`) enforces the top-level module DAG so only the `commands`/`output` cycle remains, core/leaf modules stay quarantined from temporary analysis modules (`shell_scan`, `rules`, `static_analysis`), `spec`/`planner`/`diagnostics`/`context`/`preflight` layering does not regress, and `src/spec/` submodules form a strict internal acyclic DAG without facade back-edges.
 - The public observation model in `job::{accounting,scheduler,stats,verify,watchdog}` is a deliberate compatibility SCC. Public snapshots embed module-owned nominal types and their builders preserve scheduler fallback, diagnostic, and probe ordering. Neutral parsing policy may move into leaf modules such as `job::analytics`, but the public types and high-level assembly stay in their current owners.
 - `job::record` and `job::deep_clean` deliberately retain a narrow public cleanup SCC. `CleanupReport` embeds deep-clean details, while deep cleanup consumes record-owned mode/report/build/run behavior. Moving either side changes public type names, Schemars schema IDs, or function-item provenance; deep execution also preserves base cleanup before rendezvous pruning before orphan-directory removal.
 - Seven schema-registered execution/result models remain command-owned: sweep status, observe, results, and score; doctor MPI and fabric smoke; and runtime smoke-test output. Their fields still drive scheduling, rollups, or command failure. Moving only their declarations would put execution policy in presentation; split a neutral result model first if a future behavior-backed refactor justifies it.
@@ -125,7 +125,7 @@ The full suite uses nine explicit integration-test binaries. Source suites are g
 
 ## Coverage Notes
 
-- Treat `src/spec/mod.rs` as high risk for broad refactors until parser and semantic-validation behavior has more focused coverage. Prefer adding behavior-first tests in `tests/cli_spec.rs` or spec unit tests before moving large validation blocks.
+- Prefer adding behavior-first tests in `tests/cli_spec.rs` or `src/spec/tests.rs` alongside changes to the focused `src/spec/` submodules so parser and semantic-validation contracts stay locked down across edits.
 - Render changes should keep generated-script assertions close to `src/render.rs`. `just examples-check` shellchecks rendered batch scripts, while local launchers are produced through `up/run --local`, so local launcher syntax needs focused render or local dry-run coverage.
 - Runtime command refactors should start with pure helpers that have deterministic unit tests and existing CLI integration filters. Submission, tracking, watching, and process orchestration should stay together until a narrower harness makes a larger move low risk.
 - Router or retained-SCC changes require characterization of validation, diagnostic, fallback, confirmation, and destructive short-circuit order before moving a boundary; a compile-only dependency cleanup is not evidence that these runtime contracts are interchangeable. Breaking the observation SCC additionally requires scheduler/status/error-order evidence; relaxing cleanup provenance requires exact public identities, JSON, and base-cleanup → rendezvous → orphan-removal ordering.

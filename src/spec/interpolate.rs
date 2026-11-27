@@ -39,62 +39,6 @@ pub(super) fn interpolation_vars(path: &Path) -> Result<InterpolationVars> {
     Ok(vars)
 }
 
-/// Returns variables that consumed `${VAR:-default}` or `${VAR-default}`
-/// defaults because `VAR` was missing from `vars`.
-///
-/// # Errors
-///
-/// Returns an error when interpolation syntax is malformed.
-pub fn missing_defaulted_variables(
-    path: &Path,
-    vars: &BTreeMap<String, String>,
-) -> Result<BTreeSet<String>> {
-    let mut spec = super::parse::load_raw_spec(path)?;
-    track_missing_default_usage(|| spec.interpolate_with_vars(vars))
-}
-
-/// Returns variables that consumed `${VAR:-default}` or `${VAR-default}`
-/// defaults in an already-read compose document because `VAR` was missing from
-/// `vars`.
-///
-/// # Errors
-///
-/// Returns an error when the YAML or interpolation syntax is malformed.
-pub fn missing_defaulted_variables_from_str(
-    raw: &str,
-    vars: &BTreeMap<String, String>,
-) -> Result<BTreeSet<String>> {
-    missing_defaulted_variables_from_str_at_path(Path::new("compose.yaml"), raw, vars)
-}
-
-/// Path-aware in-memory variant used by authoring diagnostics so `extends`
-/// files resolve exactly as they do during the real load.
-pub(crate) fn missing_defaulted_variables_from_str_at_path(
-    path: &Path,
-    raw: &str,
-    vars: &BTreeMap<String, String>,
-) -> Result<BTreeSet<String>> {
-    let mut spec = super::parse::load_raw_spec_from_str(path, raw)?;
-    track_missing_default_usage(|| spec.interpolate_with_vars(vars))
-}
-
-/// Returns interpolation variable names referenced by YAML scalar values in a
-/// compose spec.
-///
-/// # Errors
-///
-/// Returns an error when the spec cannot be read, parsed, or contains malformed
-/// interpolation syntax.
-pub fn referenced_variables(
-    path: &Path,
-    vars: &BTreeMap<String, String>,
-) -> Result<BTreeSet<String>> {
-    let value = super::parse::load_resolved_authoring_value(path)?;
-    let mut referenced = BTreeSet::new();
-    collect_referenced_variables_from_value(&value, vars, &mut referenced, &mut Vec::new())?;
-    Ok(referenced)
-}
-
 /// An environment entry whose name looks sensitive and whose authored value
 /// is a literal rather than an interpolation (AP-J29).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,35 +51,7 @@ pub struct LiteralSensitiveValue {
     pub name: String,
 }
 
-/// Lists sensitive-named environment entries written as literals in the
-/// uninterpolated, `extends`-resolved spec at `path`. Values that reference a
-/// variable (`${HF_TOKEN}`, a `secrets:` entry), point to a file, or are too
-/// short to be a credential are skipped, as are names that point to one
-/// (`*_FILE`, `*_PATH`, `*_DIR`).
-///
-/// # Errors
-///
-/// Returns an error when the spec or an `extends` target cannot be read.
-pub fn literal_sensitive_environment(path: &Path) -> Result<Vec<LiteralSensitiveValue>> {
-    literal_sensitive_values(super::parse::load_resolved_authoring_value(path)?)
-}
-
-/// [`literal_sensitive_environment`] for an unsaved document: `text` is the
-/// root spec's content; `extends` targets are still read relative to `path`.
-///
-/// # Errors
-///
-/// Returns an error when the text or an `extends` target cannot be read.
-pub fn literal_sensitive_environment_from_str(
-    path: &Path,
-    text: &str,
-) -> Result<Vec<LiteralSensitiveValue>> {
-    literal_sensitive_values(super::parse::load_resolved_authoring_value_from_str(
-        path, text,
-    )?)
-}
-
-fn literal_sensitive_values(value: Value) -> Result<Vec<LiteralSensitiveValue>> {
+pub(super) fn literal_sensitive_values(value: Value) -> Result<Vec<LiteralSensitiveValue>> {
     let mut found = Vec::new();
     let mut scan = |service: Option<&str>, prefix: &str, env: Option<&Value>| {
         let entries: Vec<(String, String)> = match env {
@@ -195,7 +111,7 @@ fn literal_sensitive_values(value: Value) -> Result<Vec<LiteralSensitiveValue>> 
     Ok(found)
 }
 
-fn collect_referenced_variables_from_value(
+pub(super) fn collect_referenced_variables_from_value(
     value: &Value,
     vars: &BTreeMap<String, String>,
     out: &mut BTreeSet<String>,
@@ -436,7 +352,7 @@ fn collect_referenced_from_braced_expr(
     Ok(())
 }
 
-fn track_missing_default_usage(
+pub(super) fn track_missing_default_usage(
     interpolate: impl FnOnce() -> Result<()>,
 ) -> Result<BTreeSet<String>> {
     DEFAULT_USAGE_TRACKER.with(|tracker| {
@@ -517,6 +433,16 @@ pub(super) fn interpolate_vec_strings(
         *value = interpolate_string(value, vars)?;
     }
     Ok(())
+}
+
+pub(super) fn interpolate_string_preserving_slurm_job_id(
+    raw: &str,
+    vars: &InterpolationVars,
+) -> Result<String> {
+    const JOB_ID_SENTINEL: &str = "__HPC_COMPOSE_SLURM_JOB_ID__";
+    let mut vars_with_job_id = vars.clone();
+    vars_with_job_id.insert("SLURM_JOB_ID".to_string(), JOB_ID_SENTINEL.to_string());
+    Ok(interpolate_string(raw, &vars_with_job_id)?.replace(JOB_ID_SENTINEL, "${SLURM_JOB_ID}"))
 }
 
 pub(super) fn interpolate_string(input: &str, vars: &InterpolationVars) -> Result<String> {
@@ -1262,56 +1188,5 @@ mod tests {
                 .to_string(),
             "'MISSING' is required: -"
         );
-    }
-
-    #[test]
-    fn missing_defaulted_variables_walks_values_and_nested_defaults() {
-        let tmpdir = tempfile::tempdir().expect("tmpdir");
-        let path = tmpdir.path().join("compose.yaml");
-        fs::write(
-            &path,
-            r#"
-services:
-  "${KEY_IGNORED:-not-a-value}":
-    image: "${IMAGE:-redis:7}"
-    command:
-      - sh
-      - -lc
-      - "echo ${OUTER:-${INNER:-fallback}}"
-    environment:
-      PRESENT: "${PRESENT:-unused}"
-      EMPTY: "${EMPTY:-empty-default}"
-"#,
-        )
-        .expect("compose");
-
-        let vars = BTreeMap::from([
-            ("PRESENT".to_string(), "set".to_string()),
-            ("EMPTY".to_string(), String::new()),
-        ]);
-        let missing = missing_defaulted_variables(&path, &vars).expect("scan");
-        assert_eq!(
-            missing,
-            BTreeSet::from([
-                "IMAGE".to_string(),
-                "OUTER".to_string(),
-                "INNER".to_string(),
-            ])
-        );
-    }
-
-    #[test]
-    fn missing_defaulted_variables_reports_malformed_yaml_values() {
-        let tmpdir = tempfile::tempdir().expect("tmpdir");
-        let path = tmpdir.path().join("compose.yaml");
-        fs::write(
-            &path,
-            "services:\n  app:\n    image: \"${BROKEN:-fallback\"\n",
-        )
-        .expect("compose");
-
-        let error = missing_defaulted_variables(&path, &BTreeMap::new())
-            .expect_err("unterminated expression");
-        assert!(format!("{error:#}").contains("unterminated variable expression"));
     }
 }

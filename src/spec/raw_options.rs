@@ -3,7 +3,6 @@
 
 use anyhow::Result;
 
-use super::{ServiceSlurmConfig, SlurmConfig};
 use crate::spec_error::SpecError;
 
 const MAX_RAW_ARGUMENT_BYTES: usize = 65_536;
@@ -441,15 +440,35 @@ fn typed_raw_conflict(flag: &str, set_fields: &[&'static str]) -> Option<&'stati
         .map(|(typed, _)| *typed)
 }
 
-pub(super) fn validate_submit_arg_conflicts(slurm: &SlurmConfig) -> Result<()> {
+pub(super) struct SubmitArgConflictContext<'a> {
+    pub(super) submit_args: &'a [String],
+    pub(super) has_mem: bool,
+    pub(super) has_mem_per_gpu: bool,
+    pub(super) has_gpus_per_task: bool,
+    pub(super) has_ntasks_per_node: bool,
+    pub(super) has_hint: bool,
+    pub(super) has_after_job: bool,
+    pub(super) has_email_notify: bool,
+}
+
+pub(super) struct ExtraSrunArgConflictContext<'a> {
+    pub(super) extra_srun_args: &'a [String],
+    pub(super) has_mem_per_gpu: bool,
+    pub(super) has_gpus_per_task: bool,
+    pub(super) has_ntasks_per_node: bool,
+    pub(super) has_hint: bool,
+    pub(super) has_mpi: bool,
+}
+
+pub(super) fn validate_submit_arg_conflicts(ctx: &SubmitArgConflictContext<'_>) -> Result<()> {
     let field = "x-slurm.submit_args";
-    let tokens = submit_tokens(&slurm.submit_args, field)?;
+    let tokens = submit_tokens(ctx.submit_args, field)?;
     let set_fields = [
-        ("mem", slurm.mem.is_some()),
-        ("mem_per_gpu", slurm.mem_per_gpu.is_some()),
-        ("gpus_per_task", slurm.gpus_per_task.is_some()),
-        ("ntasks_per_node", slurm.ntasks_per_node.is_some()),
-        ("hint", slurm.hint.is_some()),
+        ("mem", ctx.has_mem),
+        ("mem_per_gpu", ctx.has_mem_per_gpu),
+        ("gpus_per_task", ctx.has_gpus_per_task),
+        ("ntasks_per_node", ctx.has_ntasks_per_node),
+        ("hint", ctx.has_hint),
     ]
     .into_iter()
     .filter_map(|(name, set)| set.then_some(name))
@@ -470,7 +489,7 @@ pub(super) fn validate_submit_arg_conflicts(slurm: &SlurmConfig) -> Result<()> {
             .find(|(_, owned)| *owned == flag)
         {
             let typed_field = if matches!(flag, "--dependency" | "-d") {
-                if slurm.after_job.is_some() {
+                if ctx.has_after_job {
                     "after_job"
                 } else {
                     "dependency"
@@ -487,13 +506,7 @@ pub(super) fn validate_submit_arg_conflicts(slurm: &SlurmConfig) -> Result<()> {
                 format!("Use x-slurm.{typed_field} instead."),
             ));
         }
-        if slurm
-            .notify
-            .as_ref()
-            .and_then(|notify| notify.email.as_ref())
-            .is_some()
-            && matches!(flag, "--mail-type" | "--mail-user")
-        {
+        if ctx.has_email_notify && matches!(flag, "--mail-type" | "--mail-user") {
             return Err(raw_error(
                 field,
                 index,
@@ -518,16 +531,16 @@ pub(super) fn validate_submit_arg_conflicts(slurm: &SlurmConfig) -> Result<()> {
 }
 
 pub(super) fn validate_extra_srun_arg_conflicts(
-    slurm: &ServiceSlurmConfig,
+    ctx: &ExtraSrunArgConflictContext<'_>,
     service_name: &str,
 ) -> Result<()> {
     let field = format!("services.{service_name}.x-slurm.extra_srun_args");
-    let tokens = srun_tokens(&slurm.extra_srun_args, &field)?;
+    let tokens = srun_tokens(ctx.extra_srun_args, &field)?;
     let set_fields = [
-        ("mem_per_gpu", slurm.mem_per_gpu.is_some()),
-        ("gpus_per_task", slurm.gpus_per_task.is_some()),
-        ("ntasks_per_node", slurm.ntasks_per_node.is_some()),
-        ("hint", slurm.hint.is_some()),
+        ("mem_per_gpu", ctx.has_mem_per_gpu),
+        ("gpus_per_task", ctx.has_gpus_per_task),
+        ("ntasks_per_node", ctx.has_ntasks_per_node),
+        ("hint", ctx.has_hint),
     ]
     .into_iter()
     .filter_map(|(name, set)| set.then_some(name))
@@ -556,7 +569,7 @@ pub(super) fn validate_extra_srun_arg_conflicts(
                 format!("Use services.{service_name}.x-slurm.{typed_field} instead."),
             ));
         }
-        if slurm.mpi.is_some() && flag == "--mpi" {
+        if ctx.has_mpi && flag == "--mpi" {
             return Err(raw_error(
                 &field,
                 index,
@@ -567,9 +580,9 @@ pub(super) fn validate_extra_srun_arg_conflicts(
             ));
         }
         if flag == "--mpi"
-            && (slurm.extra_srun_args[index] == "--mpi=list"
-                || (slurm.extra_srun_args[index] == "--mpi"
-                    && slurm
+            && (ctx.extra_srun_args[index] == "--mpi=list"
+                || (ctx.extra_srun_args[index] == "--mpi"
+                    && ctx
                         .extra_srun_args
                         .get(index + 1)
                         .is_some_and(|value| value == "list")))
