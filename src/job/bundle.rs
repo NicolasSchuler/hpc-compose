@@ -18,11 +18,10 @@ use tar::Builder;
 
 use crate::path_util::absolute_path_cwd;
 
-use super::ARTIFACT_MANIFEST_SCHEMA_VERSION;
 use super::artifacts::{
-    ArtifactManifest, artifact_manifest_path_for_record, artifact_payload_dir_for_record,
-    copy_path_recursive_within, resolve_selected_bundles, validate_manifest_relative_path,
-    validate_payload_source,
+    ARTIFACT_MANIFEST_SCHEMA_VERSION, ArtifactManifest, artifact_manifest_path_for_record,
+    artifact_payload_dir_for_record, copy_path_recursive_within, resolve_selected_bundles,
+    validate_manifest_relative_path, validate_payload_source,
 };
 use super::checkpoints::CheckpointHistory;
 use super::file_digest::sha256_file;

@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::provenance::JobProvenance;
 
+pub(super) const SUBMISSION_SCHEMA_VERSION: u32 = 3;
+
 /// Metadata persisted for a submitted job tracked under `.hpc-compose/`.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]

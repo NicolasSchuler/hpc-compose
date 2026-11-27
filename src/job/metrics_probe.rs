@@ -318,7 +318,7 @@ mod linux_perf {
     use std::mem;
     use std::time::{Duration, Instant};
 
-    use super::PerfMeasurement;
+    use crate::job::metrics_probe::PerfMeasurement;
 
     pub(super) const PERF_COUNT_HW_CPU_CYCLES: u64 = 0;
     pub(super) const PERF_COUNT_HW_INSTRUCTIONS: u64 = 1;

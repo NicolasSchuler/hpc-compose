@@ -10,7 +10,6 @@ use crate::memory::{GIB, parse_slurm_memory_request_bytes};
 use crate::runtime_plan::{RuntimePlan, RuntimeService};
 use crate::spec::parse_slurm_time_limit;
 
-use super::StatsOptions;
 use super::accounting::{
     AccountingRow, AccountingSnapshot, build_accounting_snapshot, observed_elapsed_seconds,
 };
@@ -20,12 +19,14 @@ use super::model::{SubmissionBackend, SubmissionKind, SubmissionRecord};
 use super::runtime_state::{ServiceRuntimeStateFile, load_runtime_state, runtime_state_by_service};
 use super::sampler_protocol::{
     GpuDeviceSampleRow, GpuProcessSampleRow, SamplerMetaFile, SlurmSampleRow,
+    step_from_slurm_sample_row,
 };
-use super::scheduler::{JobState, build_status_snapshot, scheduler_source_label};
-use super::stats::{
-    CollectorCoverage, CollectorCoverageSummary, CollectorStatus, GpuAttributionContext, StepStats,
-    collector_coverage_summaries, effective_collector_coverage, load_step_map,
-    metrics_dir_for_record, probe_step_stats, step_from_slurm_sample_row,
+use super::scheduler::{JobState, scheduler_source_label};
+use super::stats::{GpuAttributionContext, StatsOptions, load_step_map, probe_step_stats};
+use super::status::build_status_snapshot;
+use super::telemetry::{
+    CollectorCoverage, CollectorCoverageSummary, CollectorStatus, StepStats,
+    collector_coverage_summaries, effective_collector_coverage, metrics_dir_for_record,
 };
 
 mod gpu_sampling;
@@ -1852,7 +1853,7 @@ mod tests {
             sample_times: None,
         };
         let coverage = CollectorCoverage {
-            scope: super::super::stats::CollectorCoverageScope::BatchNode,
+            scope: super::super::telemetry::CollectorCoverageScope::BatchNode,
             expected_nodes: 4,
             observed_nodes: 1,
             degraded: true,
@@ -1957,7 +1958,7 @@ mod tests {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let plan = test_plan();
         let coverage = CollectorCoverage {
-            scope: super::super::stats::CollectorCoverageScope::Allocation,
+            scope: super::super::telemetry::CollectorCoverageScope::Allocation,
             expected_nodes: 1,
             observed_nodes: 1,
             degraded: false,

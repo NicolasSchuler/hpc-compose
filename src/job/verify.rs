@@ -1,14 +1,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
-
 use super::artifacts::artifact_manifest_path_for_record;
 use super::checkpoints::collect_checkpoint_history;
 use super::model::SubmissionRecord;
 use super::record::state_path_for_record;
 use super::runtime_state::ServiceRuntimeStateFile;
-use super::scheduler::{JobState, SchedulerStatus, StatusSnapshot};
+use super::scheduler::{JobState, SchedulerStatus};
+use super::status::{StatusSnapshot, StatusVerificationCheck, StatusVerificationReport};
 
 const STATUS_VERIFICATION_SCHEMA_VERSION: u32 = 1;
 const SEVERITY_ERROR: &str = "error";
@@ -18,31 +17,6 @@ const STATUS_PASSED: &str = "passed";
 const STATUS_WARNING: &str = "warning";
 const STATUS_FAILED: &str = "failed";
 const STATUS_SKIPPED: &str = "skipped";
-
-/// Local consistency report for a tracked job status snapshot.
-#[allow(missing_docs)]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
-pub struct StatusVerificationReport {
-    pub schema_version: u32,
-    pub ok: bool,
-    pub errors: usize,
-    pub warnings: usize,
-    pub checks: Vec<StatusVerificationCheck>,
-}
-
-/// One verification check result.
-#[allow(missing_docs)]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
-pub struct StatusVerificationCheck {
-    pub id: String,
-    pub severity: String,
-    pub status: String,
-    pub summary: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suggestion: Option<String>,
-}
 
 /// Builds a read-only local verification report for an already-built status snapshot.
 ///
@@ -66,26 +40,24 @@ pub fn build_status_verification_report(
         log_presence_check(snapshot),
         artifacts_manifest_check(record, snapshot),
     ];
-    StatusVerificationReport::from_checks(checks)
+    report_from_checks(checks)
 }
 
-impl StatusVerificationReport {
-    fn from_checks(checks: Vec<StatusVerificationCheck>) -> Self {
-        let errors = checks
-            .iter()
-            .filter(|check| check.status == STATUS_FAILED)
-            .count();
-        let warnings = checks
-            .iter()
-            .filter(|check| check.status == STATUS_WARNING)
-            .count();
-        Self {
-            schema_version: STATUS_VERIFICATION_SCHEMA_VERSION,
-            ok: errors == 0,
-            errors,
-            warnings,
-            checks,
-        }
+fn report_from_checks(checks: Vec<StatusVerificationCheck>) -> StatusVerificationReport {
+    let errors = checks
+        .iter()
+        .filter(|check| check.status == STATUS_FAILED)
+        .count();
+    let warnings = checks
+        .iter()
+        .filter(|check| check.status == STATUS_WARNING)
+        .count();
+    StatusVerificationReport {
+        schema_version: STATUS_VERIFICATION_SCHEMA_VERSION,
+        ok: errors == 0,
+        errors,
+        warnings,
+        checks,
     }
 }
 

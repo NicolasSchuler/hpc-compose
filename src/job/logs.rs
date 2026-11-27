@@ -12,12 +12,12 @@ use crate::time_util::{system_time_to_unix, unix_timestamp_now};
 
 use super::model::{SchedulerSource, SubmissionBackend, SubmissionRecord};
 use super::scheduler::{
-    JobState, QueueDiagnostics, SchedulerStatus, build_status_snapshot, format_walltime_duration,
+    JobState, QueueDiagnostics, SchedulerOptions, SchedulerStatus, format_walltime_duration,
     format_walltime_summary, is_transitional_local_only,
     probe_scheduler_status_with_queue_diagnostics, reconcile_scheduler_status,
     scheduler_source_label, walltime_progress, walltime_progress_percent,
 };
-use super::stats::SchedulerOptions;
+use super::status::build_status_snapshot;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 

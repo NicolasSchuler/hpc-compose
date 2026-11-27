@@ -6,18 +6,13 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::time_util::{system_time_to_unix, unix_timestamp_now};
+use crate::time_util::system_time_to_unix;
 
 use super::model::{SchedulerSource, SubmissionBackend, SubmissionRecord};
-use super::record::{load_submission_record, log_dir_for_record};
 use super::runtime_state::{
     ServiceRuntimeAssertionState, ServiceRuntimeStateEntry, ServiceRuntimeStateFile,
-    active_restart_failures_in_window, load_runtime_state, runtime_state_by_service,
 };
 use super::scheduler_command::{SchedulerCommandError, run_scheduler_command};
-use super::stats::{CollectorCoverageSummary, SchedulerOptions};
-use super::verify::StatusVerificationReport;
-use super::watchdog::WatchdogSnapshot;
 
 const INITIAL_SCHEDULER_LOOKUP_GRACE_SECONDS: u64 = 15;
 const ACCOUNTING_GAP_GRACE_SECONDS: u64 = 15;
@@ -142,28 +137,21 @@ pub struct BatchLogStatus {
     pub updated_age_seconds: Option<u64>,
 }
 
-/// Combined tracked-job status returned by the `status` command.
+/// External binaries used to query scheduler state.
 #[allow(missing_docs)]
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct StatusSnapshot {
-    pub record: SubmissionRecord,
-    pub scheduler: SchedulerStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub queue_diagnostics: Option<QueueDiagnostics>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub array: Option<ArrayStatusSnapshot>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verification: Option<StatusVerificationReport>,
-    pub log_dir: PathBuf,
-    pub batch_log: BatchLogStatus,
-    pub services: Vec<PsServiceRow>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub telemetry_coverage: Vec<CollectorCoverageSummary>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub watchdog: Option<WatchdogSnapshot>,
-    pub attempt: Option<u32>,
-    pub is_resume: Option<bool>,
-    pub resume_dir: Option<PathBuf>,
+#[derive(Debug, Clone)]
+pub struct SchedulerOptions {
+    pub squeue_bin: String,
+    pub sacct_bin: String,
+}
+
+impl Default for SchedulerOptions {
+    fn default() -> Self {
+        Self {
+            squeue_bin: "squeue".to_string(),
+            sacct_bin: "sacct".to_string(),
+        }
+    }
 }
 
 /// Slurm array task rows observed by `status --array`.
@@ -323,163 +311,7 @@ pub fn walltime_progress(
     })
 }
 
-/// Builds the tracked status snapshot used by `hpc-compose status`.
-pub fn build_status_snapshot(
-    spec_path: &Path,
-    job_id: Option<&str>,
-    options: &SchedulerOptions,
-) -> Result<StatusSnapshot> {
-    build_status_snapshot_core(spec_path, job_id, options, false, None)
-}
-
-/// Builds the tracked status snapshot, optionally including Slurm array rows.
-pub fn build_status_snapshot_with_array(
-    spec_path: &Path,
-    job_id: Option<&str>,
-    options: &SchedulerOptions,
-    include_array: bool,
-) -> Result<StatusSnapshot> {
-    build_status_snapshot_core(spec_path, job_id, options, include_array, None)
-}
-
-/// Builds the tracked status snapshot reusing an already-probed raw Slurm
-/// scheduler status (from [`probe_scheduler_status_many`]) instead of re-probing.
-///
-/// The prefetched pair is used only for Slurm-backed records; local records
-/// derive their status from runtime state as usual. Callers that batch probes
-/// over many jobs (sweep status, `diff --across`) thread the batched result
-/// through here so each snapshot avoids a per-job squeue/sacct spawn.
-pub fn build_status_snapshot_with_status(
-    spec_path: &Path,
-    job_id: Option<&str>,
-    options: &SchedulerOptions,
-    prefetched: Option<(SchedulerStatus, Option<QueueDiagnostics>)>,
-) -> Result<StatusSnapshot> {
-    build_status_snapshot_core(spec_path, job_id, options, false, prefetched)
-}
-
-fn build_status_snapshot_core(
-    spec_path: &Path,
-    job_id: Option<&str>,
-    options: &SchedulerOptions,
-    include_array: bool,
-    prefetched: Option<(SchedulerStatus, Option<QueueDiagnostics>)>,
-) -> Result<StatusSnapshot> {
-    let record = load_submission_record(spec_path, job_id)?;
-    let now = unix_timestamp_now();
-    let runtime_state = load_runtime_state(&record);
-    let (scheduler, queue_diagnostics) = match record.backend {
-        SubmissionBackend::Slurm => {
-            let (raw_scheduler, queue_diagnostics) =
-                prefetched.unwrap_or_else(|| probe_status_components(&record.job_id, options));
-            (
-                reconcile_scheduler_status(raw_scheduler, record.submitted_at, None, now),
-                queue_diagnostics,
-            )
-        }
-        SubmissionBackend::Local => (build_local_scheduler_status(runtime_state.as_ref()), None),
-    };
-    let batch_log = build_batch_log_status(&record.batch_log, now);
-    let runtime_state_by_service = runtime_state.as_ref().map(runtime_state_by_service);
-    let mut services = Vec::with_capacity(record.service_logs.len());
-    for (service_name, path) in &record.service_logs {
-        let log_status = build_log_status(path, now);
-        let runtime_state = runtime_state_by_service
-            .as_ref()
-            .and_then(|state| state.get(service_name));
-        let launcher_pid =
-            runtime_state.and_then(|state| active_launcher_pid(state, record.backend));
-        services.push(ServiceLogStatus {
-            service_name: service_name.clone(),
-            path: path.clone(),
-            present: log_status.present,
-            updated_age_seconds: log_status.updated_age_seconds,
-            updated_at: log_status.updated_at,
-            log_path: runtime_state
-                .and_then(|state| state.log_path.clone())
-                .or_else(|| Some(path.clone())),
-            step_name: runtime_state.and_then(|state| state.step_name.clone()),
-            launch_index: runtime_state.and_then(|state| state.launch_index),
-            launcher_pid,
-            healthy: runtime_state
-                .and_then(|state| launcher_pid.map(|_| state.healthy.unwrap_or(false))),
-            completed_successfully: runtime_state.and_then(|state| state.completed_successfully),
-            readiness_configured: runtime_state.and_then(|state| state.readiness_configured),
-            status: Some(
-                derive_service_status(&scheduler, runtime_state, record.backend).to_string(),
-            ),
-            failure_policy_mode: runtime_state.and_then(|state| state.failure_policy_mode.clone()),
-            restart_count: runtime_state.and_then(|state| state.restart_count),
-            max_restarts: runtime_state.and_then(|state| state.max_restarts),
-            window_seconds: runtime_state.and_then(|state| state.window_seconds),
-            max_restarts_in_window: runtime_state.and_then(|state| state.max_restarts_in_window),
-            restart_failures_in_window: runtime_state
-                .and_then(|state| active_restart_failures_in_window(state, now))
-                .or_else(|| runtime_state.and_then(|state| state.restart_failures_in_window)),
-            last_exit_code: runtime_state.and_then(|state| state.last_exit_code),
-            started_at: runtime_state.and_then(|state| state.started_at),
-            finished_at: runtime_state.and_then(|state| state.finished_at),
-            duration_seconds: runtime_state.and_then(|state| {
-                state.duration_seconds.or_else(|| {
-                    derive_service_duration_seconds(
-                        state.started_at,
-                        state.finished_at,
-                        now,
-                        launcher_pid.is_some(),
-                    )
-                })
-            }),
-            assertions: runtime_state
-                .and_then(|state| state.assertions.as_ref())
-                .map(ServiceAssertionStatus::from),
-            placement_mode: runtime_state.and_then(|state| state.placement_mode.clone()),
-            nodes: runtime_state.and_then(|state| state.nodes),
-            ntasks: runtime_state.and_then(|state| state.ntasks),
-            ntasks_per_node: runtime_state.and_then(|state| state.ntasks_per_node),
-            nodelist: runtime_state.and_then(|state| state.nodelist.clone()),
-        });
-    }
-    let array = if include_array {
-        Some(build_array_status_snapshot(&record, job_id, options)?)
-    } else {
-        None
-    };
-    let watchdog_started_at = queue_diagnostics
-        .as_ref()
-        .and_then(|queue| queue.start_time.as_deref())
-        .and_then(parse_scheduler_timestamp);
-    let watchdog = super::watchdog::build_watchdog_snapshot(
-        spec_path,
-        &record,
-        &scheduler,
-        watchdog_started_at,
-        now,
-    )
-    .snapshot;
-    let expected_nodes = super::stats::expected_nodes_for_record(spec_path, &record);
-    let telemetry_coverage =
-        super::stats::load_collector_coverage_summaries(&record, expected_nodes);
-
-    Ok(StatusSnapshot {
-        log_dir: log_dir_for_record(&record),
-        batch_log,
-        record,
-        scheduler,
-        queue_diagnostics,
-        array,
-        verification: None,
-        services,
-        telemetry_coverage,
-        watchdog,
-        attempt: runtime_state.as_ref().and_then(|state| state.attempt),
-        is_resume: runtime_state.as_ref().and_then(|state| state.is_resume),
-        resume_dir: runtime_state
-            .as_ref()
-            .and_then(|state| state.resume_dir.clone()),
-    })
-}
-
-fn derive_service_duration_seconds(
+pub(super) fn derive_service_duration_seconds(
     started_at: Option<u64>,
     finished_at: Option<u64>,
     now: u64,
@@ -493,7 +325,7 @@ fn derive_service_duration_seconds(
     }
 }
 
-fn active_launcher_pid(
+pub(super) fn active_launcher_pid(
     state: &ServiceRuntimeStateEntry,
     backend: SubmissionBackend,
 ) -> Option<u32> {
@@ -504,7 +336,7 @@ fn active_launcher_pid(
     }
 }
 
-fn derive_service_status(
+pub(super) fn derive_service_status(
     scheduler: &SchedulerStatus,
     state: Option<&ServiceRuntimeStateEntry>,
     backend: SubmissionBackend,
@@ -1057,7 +889,7 @@ pub(crate) fn stats_unavailable_reason(scheduler: &SchedulerStatus) -> String {
     }
 }
 
-fn probe_status_components(
+pub(super) fn probe_status_components(
     job_id: &str,
     options: &SchedulerOptions,
 ) -> (SchedulerStatus, Option<QueueDiagnostics>) {
@@ -1619,6 +1451,7 @@ pub(crate) fn cancel_job(job_id: &str, scancel_bin: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use crate::job::runtime_state::{ServiceRuntimeStateEntry, ServiceRuntimeStateFile};
+    use crate::time_util::unix_timestamp_now;
 
     use super::super::SUBMISSION_SCHEMA_VERSION;
     use super::super::model::{RequestedWalltime, SubmissionKind};

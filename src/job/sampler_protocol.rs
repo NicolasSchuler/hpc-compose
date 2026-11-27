@@ -1,6 +1,13 @@
+use anyhow::{Context, Result};
 use serde::Deserialize;
 
-use super::stats::CollectorStatus;
+use super::analytics::{find_tres_value, parse_tres_map};
+use super::metadata_io::read_json;
+use super::model::SubmissionRecord;
+use super::telemetry::{
+    CollectorCoverageSummary, CollectorStatus, StepStats, collector_coverage_summaries,
+    metrics_dir_for_record,
+};
 
 #[derive(Debug, Deserialize)]
 pub(super) struct SamplerMetaFile {
@@ -85,6 +92,48 @@ pub(super) struct SlurmSampleRow {
     pub(super) max_rss: Option<String>,
     pub(super) alloc_tres: Option<String>,
     pub(super) tres_usage_in_ave: Option<String>,
+}
+
+/// Reads only sampler metadata to summarize coverage for a tracked job.
+#[must_use]
+pub fn load_collector_coverage_summaries(
+    record: &SubmissionRecord,
+    expected_nodes: u32,
+) -> Vec<CollectorCoverageSummary> {
+    let meta_path = metrics_dir_for_record(record).join("meta.json");
+    read_json::<SamplerMetaFile>(&meta_path)
+        .map(|meta| collector_coverage_summaries(&meta.collectors, expected_nodes))
+        .unwrap_or_default()
+}
+
+pub(crate) fn step_from_slurm_sample_row(row: SlurmSampleRow) -> Result<StepStats> {
+    let step_id = required_json_string("step_id", row.step_id)?;
+    let alloc_tres = row.alloc_tres.unwrap_or_default();
+    let tres_usage_in_ave = row.tres_usage_in_ave.unwrap_or_default();
+    let alloc_tres_map = parse_tres_map(&alloc_tres)
+        .context(format!("failed to parse AllocTRES for step '{step_id}'"))?;
+    let usage_tres_in_ave_map = parse_tres_map(&tres_usage_in_ave).context(format!(
+        "failed to parse TRESUsageInAve for step '{step_id}'"
+    ))?;
+
+    Ok(StepStats {
+        step_id,
+        ntasks: row.ntasks.unwrap_or_default(),
+        ave_cpu: row.ave_cpu.unwrap_or_default(),
+        ave_rss: row.ave_rss.unwrap_or_default(),
+        max_rss: row.max_rss.unwrap_or_default(),
+        alloc_tres: alloc_tres.clone(),
+        tres_usage_in_ave: tres_usage_in_ave.clone(),
+        gpu_count: find_tres_value(&alloc_tres_map, "gres/gpu"),
+        gpu_util: find_tres_value(&usage_tres_in_ave_map, "gres/gpuutil"),
+        gpu_mem: find_tres_value(&usage_tres_in_ave_map, "gres/gpumem"),
+        alloc_tres_map,
+        usage_tres_in_ave_map,
+    })
+}
+
+fn required_json_string(field: &str, value: Option<String>) -> Result<String> {
+    value.context(format!("missing required field '{field}'"))
 }
 
 #[cfg(test)]

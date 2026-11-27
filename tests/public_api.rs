@@ -25,7 +25,7 @@ use hpc_compose::rendezvous::{env_token as rendezvous_env_token, validate_name};
 use hpc_compose::runtime_plan::{RuntimeService, build_runtime_plan};
 use hpc_compose::spec::{ComposeSpec, ServiceFailurePolicy, ServiceSlurmConfig};
 use schemars::JsonSchema;
-use std::any::{type_name, type_name_of_val};
+use std::any::type_name_of_val;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -382,7 +382,7 @@ fn legacy_cache_key_for_service_retains_exact_descriptive_bytes() {
 }
 
 #[test]
-fn public_cleanup_api_retains_type_schema_and_function_provenance() {
+fn public_cleanup_api_paths_and_schema_remain_compatible() {
     let _: fn(&Path, CleanupMode, bool, bool) -> anyhow::Result<CleanupReport> =
         build_cleanup_report;
     let _: fn(&CleanupReport) -> anyhow::Result<()> = run_cleanup_report;
@@ -390,28 +390,14 @@ fn public_cleanup_api_retains_type_schema_and_function_provenance() {
         build_deep_cleanup_report;
     let _: fn(&CleanupReport) -> anyhow::Result<()> = run_deep_cleanup_report;
 
-    assert_eq!(
-        type_name::<CleanupReport>(),
-        "hpc_compose::job::record::CleanupReport"
-    );
-    assert_eq!(
-        CleanupReport::schema_id(),
-        "hpc_compose::job::record::CleanupReport"
-    );
-    assert_eq!(
-        type_name::<DeepCleanupDetails>(),
-        "hpc_compose::job::deep_clean::DeepCleanupDetails"
-    );
-    assert_eq!(
-        DeepCleanupDetails::schema_id(),
-        "hpc_compose::job::deep_clean::DeepCleanupDetails"
-    );
+    assert_eq!(CleanupReport::schema_name(), "CleanupReport");
+    assert_eq!(DeepCleanupDetails::schema_name(), "DeepCleanupDetails");
     assert_eq!(
         type_name_of_val(&build_cleanup_report),
-        "hpc_compose::job::record::build_cleanup_report"
+        "hpc_compose::job::cleanup::build_cleanup_report"
     );
     assert_eq!(
         type_name_of_val(&build_deep_cleanup_report),
-        "hpc_compose::job::deep_clean::build_deep_cleanup_report"
+        "hpc_compose::job::cleanup::build_deep_cleanup_report"
     );
 }

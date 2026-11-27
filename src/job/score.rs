@@ -9,7 +9,9 @@ use crate::memory::parse_slurm_memory_request_bytes;
 use crate::runtime_plan::RuntimePlan;
 use crate::spec::{gres_gpu_count, parse_slurm_time_limit};
 
-use super::accounting::{AccountingSnapshot, build_accounting_snapshot, observed_elapsed_seconds};
+use super::accounting::{
+    AccountingRow, AccountingSnapshot, build_accounting_snapshot, observed_elapsed_seconds,
+};
 use super::analytics::{
     estimated_step_memory_bytes, find_tres_value, format_bytes_gib, gpu_device_key, parse_f64,
     parse_u64, tres_gpu_count, tres_memory_bytes,
@@ -19,12 +21,14 @@ use super::model::{SubmissionBackend, SubmissionRecord};
 use super::rightsize::{RightsizeConfidence, RightsizeRecommendation, build_rightsize_report};
 use super::sampler_protocol::{
     GpuDeviceSampleRow, GpuProcessSampleRow, SamplerMetaFile, SlurmSampleRow,
+    step_from_slurm_sample_row,
 };
-use super::scheduler::{build_status_snapshot, parse_scheduler_timestamp, scheduler_source_label};
-use super::stats::{
-    CollectorCoverage, CollectorCoverageSummary, CollectorStatus, SchedulerOptions, StepStats,
+use super::scheduler::{SchedulerOptions, parse_scheduler_timestamp, scheduler_source_label};
+use super::stats::{StatsOptions, probe_step_stats};
+use super::status::build_status_snapshot;
+use super::telemetry::{
+    CollectorCoverage, CollectorCoverageSummary, CollectorStatus, StepStats,
     collector_coverage_summaries, effective_collector_coverage, metrics_dir_for_record,
-    probe_step_stats, step_from_slurm_sample_row,
 };
 
 const GPU_ACTIVE_UTILIZATION_PERCENT: f64 = 5.0;
@@ -253,7 +257,7 @@ pub fn build_efficiency_score_report(
     let rightsize = build_rightsize_report(
         plan,
         record,
-        &super::StatsOptions {
+        &StatsOptions {
             scheduler: options.scheduler.clone(),
             sstat_bin: options.sstat_bin.clone(),
             accounting: false,
@@ -997,7 +1001,7 @@ fn observed_memory_bytes(
     observed.into_iter().max()
 }
 
-fn primary_accounting_rows(accounting: &AccountingSnapshot) -> Option<Vec<&super::AccountingRow>> {
+fn primary_accounting_rows(accounting: &AccountingSnapshot) -> Option<Vec<&AccountingRow>> {
     if accounting.rows.is_empty() {
         return None;
     }
@@ -1176,7 +1180,7 @@ mod tests {
 
     fn allocation_coverage() -> CollectorCoverage {
         CollectorCoverage {
-            scope: super::super::stats::CollectorCoverageScope::Allocation,
+            scope: super::super::telemetry::CollectorCoverageScope::Allocation,
             expected_nodes: 1,
             observed_nodes: 1,
             degraded: false,
@@ -1499,7 +1503,7 @@ mod tests {
             },
         );
         let coverage = CollectorCoverage {
-            scope: super::super::stats::CollectorCoverageScope::BatchNode,
+            scope: super::super::telemetry::CollectorCoverageScope::BatchNode,
             expected_nodes: 4,
             observed_nodes: 1,
             degraded: true,

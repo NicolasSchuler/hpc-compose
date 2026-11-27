@@ -12,19 +12,32 @@ use sha2::{Digest, Sha256};
 
 use crate::path_util::absolute_path_cwd;
 use crate::runtime_plan::RuntimePlan;
-use crate::time_util::{SECONDS_PER_DAY, unix_timestamp_now};
+use crate::time_util::unix_timestamp_now;
 use crate::tracked_paths;
 
-use super::SUBMISSION_SCHEMA_VERSION;
 use super::annotation_policy;
 use super::batch_log::batch_log_path_for_backend;
-use super::deep_clean::DeepCleanupDetails;
 use super::metadata_io::{read_json, read_json_optional, write_json};
 use super::model::{
-    JobNote, RequestedWalltime, SubmissionBackend, SubmissionKind, SubmissionRecord,
-    SubmissionRecordBuildOptions, SweepTrialMetadata,
+    JobNote, RequestedWalltime, SUBMISSION_SCHEMA_VERSION, SubmissionBackend, SubmissionKind,
+    SubmissionRecord, SubmissionRecordBuildOptions, SweepTrialMetadata,
 };
 use super::provenance::JobProvenance;
+
+pub(super) const PRUNED_SCAN_DIR_NAMES: &[&str] = &[
+    ".git",
+    ".hg",
+    ".svn",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
+    ".venv",
+    "target",
+    "node_modules",
+    "__pycache__",
+    "venv",
+];
 
 /// One tracked job discovered from recorded submission metadata.
 #[allow(missing_docs)]
@@ -71,44 +84,6 @@ fn is_zero(value: &usize) -> bool {
 pub struct JobInventoryScan {
     pub scan_root: PathBuf,
     pub jobs: Vec<JobInventoryEntry>,
-}
-
-/// Planned or executed tracked-job cleanup report.
-#[allow(missing_docs)]
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-pub struct CleanupReport {
-    pub compose_file: PathBuf,
-    pub mode: String,
-    pub dry_run: bool,
-    pub removed_job_ids: Vec<String>,
-    pub kept_job_ids: Vec<String>,
-    pub latest_pointer_job_id_before: Option<String>,
-    pub latest_job_id_before: Option<String>,
-    pub latest_job_id_after: Option<String>,
-    pub total_bytes_reclaimed: Option<u64>,
-    pub jobs: Vec<CleanupJobReport>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deep: Option<DeepCleanupDetails>,
-}
-
-/// Cleanup planning details for one tracked job.
-#[allow(missing_docs)]
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-pub struct CleanupJobReport {
-    #[serde(flatten)]
-    pub inventory: JobInventoryEntry,
-    pub selected: bool,
-    pub bytes_reclaimed: Option<u64>,
-    #[serde(skip)]
-    pub removable_paths: Vec<PathBuf>,
-}
-
-/// Cleanup selection strategy.
-#[allow(missing_docs)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CleanupMode {
-    Age { age_days: u64 },
-    AllExceptLatest,
 }
 
 /// Returns the `.hpc-compose` metadata directory for a compose file.
@@ -667,20 +642,6 @@ pub fn scan_job_records(spec_path: &Path) -> Result<Vec<SubmissionRecord>> {
     )
 }
 
-/// Removes tracked job metadata older than the given age in days.
-pub fn clean_by_age(spec_path: &Path, age_days: u64) -> Result<CleanupReport> {
-    let report = build_cleanup_report(spec_path, CleanupMode::Age { age_days }, false, false)?;
-    run_cleanup_report(&report)?;
-    Ok(report)
-}
-
-/// Removes all tracked job metadata except the latest record.
-pub fn clean_all_except_latest(spec_path: &Path) -> Result<CleanupReport> {
-    let report = build_cleanup_report(spec_path, CleanupMode::AllExceptLatest, false, false)?;
-    run_cleanup_report(&report)?;
-    Ok(report)
-}
-
 /// Scans the repo tree for tracked job records.
 pub fn scan_job_inventory(scan_start: &Path, include_disk_usage: bool) -> Result<JobInventoryScan> {
     let scan_root = crate::path_util::repo_root_or_cwd(scan_start);
@@ -734,167 +695,6 @@ pub fn find_submission_record_in_repo(scan_start: &Path, job_id: &str) -> Result
             inventory.scan_root.display()
         ),
     }
-}
-
-/// Builds the tracked-job cleanup report for a compose context.
-pub fn build_cleanup_report(
-    spec_path: &Path,
-    mode: CleanupMode,
-    include_disk_usage: bool,
-    dry_run: bool,
-) -> Result<CleanupReport> {
-    let compose_file = absolute_path_cwd(spec_path)?;
-    let metadata_root = metadata_root_for(&compose_file);
-    let now = unix_timestamp_now();
-    let latest_pointer_job_id_before =
-        read_latest_pointer_job_id(&metadata_root, SubmissionKind::Main)?;
-    let inventory =
-        build_inventory_entries_for_metadata_root(&metadata_root, include_disk_usage, now)?;
-    let latest_job_id_before = inventory
-        .iter()
-        .find(|entry| entry.kind == SubmissionKind::Main && entry.is_latest)
-        .map(|entry| entry.job_id.clone());
-    let cutoff = match mode {
-        CleanupMode::Age { age_days } => Some(now.saturating_sub(age_days * SECONDS_PER_DAY)),
-        CleanupMode::AllExceptLatest => None,
-    };
-
-    let jobs = inventory
-        .into_iter()
-        .map(|entry| {
-            let selected = match mode {
-                CleanupMode::Age { .. } => entry.submitted_at < cutoff.unwrap_or(0),
-                CleanupMode::AllExceptLatest => !entry.is_latest,
-            };
-            let removable_paths = removable_paths_for_job(&entry);
-            let bytes_reclaimed = if selected && include_disk_usage {
-                entry.disk_usage_bytes
-            } else {
-                None
-            };
-            CleanupJobReport {
-                inventory: entry,
-                selected,
-                bytes_reclaimed,
-                removable_paths,
-            }
-        })
-        .collect::<Vec<_>>();
-
-    let removed_job_ids = jobs
-        .iter()
-        .filter(|job| job.selected)
-        .map(|job| job.inventory.job_id.clone())
-        .collect::<Vec<_>>();
-    let kept_job_ids = jobs
-        .iter()
-        .filter(|job| !job.selected)
-        .map(|job| job.inventory.job_id.clone())
-        .collect::<Vec<_>>();
-    let latest_job_id_after = jobs
-        .iter()
-        .filter(|job| !job.selected && job.inventory.kind == SubmissionKind::Main)
-        .max_by(|left, right| compare_records(&left.inventory, &right.inventory))
-        .map(|job| job.inventory.job_id.clone());
-    let total_bytes_reclaimed = if include_disk_usage {
-        Some(
-            jobs.iter()
-                .filter_map(|job| job.bytes_reclaimed)
-                .fold(0_u64, u64::saturating_add),
-        )
-    } else {
-        None
-    };
-
-    Ok(CleanupReport {
-        compose_file,
-        mode: cleanup_mode_label(mode).to_string(),
-        dry_run,
-        removed_job_ids,
-        kept_job_ids,
-        latest_pointer_job_id_before,
-        latest_job_id_before,
-        latest_job_id_after,
-        total_bytes_reclaimed,
-        jobs,
-        deep: None,
-    })
-}
-
-/// Executes the tracked-job cleanup report generated by [`build_cleanup_report`].
-pub fn run_cleanup_report(report: &CleanupReport) -> Result<()> {
-    if report.jobs.iter().any(|job| job.selected) {
-        validate_managed_record_directories(&report.compose_file)?;
-    }
-    // Validate the entire destructive plan before removing its first path. The
-    // skipped serde field is intentionally not trusted here: library callers
-    // can still construct or mutate a report in memory.
-    let mut plans = Vec::new();
-    for job in report.jobs.iter().filter(|job| job.selected) {
-        let claimed_paths = validate_cleanup_job(report, job)?;
-        let record_path = job.inventory.record_path.clone();
-        let record_lock = lock_submission_record(&record_path)?;
-        let metadata = fs::symlink_metadata(&record_path).with_context(|| {
-            format!("failed to inspect cleanup record {}", record_path.display())
-        })?;
-        if !metadata.file_type().is_file() {
-            bail!(
-                "unsafe cleanup plan for job {:?}: record {} is not a regular file",
-                job.inventory.job_id,
-                record_path.display()
-            );
-        }
-        let metadata_root = metadata_root_for(&report.compose_file);
-        let record = validate_submission_record_for_metadata_root(
-            read_json(&record_path)?,
-            &record_path,
-            &metadata_root,
-            true,
-        )?;
-        validate_owned_removal_parents(&record, &record_path)?;
-        let evidence_lock =
-            super::evidence::lock_run_evidence_for_removal(&record.compose_file, &record.job_id)?;
-        let persisted_paths = removable_paths_from_paths(
-            &record_path,
-            &runtime_job_root_for_record(&record),
-            &metadata_root.join(&record.job_id),
-            &tracked_paths::enroot_runtime_job_dir(&record.cache_dir, &record.job_id),
-            &tracked_paths::run_evidence_dir_for(&record.compose_file, &record.job_id),
-            record
-                .batch_log_managed
-                .then_some(record.batch_log.as_path()),
-        );
-        if claimed_paths != persisted_paths {
-            bail!(
-                "unsafe cleanup plan for job {:?}: inventory paths do not match the persisted submission record",
-                job.inventory.job_id
-            );
-        }
-        plans.push((record_lock, evidence_lock, record, persisted_paths));
-    }
-    // Phase one removes only owned payload paths. Keep every canonical record,
-    // record lock, and evidence lock alive until all payload removals succeed,
-    // so any failure remains retryable and pointer repair follows the global
-    // record -> evidence -> latest lock order.
-    for (_record_lock, _evidence_lock, record, paths) in &plans {
-        let record_path = checked_record_path_for_job_id(&record.compose_file, &record.job_id)?;
-        validate_owned_removal_parents(record, &record_path)?;
-        let normalized_record_path = normalized(&record_path);
-        for path in paths {
-            if normalized(path) == normalized_record_path {
-                continue;
-            }
-            remove_path_if_present(path)?;
-        }
-    }
-    // Phase two commits canonical-record deletion only after every selected
-    // job's owned paths are gone. The guards in `plans` intentionally remain
-    // live through latest-pointer repair.
-    for (_record_lock, _evidence_lock, record, _paths) in &plans {
-        let record_path = checked_record_path_for_job_id(&record.compose_file, &record.job_id)?;
-        remove_path_if_present(&record_path)?;
-    }
-    repair_latest_records(&report.compose_file)
 }
 
 /// Loads one tracked submission record, defaulting to the latest job.
@@ -999,7 +799,7 @@ fn validate_submission_record_fields(record: &SubmissionRecord, path: &Path) -> 
     Ok(())
 }
 
-fn validate_job_id_component(job_id: &str, path: &Path) -> Result<()> {
+pub(super) fn validate_job_id_component(job_id: &str, path: &Path) -> Result<()> {
     let mut components = Path::new(job_id).components();
     let is_one_normal_component = matches!(
         (components.next(), components.next()),
@@ -1016,7 +816,7 @@ fn validate_job_id_component(job_id: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn checked_record_path_for_job_id(compose_file: &Path, job_id: &str) -> Result<PathBuf> {
+pub(super) fn checked_record_path_for_job_id(compose_file: &Path, job_id: &str) -> Result<PathBuf> {
     let jobs_dir = jobs_dir_for(compose_file);
     validate_job_id_component(job_id, &jobs_dir)?;
     Ok(jobs_dir.join(format!("{job_id}.json")))
@@ -1068,7 +868,7 @@ fn ensure_managed_record_directories(compose_file: &Path) -> Result<()> {
     )
 }
 
-fn validate_managed_record_directories(compose_file: &Path) -> Result<()> {
+pub(super) fn validate_managed_record_directories(compose_file: &Path) -> Result<()> {
     ensure!(
         managed_record_directories_exist(compose_file)?,
         "managed record directories for {} do not exist",
@@ -1192,7 +992,9 @@ fn submission_record_lock_path(record_path: &Path) -> PathBuf {
     record_path.with_extension("json.lock")
 }
 
-fn lock_submission_record(record_path: &Path) -> Result<crate::secure_io::StrictFlockGuard> {
+pub(super) fn lock_submission_record(
+    record_path: &Path,
+) -> Result<crate::secure_io::StrictFlockGuard> {
     let lock_path = submission_record_lock_path(record_path);
     crate::secure_io::acquire_flock_strict(
         &lock_path,
@@ -1223,7 +1025,7 @@ fn lock_latest_pointer(latest_path: &Path) -> Result<crate::secure_io::StrictFlo
     .with_context(|| format!("failed to lock latest pointer {}", latest_path.display()))
 }
 
-fn normalized(path: &Path) -> PathBuf {
+pub(super) fn normalized(path: &Path) -> PathBuf {
     crate::path_util::normalize_path(path.to_path_buf())
 }
 
@@ -1235,7 +1037,7 @@ fn paths_equivalent(left: &Path, right: &Path) -> bool {
         }
 }
 
-fn validate_direct_job_child(
+pub(super) fn validate_direct_job_child(
     label: &str,
     candidate: &Path,
     parent: &Path,
@@ -1344,7 +1146,7 @@ fn validate_submission_record_location(
     Ok(())
 }
 
-fn validate_submission_record_for_metadata_root(
+pub(super) fn validate_submission_record_for_metadata_root(
     record: SubmissionRecord,
     record_path: &Path,
     metadata_root: &Path,
@@ -1374,7 +1176,10 @@ fn validate_managed_removal_parent(label: &str, parent: &Path) -> Result<()> {
     }
 }
 
-fn validate_owned_removal_parents(record: &SubmissionRecord, record_path: &Path) -> Result<()> {
+pub(super) fn validate_owned_removal_parents(
+    record: &SubmissionRecord,
+    record_path: &Path,
+) -> Result<()> {
     let record_parent = record_path
         .parent()
         .context("canonical submission record has no parent")?;
@@ -1477,21 +1282,7 @@ fn scan_inventory_recursive(
         // bounded on large working trees. Do not skip every hidden directory:
         // gitignored work dirs such as `.tmp/...` can contain compose-local
         // `.hpc-compose` metadata from real smoke runs.
-        if matches!(
-            name.as_ref(),
-            ".git"
-                | ".hg"
-                | ".svn"
-                | ".mypy_cache"
-                | ".pytest_cache"
-                | ".ruff_cache"
-                | ".tox"
-                | ".venv"
-                | "target"
-                | "node_modules"
-                | "__pycache__"
-                | "venv"
-        ) {
+        if PRUNED_SCAN_DIR_NAMES.contains(&name.as_ref()) {
             continue;
         }
         scan_inventory_recursive(&path, include_disk_usage, now, jobs)?;
@@ -1500,7 +1291,7 @@ fn scan_inventory_recursive(
     Ok(())
 }
 
-fn build_inventory_entries_for_metadata_root(
+pub(super) fn build_inventory_entries_for_metadata_root(
     metadata_root: &Path,
     include_disk_usage: bool,
     now: u64,
@@ -1616,7 +1407,7 @@ fn scan_job_records_with_paths(metadata_root: &Path) -> Result<Vec<(PathBuf, Sub
     Ok(records)
 }
 
-fn read_latest_pointer_job_id(
+pub(super) fn read_latest_pointer_job_id(
     metadata_root: &Path,
     kind: SubmissionKind,
 ) -> Result<Option<String>> {
@@ -1675,14 +1466,7 @@ fn resolved_latest_job_id(
     Some(newest.1.job_id.clone())
 }
 
-fn cleanup_mode_label(mode: CleanupMode) -> &'static str {
-    match mode {
-        CleanupMode::Age { .. } => "age",
-        CleanupMode::AllExceptLatest => "all_except_latest",
-    }
-}
-
-fn compare_records(left: &JobInventoryEntry, right: &JobInventoryEntry) -> Ordering {
+pub(super) fn compare_records(left: &JobInventoryEntry, right: &JobInventoryEntry) -> Ordering {
     left.submitted_at
         .cmp(&right.submitted_at)
         .then_with(|| left.job_id.cmp(&right.job_id))
@@ -1694,127 +1478,7 @@ fn compare_submission_records(left: &SubmissionRecord, right: &SubmissionRecord)
         .then_with(|| left.job_id.cmp(&right.job_id))
 }
 
-fn removable_paths_for_job(job: &JobInventoryEntry) -> Vec<PathBuf> {
-    removable_paths_from_paths(
-        &job.record_path,
-        &job.runtime_job_root,
-        &job.legacy_runtime_job_root,
-        &job.runtime_cache_dir,
-        &tracked_paths::run_evidence_dir_for(&job.compose_file, &job.job_id),
-        job.batch_log_managed.then_some(job.batch_log.as_path()),
-    )
-}
-
-fn validate_cleanup_job(report: &CleanupReport, job: &CleanupJobReport) -> Result<Vec<PathBuf>> {
-    let inventory = &job.inventory;
-    let fail = |message: String| {
-        anyhow::anyhow!(
-            "unsafe cleanup plan for job {:?}: {message}",
-            inventory.job_id
-        )
-    };
-    validate_job_id_component(&inventory.job_id, &inventory.record_path)
-        .map_err(|err| fail(err.to_string()))?;
-
-    let compose_file = normalized(&report.compose_file);
-    if normalized(&inventory.compose_file) != compose_file {
-        return Err(fail(format!(
-            "record compose file {} does not match report compose file {}",
-            inventory.compose_file.display(),
-            report.compose_file.display()
-        )));
-    }
-    let metadata_root = normalized(&metadata_root_for(&compose_file));
-    if normalized(&inventory.compose_metadata_root) != metadata_root {
-        return Err(fail(format!(
-            "metadata root {} does not match {}",
-            inventory.compose_metadata_root.display(),
-            metadata_root.display()
-        )));
-    }
-    let expected_record_path = metadata_root
-        .join(tracked_paths::JOBS_DIR_NAME)
-        .join(format!("{}.json", inventory.job_id));
-    if normalized(&inventory.record_path) != expected_record_path {
-        return Err(fail(format!(
-            "record path {} does not match {}",
-            inventory.record_path.display(),
-            expected_record_path.display()
-        )));
-    }
-
-    let runtime_parent = inventory.runtime_job_root.parent().ok_or_else(|| {
-        fail(format!(
-            "runtime root {} has no parent",
-            inventory.runtime_job_root.display()
-        ))
-    })?;
-    validate_direct_job_child(
-        "runtime root",
-        &inventory.runtime_job_root,
-        runtime_parent,
-        &inventory.job_id,
-        &inventory.record_path,
-    )
-    .map_err(|err| fail(err.to_string()))?;
-    let expected_legacy_root = metadata_root.join(&inventory.job_id);
-    if normalized(&inventory.legacy_runtime_job_root) != expected_legacy_root {
-        return Err(fail(format!(
-            "legacy runtime root {} does not match {}",
-            inventory.legacy_runtime_job_root.display(),
-            expected_legacy_root.display()
-        )));
-    }
-    let runtime_cache_parent = inventory.runtime_cache_dir.parent().ok_or_else(|| {
-        fail(format!(
-            "runtime cache directory {} has no parent",
-            inventory.runtime_cache_dir.display()
-        ))
-    })?;
-    if runtime_cache_parent.file_name()
-        != Some(std::ffi::OsStr::new(tracked_paths::ENROOT_RUNTIME_DIR_NAME))
-    {
-        return Err(fail(format!(
-            "runtime cache directory {} is not under a managed '{}' directory",
-            inventory.runtime_cache_dir.display(),
-            tracked_paths::ENROOT_RUNTIME_DIR_NAME
-        )));
-    }
-    validate_direct_job_child(
-        "runtime cache directory",
-        &inventory.runtime_cache_dir,
-        runtime_cache_parent,
-        &inventory.job_id,
-        &inventory.record_path,
-    )
-    .map_err(|err| fail(err.to_string()))?;
-    if inventory.batch_log_managed {
-        let filename =
-            tracked_paths::DEFAULT_BATCH_LOG_FILE_PATTERN.replace("%j", &inventory.job_id);
-        let expected_batch_log = normalized(
-            &runtime_parent
-                .join(tracked_paths::LOGS_DIR_NAME)
-                .join(filename),
-        );
-        if normalized(&inventory.batch_log) != expected_batch_log {
-            return Err(fail(format!(
-                "managed batch log {} does not match {}",
-                inventory.batch_log.display(),
-                expected_batch_log.display()
-            )));
-        }
-    }
-
-    let expected_paths = removable_paths_for_job(inventory);
-    if job.removable_paths != expected_paths {
-        return Err(fail(
-            "removable paths differ from the paths derived from validated inventory".into(),
-        ));
-    }
-    Ok(expected_paths)
-}
-
-fn removable_paths_from_paths(
+pub(super) fn removable_paths_from_paths(
     record_path: &Path,
     runtime_job_root: &Path,
     legacy_runtime_job_root: &Path,
@@ -1875,7 +1539,7 @@ fn size_of_path(path: &Path) -> Result<u64> {
     Ok(total)
 }
 
-fn remove_path_if_present(path: &Path) -> Result<()> {
+pub(super) fn remove_path_if_present(path: &Path) -> Result<()> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -1906,7 +1570,7 @@ fn remove_path_if_present(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn repair_latest_records(compose_file: &Path) -> Result<()> {
+pub(super) fn repair_latest_records(compose_file: &Path) -> Result<()> {
     if !managed_record_directories_exist(compose_file)? {
         return Ok(());
     }
@@ -1947,6 +1611,30 @@ fn repair_latest_record_for_kind_locked(
 }
 
 #[cfg(test)]
+pub(super) fn tracked_record(
+    compose: &Path,
+    job_id: &str,
+    submitted_at: u64,
+    kind: &str,
+) -> SubmissionRecord {
+    let submit_dir = compose.parent().expect("compose parent");
+    serde_json::from_value(serde_json::json!({
+        "schema_version": SUBMISSION_SCHEMA_VERSION,
+        "backend": "slurm",
+        "kind": kind,
+        "job_id": job_id,
+        "submitted_at": submitted_at,
+        "compose_file": compose,
+        "submit_dir": submit_dir,
+        "script_path": submit_dir.join("run.sbatch"),
+        "cache_dir": submit_dir.join("cache"),
+        "batch_log": submit_dir.join("logs/x.out"),
+        "service_logs": {}
+    }))
+    .expect("tracked record")
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1982,15 +1670,6 @@ mod tests {
         let cache = PathBuf::new();
         let paths = removable_paths_from_paths(&record, &runtime, &legacy, &cache, &cache, None);
         assert_eq!(paths.len(), 3);
-    }
-
-    #[test]
-    fn cleanup_mode_label_matches_variants() {
-        assert_eq!(cleanup_mode_label(CleanupMode::Age { age_days: 7 }), "age");
-        assert_eq!(
-            cleanup_mode_label(CleanupMode::AllExceptLatest),
-            "all_except_latest"
-        );
     }
 
     #[test]
@@ -2254,29 +1933,6 @@ mod tests {
         assert!(record.notes[1].created_at >= record.notes[0].created_at);
     }
 
-    fn tracked_record(
-        compose: &Path,
-        job_id: &str,
-        submitted_at: u64,
-        kind: &str,
-    ) -> SubmissionRecord {
-        let submit_dir = compose.parent().expect("compose parent");
-        serde_json::from_value(serde_json::json!({
-            "schema_version": SUBMISSION_SCHEMA_VERSION,
-            "backend": "slurm",
-            "kind": kind,
-            "job_id": job_id,
-            "submitted_at": submitted_at,
-            "compose_file": compose,
-            "submit_dir": submit_dir,
-            "script_path": submit_dir.join("run.sbatch"),
-            "cache_dir": submit_dir.join("cache"),
-            "batch_log": submit_dir.join("logs/x.out"),
-            "service_logs": {}
-        }))
-        .expect("tracked record")
-    }
-
     #[test]
     fn writing_a_record_initializes_idempotent_run_evidence() {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
@@ -2389,23 +2045,6 @@ mod tests {
         assert_eq!(evidence.view.notes.len(), 1);
         assert_eq!(evidence.view.notes[0].text, "stable loss");
         assert_eq!(evidence.events.len(), 3, "submitted + tags + note");
-    }
-
-    #[test]
-    fn cleanup_removes_the_per_job_run_evidence_directory() {
-        let tmpdir = tempfile::tempdir().expect("tmpdir");
-        let compose = tmpdir.path().join("compose.yaml");
-        fs::write(&compose, "services: {}\n").expect("compose");
-        write_submission_record(&tracked_record(&compose, "11111", 0, "main")).expect("record");
-        let evidence_root = crate::job::evidence::RunEvidencePaths::for_job(&compose, "11111")
-            .expect("evidence paths")
-            .root;
-        assert!(evidence_root.is_dir(), "write must initialize evidence");
-
-        let report = build_cleanup_report(&compose, CleanupMode::Age { age_days: 0 }, false, false)
-            .expect("cleanup report");
-        run_cleanup_report(&report).expect("cleanup");
-        assert!(!evidence_root.exists(), "cleanup must remove run evidence");
     }
 
     #[test]
@@ -2665,286 +2304,6 @@ mod tests {
             fs::read(&evidence_paths.events).expect("events after"),
             events_before
         );
-    }
-
-    #[test]
-    fn cleanup_skips_unsafe_records_without_touching_outside_sentinels() {
-        struct Case {
-            name: &'static str,
-            file_id: &'static str,
-            record_id: &'static str,
-            configure: fn(&mut SubmissionRecord, &Path) -> PathBuf,
-        }
-
-        let cases = [
-            Case {
-                name: "empty id",
-                file_id: "empty",
-                record_id: "",
-                configure: |record, root| {
-                    record.submit_dir = root.to_path_buf();
-                    metadata_root_for(&record.compose_file).join("sentinel-empty")
-                },
-            },
-            Case {
-                name: "traversal id",
-                file_id: "escape",
-                record_id: "../outside",
-                configure: |record, root| {
-                    record.submit_dir = root.to_path_buf();
-                    root.join("outside/sentinel-traversal")
-                },
-            },
-            Case {
-                name: "mismatched file id",
-                file_id: "alias",
-                record_id: "victim",
-                configure: |record, root| {
-                    record.submit_dir = root.to_path_buf();
-                    metadata_root_for(&record.compose_file).join("victim/sentinel-mismatch")
-                },
-            },
-            Case {
-                name: "unowned managed batch log",
-                file_id: "owned",
-                record_id: "owned",
-                configure: |record, root| {
-                    record.batch_log_managed = true;
-                    record.batch_log = root.join("sentinel-batch.log");
-                    record.batch_log.clone()
-                },
-            },
-        ];
-
-        for case in cases {
-            let tmpdir = tempfile::tempdir().expect("tmpdir");
-            let compose = tmpdir.path().join("compose.yaml");
-            fs::write(&compose, "").expect("compose");
-            let mut record = tracked_record(&compose, case.record_id, 0, "main");
-            let sentinel = (case.configure)(&mut record, tmpdir.path());
-            if let Some(parent) = sentinel.parent() {
-                fs::create_dir_all(parent).expect("sentinel parent");
-            }
-            fs::write(&sentinel, case.name).expect("sentinel");
-
-            let jobs_dir = jobs_dir_for(&compose);
-            fs::create_dir_all(&jobs_dir).expect("jobs dir");
-            let record_path = jobs_dir.join(format!("{}.json", case.file_id));
-            write_json(&record_path, &record).expect("unsafe record fixture");
-
-            let report =
-                build_cleanup_report(&compose, CleanupMode::Age { age_days: 0 }, false, false)
-                    .expect("cleanup planning should degrade past an unsafe record");
-            run_cleanup_report(&report).expect("unsafe records must not break cleanup");
-            assert!(
-                sentinel.exists(),
-                "{} must not remove {}",
-                case.name,
-                sentinel.display()
-            );
-            assert!(
-                report.jobs.is_empty(),
-                "{} should not enter a destructive cleanup plan",
-                case.name
-            );
-            assert!(
-                record_path.exists(),
-                "the skipped record should remain available for diagnosis"
-            );
-        }
-    }
-
-    #[test]
-    fn cleanup_rejects_a_tampered_plan_before_removing_anything() {
-        let tmpdir = tempfile::tempdir().expect("tmpdir");
-        let compose = tmpdir.path().join("compose.yaml");
-        fs::write(&compose, "").expect("compose");
-        write_submission_record(&tracked_record(&compose, "11111", 10, "main")).expect("older");
-        write_submission_record(&tracked_record(&compose, "22222", 20, "main")).expect("newer");
-
-        let outside = tmpdir.path().join("outside/sentinel");
-        fs::create_dir_all(outside.parent().expect("outside parent")).expect("outside parent");
-        fs::write(&outside, "keep").expect("outside sentinel");
-
-        let mut report = build_cleanup_report(&compose, CleanupMode::AllExceptLatest, false, false)
-            .expect("cleanup report");
-        let selected = report
-            .jobs
-            .iter_mut()
-            .find(|job| job.selected)
-            .expect("selected old job");
-        selected.removable_paths.push(outside.clone());
-
-        let err = run_cleanup_report(&report).expect_err("tampered cleanup plan must be rejected");
-        assert!(err.to_string().contains("cleanup plan"), "got: {err}");
-        assert!(outside.exists(), "outside sentinel must survive");
-        assert!(
-            jobs_dir_for(&compose).join("11111.json").exists(),
-            "validation must happen before the first removal"
-        );
-    }
-
-    #[test]
-    fn cleanup_rejects_tampered_inventory_even_when_removal_paths_match_it() {
-        let tmpdir = tempfile::tempdir().expect("tmpdir");
-        let compose = tmpdir.path().join("compose.yaml");
-        fs::write(&compose, "").expect("compose");
-        let mut older = tracked_record(&compose, "11111", 10, "main");
-        older.runtime_root = Some(tmpdir.path().join("owned-runtime"));
-        write_submission_record(&older).expect("older");
-        write_submission_record(&tracked_record(&compose, "22222", 20, "main")).expect("newer");
-
-        let outside_root = tmpdir.path().join("unowned/11111");
-        fs::create_dir_all(&outside_root).expect("outside root");
-        let sentinel = outside_root.join("sentinel");
-        fs::write(&sentinel, "keep").expect("outside sentinel");
-
-        let mut report = build_cleanup_report(&compose, CleanupMode::AllExceptLatest, false, false)
-            .expect("cleanup report");
-        let selected = report
-            .jobs
-            .iter_mut()
-            .find(|job| job.selected)
-            .expect("selected old job");
-        let original_runtime_root = selected.inventory.runtime_job_root.clone();
-        selected.inventory.runtime_job_root = outside_root.clone();
-        selected.removable_paths = selected
-            .removable_paths
-            .iter()
-            .map(|path| {
-                if *path == original_runtime_root {
-                    outside_root.clone()
-                } else {
-                    path.clone()
-                }
-            })
-            .collect();
-
-        let err = run_cleanup_report(&report)
-            .expect_err("cleanup inventory must be checked against the persisted record");
-        assert!(err.to_string().contains("cleanup plan"), "got: {err}");
-        assert!(
-            sentinel.exists(),
-            "unowned job-shaped directory must survive"
-        );
-        assert!(
-            jobs_dir_for(&compose).join("11111.json").exists(),
-            "all selected records must be validated before any removal"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn cleanup_keeps_the_canonical_record_when_owned_path_removal_fails() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let tmpdir = tempfile::tempdir().expect("tmpdir");
-        let compose = tmpdir.path().join("compose.yaml");
-        fs::write(&compose, "services: {}\n").expect("compose");
-        write_submission_record(&tracked_record(&compose, "11111", 10, "main")).expect("older");
-        write_submission_record(&tracked_record(&compose, "22222", 20, "main")).expect("newer");
-        let report = build_cleanup_report(&compose, CleanupMode::AllExceptLatest, false, false)
-            .expect("cleanup report");
-        let evidence_base = metadata_root_for(&compose).join(tracked_paths::RUN_EVIDENCE_DIR_NAME);
-        fs::set_permissions(&evidence_base, fs::Permissions::from_mode(0o500))
-            .expect("make evidence base read-only");
-
-        let error = run_cleanup_report(&report).expect_err("owned path removal must fail");
-        let record_survived = jobs_dir_for(&compose).join("11111.json").exists();
-        fs::set_permissions(&evidence_base, fs::Permissions::from_mode(0o700))
-            .expect("restore evidence base");
-        assert!(error.to_string().contains("remove"), "got: {error:#}");
-        assert!(
-            record_survived,
-            "cleanup must retain the canonical record as its retry authority"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn cleanup_rejects_a_symlinked_evidence_parent_before_external_deletion() {
-        use std::os::unix::fs::symlink;
-
-        let tmpdir = tempfile::tempdir().expect("tmpdir");
-        let compose = tmpdir.path().join("compose.yaml");
-        fs::write(&compose, "services: {}\n").expect("compose");
-        write_submission_record(&tracked_record(&compose, "11111", 10, "main")).expect("older");
-        write_submission_record(&tracked_record(&compose, "22222", 20, "main")).expect("newer");
-        let report = build_cleanup_report(&compose, CleanupMode::AllExceptLatest, false, false)
-            .expect("cleanup report");
-
-        let evidence_parent =
-            metadata_root_for(&compose).join(tracked_paths::RUN_EVIDENCE_DIR_NAME);
-        let original_evidence = metadata_root_for(&compose).join("evidence-original");
-        fs::rename(&evidence_parent, &original_evidence).expect("move real evidence");
-        let outside_parent = tmpdir.path().join("outside-evidence");
-        let outside_job = outside_parent.join("11111");
-        fs::create_dir_all(&outside_job).expect("outside job");
-        let sentinel = outside_job.join("keep");
-        fs::write(&sentinel, "keep").expect("outside sentinel");
-        symlink(&outside_parent, &evidence_parent).expect("evidence parent symlink");
-
-        let error = run_cleanup_report(&report)
-            .expect_err("a managed evidence-parent symlink must fail closed");
-        assert!(error.to_string().contains("evidence"), "got: {error:#}");
-        assert!(
-            sentinel.exists(),
-            "cleanup must not follow the parent symlink"
-        );
-        assert!(
-            jobs_dir_for(&compose).join("11111.json").exists(),
-            "canonical record must remain retryable"
-        );
-    }
-
-    #[test]
-    fn cleanup_waits_for_the_persistent_evidence_lock_before_any_deletion() {
-        use std::sync::mpsc;
-
-        let tmpdir = tempfile::tempdir().expect("tmpdir");
-        let compose = tmpdir.path().join("compose.yaml");
-        fs::write(&compose, "services: {}\n").expect("compose");
-        let older = tracked_record(&compose, "11111", 10, "main");
-        write_submission_record(&older).expect("older");
-        write_submission_record(&tracked_record(&compose, "22222", 20, "main")).expect("newer");
-        let runtime_root = runtime_job_root_for_record(&older);
-        fs::create_dir_all(&runtime_root).expect("runtime root");
-        let sentinel = runtime_root.join("keep");
-        fs::write(&sentinel, "keep").expect("runtime sentinel");
-        let report = build_cleanup_report(&compose, CleanupMode::AllExceptLatest, false, false)
-            .expect("cleanup report");
-        let evidence_paths = crate::job::evidence::RunEvidencePaths::for_job(&compose, "11111")
-            .expect("evidence paths");
-        let evidence_guard = crate::secure_io::acquire_flock_strict(
-            &evidence_paths.lock,
-            crate::secure_io::LockKind::Exclusive,
-            Duration::from_secs(1),
-        )
-        .expect("hold evidence lock");
-
-        let (started_tx, started_rx) = mpsc::channel();
-        let (done_tx, done_rx) = mpsc::channel();
-        let cleanup = std::thread::spawn(move || {
-            started_tx.send(()).expect("cleanup started");
-            done_tx
-                .send(run_cleanup_report(&report))
-                .expect("cleanup result");
-        });
-        started_rx.recv().expect("cleanup started");
-        assert!(
-            done_rx.recv_timeout(Duration::from_millis(200)).is_err(),
-            "cleanup must wait for the evidence lock"
-        );
-        assert!(
-            sentinel.exists(),
-            "no owned path may be deleted before the evidence lock is acquired"
-        );
-        drop(evidence_guard);
-        done_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("cleanup completed")
-            .expect("cleanup result");
-        cleanup.join().expect("cleanup thread");
     }
 
     #[test]

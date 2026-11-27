@@ -871,3 +871,88 @@ fn cache_submodules_form_strict_acyclic_dag() {
         );
     }
 }
+
+#[test]
+fn job_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("job");
+    assert!(
+        facade_super_refs.is_empty(),
+        "job submodules must import directly from sibling submodules rather than through the mod.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "job submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    for leaf in [
+        "analytics",
+        "annotation_policy",
+        "config_snapshot",
+        "file_digest",
+        "metadata_io",
+        "metrics_probe",
+        "provenance",
+        "scheduler_command",
+        "stats_rollup",
+    ] {
+        let deps = &graph[leaf];
+        assert!(
+            deps.is_empty(),
+            "layer-0 job leaf `{leaf}` must have zero sibling dependencies, found {deps:?}"
+        );
+    }
+
+    assert_no_edges(
+        &graph,
+        "record",
+        &[
+            "cleanup",
+            "scheduler",
+            "status",
+            "stats",
+            "watchdog",
+            "verify",
+        ],
+    );
+
+    let telemetry_deps = &graph["telemetry"];
+    assert!(
+        telemetry_deps
+            .iter()
+            .all(|dep| matches!(dep.as_str(), "model" | "record")),
+        "`job::telemetry` may depend only on `model` and `record`, found {telemetry_deps:?}"
+    );
+
+    assert_no_edges(
+        &graph,
+        "sampler_protocol",
+        &["scheduler", "stats", "status", "watchdog", "verify"],
+    );
+    assert_no_edges(
+        &graph,
+        "scheduler",
+        &[
+            "stats",
+            "status",
+            "telemetry",
+            "sampler_protocol",
+            "watchdog",
+            "verify",
+        ],
+    );
+    assert_no_edges(&graph, "watchdog", &["stats", "status", "verify"]);
+    assert_no_edges(&graph, "status", &["stats", "verify"]);
+    assert_no_edges(&graph, "stats", &["status", "verify"]);
+
+    let top_level_consumers = [
+        "bundle", "cleanup", "diff", "history", "logs", "replay", "score", "sweep", "verify",
+    ];
+    for source in graph.keys() {
+        assert_no_edges(&graph, source, &top_level_consumers);
+    }
+}

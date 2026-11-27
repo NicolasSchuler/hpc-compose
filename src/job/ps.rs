@@ -4,8 +4,8 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use super::model::SubmissionRecord;
-use super::scheduler::{PsServiceRow, QueueDiagnostics, SchedulerStatus, build_status_snapshot};
-use super::stats::SchedulerOptions;
+use super::scheduler::{PsServiceRow, QueueDiagnostics, SchedulerOptions, SchedulerStatus};
+use super::status::build_status_snapshot;
 
 /// Compose-style per-service snapshot returned by `ps`.
 #[allow(missing_docs)]

@@ -14,12 +14,14 @@ use crate::spec::{
 use super::analytics::{estimated_step_memory_bytes, find_tres_value, parse_f64, parse_u64};
 use super::metadata_io::read_json;
 use super::model::SubmissionRecord;
-use super::sampler_protocol::{GpuDeviceSampleRow, SamplerMetaFile, SlurmSampleRow};
+use super::sampler_protocol::{
+    GpuDeviceSampleRow, SamplerMetaFile, SlurmSampleRow, step_from_slurm_sample_row,
+};
 use super::scheduler::{JobState, SchedulerStatus, parse_scheduler_timestamp};
-use super::stats::{
-    CollectorCoverage, CollectorCoverageSummary, StepStats, collector_coverage_summaries,
-    effective_collector_coverage, expected_nodes_for_record, metrics_dir_for_record,
-    step_from_slurm_sample_row,
+use super::telemetry::{
+    CollectorCoverage, CollectorCoverageSummary, CollectorStatus, StepStats,
+    collector_coverage_summaries, effective_collector_coverage, expected_nodes_for_record,
+    metrics_dir_for_record,
 };
 
 /// Status of the advisory idle-resource watchdog.
@@ -146,7 +148,7 @@ pub(crate) struct WatchdogBuildOutcome {
 #[derive(Debug, Default)]
 struct WatchdogHistory {
     interval_seconds: Option<u64>,
-    collectors: Vec<super::stats::CollectorStatus>,
+    collectors: Vec<CollectorStatus>,
     gpu_samples: BTreeMap<String, ResourceWindowSample>,
     cpu_samples: BTreeMap<String, ResourceWindowSample>,
     notes: Vec<String>,
@@ -945,7 +947,7 @@ mod tests {
         let raw = classify_resource_window(WatchdogResource::Gpu, &policy(), &samples, Some(60));
         assert_eq!(raw.classification, WatchdogClassification::Idle);
         let coverage = CollectorCoverage {
-            scope: super::super::stats::CollectorCoverageScope::BatchNode,
+            scope: super::super::telemetry::CollectorCoverageScope::BatchNode,
             expected_nodes: 4,
             observed_nodes: 1,
             degraded: true,

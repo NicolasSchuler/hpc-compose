@@ -18,7 +18,9 @@ use super::file_digest::sha256_file;
 use super::metadata_io::{read_json, write_json};
 use super::model::SubmissionRecord;
 use super::record::{load_submission_record, runtime_job_root_for_record};
-use super::{ARTIFACT_MANIFEST_SCHEMA_VERSION, ARTIFACT_PROVENANCE_SCHEMA_VERSION};
+
+pub(super) const ARTIFACT_MANIFEST_SCHEMA_VERSION: u32 = 3;
+const ARTIFACT_PROVENANCE_SCHEMA_VERSION: u32 = 2;
 
 static ARTIFACT_EXPORT_TRANSACTION_COUNTER: AtomicU64 = AtomicU64::new(0);
 const ARTIFACT_EXPORT_LOCK_TIMEOUT: Duration = Duration::from_secs(30);

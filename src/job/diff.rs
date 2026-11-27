@@ -8,10 +8,10 @@ use serde_json::Value;
 use super::model::{SubmissionBackend, SubmissionKind, SubmissionRecord};
 use super::provenance::JobProvenance;
 use super::scheduler::{
-    PsServiceRow, QueueDiagnostics, SchedulerStatus, StatusSnapshot,
-    build_status_snapshot_with_status, probe_scheduler_status_many,
+    PsServiceRow, QueueDiagnostics, SchedulerOptions, SchedulerStatus, probe_scheduler_status_many,
 };
-use super::stats::{FirstFailure, SchedulerOptions};
+use super::stats::FirstFailure;
+use super::status::{StatusSnapshot, build_status_snapshot_with_status};
 
 /// Compact comparison between two tracked job submissions.
 #[allow(missing_docs)]

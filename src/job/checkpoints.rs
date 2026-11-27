@@ -21,7 +21,7 @@ use super::runtime_state::ServiceRuntimeStateFile;
 
 /// Attempt/requeue history for one tracked job, derived purely from local
 /// tracked state. Hand-rolled output (not a
-/// [`StatusSnapshot`](super::scheduler::StatusSnapshot)); read-only.
+/// [`StatusSnapshot`](super::status::StatusSnapshot)); read-only.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct CheckpointHistory {
