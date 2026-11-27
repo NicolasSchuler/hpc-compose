@@ -621,25 +621,29 @@ fn collect_prefixed_idents(sanitized: &str, prefix: &[u8], idents: &mut Vec<Stri
     }
 }
 
-struct SpecSubmoduleGraph {
+struct SubmoduleGraph {
     graph: BTreeMap<String, BTreeSet<String>>,
     facade_super_refs: BTreeMap<String, Vec<String>>,
 }
 
-fn build_spec_submodule_graph() -> SpecSubmoduleGraph {
-    let spec_dir = repo_src_dir().join("spec");
-    let submodules = discover_submodules(&spec_dir);
+fn build_submodule_graph(module_name: &str) -> SubmoduleGraph {
+    let module_dir = repo_src_dir().join(module_name);
+    let submodules = discover_submodules(&module_dir);
     let mut files = Vec::new();
-    collect_production_files(&spec_dir, &mut files);
+    collect_production_files(&module_dir, &mut files);
 
     let mut graph: BTreeMap<String, BTreeSet<String>> = submodules
         .iter()
         .map(|m| (m.clone(), BTreeSet::new()))
         .collect();
     let mut facade_super_refs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let crate_prefix = format!("crate::{module_name}::");
+    let pkg_prefix = format!("hpc_compose::{module_name}::");
 
     for path in files {
-        let rel = path.strip_prefix(&spec_dir).expect("relative to src/spec");
+        let rel = path
+            .strip_prefix(&module_dir)
+            .expect("relative to submodule dir");
         let first = rel
             .components()
             .next()
@@ -650,7 +654,7 @@ fn build_spec_submodule_graph() -> SpecSubmoduleGraph {
         if current == "mod" {
             continue;
         }
-        let source = fs::read_to_string(&path).expect("read spec source file");
+        let source = fs::read_to_string(&path).expect("read submodule source file");
         let sanitized = sanitize_rust_tokens(&source);
 
         let mut super_idents = Vec::new();
@@ -668,10 +672,10 @@ fn build_spec_submodule_graph() -> SpecSubmoduleGraph {
             }
         }
 
-        let mut crate_spec_idents = Vec::new();
-        collect_prefixed_idents(&sanitized, b"crate::spec::", &mut crate_spec_idents);
-        collect_prefixed_idents(&sanitized, b"hpc_compose::spec::", &mut crate_spec_idents);
-        for ident in crate_spec_idents {
+        let mut crate_mod_idents = Vec::new();
+        collect_prefixed_idents(&sanitized, crate_prefix.as_bytes(), &mut crate_mod_idents);
+        collect_prefixed_idents(&sanitized, pkg_prefix.as_bytes(), &mut crate_mod_idents);
+        for ident in crate_mod_idents {
             if submodules.contains(&ident) {
                 if ident != current {
                     graph.entry(current.clone()).or_default().insert(ident);
@@ -680,12 +684,12 @@ fn build_spec_submodule_graph() -> SpecSubmoduleGraph {
                 facade_super_refs
                     .entry(current.clone())
                     .or_default()
-                    .push(format!("crate::spec::{ident}"));
+                    .push(format!("{crate_prefix}{ident}"));
             }
         }
     }
 
-    SpecSubmoduleGraph {
+    SubmoduleGraph {
         graph,
         facade_super_refs,
     }
@@ -693,10 +697,10 @@ fn build_spec_submodule_graph() -> SpecSubmoduleGraph {
 
 #[test]
 fn spec_submodules_form_strict_acyclic_dag() {
-    let SpecSubmoduleGraph {
+    let SubmoduleGraph {
         graph,
         facade_super_refs,
-    } = build_spec_submodule_graph();
+    } = build_submodule_graph("spec");
     assert!(
         facade_super_refs.is_empty(),
         "spec submodules must import directly from sibling submodules rather than through the mod.rs facade: {facade_super_refs:?}"
@@ -727,6 +731,53 @@ fn spec_submodules_form_strict_acyclic_dag() {
             assert_eq!(
                 source, "load",
                 "only `spec::load` may depend on `spec::parse`, found `{source}`"
+            );
+        }
+    }
+}
+
+#[test]
+fn render_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("render");
+    assert!(
+        facade_super_refs.is_empty(),
+        "render submodules must import directly from sibling submodules rather than through the render.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "render submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    for leaf in [
+        "annotate",
+        "artifact",
+        "distributed",
+        "features",
+        "metrics",
+        "options",
+        "text",
+    ] {
+        let deps = &graph[leaf];
+        assert!(
+            deps.is_empty(),
+            "layer-0 render leaf `{leaf}` must have zero sibling dependencies, found {deps:?}"
+        );
+    }
+
+    for (source, deps) in &graph {
+        assert!(
+            !deps.contains("local"),
+            "render submodule `{source}` must not depend on top-level submodule `local`"
+        );
+        if deps.contains("script") {
+            assert_eq!(
+                source, "local",
+                "only `render::local` may depend on `render::script`, found `{source}`"
             );
         }
     }

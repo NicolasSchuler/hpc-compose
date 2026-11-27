@@ -1,4 +1,4 @@
-use super::shell_quote;
+use super::text::shell_quote;
 use crate::spec::SoftwareEnvConfig;
 
 pub(super) fn render_software_env_helpers(out: &mut String) {

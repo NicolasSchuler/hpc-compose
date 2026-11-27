@@ -26,7 +26,8 @@ use hpc_compose::planner::{ExecutionSpec, apply_resource_profile_defaults};
 use hpc_compose::preflight::Options as PreflightOptions;
 use hpc_compose::prepare::{PrepareOptions, prepare_runtime_plan_with_reporter};
 use hpc_compose::render::{
-    RenderOptions, render_local_script_with_options, render_script_with_options,
+    RenderOptions, RenderTarget, render_local_script_with_options, render_script_for_target,
+    render_script_with_options,
 };
 use hpc_compose::runtime_plan::RuntimePlan;
 use hpc_compose::spec::RuntimeConfig;
@@ -37,7 +38,7 @@ use super::{
     enrich_sbatch_failure, ensure_batch_submission_supported, ensure_local_submit_supported,
     generate_local_job_id, latest_record_path, load_discovered_cluster_profile,
     local_render_options, print_local_launch_details, requested_walltime, rollback_local_tracking,
-    sbatch_cli_args, spawn_local_supervisor, strip_sbatch_directives, tracked_cached_artifacts,
+    sbatch_cli_args, spawn_local_supervisor, tracked_cached_artifacts,
     warn_local_ignored_scheduler_settings, watch_with_fallback, write_local_runtime_state_stub,
 };
 use crate::commands::load;
@@ -301,7 +302,12 @@ pub(crate) fn run_service(
     }
 
     let script = progress.run_result("Rendering run script", || {
-        let script = render_script_with_options(
+        let target = if active_allocation_job_id.is_some() {
+            RenderTarget::ActiveAllocation
+        } else {
+            RenderTarget::Sbatch
+        };
+        render_script_for_target(
             &runtime_plan,
             &RenderOptions {
                 apptainer_bin: context.binaries.apptainer.value.clone(),
@@ -314,12 +320,8 @@ pub(crate) fn run_service(
                 )),
                 annotate: false,
             },
-        )?;
-        Ok::<_, anyhow::Error>(if active_allocation_job_id.is_some() {
-            strip_sbatch_directives(&script)
-        } else {
-            script
-        })
+            target,
+        )
     })?;
     let script_path = script_out.unwrap_or_else(|| default_run_script_path(&file, &service_name));
     crate::secure_io::write(&script_path, script, true).with_context(|| {

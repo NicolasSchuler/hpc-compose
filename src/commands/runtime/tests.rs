@@ -1497,13 +1497,53 @@ fn allocation_bootstrap_preserves_legacy_nodelist_file_contract() {
 }
 
 #[test]
-fn strip_sbatch_directives_removes_only_directive_lines() {
-    let script = "#!/bin/bash\n#SBATCH --time=1\necho hi\n  #SBATCH --mem=2\nrun\n";
-    let stripped = strip_sbatch_directives(script);
-    assert!(!stripped.contains("#SBATCH"), "directives removed");
-    assert!(stripped.contains("#!/bin/bash"));
-    assert!(stripped.contains("echo hi"));
-    assert!(stripped.contains("run"));
+fn active_allocation_target_omits_sbatch_directives_while_preserving_body() {
+    use hpc_compose::planner::{ExecutionSpec, ImageSource, ServicePlacement};
+    use hpc_compose::render::{RenderOptions, RenderTarget, render_script_for_target};
+    use hpc_compose::runtime_plan::{RuntimePlan, RuntimeService};
+    use hpc_compose::spec::{RuntimeConfig, ServiceSlurmConfig, SlurmConfig};
+
+    let plan = RuntimePlan {
+        name: "active-alloc-demo".into(),
+        cache_dir: std::path::PathBuf::from("/shared/cache"),
+        runtime: RuntimeConfig::default(),
+        slurm: SlurmConfig {
+            time: Some("00:05:00".into()),
+            mem: Some("4G".into()),
+            setup: vec!["echo '#SBATCH literal inside setup'".into()],
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![RuntimeService {
+            name: "app".into(),
+            runtime_image: std::path::PathBuf::from("/shared/cache/app.sqsh"),
+            execution: ExecutionSpec::Shell("echo ok".into()),
+            environment: Vec::new(),
+            volumes: Vec::new(),
+            working_dir: None,
+            depends_on: Vec::new(),
+            readiness: None,
+            assertions: None,
+            failure_policy: Default::default(),
+            placement: ServicePlacement::default(),
+            slurm: ServiceSlurmConfig::default(),
+            prepare: None,
+            source: ImageSource::LocalSqsh(std::path::PathBuf::from("/shared/cache/app.sqsh")),
+        }],
+    };
+
+    let rendered = render_script_for_target(
+        &plan,
+        &RenderOptions::default(),
+        RenderTarget::ActiveAllocation,
+    )
+    .expect("active allocation render");
+    assert!(rendered.starts_with("#!/bin/bash\n# shellcheck shell=bash\n"));
+    assert!(
+        !rendered.lines().any(|line| line.starts_with("#SBATCH ")),
+        "active-allocation target must omit #SBATCH directives"
+    );
+    assert!(rendered.contains("echo '#SBATCH literal inside setup'"));
+    assert!(rendered.ends_with("monitor_services\n"));
 }
 
 #[test]

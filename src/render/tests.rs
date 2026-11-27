@@ -4699,3 +4699,77 @@ fn render_reports_allocation_context_and_service_times() {
     assert!(script.contains("  report_service_times || true\n"));
     assert_bash_syntax(&script);
 }
+
+#[test]
+fn rendered_script_targets_preserve_exact_sbatch_active_allocation_and_local_contracts() {
+    let mut plan = signal_plan(crate::spec::SlurmConfig {
+        time: Some("00:30:00".into()),
+        mem: Some("16G".into()),
+        burst_buffer: Some(crate::spec::BurstBufferConfig {
+            directives: vec!["#BB create_persistent name=demo capacity=1GB".into()],
+        }),
+        setup: vec!["echo '#SBATCH literal inside setup'".into()],
+        ..Default::default()
+    });
+    plan.ordered_services = vec![runtime_service()];
+
+    let rendered = render_structured_script(&plan, &RenderOptions::default()).expect("structured");
+    assert!(rendered.shebang().starts_with("#!/bin/bash\n"));
+    assert!(
+        rendered
+            .header_comments()
+            .contains("# shellcheck shell=bash\n")
+    );
+    assert!(
+        rendered
+            .sbatch_directives()
+            .contains("#SBATCH --time=00:30:00\n")
+    );
+    assert!(
+        rendered
+            .body()
+            .contains("#BB create_persistent name=demo capacity=1GB\n")
+    );
+    assert!(
+        rendered
+            .body()
+            .contains("echo '#SBATCH literal inside setup'\n")
+    );
+
+    let sbatch = render_script_with_options(&plan, &RenderOptions::default()).expect("sbatch");
+    assert_eq!(rendered.to_target_script(RenderTarget::Sbatch), sbatch);
+
+    let (annotated_script, annotated_spans) =
+        render_script_annotated(&plan, &RenderOptions::default()).expect("annotated");
+    let (structured_script, structured_spans) = rendered.into_sbatch_and_spans();
+    assert_eq!(structured_script, annotated_script);
+    assert_eq!(structured_spans, annotated_spans);
+
+    let active = render_script_for_target(
+        &plan,
+        &RenderOptions::default(),
+        RenderTarget::ActiveAllocation,
+    )
+    .expect("active allocation");
+    assert!(active.starts_with("#!/bin/bash\n# shellcheck shell=bash\n"));
+    assert!(!active.lines().any(|line| line.starts_with("#SBATCH ")));
+    assert!(active.contains("#BB create_persistent name=demo capacity=1GB\n"));
+    assert!(active.contains("echo '#SBATCH literal inside setup'\n"));
+    assert!(active.ends_with("monitor_services\n"));
+    assert_bash_syntax(&active);
+
+    let local = render_local_script_with_options(
+        &plan,
+        "local-1",
+        "/opt/enroot/bin/enroot",
+        &LocalRenderOptions::default(),
+    )
+    .expect("local");
+    assert!(local.starts_with("#!/bin/bash\nset -euo pipefail\n"));
+    assert!(!local.lines().any(|line| line.starts_with("#SBATCH ")));
+    assert_eq!(local.matches("#!/bin/bash\n").count(), 2);
+    assert!(local.contains("#BB create_persistent name=demo capacity=1GB\n"));
+    assert!(local.contains("echo '#SBATCH literal inside setup'\n"));
+    assert!(local.ends_with("monitor_services\n"));
+    assert_bash_syntax(&local);
+}

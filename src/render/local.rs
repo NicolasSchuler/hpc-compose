@@ -3,7 +3,9 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 
-use super::{RenderOptions, render_script_with_options, shell_quote};
+use super::options::RenderOptions;
+use super::script::render_structured_script;
+use super::text::shell_quote;
 use crate::runtime_plan::RuntimePlan;
 use crate::tracked_paths;
 
@@ -56,7 +58,7 @@ pub fn render_local_script_with_options(
     // Thread the resolved runtime root so the local launcher's baked JOB_ROOT
     // (and the supervisor dirs below) match the submission record exactly,
     // including under an x-slurm.runtime_root override.
-    let base = render_script_with_options(
+    let rendered = render_structured_script(
         plan,
         &RenderOptions {
             apptainer_bin: options.apptainer_bin.clone(),
@@ -66,7 +68,7 @@ pub fn render_local_script_with_options(
             ..RenderOptions::default()
         },
     )?;
-    let body = strip_sbatch_directives(&base);
+    let body = rendered.to_embedded_body();
     let mut out = String::new();
     out.push_str("#!/bin/bash\n");
     out.push_str("set -euo pipefail\n");
@@ -116,21 +118,6 @@ pub fn render_local_script_with_options(
     out.push_str("export PATH=\"$HPC_COMPOSE_LOCAL_BIN_DIR:$PATH\"\n\n");
     out.push_str(&body);
     Ok(out)
-}
-
-fn strip_sbatch_directives(script: &str) -> String {
-    let mut out = String::new();
-    for (index, line) in script.lines().enumerate() {
-        if index == 0 && line.starts_with("#!") {
-            continue;
-        }
-        if line.starts_with("#SBATCH ") {
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
 }
 
 fn render_local_srun_shim() -> &'static str {

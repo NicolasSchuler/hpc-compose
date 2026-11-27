@@ -1,0 +1,202 @@
+use super::annotate::Annotations;
+use super::text::{log_file_name_for_service, shell_quote};
+use crate::domain::service_token;
+use crate::readiness_analysis::{EffectiveReadiness, effective_readiness};
+use crate::runtime_plan::RuntimeService;
+use crate::spec::{DependencyCondition, ReadinessSpec};
+
+pub(super) fn render_readiness_helpers(out: &mut String) {
+    out.push_str("wait_for_sleep() {\n");
+    out.push_str("  local pid=$1\n");
+    out.push_str("  local name=$2\n");
+    out.push_str("  local seconds=$3\n");
+    out.push_str("  local start\n");
+    out.push_str("  start=$(date +%s)\n");
+    out.push_str("  reset_wait_helper_exit_state\n");
+    out.push_str("  while (( $(date +%s) - start < seconds )); do\n");
+    out.push_str("    if ! kill -0 \"$pid\" 2>/dev/null; then\n");
+    out.push_str("      record_wait_helper_exit \"$pid\"\n");
+    out.push_str("      return 1\n");
+    out.push_str("    fi\n");
+    out.push_str("    sleep 1\n");
+    out.push_str("  done\n");
+    out.push_str("  if ! kill -0 \"$pid\" 2>/dev/null; then\n");
+    out.push_str("    record_wait_helper_exit \"$pid\"\n");
+    out.push_str("    return 1\n");
+    out.push_str("  fi\n");
+    out.push_str("}\n\n");
+
+    out.push_str("wait_for_tcp() {\n");
+    out.push_str("  local pid=$1\n");
+    out.push_str("  local name=$2\n");
+    out.push_str("  local host=$3\n");
+    out.push_str("  local port=$4\n");
+    out.push_str("  local timeout=${5:-60}\n");
+    out.push_str("  local start\n");
+    out.push_str("  start=$(date +%s)\n");
+    out.push_str("  reset_wait_helper_exit_state\n");
+    out.push_str("  until bash -lc \"</dev/tcp/${host}/${port}\" >/dev/null 2>&1; do\n");
+    out.push_str("    if ! kill -0 \"$pid\" 2>/dev/null; then\n");
+    out.push_str("      record_wait_helper_exit \"$pid\"\n");
+    out.push_str("      return 1\n");
+    out.push_str("    fi\n");
+    out.push_str("    if (( $(date +%s) - start >= timeout )); then\n");
+    out.push_str("      echo \"Timed out waiting for ${host}:${port} for service '$name'\" >&2\n");
+    out.push_str("      return 1\n");
+    out.push_str("    fi\n");
+    out.push_str("    sleep 1\n");
+    out.push_str("  done\n");
+    out.push_str("}\n\n");
+
+    out.push_str("wait_for_log() {\n");
+    out.push_str("  local pid=$1\n");
+    out.push_str("  local name=$2\n");
+    out.push_str("  local logfile=$3\n");
+    out.push_str("  local pattern=$4\n");
+    out.push_str("  local timeout=${5:-60}\n");
+    out.push_str("  local start\n");
+    out.push_str("  start=$(date +%s)\n");
+    out.push_str("  reset_wait_helper_exit_state\n");
+    out.push_str("  until grep -E -q \"$pattern\" \"$logfile\" 2>/dev/null; do\n");
+    out.push_str("    if ! kill -0 \"$pid\" 2>/dev/null; then\n");
+    out.push_str("      record_wait_helper_exit \"$pid\"\n");
+    out.push_str("      return 1\n");
+    out.push_str("    fi\n");
+    out.push_str("    if (( $(date +%s) - start >= timeout )); then\n");
+    out.push_str(
+        "      echo \"Timed out waiting for readiness log pattern for service '$name'\" >&2\n",
+    );
+    out.push_str("      return 1\n");
+    out.push_str("    fi\n");
+    out.push_str("    sleep 1\n");
+    out.push_str("  done\n");
+    out.push_str("}\n\n");
+
+    out.push_str("wait_for_http() {\n");
+    out.push_str("  local pid=$1\n");
+    out.push_str("  local name=$2\n");
+    out.push_str("  local url=$3\n");
+    out.push_str("  local expected=$4\n");
+    out.push_str("  local timeout=${5:-60}\n");
+    out.push_str("  local start\n");
+    out.push_str("  start=$(date +%s)\n");
+    out.push_str("  reset_wait_helper_exit_state\n");
+    out.push_str("  while true; do\n");
+    out.push_str("    if ! kill -0 \"$pid\" 2>/dev/null; then\n");
+    out.push_str("      record_wait_helper_exit \"$pid\"\n");
+    out.push_str("      return 1\n");
+    out.push_str("    fi\n");
+    out.push_str("    local code\n");
+    out.push_str("    code=$(curl --silent --output /dev/null --write-out '%{http_code}' \"$url\" 2>/dev/null || true)\n");
+    out.push_str("    if [[ \"$code\" == \"$expected\" ]]; then\n");
+    out.push_str("      return 0\n");
+    out.push_str("    fi\n");
+    out.push_str("    if (( $(date +%s) - start >= timeout )); then\n");
+    out.push_str(
+        "      echo \"Timed out waiting for HTTP $expected from $url for service '$name'\" >&2\n",
+    );
+    out.push_str("      return 1\n");
+    out.push_str("    fi\n");
+    out.push_str("    sleep 1\n");
+    out.push_str("  done\n");
+    out.push_str("}\n\n");
+}
+
+/// Spec path for a service's readiness gate, e.g.
+/// `services.app.readiness.tcp`, or `None` when no readiness is configured.
+pub(super) fn readiness_source(service: &RuntimeService) -> Option<String> {
+    let kind = match service.readiness.as_ref()? {
+        ReadinessSpec::Sleep { .. } => "sleep",
+        ReadinessSpec::Tcp { .. } => "tcp",
+        ReadinessSpec::Log { .. } => "log",
+        ReadinessSpec::Http { .. } => "http",
+    };
+    Some(format!("services.{}.readiness.{kind}", service.name))
+}
+
+pub(super) fn render_readiness_wait(out: &mut String, service: &RuntimeService) {
+    let fn_name = format!("wait_until_{}_ready", service_token(&service.name));
+    out.push_str(&format!("{fn_name}() {{\n"));
+    out.push_str("  local pid=$1\n");
+    out.push_str("  local name=$2\n");
+    if let Some(readiness) = &service.readiness {
+        match effective_readiness(readiness, None) {
+            EffectiveReadiness::Sleep {
+                configured_seconds, ..
+            } => {
+                out.push_str(&format!(
+                    "  wait_for_sleep \"$pid\" \"$name\" {configured_seconds}\n"
+                ));
+            }
+            EffectiveReadiness::Tcp {
+                host,
+                port,
+                timeout_seconds,
+            } => {
+                out.push_str(&format!(
+                    "  wait_for_tcp \"$pid\" \"$name\" {} {} {}\n",
+                    shell_quote(host),
+                    port,
+                    timeout_seconds
+                ));
+            }
+            EffectiveReadiness::Log {
+                pattern,
+                timeout_seconds,
+            } => {
+                out.push_str(&format!(
+                    "  wait_for_log \"$pid\" \"$name\" \"$LOG_DIR/{}\" {} {}\n",
+                    log_file_name_for_service(&service.name),
+                    shell_quote(pattern),
+                    timeout_seconds
+                ));
+            }
+            EffectiveReadiness::Http {
+                url,
+                status_code,
+                timeout_seconds,
+            } => {
+                out.push_str(&format!(
+                    "  wait_for_http \"$pid\" \"$name\" {} {} {}\n",
+                    shell_quote(url),
+                    status_code,
+                    timeout_seconds
+                ));
+            }
+        }
+    } else {
+        out.push_str("  :\n");
+    }
+    out.push_str("}\n");
+}
+
+pub(super) fn render_dependency_waits(
+    out: &mut String,
+    ann: &mut Annotations,
+    service: &RuntimeService,
+) {
+    for dependency in &service.depends_on {
+        let source = format!(
+            "services.{}.depends_on[{}].condition",
+            service.name, dependency.name
+        );
+        ann.field(out, &source, |out| match dependency.condition {
+            DependencyCondition::ServiceStarted => out.push_str(&format!(
+                "wait_for_service_started {} {}\n",
+                shell_quote(&dependency.name),
+                shell_quote(&service.name)
+            )),
+            DependencyCondition::ServiceHealthy => out.push_str(&format!(
+                "wait_for_service_healthy {} {} wait_until_{}_ready\n",
+                shell_quote(&dependency.name),
+                shell_quote(&service.name),
+                service_token(&dependency.name)
+            )),
+            DependencyCondition::ServiceCompletedSuccessfully => out.push_str(&format!(
+                "wait_for_service_completed_successfully {} {}\n",
+                shell_quote(&dependency.name),
+                shell_quote(&service.name)
+            )),
+        });
+    }
+}

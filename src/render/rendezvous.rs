@@ -1,3 +1,117 @@
+use super::text::{bash_array_literal, flag, shell_quote};
+use crate::domain::rendezvous_env_token;
+use crate::runtime_plan::RuntimePlan;
+use crate::spec::RendezvousRegisterConfig;
+
+pub(super) fn rendezvous_environment_names(names: &[String]) -> Vec<String> {
+    let mut env = vec![
+        "HPC_COMPOSE_RDZV_NAME".to_string(),
+        "HPC_COMPOSE_RDZV_URL".to_string(),
+        "HPC_COMPOSE_RDZV_HOST".to_string(),
+        "HPC_COMPOSE_RDZV_PORT".to_string(),
+        "HPC_COMPOSE_RDZV_PROTOCOL".to_string(),
+        "HPC_COMPOSE_RDZV_PATH".to_string(),
+        "HPC_COMPOSE_RDZV_JOB_ID".to_string(),
+        "HPC_COMPOSE_RDZV_SERVICE".to_string(),
+    ];
+    for name in names {
+        let token = rendezvous_env_token(name);
+        env.extend([
+            format!("HPC_COMPOSE_RDZV_{token}_NAME"),
+            format!("HPC_COMPOSE_RDZV_{token}_URL"),
+            format!("HPC_COMPOSE_RDZV_{token}_HOST"),
+            format!("HPC_COMPOSE_RDZV_{token}_PORT"),
+            format!("HPC_COMPOSE_RDZV_{token}_PROTOCOL"),
+            format!("HPC_COMPOSE_RDZV_{token}_PATH"),
+            format!("HPC_COMPOSE_RDZV_{token}_JOB_ID"),
+            format!("HPC_COMPOSE_RDZV_{token}_SERVICE"),
+        ]);
+    }
+    env.sort();
+    env.dedup();
+    env
+}
+
+pub(super) fn render_rendezvous_config_vars(
+    out: &mut String,
+    plan: &RuntimePlan,
+    client_names: &[String],
+) {
+    out.push_str(&format!(
+        "RDZV_CLIENT_NAMES={}\n",
+        bash_array_literal(client_names)
+    ));
+    out.push_str("RDZV_CLIENT_TIMEOUT_SECONDS=");
+    out.push_str(
+        &plan
+            .slurm
+            .rendezvous
+            .as_ref()
+            .and_then(|rendezvous| rendezvous.timeout_seconds)
+            .unwrap_or(30)
+            .to_string(),
+    );
+    out.push('\n');
+    out.push_str(&format!(
+        "RDZV_CLIENT_REQUIRED={}\n\n",
+        flag(
+            plan.slurm
+                .rendezvous
+                .as_ref()
+                .and_then(|rendezvous| rendezvous.require)
+                .unwrap_or(true)
+        )
+    ));
+}
+
+pub(super) fn render_service_rendezvous_registration(
+    out: &mut String,
+    register: &RendezvousRegisterConfig,
+    readiness_wait_fn: Option<&str>,
+) {
+    let protocol = register.protocol.as_deref().unwrap_or("http");
+    let path = register.path.as_deref().unwrap_or("");
+    let ttl = register.ttl_seconds.unwrap_or(3600);
+    out.push_str("  local rdzv_index=${SERVICE_INDEX_BY_NAME[\"$service_name\"]}\n");
+    out.push_str(&format!(
+        "  SERVICE_RDZV_NAMES[rdzv_index]={}\n",
+        shell_quote(&register.name)
+    ));
+    out.push_str(&format!(
+        "  SERVICE_RDZV_PORTS[rdzv_index]={}\n",
+        register.port
+    ));
+    out.push_str(&format!(
+        "  SERVICE_RDZV_PROTOCOLS[rdzv_index]={}\n",
+        shell_quote(protocol)
+    ));
+    out.push_str(&format!(
+        "  SERVICE_RDZV_PATHS[rdzv_index]={}\n",
+        shell_quote(path)
+    ));
+    out.push_str(&format!("  SERVICE_RDZV_TTLS[rdzv_index]={ttl}\n"));
+    let metadata_json =
+        serde_json::to_string(&register.metadata).expect("rendezvous metadata serializes");
+    out.push_str(&format!(
+        "  SERVICE_RDZV_METADATA_JSON[rdzv_index]={}\n",
+        shell_quote(&metadata_json)
+    ));
+    out.push_str("  SERVICE_RDZV_REGISTERED[rdzv_index]=\"0\"\n");
+    if let Some(wait_fn) = readiness_wait_fn {
+        out.push_str(&format!(
+            "  if {wait_fn} \"$pid\" \"$service_name\"; then\n"
+        ));
+        out.push_str("    SERVICE_HEALTHY[rdzv_index]=\"1\"\n");
+        out.push_str("    register_service_rendezvous_by_index \"$rdzv_index\"\n");
+        out.push_str("    write_state_file\n");
+        out.push_str("  else\n");
+        out.push_str("    return 1\n");
+        out.push_str("  fi\n");
+    } else {
+        out.push_str("  register_service_rendezvous_by_index \"$rdzv_index\"\n");
+    }
+}
+
 pub(super) fn render_rendezvous_helpers(out: &mut String) {
     out.push_str(
         r#"rdzv_env_token() {

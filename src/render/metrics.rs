@@ -1,4 +1,13 @@
 pub(super) fn render_metrics_helpers(out: &mut String) {
+    render_metrics_meta_and_status_helpers(out);
+    render_gpu_metrics_collectors(out);
+    render_slurm_metrics_collector(out);
+    render_cpu_metrics_collectors(out);
+    render_metrics_diagnostics_collectors(out);
+    render_metrics_lifecycle_helpers(out);
+}
+
+fn render_metrics_meta_and_status_helpers(out: &mut String) {
     out.push_str("json_bool_from_flag() {\n");
     out.push_str("  if [[ \"${1:-0}\" == \"1\" ]]; then\n");
     out.push_str("    printf true\n");
@@ -151,7 +160,9 @@ pub(super) fn render_metrics_helpers(out: &mut String) {
     out.push_str("    CPU_COVERAGE_REASON=\"\"\n");
     out.push_str("  fi\n");
     out.push_str("}\n\n");
+}
 
+fn render_gpu_metrics_collectors(out: &mut String) {
     // Best-effort per-PID attribution probes (cgroup + task environment).
     // Shared verbatim with the self-contained per-node fanout script.
     out.push_str(gpu_attribution_helpers_body());
@@ -430,7 +441,9 @@ pub(super) fn render_metrics_helpers(out: &mut String) {
     out.push_str("    sample_gpu_metrics_current_node\n");
     out.push_str("  fi\n");
     out.push_str("}\n\n");
+}
 
+fn render_slurm_metrics_collector(out: &mut String) {
     out.push_str("sample_slurm_metrics() {\n");
     out.push_str("  [[ \"$SLURM_COLLECTOR_ENABLED\" == \"1\" ]] || return 0\n");
     out.push_str("  if ! command -v sstat >/dev/null 2>&1; then\n");
@@ -482,7 +495,9 @@ pub(super) fn render_metrics_helpers(out: &mut String) {
     out.push_str("  done <<< \"$output\"\n");
     out.push_str("  mark_slurm_collector_success \"$sampled_at\"\n");
     out.push_str("}\n\n");
+}
 
+fn render_cpu_metrics_collectors(out: &mut String) {
     // CPU utilization collector. Reads /proc/stat (the aggregate `cpu` line)
     // and keeps the previous tick's counters in a per-node state file so the
     // sample function computes a non-idle/total delta without an extra sleep.
@@ -599,7 +614,9 @@ pub(super) fn render_metrics_helpers(out: &mut String) {
     out.push_str("    sample_cpu_metrics_current_node\n");
     out.push_str("  fi\n");
     out.push_str("}\n\n");
+}
 
+fn render_metrics_diagnostics_collectors(out: &mut String) {
     out.push_str("write_metrics_diagnostics_node_script() {\n");
     out.push_str("  local script_path=\"$METRICS_DIR/diagnostics-node.sh\"\n");
     out.push_str("  cat > \"$script_path\" <<'HPC_COMPOSE_DIAGNOSTICS_NODE'\n");
@@ -633,7 +650,9 @@ pub(super) fn render_metrics_helpers(out: &mut String) {
     );
     out.push_str("  fi\n");
     out.push_str("}\n\n");
+}
 
+fn render_metrics_lifecycle_helpers(out: &mut String) {
     out.push_str("sample_metrics_once() {\n");
     out.push_str("  sample_gpu_metrics\n");
     out.push_str("  sample_slurm_metrics\n");

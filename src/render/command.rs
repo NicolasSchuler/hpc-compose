@@ -1,5 +1,6 @@
-use super::{DIST_ENV_NAMES, DIST_SLURM_RANK_ENV_NAMES, distributed_helpers_enabled};
+use super::distributed::{DIST_ENV_NAMES, DIST_SLURM_RANK_ENV_NAMES};
 use crate::domain::service_step_name;
+use crate::launch_environment::distributed_helpers_enabled;
 use crate::planner::ExecutionSpec;
 use crate::runtime_plan::RuntimeService;
 use crate::spec::RuntimeBackend;

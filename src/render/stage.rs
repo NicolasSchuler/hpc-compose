@@ -1,12 +1,7 @@
-use super::bash_array_literal;
+use super::text::bash_array_literal;
 use crate::cache::dataset::{HfArtifactRef, render_hf_stage_command, staged_input_dir};
 use crate::runtime_plan::RuntimePlan;
 use crate::spec::{StageInConfig, StageMode, StageOutWhen};
-
-/// Whether any stage-in entry stages a `hf://` HuggingFace source.
-pub(super) fn has_hf_stage_in(plan: &RuntimePlan) -> bool {
-    plan.slurm.stage_in.iter().any(|entry| entry.hf.is_some())
-}
 
 fn render_scratch_host_path_for_function(out: &mut String) {
     out.push_str("scratch_host_path_for() {\n");

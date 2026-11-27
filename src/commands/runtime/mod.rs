@@ -701,15 +701,6 @@ exec "${{SHELL:-/bin/bash}}" -l
     )
 }
 
-fn strip_sbatch_directives(script: &str) -> String {
-    script
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("#SBATCH"))
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n"
-}
-
 fn diff_lines(previous: &str, current: &str) -> Option<String> {
     if previous == current {
         return None;
