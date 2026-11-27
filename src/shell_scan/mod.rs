@@ -15,7 +15,7 @@ use serde::Serialize;
 /// What a piece of shell text is and where it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum ScriptKind {
+pub(crate) enum ScriptKind {
     /// A complete batch script with `#SBATCH` directives.
     Batch,
     /// A script without directives, run on a login node (a submission driver).
@@ -32,7 +32,7 @@ pub enum ScriptKind {
 /// The allocation a piece of shell text runs under: from a spec's plan, or
 /// from a batch script's directives.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Allocation {
+pub(crate) struct Allocation {
     /// Nodes in the allocation (or the step).
     pub nodes: Option<u32>,
     /// Total tasks.
@@ -55,7 +55,7 @@ pub struct Allocation {
 
 /// One catalog-coded finding in shell text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
-pub struct ShellFinding {
+pub(crate) struct ShellFinding {
     /// Catalog entry, for example `AP-F01`.
     pub code: String,
     /// 1-based line in the analyzed text.
@@ -69,14 +69,14 @@ pub struct ShellFinding {
 /// Analyzes `text`. For [`ScriptKind::Batch`] the allocation comes from the
 /// script's own directives and `allocation` is ignored.
 #[must_use]
-pub fn scan(text: &str, kind: ScriptKind, allocation: &Allocation) -> Vec<ShellFinding> {
+pub(crate) fn scan(text: &str, kind: ScriptKind, allocation: &Allocation) -> Vec<ShellFinding> {
     rules::scan(text, kind, allocation)
 }
 
 /// What one rule concluded about one script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum Outcome {
+pub(crate) enum Outcome {
     /// The rule found the anti-pattern.
     Detected,
     /// The rule found nothing in the text it could read.
@@ -89,7 +89,7 @@ pub enum Outcome {
 
 /// One checked rule's result for one script.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
-pub struct RuleResult {
+pub(crate) struct RuleResult {
     /// Catalog entry, for example `AP-F01`.
     pub code: String,
     /// What the rule concluded.
@@ -103,7 +103,7 @@ pub struct RuleResult {
 /// rule checked for `kind`. Undetermined outcomes must not be counted as
 /// negatives.
 #[must_use]
-pub fn scan_with_outcomes(
+pub(crate) fn scan_with_outcomes(
     text: &str,
     kind: ScriptKind,
     allocation: &Allocation,
@@ -128,8 +128,9 @@ pub fn scan_with_outcomes(
 
 /// The catalog entries checked for `kind`, so a missing finding can be read
 /// as "not detected" rather than "not checked".
+#[cfg(test)]
 #[must_use]
-pub fn checked_rules(kind: ScriptKind) -> Vec<&'static str> {
+pub(crate) fn checked_rules(kind: ScriptKind) -> Vec<&'static str> {
     rules::checked(kind)
 }
 
@@ -137,7 +138,7 @@ pub fn checked_rules(kind: ScriptKind) -> Vec<&'static str> {
 /// script, not a driver). Directive lines after the first command, such as
 /// those of a script a driver writes through a heredoc, do not count.
 #[must_use]
-pub fn has_directives(text: &str) -> bool {
+pub(crate) fn has_directives(text: &str) -> bool {
     directives::directives(text)
         .0
         .iter()

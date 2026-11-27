@@ -20,7 +20,6 @@ use crate::path_util::{cache_path_policy_issue, runtime_root_policy_issue};
 use crate::planner::ImageSource;
 use crate::process_probe;
 use crate::readiness_analysis::readiness_uses_implicit_localhost;
-use crate::rules::RuleSelection;
 use crate::runtime_plan::RuntimePlan;
 use crate::spec::{MetricsCollector, MpiProfile, ReadinessSpec, RuntimeBackend};
 
@@ -49,8 +48,6 @@ pub(crate) struct Options {
     pub fs_probes: bool,
     pub fs_probe_timeout: Duration,
     pub cluster_profile: Option<ClusterProfile>,
-    /// Project `[lint]` selection applied to the static findings.
-    pub rules: RuleSelection,
 }
 
 impl Default for Options {
@@ -68,31 +65,15 @@ impl Default for Options {
             fs_probes: false,
             fs_probe_timeout: fs_probe_timeout_from_env(),
             cluster_profile: None,
-            rules: RuleSelection::default(),
         }
     }
 }
 
 const LOW_SPACE_THRESHOLD_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
 
-/// Runs all login-node preflight checks for a prepared runtime plan.
+/// Runs login-node and cluster-profile preflight checks for a prepared runtime plan.
 pub(crate) fn run(plan: &RuntimePlan, options: &Options) -> Report {
-    run_with_submission_environment(plan, options, options.require_submit_tools)
-}
-
-/// Shares host checks with non-sbatch launch paths without reporting irrelevant
-/// sbatch input variables for salloc or steps inside an existing allocation.
-pub(crate) fn run_with_submission_environment(
-    plan: &RuntimePlan,
-    options: &Options,
-    inspect_submission_environment: bool,
-) -> Report {
-    let mut report = run_static(
-        plan,
-        options.cluster_profile.as_ref(),
-        inspect_submission_environment,
-        &options.rules,
-    );
+    let mut report = Report::default();
 
     check_runtime_backend(&mut report, plan, options);
 
@@ -155,39 +136,6 @@ pub(crate) fn run_with_submission_environment(
         check_cluster_profile(&mut report, plan, profile);
     }
 
-    report
-}
-
-/// Runs side-effect-free configuration analysis, even when host preflight is skipped.
-/// Only submission paths inspect the allowlisted sbatch resource environment.
-/// `rules` drops and grades findings like `lint` does for the same settings.
-pub(crate) fn run_static(
-    plan: &RuntimePlan,
-    profile: Option<&ClusterProfile>,
-    inspect_submission_environment: bool,
-    rules: &RuleSelection,
-) -> Report {
-    let mut analysis = crate::static_analysis::analyze(plan, profile);
-    crate::lint::apply_rule_codes_to_analysis(&mut analysis);
-    let mut report = Report {
-        static_findings: analysis.findings,
-        limitations: analysis.limitations,
-        limitation_details: analysis.limitation_details,
-        ..Report::default()
-    };
-    if inspect_submission_environment {
-        let overrides = crate::submission_environment::current_findings(&plan.slurm);
-        if !overrides.is_empty() {
-            report.limitations.push(
-                "Submission environment: resource overrides can change the allocation; static budget comparisons describe the YAML configuration.".to_string(),
-            );
-        }
-        report
-            .static_findings
-            .extend(crate::lint::apply_rule_codes(overrides));
-    }
-    report.static_findings =
-        crate::lint::select_findings(std::mem::take(&mut report.static_findings), rules);
     report
 }
 

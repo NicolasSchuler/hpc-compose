@@ -21,7 +21,7 @@ pub(crate) const REDACTED_PLACEHOLDER: &str = "<redacted>";
 /// Returns `true` when *name* matches the sensitive-name heuristic.
 #[must_use]
 pub(crate) fn is_sensitive_name(name: &str) -> bool {
-    hpc_compose::context::is_sensitive_name(name)
+    crate::domain::is_sensitive_name(name)
 }
 
 /// Returns `true` when a value with *name* and optional *source* must be

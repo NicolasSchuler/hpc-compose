@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use crate::context::LintSettings;
 use crate::context::RuleSeverity;
-use crate::lint::LintLevel;
+use crate::findings::LintLevel;
+pub(crate) use crate::findings::RuleInfo;
 
 pub(crate) mod checks;
 
@@ -65,24 +66,6 @@ pub(crate) struct Mechanism {
     pub category_name: String,
     pub group: String,
     pub group_name: String,
-}
-
-/// Catalog context attached to a finding so it can be read without the source.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-pub(crate) struct RuleInfo {
-    /// Catalog name of the anti-pattern.
-    pub name: String,
-    /// Mechanism group, for example `M1.2.1`.
-    pub mechanism: String,
-    /// Name of the mechanism group.
-    pub mechanism_name: String,
-    /// Consequence codes.
-    pub consequences: Vec<String>,
-    /// The catalog's best practice.
-    pub practice: String,
-    /// When the pattern is benign, if the sources say so.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub benign: Option<String>,
 }
 
 /// All embedded catalog entries, sorted by identifier.

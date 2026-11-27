@@ -13,7 +13,7 @@ mod presentation;
 
 use serde::Serialize;
 
-use crate::lint::{AnalysisLimitation, LintFinding, LintLevel};
+use crate::findings::{AnalysisLimitation, LintFinding, LintLevel};
 
 pub(crate) const CONTEXTUAL_TASK_PROLOG_PREFIX: &str =
     "neither /etc/slurm/task_prolog.hk nor /etc/slurm/task_prolog exists";

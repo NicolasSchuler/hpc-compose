@@ -7,13 +7,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::context::ResourceProfile;
 use crate::domain::{MountParts, resolve_node_index_expr, split_mount_parts};
 use crate::readiness_analysis::readiness_uses_implicit_localhost;
 use crate::spec::{
-    CommandSpec, ComposeSpec, DependencyCondition, PrepareSpec, ReadinessSpec, RuntimeBackend,
-    RuntimeConfig, ServiceAssertSpec, ServiceDependency, ServiceFailureMode, ServiceFailurePolicy,
-    ServiceSlurmConfig, SlurmConfig, gres_gpu_count,
+    CommandSpec, ComposeSpec, DependencyCondition, PrepareSpec, ReadinessSpec, ResourceProfile,
+    RuntimeBackend, RuntimeConfig, ServiceAssertSpec, ServiceDependency, ServiceFailureMode,
+    ServiceFailurePolicy, ServiceSlurmConfig, SlurmConfig, gres_gpu_count,
 };
 use crate::spec_error::mark_spec_validation_error;
 use crate::tracked_paths::JOB_CONTAINER_DIR;

@@ -1,7 +1,152 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+/// Substrings (case-insensitive) that mark an environment name as sensitive
+/// when it has not been declared as a secret.
+const SENSITIVE_NAME_NEEDLES: &[&str] = &[
+    "SECRET",
+    "TOKEN",
+    "PASSWORD",
+    "PASSWD",
+    "API_KEY",
+    "ACCESS_KEY",
+    "PRIVATE_KEY",
+    "CREDENTIAL",
+    "AUTH",
+    "COOKIE",
+    "SESSION",
+    "BEARER",
+];
+
+/// Returns `true` when an environment *name* looks like it holds a credential.
+/// Diagnostic output redacts such values, and lint warns when one is written
+/// literally into a spec.
+#[must_use]
+pub fn is_sensitive_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    SENSITIVE_NAME_NEEDLES
+        .iter()
+        .any(|needle| upper.contains(needle))
+}
+
+/// The kind of staged input. Used both to pick the on-disk subdirectory and to
+/// stamp the sidecar manifest. Reused by downstream `hf://` staging (#11) — do
+/// not introduce a parallel kind enum there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StagedInputKind {
+    /// A dataset staged under `cache_dir/datasets/<key>`.
+    Dataset,
+    /// A model staged under `cache_dir/models/<key>`.
+    Model,
+    /// A content-addressed snapshot of a project's working-tree source, staged
+    /// under `cache_dir/source/<key>`. Unlike `Dataset`/`Model` (keyed by an
+    /// immutable upstream `(uri, revision)`), a source snapshot is keyed by the
+    /// **content hash** of the tree, so a dirty working tree is captured
+    /// distinctly from a clean one. See `cache::source`.
+    Source,
+}
+
+impl StagedInputKind {
+    /// The cache-root subdirectory segment for this kind.
+    #[must_use]
+    pub fn as_dir_segment(self) -> &'static str {
+        match self {
+            StagedInputKind::Dataset => "datasets",
+            StagedInputKind::Model => "models",
+            StagedInputKind::Source => "source",
+        }
+    }
+}
+
+/// The `hf://` URI scheme prefix recognized by `cache::dataset::parse_hf_uri`.
+pub const HF_URI_SCHEME: &str = "hf://";
+
+/// Validates a HuggingFace repo id (`org/name`).
+///
+/// Requires exactly two non-empty segments drawn from `[A-Za-z0-9._-]`. The
+/// allowlist deliberately excludes `@`, whitespace, and every shell
+/// metacharacter, so a validated repo is safe to embed in the rendered batch
+/// script and a repo cannot smuggle a second `@rev` past validation.
+///
+/// # Errors
+/// Returns an error when the repo is not exactly `org/name` or contains a
+/// disallowed character.
+pub fn validate_hf_repo(repo: &str) -> Result<()> {
+    let segments: Vec<&str> = repo.split('/').collect();
+    if segments.len() != 2 || segments.iter().any(|s| s.is_empty()) {
+        bail!("HuggingFace repo must be 'org/name', got '{repo}'");
+    }
+    if !repo
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+    {
+        bail!(
+            "HuggingFace repo '{repo}' may only contain letters, digits, '-', '_', '.', and a single '/'"
+        );
+    }
+    Ok(())
+}
+
+/// Validates that a revision is an immutable pin.
+///
+/// Accepts only a commit-SHA-shaped hex token (>= 7 hex chars) or an explicit
+/// version-looking tag (`v?N(.N)*` with an optional `-` pre-release suffix of
+/// `[A-Za-z0-9.-]`). Branch names and other floating refs are rejected for
+/// reproducibility, and every accepted shape is free of shell metacharacters by
+/// construction.
+///
+/// # Errors
+/// Returns an error when the revision is empty or not an immutable pin.
+pub fn validate_hf_revision(revision: &str) -> Result<()> {
+    if revision.is_empty() {
+        bail!("HuggingFace revision must be a non-empty immutable pin");
+    }
+    if !is_immutable_revision(revision) {
+        bail!(
+            "HuggingFace revision '{revision}' is not an immutable pin; use a commit SHA (>= 7 hex chars) or an explicit version tag (e.g. 'v1.2.0'), not a branch/floating ref"
+        );
+    }
+    Ok(())
+}
+
+/// Whether a revision is an immutable pin (commit SHA or explicit version tag).
+fn is_immutable_revision(revision: &str) -> bool {
+    is_commit_sha(revision) || is_version_tag(revision)
+}
+
+/// A commit-SHA-shaped token: all hex, at least 7 chars (short or full SHA).
+fn is_commit_sha(s: &str) -> bool {
+    s.len() >= 7 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// An explicit version-looking tag: optional `v`, a numeric `N(.N)*` core, and
+/// an optional `-` pre-release suffix of `[A-Za-z0-9.-]`.
+fn is_version_tag(s: &str) -> bool {
+    let core = s.strip_prefix('v').unwrap_or(s);
+    let (numeric, suffix) = match core.split_once('-') {
+        Some((numeric, rest)) => (numeric, Some(rest)),
+        None => (core, None),
+    };
+    if numeric.is_empty()
+        || !numeric.chars().next().is_some_and(|c| c.is_ascii_digit())
+        || !numeric.chars().all(|c| c.is_ascii_digit() || c == '.')
+    {
+        return false;
+    }
+    match suffix {
+        None => true,
+        Some(suffix) => {
+            !suffix.is_empty()
+                && suffix
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        }
+    }
+}
 
 pub(crate) enum MountParts<'a> {
     HostContainer {

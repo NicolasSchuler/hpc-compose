@@ -19,7 +19,7 @@ use hpc_compose::job::{
     probe_scheduler_status_many, resume_trial_positions, scan_sweep_manifests,
     sweep_manifest_path_for, write_sweep_manifest,
 };
-use hpc_compose::preflight::{Options as PreflightOptions, run as run_preflight};
+use hpc_compose::preflight::Options as PreflightOptions;
 use hpc_compose::prepare::{PrepareOptions, prepare_runtime_plan_with_reporter};
 use hpc_compose::render::{RenderOptions, render_script_with_options};
 use hpc_compose::spec::ComposeSpec;
@@ -540,7 +540,7 @@ fn validate_sweep_trial_plan(
         );
     }
     crate::diagnostics::emit_report_notices(
-        &crate::preflight::run_static(
+        &load::run_static_preflight(
             &runtime_plan,
             cluster_profile.as_ref(),
             true,
@@ -604,11 +604,13 @@ fn submit_sweep_trial(
         );
     }
 
+    let rules = RuleSelection::from_settings(&context.lint)?;
+
     if !no_preflight {
         let report = progress.run_checked_result(
             format!("Running preflight checks for {}", trial.trial_id),
             || {
-                Ok::<_, anyhow::Error>(run_preflight(
+                Ok::<_, anyhow::Error>(load::run_preflight_checks(
                     &runtime_plan,
                     &PreflightOptions {
                         enroot_bin: context.binaries.enroot.value.clone(),
@@ -622,9 +624,9 @@ fn submit_sweep_trial(
                         skip_prepare,
                         fs_probes: false,
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
-                        rules: RuleSelection::from_settings(&context.lint)?,
                         cluster_profile: cluster_profile.clone(),
                     },
+                    &rules,
                 ))
             },
             |report| report.has_errors(),
@@ -643,12 +645,7 @@ fn submit_sweep_trial(
         }
     } else {
         crate::diagnostics::emit_report_notices(
-            &crate::preflight::run_static(
-                &runtime_plan,
-                cluster_profile.as_ref(),
-                true,
-                &RuleSelection::from_settings(&context.lint)?,
-            ),
+            &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), true, &rules),
             !quiet,
         );
     }

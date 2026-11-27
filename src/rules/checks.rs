@@ -8,8 +8,8 @@
 
 use std::collections::BTreeSet;
 
+use crate::findings::LintFinding;
 use crate::launch_environment::{LaunchEnvironment, framework_launcher};
-use crate::lint::LintFinding;
 use crate::memory::parse_slurm_memory_request_bytes;
 use crate::planner::{ExecutionSpec, ServicePlacement, ServicePlacementMode};
 use crate::runtime_plan::{RuntimePlan, RuntimeService};

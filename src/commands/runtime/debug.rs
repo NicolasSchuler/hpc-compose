@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use hpc_compose::cli::OutputFormat;
 use hpc_compose::context::{BinaryOverrides, ResolveRequest, ResolvedContext, resolve};
 use hpc_compose::job::{SchedulerOptions, build_ps_snapshot, build_status_snapshot};
-use hpc_compose::preflight::{Options as PreflightOptions, run as run_preflight};
+use hpc_compose::preflight::Options as PreflightOptions;
 
 use super::{load_discovered_cluster_profile, resolve_tracked_record};
 use crate::commands::load;
@@ -60,7 +60,8 @@ pub(crate) fn debug(
                 &preflight_context.resource_profiles,
             )?;
         let cluster_profile = load_discovered_cluster_profile(preflight_context)?;
-        let report = run_preflight(
+        let rules = RuleSelection::from_settings(&preflight_context.lint)?;
+        let report = load::run_preflight_checks(
             &runtime_plan,
             &PreflightOptions {
                 enroot_bin: preflight_context.binaries.enroot.value.clone(),
@@ -74,9 +75,9 @@ pub(crate) fn debug(
                 skip_prepare: false,
                 fs_probes: false,
                 fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
-                rules: RuleSelection::from_settings(&preflight_context.lint)?,
                 cluster_profile,
             },
+            &rules,
         );
         preflight_failed = report.has_errors();
         if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {

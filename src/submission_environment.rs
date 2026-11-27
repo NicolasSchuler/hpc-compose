@@ -4,7 +4,7 @@
 //! sbatch environment options override batch-script directives. This module
 //! deliberately does not enumerate the process environment or read secrets.
 
-use crate::lint::LintFinding;
+use crate::findings::LintFinding;
 use crate::spec::SlurmConfig;
 
 // Documented input names: https://slurm.schedmd.com/sbatch.html#SECTION_INPUT-ENVIRONMENT-VARIABLES

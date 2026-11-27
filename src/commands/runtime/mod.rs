@@ -48,7 +48,7 @@ use hpc_compose::job::{
     wait_for_job_start, watch_submission, write_submission_record,
 };
 use hpc_compose::planner::{ImageSource, ServicePlacementMode};
-use hpc_compose::preflight::{Options as PreflightOptions, run as run_preflight};
+use hpc_compose::preflight::Options as PreflightOptions;
 use hpc_compose::prepare::{PrepareOptions, prepare_runtime_plan_with_reporter};
 use hpc_compose::render::{
     LocalRenderOptions, RenderOptions, render_local_script_with_options, render_script_with_options,
@@ -1239,11 +1239,13 @@ where
         provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
     };
 
+    let rules = RuleSelection::from_settings(&context.lint)?;
+
     if !no_preflight {
         let report = progress.run_checked_result(
             "Running preflight checks",
             || {
-                Ok::<_, anyhow::Error>(run_preflight(
+                Ok::<_, anyhow::Error>(load::run_preflight_checks(
                     &runtime_plan,
                     &PreflightOptions {
                         enroot_bin: context.binaries.enroot.value.clone(),
@@ -1257,9 +1259,9 @@ where
                         skip_prepare,
                         fs_probes: false,
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
-                        rules: RuleSelection::from_settings(&context.lint)?,
                         cluster_profile: None,
                     },
+                    &rules,
                 ))
             },
             |report| report.has_errors(),
@@ -1277,12 +1279,7 @@ where
         }
     } else {
         static_gate(
-            &crate::preflight::run_static(
-                &runtime_plan,
-                None,
-                false,
-                &RuleSelection::from_settings(&context.lint)?,
-            ),
+            &load::run_static_preflight(&runtime_plan, None, false, &rules),
             output_format,
             quiet,
             "local launch",
@@ -1710,11 +1707,12 @@ where
     ensure_batch_submission_supported(&runtime_plan, watch, false)?;
 
     let cluster_profile = load_discovered_cluster_profile(context)?;
+    let rules = RuleSelection::from_settings(&context.lint)?;
     if !no_preflight {
         let report = progress.run_checked_result(
             "Running preflight checks",
             || {
-                Ok::<_, anyhow::Error>(run_preflight(
+                Ok::<_, anyhow::Error>(load::run_preflight_checks(
                     &runtime_plan,
                     &PreflightOptions {
                         enroot_bin: context.binaries.enroot.value.clone(),
@@ -1728,9 +1726,9 @@ where
                         skip_prepare,
                         fs_probes: false,
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
-                        rules: RuleSelection::from_settings(&context.lint)?,
                         cluster_profile: cluster_profile.clone(),
                     },
+                    &rules,
                 ))
             },
             |report| report.has_errors(),
@@ -1748,12 +1746,7 @@ where
         }
     } else {
         static_gate(
-            &crate::preflight::run_static(
-                &runtime_plan,
-                cluster_profile.as_ref(),
-                true,
-                &RuleSelection::from_settings(&context.lint)?,
-            ),
+            &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), true, &rules),
             output_format,
             quiet,
             "conditional submission",
@@ -2034,12 +2027,13 @@ pub(crate) fn launch(
     } else {
         load_discovered_cluster_profile(&context)?
     };
+    let rules = RuleSelection::from_settings(&context.lint)?;
 
     if !dry_run && !no_preflight {
         let report = progress.run_checked_result(
             "Running preflight checks",
             || {
-                Ok::<_, anyhow::Error>(run_preflight(
+                Ok::<_, anyhow::Error>(load::run_preflight_checks(
                     &runtime_plan,
                     &PreflightOptions {
                         enroot_bin: context.binaries.enroot.value.clone(),
@@ -2053,9 +2047,9 @@ pub(crate) fn launch(
                         skip_prepare,
                         fs_probes: false,
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
-                        rules: RuleSelection::from_settings(&context.lint)?,
                         cluster_profile: cluster_profile.clone(),
                     },
+                    &rules,
                 ))
             },
             |report| report.has_errors(),
@@ -2073,12 +2067,7 @@ pub(crate) fn launch(
         }
     } else {
         static_gate(
-            &crate::preflight::run_static(
-                &runtime_plan,
-                cluster_profile.as_ref(),
-                !local,
-                &RuleSelection::from_settings(&context.lint)?,
-            ),
+            &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), !local, &rules),
             output_format,
             quiet,
             "submitting",

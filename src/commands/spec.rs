@@ -12,7 +12,7 @@ use hpc_compose::job::{
 use hpc_compose::lint::{LintFinding, LintLevel};
 use hpc_compose::lint_fix::{self, AppliedFix};
 use hpc_compose::planner::ImageSource;
-use hpc_compose::preflight::{Options as PreflightOptions, run as run_preflight};
+use hpc_compose::preflight::Options as PreflightOptions;
 use hpc_compose::prepare::{PrepareOptions, prepare_runtime_plan_with_reporter};
 use hpc_compose::render::{
     ProvenanceSpan, RenderOptions, render_script_annotated, render_script_with_options,
@@ -1076,10 +1076,11 @@ pub(crate) fn preflight(
             &context.resource_profiles,
         )?;
     let cluster_profile = load_discovered_cluster_profile(&context)?;
+    let rules = RuleSelection::from_settings(&context.lint)?;
     let report = progress.run_checked_result(
         "Running preflight checks",
         || {
-            Ok::<_, anyhow::Error>(run_preflight(
+            Ok::<_, anyhow::Error>(load::run_preflight_checks(
                 &runtime_plan,
                 &PreflightOptions {
                     enroot_bin: context.binaries.enroot.value.clone(),
@@ -1093,9 +1094,9 @@ pub(crate) fn preflight(
                     skip_prepare: false,
                     fs_probes,
                     fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
-                    rules: RuleSelection::from_settings(&context.lint)?,
                     cluster_profile,
                 },
+                &rules,
             ))
         },
         |report| report.has_errors(),

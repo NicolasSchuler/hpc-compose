@@ -183,6 +183,55 @@ pub enum RuntimeGpuPolicy {
     Nvidia,
 }
 
+/// Reusable Slurm resource defaults defined in settings and resolved by the planner.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceProfile {
+    #[serde(default)]
+    pub partition: Option<String>,
+    #[serde(default)]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub qos: Option<String>,
+    #[serde(default)]
+    pub time: Option<String>,
+    #[serde(default)]
+    pub nodes: Option<u32>,
+    #[serde(default)]
+    pub ntasks: Option<u32>,
+    #[serde(default)]
+    pub ntasks_per_node: Option<u32>,
+    #[serde(default)]
+    pub cpus_per_task: Option<u32>,
+    #[serde(default)]
+    pub mem: Option<String>,
+    #[serde(default)]
+    pub gres: Option<String>,
+    #[serde(default)]
+    pub gpus: Option<u32>,
+    #[serde(default)]
+    pub gpus_per_node: Option<u32>,
+    #[serde(default)]
+    pub gpus_per_task: Option<u32>,
+    #[serde(default)]
+    pub cpus_per_gpu: Option<u32>,
+    #[serde(default)]
+    pub mem_per_gpu: Option<String>,
+    #[serde(default)]
+    pub gpu_bind: Option<String>,
+    #[serde(default)]
+    pub cpu_bind: Option<String>,
+    #[serde(default)]
+    pub mem_bind: Option<String>,
+    #[serde(default)]
+    pub distribution: Option<String>,
+    #[serde(default)]
+    pub hint: Option<String>,
+    #[serde(default)]
+    pub constraint: Option<String>,
+}
+
 /// Top-level `x-slurm` configuration shared by all services.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, schemars::JsonSchema)]
@@ -606,12 +655,12 @@ pub enum HfStageKind {
 }
 
 impl HfStageKind {
-    /// Maps to the cache-layer staged-input kind.
+    /// Maps to the staged-input kind shared with the cache layer.
     #[must_use]
-    pub fn as_staged_input_kind(self) -> crate::cache::dataset::StagedInputKind {
+    pub fn as_staged_input_kind(self) -> crate::domain::StagedInputKind {
         match self {
-            HfStageKind::Model => crate::cache::dataset::StagedInputKind::Model,
-            HfStageKind::Dataset => crate::cache::dataset::StagedInputKind::Dataset,
+            HfStageKind::Model => crate::domain::StagedInputKind::Model,
+            HfStageKind::Dataset => crate::domain::StagedInputKind::Dataset,
         }
     }
 }
@@ -3311,7 +3360,7 @@ impl HfStageSource {
     /// Builds the `hf://repo` URI string for this source.
     #[must_use]
     pub fn uri(&self) -> String {
-        format!("{}{}", crate::cache::dataset::HF_URI_SCHEME, self.repo)
+        format!("{}{}", crate::domain::HF_URI_SCHEME, self.repo)
     }
 
     fn validate(&self, index: usize) -> Result<()> {
@@ -3320,16 +3369,16 @@ impl HfStageSource {
         // emits is the pair that is checked — a repo containing '@' cannot be
         // re-split into a different repo/revision than what gets downloaded.
         let field = format!("x-slurm.stage_in[{index}].hf");
-        crate::cache::dataset::validate_hf_repo(&self.repo)
+        crate::domain::validate_hf_repo(&self.repo)
             .with_context(|| format!("{field}.repo is invalid"))?;
-        crate::cache::dataset::validate_hf_revision(&self.revision)
+        crate::domain::validate_hf_revision(&self.revision)
             .with_context(|| format!("{field}.revision is invalid"))?;
         Ok(())
     }
 
-    /// Maps the kind to the cache-layer staged-input kind.
+    /// Maps the kind to the staged-input kind shared with the cache layer.
     #[must_use]
-    pub fn as_staged_input_kind(&self) -> crate::cache::dataset::StagedInputKind {
+    pub fn as_staged_input_kind(&self) -> crate::domain::StagedInputKind {
         self.kind.as_staged_input_kind()
     }
 }

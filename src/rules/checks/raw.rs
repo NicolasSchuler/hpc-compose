@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use super::{allocation_requests_gpus, concurrent_pairs, service_requests_gpus, step_tasks, warn};
-use crate::lint::LintFinding;
+use crate::findings::LintFinding;
 use crate::runtime_plan::RuntimePlan;
 use crate::spec::{JobDependencyCondition, RawOption, ScratchScope, raw_options};
 

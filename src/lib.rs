@@ -53,6 +53,7 @@ pub mod evolve;
 pub mod examples;
 /// Process exit-code propagation for direct-execution commands.
 pub mod exit;
+pub(crate) mod findings;
 pub mod init;
 pub mod job;
 pub(crate) mod launch_environment;
@@ -81,7 +82,7 @@ pub mod runtime_plan;
 pub(crate) mod schema;
 pub(crate) mod secure_io;
 pub(crate) mod shell_quote;
-pub mod shell_scan;
+pub(crate) mod shell_scan;
 pub mod spec;
 pub(crate) mod spec_error;
 pub(crate) mod static_analysis;

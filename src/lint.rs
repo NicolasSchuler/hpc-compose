@@ -1,180 +1,16 @@
 //! Opinionated static lint checks for hpc-compose specs.
 
-use serde::{Deserialize, Serialize};
-
 use crate::cluster::ClusterProfile;
 use crate::domain::{MountParts, split_mount_parts};
+pub(crate) use crate::findings::{AnalysisLimitation, LintFinding, LintLevel, SuggestedFix};
 use crate::memory::{format_binary_bytes, parse_slurm_memory_request_bytes};
 use crate::path_util::{cache_path_policy_issue, is_node_local_path};
 use crate::planner::{ImageSource, Plan};
-use crate::rules::RuleInfo;
 use crate::runtime_plan::{RuntimePlan, service_allows_configured_scratch};
 use crate::spec::{DependencyCondition, ScratchScope, ServiceFailureMode};
 
 const LOW_MEMORY_PER_CPU_BYTES: u64 = 512 * 1_024 * 1_024;
 const HIGH_MEMORY_PER_CPU_BYTES: u64 = 512 * 1_024 * 1_024 * 1_024;
-
-/// Severity for a lint finding.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum LintLevel {
-    /// Advisory finding that is worth reviewing.
-    Warning,
-    /// Finding severe enough to reject a spec.
-    Error,
-}
-
-/// A machine-readable remediation that `lint --fix` can apply to the source
-/// compose file.
-///
-/// Only findings whose fix is deterministic and semantics-preserving carry a
-/// [`SuggestedFix`]; everything else stays advisory.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum SuggestedFix {
-    /// Rewrite a `depends_on` edge so its condition is explicit instead of
-    /// relying on the implicit `service_started` default.
-    DependsOnCondition {
-        /// Service that owns the `depends_on` block.
-        service: String,
-        /// Dependency edge whose condition should be made explicit.
-        dependency: String,
-        /// Condition to write into the source file.
-        condition: String,
-    },
-}
-
-/// One stable lint finding emitted by `hpc-compose lint`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
-pub(crate) struct LintFinding {
-    /// Finding severity.
-    pub level: LintLevel,
-    /// Stable rule code: the catalog entry the finding detects (`AP-B05`), or
-    /// an `HPC` code for rules without a catalog entry.
-    pub code: String,
-    /// The code the finding had before catalog coding (`HPC009`), kept for
-    /// consumers and selectors that use it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub legacy_code: Option<String>,
-    /// Human-readable finding message.
-    pub message: String,
-    /// Service associated with this finding, when applicable.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub service: Option<String>,
-    /// Spec field associated with this finding, when applicable.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub field: Option<String>,
-    /// Suggested remediation, when available.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub recommendation: Option<String>,
-    /// Machine-readable fix `lint --fix` can apply, when available.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fix: Option<SuggestedFix>,
-    /// Catalog context (name, mechanism, consequences, best practice) for
-    /// catalog-coded rules.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub catalog: Option<RuleInfo>,
-}
-
-/// Which part of a static comparison could not be established.
-#[derive(
-    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum LimitationScope {
-    /// The total request across the allocation.
-    Total,
-    /// The request on an individual allocation node.
-    PerNode,
-    /// Both total and per-node requests.
-    TotalAndPerNode,
-    /// The injected OpenMP setting compared with a service CPU request.
-    InjectedThreads,
-}
-
-/// Non-failing explanation of an undetermined static comparison.
-#[derive(
-    Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema,
-)]
-pub(crate) struct AnalysisLimitation {
-    /// Stable, descriptive reason identifier, separate from warning codes.
-    pub code: String,
-    /// The finding rule whose comparison is affected.
-    pub rule: String,
-    /// Service whose declaration is unresolved; absent for allocation settings.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub service: Option<String>,
-    /// Full configuration field path associated with the missing information.
-    pub field: String,
-    /// Comparison scope; a per-node unknown need not prevent a total comparison.
-    pub scope: LimitationScope,
-    /// Concrete reason the comparison remains undetermined.
-    pub message: String,
-    /// What information would permit a comparison, without requiring a change.
-    pub recommendation: String,
-}
-
-impl AnalysisLimitation {
-    /// Detailed text shared by lint and preflight; never a warning or pass.
-    pub(crate) fn render(&self) -> String {
-        format!(
-            "[{} / {}] {} (field: {}). {}",
-            self.rule, self.code, self.message, self.field, self.recommendation
-        )
-    }
-}
-
-impl LintFinding {
-    /// The code as shown to people: `AP-F25 (HPC001)` while the legacy code
-    /// is still in use, otherwise the code alone.
-    pub(crate) fn display_code(&self) -> String {
-        match &self.legacy_code {
-            Some(legacy) if *legacy != self.code => format!("{} ({legacy})", self.code),
-            _ => self.code.clone(),
-        }
-    }
-
-    pub(crate) fn warning(
-        code: &str,
-        message: impl Into<String>,
-        service: Option<String>,
-        field: Option<String>,
-        recommendation: impl Into<String>,
-    ) -> Self {
-        Self {
-            level: LintLevel::Warning,
-            code: code.to_string(),
-            legacy_code: None,
-            message: message.into(),
-            service,
-            field,
-            recommendation: Some(recommendation.into()),
-            fix: None,
-            catalog: None,
-        }
-    }
-
-    fn warning_with_fix(
-        code: &str,
-        message: impl Into<String>,
-        service: Option<String>,
-        field: Option<String>,
-        recommendation: impl Into<String>,
-        fix: SuggestedFix,
-    ) -> Self {
-        Self {
-            level: LintLevel::Warning,
-            code: code.to_string(),
-            legacy_code: None,
-            message: message.into(),
-            service,
-            field,
-            recommendation: Some(recommendation.into()),
-            fix: Some(fix),
-            catalog: None,
-        }
-    }
-}
 
 /// Runs opinionated static lint checks over a validated runtime plan whose
 /// spec text is `authored` (an editor buffer, possibly unsaved).
@@ -195,6 +31,35 @@ pub(crate) fn analyze_plan(
     cluster_profile: Option<&ClusterProfile>,
 ) -> crate::static_analysis::StaticAnalysis {
     analyze_plan_with_text(plan, runtime_plan, cluster_profile, None)
+}
+
+/// Runs host-independent static analysis (plus optional submission-environment
+/// overrides) and applies the caller's rule selection, returning a report.
+pub(crate) fn run_static_report(
+    plan: &RuntimePlan,
+    profile: Option<&ClusterProfile>,
+    inspect_submission_environment: bool,
+    rules: &crate::rules::RuleSelection,
+) -> crate::diagnostics::Report {
+    let mut analysis = crate::static_analysis::analyze(plan, profile);
+    apply_rule_codes_to_analysis(&mut analysis);
+    let mut report = crate::diagnostics::Report {
+        static_findings: analysis.findings,
+        limitations: analysis.limitations,
+        limitation_details: analysis.limitation_details,
+        ..crate::diagnostics::Report::default()
+    };
+    if inspect_submission_environment {
+        let overrides = crate::submission_environment::current_findings(&plan.slurm);
+        if !overrides.is_empty() {
+            report.limitations.push(
+                "Submission environment: resource overrides can change the allocation; static budget comparisons describe the YAML configuration.".to_string(),
+            );
+        }
+        report.static_findings.extend(apply_rule_codes(overrides));
+    }
+    report.static_findings = select_findings(std::mem::take(&mut report.static_findings), rules);
+    report
 }
 
 /// [`analyze_plan`]; `authored` is the spec text when it is not the file on
@@ -557,56 +422,6 @@ fn lint_memory_cpu_ratio(plan: &Plan, findings: &mut Vec<LintFinding>) {
         None,
         Some("x-slurm.mem".to_string()),
         recommendation,
-    ));
-}
-
-/// HPC008: the total exceeds the declared maximum tasks across all nodes.
-pub(crate) fn lint_task_geometry(runtime_plan: &RuntimePlan, findings: &mut Vec<LintFinding>) {
-    check_task_geometry(
-        runtime_plan.slurm.nodes,
-        runtime_plan.slurm.ntasks,
-        runtime_plan.slurm.ntasks_per_node,
-        None,
-        "x-slurm",
-        findings,
-    );
-    for service in &runtime_plan.ordered_services {
-        check_task_geometry(
-            Some(service.placement.nodes),
-            service.placement.ntasks,
-            service.placement.ntasks_per_node,
-            Some(&service.name),
-            &format!("services.{}.x-slurm", service.name),
-            findings,
-        );
-    }
-}
-
-fn check_task_geometry(
-    nodes: Option<u32>,
-    ntasks: Option<u32>,
-    ntasks_per_node: Option<u32>,
-    service: Option<&str>,
-    field: &str,
-    findings: &mut Vec<LintFinding>,
-) {
-    let (Some(nodes), Some(ntasks), Some(ntasks_per_node)) = (nodes, ntasks, ntasks_per_node)
-    else {
-        return;
-    };
-    let expected = u64::from(nodes) * u64::from(ntasks_per_node);
-    if u64::from(ntasks) <= expected {
-        return;
-    }
-    let scope = service.map_or_else(String::new, |name| format!("service '{name}' "));
-    findings.push(LintFinding::warning(
-        "HPC008",
-        format!(
-            "Task geometry: {scope}requests ntasks({ntasks}), exceeding nodes({nodes}) * ntasks_per_node({ntasks_per_node}) = {expected}"
-        ),
-        service.map(str::to_string),
-        Some(field.to_string()),
-        "Review the task count or per-node maximum. With ntasks set, ntasks_per_node is a maximum; a smaller total is valid.",
     ));
 }
 
@@ -1016,25 +831,6 @@ mod tests {
     }
 
     #[test]
-    fn hpc008_flags_only_inconsistent_task_geometry() {
-        let mut findings = Vec::new();
-        // Consistent: 2 * 4 == 8 -> no finding.
-        check_task_geometry(Some(2), Some(8), Some(4), None, "x-slurm", &mut findings);
-        assert!(findings.is_empty());
-        // Any field missing -> no finding.
-        check_task_geometry(Some(2), None, Some(4), None, "x-slurm", &mut findings);
-        assert!(findings.is_empty());
-        // Partial layouts are valid: per-node tasks are a maximum.
-        check_task_geometry(Some(2), Some(4), Some(4), None, "x-slurm", &mut findings);
-        assert!(findings.is_empty());
-        // The requested total exceeds that maximum.
-        check_task_geometry(Some(2), Some(9), Some(4), None, "x-slurm", &mut findings);
-        assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].code, "HPC008");
-        assert_eq!(findings[0].level, LintLevel::Warning);
-    }
-
-    #[test]
     fn hpc008_checks_resolved_placement_geometry_without_a_service_nodes_field() {
         let temp = tempfile::tempdir().expect("temporary project");
         let path = temp.path().join("compose.yaml");
@@ -1071,7 +867,7 @@ services:
                 .contains(&"--nodes=2".into())
         );
         let mut findings = Vec::new();
-        lint_task_geometry(&runtime, &mut findings);
+        crate::static_analysis::lint_task_geometry(&runtime, &mut findings);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].code, "HPC008");
         assert_eq!(findings[0].service.as_deref(), Some("worker"));

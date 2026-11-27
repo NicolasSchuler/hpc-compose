@@ -3,7 +3,7 @@
 //! image prepare commands, each under the allocation it runs in.
 
 use super::{allocation_requests_gpus, service_requests_gpus, step_tasks, warn};
-use crate::lint::LintFinding;
+use crate::findings::LintFinding;
 use crate::planner::ExecutionSpec;
 use crate::runtime_plan::{RuntimePlan, RuntimeService};
 use crate::shell_scan::{Allocation, ScriptKind, scan};

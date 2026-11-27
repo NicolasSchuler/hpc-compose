@@ -11,7 +11,7 @@ use hpc_compose::job::{
     SchedulerOptions, StatsOptions, SubmissionKind, SubmissionRecordBuildOptions,
     build_rightsize_report, build_status_snapshot, parse_log_since_duration,
 };
-use hpc_compose::preflight::{Options as PreflightOptions, run as run_preflight};
+use hpc_compose::preflight::Options as PreflightOptions;
 use hpc_compose::prepare::{PrepareOptions, prepare_runtime_plan_with_reporter};
 use hpc_compose::render::{RenderOptions, render_script_with_options};
 use hpc_compose::runtime_plan::RuntimePlan;
@@ -101,12 +101,13 @@ pub(crate) fn germinate(
     let submit_dir = env::current_dir().context("failed to determine submit working directory")?;
     let progress = ProgressReporter::new(!quiet && output_format == OutputFormat::Text);
     let cluster_profile = load_discovered_cluster_profile(&context)?;
+    let rules = RuleSelection::from_settings(&context.lint)?;
 
     if !dry_run && !no_preflight {
         let report = progress.run_checked_result(
             "Running canary preflight checks",
             || {
-                Ok::<_, anyhow::Error>(run_preflight(
+                Ok::<_, anyhow::Error>(load::run_preflight_checks(
                     &canary_plan,
                     &PreflightOptions {
                         enroot_bin: context.binaries.enroot.value.clone(),
@@ -120,9 +121,9 @@ pub(crate) fn germinate(
                         skip_prepare,
                         fs_probes: false,
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
-                        rules: RuleSelection::from_settings(&context.lint)?,
                         cluster_profile: cluster_profile.clone(),
                     },
+                    &rules,
                 ))
             },
             |report| report.has_errors(),
@@ -140,12 +141,7 @@ pub(crate) fn germinate(
         }
     } else {
         crate::diagnostics::emit_report_notices(
-            &crate::preflight::run_static(
-                &canary_plan,
-                cluster_profile.as_ref(),
-                true,
-                &RuleSelection::from_settings(&context.lint)?,
-            ),
+            &load::run_static_preflight(&canary_plan, cluster_profile.as_ref(), true, &rules),
             !quiet,
         );
     }

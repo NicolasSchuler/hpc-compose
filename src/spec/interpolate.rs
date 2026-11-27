@@ -160,7 +160,7 @@ fn literal_sensitive_values(value: Value) -> Result<Vec<LiteralSensitiveValue>> 
                 .iter()
                 .any(|suffix| upper.ends_with(suffix))
                 || value.starts_with(['/', '.', '~']);
-            if crate::context::is_sensitive_name(&name)
+            if crate::domain::is_sensitive_name(&name)
                 && !points_to_file
                 && !value.contains('$')
                 && value.trim().chars().count() >= 8

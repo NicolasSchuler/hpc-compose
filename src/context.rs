@@ -35,33 +35,7 @@ const DEFAULT_SPRIO_BIN: &str = "sprio";
 const DEFAULT_SSH_BIN: &str = "ssh";
 const DEFAULT_RSYNC_BIN: &str = "rsync";
 
-/// Substrings (case-insensitive) that mark an environment name as sensitive
-/// when it has not been declared as a secret.
-const SENSITIVE_NAME_NEEDLES: &[&str] = &[
-    "SECRET",
-    "TOKEN",
-    "PASSWORD",
-    "PASSWD",
-    "API_KEY",
-    "ACCESS_KEY",
-    "PRIVATE_KEY",
-    "CREDENTIAL",
-    "AUTH",
-    "COOKIE",
-    "SESSION",
-    "BEARER",
-];
-
-/// Returns `true` when an environment *name* looks like it holds a credential.
-/// Diagnostic output redacts such values, and lint warns when one is written
-/// literally into a spec.
-#[must_use]
-pub fn is_sensitive_name(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    SENSITIVE_NAME_NEEDLES
-        .iter()
-        .any(|needle| upper.contains(needle))
-}
+pub use crate::domain::is_sensitive_name;
 
 /// Source that provided a resolved value.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -209,54 +183,7 @@ pub struct WorkspaceSettings {
     pub queue_buffer_days: Option<u32>,
 }
 
-/// Reusable Slurm resource defaults in settings.
-#[allow(missing_docs)]
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ResourceProfile {
-    #[serde(default)]
-    pub partition: Option<String>,
-    #[serde(default)]
-    pub account: Option<String>,
-    #[serde(default)]
-    pub qos: Option<String>,
-    #[serde(default)]
-    pub time: Option<String>,
-    #[serde(default)]
-    pub nodes: Option<u32>,
-    #[serde(default)]
-    pub ntasks: Option<u32>,
-    #[serde(default)]
-    pub ntasks_per_node: Option<u32>,
-    #[serde(default)]
-    pub cpus_per_task: Option<u32>,
-    #[serde(default)]
-    pub mem: Option<String>,
-    #[serde(default)]
-    pub gres: Option<String>,
-    #[serde(default)]
-    pub gpus: Option<u32>,
-    #[serde(default)]
-    pub gpus_per_node: Option<u32>,
-    #[serde(default)]
-    pub gpus_per_task: Option<u32>,
-    #[serde(default)]
-    pub cpus_per_gpu: Option<u32>,
-    #[serde(default)]
-    pub mem_per_gpu: Option<String>,
-    #[serde(default)]
-    pub gpu_bind: Option<String>,
-    #[serde(default)]
-    pub cpu_bind: Option<String>,
-    #[serde(default)]
-    pub mem_bind: Option<String>,
-    #[serde(default)]
-    pub distribution: Option<String>,
-    #[serde(default)]
-    pub hint: Option<String>,
-    #[serde(default)]
-    pub constraint: Option<String>,
-}
+pub use crate::spec::ResourceProfile;
 
 /// Shared defaults in settings.
 #[allow(missing_docs)]
@@ -634,8 +561,6 @@ pub fn load_settings(path: &Path) -> Result<Settings> {
         );
     }
     validate_watch_settings(&settings.watch)?;
-    crate::rules::RuleSelection::new(&settings.lint, &[], &[])
-        .context("invalid [lint] settings")?;
     Ok(settings)
 }
 
@@ -665,8 +590,6 @@ pub fn write_settings(path: &Path, settings: &Settings) -> Result<()> {
         );
     }
     validate_watch_settings(&settings.watch)?;
-    crate::rules::RuleSelection::new(&settings.lint, &[], &[])
-        .context("invalid [lint] settings")?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("failed to create {}", parent.display()))?;

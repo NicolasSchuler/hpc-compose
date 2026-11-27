@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::{execution_text, service_env, warn};
-use crate::lint::LintFinding;
+use crate::findings::LintFinding;
 use crate::runtime_plan::{RuntimePlan, RuntimeService};
 use crate::spec::{RuntimeBackend, SoftwareEnvConfig};
 

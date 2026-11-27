@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::lint::{AnalysisLimitation, LimitationScope};
+use crate::findings::{AnalysisLimitation, LimitationScope};
 
 use super::{
     ARITHMETIC_OVERFLOW, INCOMPLETE_PLACEMENT, INCOMPLETE_RESOURCES, OPAQUE_OPTIONS,

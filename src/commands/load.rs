@@ -138,6 +138,40 @@ pub(crate) fn load_plan_and_runtime_with_interpolation_vars_cache_default_and_re
     Ok((plan, runtime_plan))
 }
 
+pub(crate) fn run_static_preflight(
+    plan: &RuntimePlan,
+    profile: Option<&ClusterProfile>,
+    inspect_submission_environment: bool,
+    rules: &crate::rules::RuleSelection,
+) -> crate::diagnostics::Report {
+    crate::lint::run_static_report(plan, profile, inspect_submission_environment, rules)
+}
+
+pub(crate) fn run_preflight_with_static(
+    plan: &RuntimePlan,
+    options: &crate::preflight::Options,
+    inspect_submission_environment: bool,
+    rules: &crate::rules::RuleSelection,
+) -> crate::diagnostics::Report {
+    let mut report = run_static_preflight(
+        plan,
+        options.cluster_profile.as_ref(),
+        inspect_submission_environment,
+        rules,
+    );
+    let host = crate::preflight::run(plan, options);
+    report.items = host.items;
+    report
+}
+
+pub(crate) fn run_preflight_checks(
+    plan: &RuntimePlan,
+    options: &crate::preflight::Options,
+    rules: &crate::rules::RuleSelection,
+) -> crate::diagnostics::Report {
+    run_preflight_with_static(plan, options, options.require_submit_tools, rules)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

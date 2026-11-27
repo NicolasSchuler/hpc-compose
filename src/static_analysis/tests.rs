@@ -969,3 +969,22 @@ services:
         Some("x-env.env.OMP_NUM_THREADS")
     );
 }
+
+#[test]
+fn hpc008_flags_only_inconsistent_task_geometry() {
+    let mut findings = Vec::new();
+    // Consistent: 2 * 4 == 8 -> no finding.
+    check_task_geometry(Some(2), Some(8), Some(4), None, "x-slurm", &mut findings);
+    assert!(findings.is_empty());
+    // Any field missing -> no finding.
+    check_task_geometry(Some(2), None, Some(4), None, "x-slurm", &mut findings);
+    assert!(findings.is_empty());
+    // Partial layouts are valid: per-node tasks are a maximum.
+    check_task_geometry(Some(2), Some(4), Some(4), None, "x-slurm", &mut findings);
+    assert!(findings.is_empty());
+    // The requested total exceeds that maximum.
+    check_task_geometry(Some(2), Some(9), Some(4), None, "x-slurm", &mut findings);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].code, "HPC008");
+    assert_eq!(findings[0].level, crate::findings::LintLevel::Warning);
+}

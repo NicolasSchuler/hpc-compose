@@ -7,7 +7,7 @@ use super::{
     allocation_requests_gpus, concurrent_pairs, execution_text, service_env, service_requests_gpus,
     step_gpus_per_node, step_tasks, warn,
 };
-use crate::lint::LintFinding;
+use crate::findings::LintFinding;
 use crate::runtime_plan::{RuntimePlan, RuntimeService};
 use crate::spec::{DependencyCondition, ScratchScope, submit_args_contain_option};
 

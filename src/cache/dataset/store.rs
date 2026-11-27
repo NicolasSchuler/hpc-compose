@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     STAGED_COMPLETE_MARKER, StagedInputAction, StagedInputKind, StagedInputProof, StagedInputSpec,
-    dataset_cache_key, manifest, staged_input_dir,
+    dataset_cache_key, manifest, staged_input_dir, staged_input_manifest_kind,
 };
 
 const STAGED_COMPLETION_VERSION: u32 = 1;
@@ -73,7 +73,7 @@ fn write_staged_completion(staged_dir: &Path, completion: &StagedInputCompletion
 fn refresh_tracking_manifest(staged_dir: &Path, completion: &StagedInputCompletion) -> Result<()> {
     manifest::upsert(
         staged_dir,
-        completion.kind.manifest_kind(),
+        staged_input_manifest_kind(completion.kind),
         &completion.cache_key,
         &completion.uri,
         completion.revision.as_deref(),
@@ -112,7 +112,7 @@ fn migrate_legacy_completion(
     let Some(manifest) = manifest::read_if_exists(&sidecar)? else {
         return Ok(None);
     };
-    if manifest.kind != spec.kind.manifest_kind()
+    if manifest.kind != staged_input_manifest_kind(spec.kind)
         || manifest.cache_key != key
         || manifest.uri.as_deref() != Some(spec.uri.as_str())
         || manifest.revision != spec.revision

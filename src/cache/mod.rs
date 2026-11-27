@@ -793,7 +793,7 @@ fn staged_input_manifest_from_marker(dir: &Path) -> Result<Option<CacheEntryMani
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_secs());
         return Ok(Some(CacheEntryManifest {
-            kind: completion.kind.manifest_kind(),
+            kind: dataset::staged_input_manifest_kind(completion.kind),
             artifact_path: dir.display().to_string(),
             service_names: Vec::new(),
             cache_key: completion.cache_key,

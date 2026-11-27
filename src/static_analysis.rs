@@ -5,8 +5,9 @@ mod limitations;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cluster::ClusterProfile;
+pub(crate) use crate::findings::StaticAnalysis;
+use crate::findings::{LimitationScope, LintFinding};
 use crate::launch_environment::LaunchEnvironment;
-use crate::lint::{AnalysisLimitation, LimitationScope, LintFinding};
 use crate::runtime_plan::{RuntimePlan, RuntimeService};
 use crate::spec::{DependencyCondition, ReadinessSpec, raw_options_are_opaque};
 use limitations::{LimitationContext, Limitations, Reason};
@@ -18,19 +19,12 @@ const ARITHMETIC_OVERFLOW: &str = "Resource request analysis: arithmetic exceedi
 const UNKNOWN_OPENMP: &str = "OpenMP thread analysis: a supplied OMP_NUM_THREADS value is not a positive scalar integer (for example a nested list or unresolved expression); its thread count is unknown.";
 const UNKNOWN_OPENMP_OVERRIDES: &str = "OpenMP thread analysis: raw Slurm options or CPUs-per-GPU settings leave environment forwarding or CPU semantics unresolved.";
 
-#[derive(Debug, Default)]
-pub(crate) struct StaticAnalysis {
-    pub findings: Vec<LintFinding>,
-    pub limitations: Vec<String>,
-    pub limitation_details: Vec<AnalysisLimitation>,
-}
-
 /// Analyze declarations only: no environment, filesystem, or scheduler reads.
 pub(crate) fn analyze(runtime: &RuntimePlan, profile: Option<&ClusterProfile>) -> StaticAnalysis {
     let mut result = StaticAnalysis::default();
     let mut limitations = Limitations::default();
     let mut reported = BTreeMap::new();
-    crate::lint::lint_task_geometry(runtime, &mut result.findings);
+    lint_task_geometry(runtime, &mut result.findings);
     let allocation = allocation_requests(runtime, &mut limitations);
     let requests = runtime
         .ordered_services
@@ -91,6 +85,56 @@ pub(crate) fn analyze(runtime: &RuntimePlan, profile: Option<&ClusterProfile>) -
         .collect();
     result.limitation_details = limitations.details.into_iter().collect();
     result
+}
+
+/// HPC008: the total exceeds the declared maximum tasks across all nodes.
+pub(crate) fn lint_task_geometry(runtime_plan: &RuntimePlan, findings: &mut Vec<LintFinding>) {
+    check_task_geometry(
+        runtime_plan.slurm.nodes,
+        runtime_plan.slurm.ntasks,
+        runtime_plan.slurm.ntasks_per_node,
+        None,
+        "x-slurm",
+        findings,
+    );
+    for service in &runtime_plan.ordered_services {
+        check_task_geometry(
+            Some(service.placement.nodes),
+            service.placement.ntasks,
+            service.placement.ntasks_per_node,
+            Some(&service.name),
+            &format!("services.{}.x-slurm", service.name),
+            findings,
+        );
+    }
+}
+
+fn check_task_geometry(
+    nodes: Option<u32>,
+    ntasks: Option<u32>,
+    ntasks_per_node: Option<u32>,
+    service: Option<&str>,
+    field: &str,
+    findings: &mut Vec<LintFinding>,
+) {
+    let (Some(nodes), Some(ntasks), Some(ntasks_per_node)) = (nodes, ntasks, ntasks_per_node)
+    else {
+        return;
+    };
+    let expected = u64::from(nodes) * u64::from(ntasks_per_node);
+    if u64::from(ntasks) <= expected {
+        return;
+    }
+    let scope = service.map_or_else(String::new, |name| format!("service '{name}' "));
+    findings.push(LintFinding::warning(
+        "HPC008",
+        format!(
+            "Task geometry: {scope}requests ntasks({ntasks}), exceeding nodes({nodes}) * ntasks_per_node({ntasks_per_node}) = {expected}"
+        ),
+        service.map(str::to_string),
+        Some(field.to_string()),
+        "Review the task count or per-node maximum. With ntasks set, ntasks_per_node is a maximum; a smaller total is valid.",
+    ));
 }
 
 #[derive(Clone, Copy)]
