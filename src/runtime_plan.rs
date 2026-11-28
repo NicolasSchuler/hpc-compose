@@ -1,6 +1,6 @@
 //! Runtime-ready plan model and deterministic artifact path derivation.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -8,7 +8,9 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::domain::{artifact_cache_key, artifact_filename_token, short_digest_prefix};
+use crate::domain::{
+    MountParts, artifact_cache_key, artifact_filename_token, short_digest_prefix, split_mount_parts,
+};
 use crate::planner::{
     ExecutionSpec, ImageSource, Plan, PlannedService, PreparedImageSpec, ServicePlacement,
 };
@@ -63,11 +65,36 @@ pub const UNAVAILABLE_LOCAL_IMAGE_FINGERPRINT: &str = "sha256:unavailable";
 
 /// Converts a normalized [`Plan`] into a runtime plan with cache artifact paths.
 ///
-/// Prepared local images are fingerprinted immediately before their service is
-/// derived. The remaining service and cache-path derivation is pure.
+/// Prepared local images and locally readable `prepare.mounts` sources are
+/// content-fingerprinted immediately before their service is derived; when all
+/// `prepare.mounts` sources can be fingerprinted locally, `force_rebuild` is
+/// cleared so unchanged mounted inputs reuse the prepared cache artifact.
 #[must_use]
 pub fn build_runtime_plan(plan: &Plan) -> RuntimePlan {
-    build_runtime_plan_with_fingerprinter(plan, fingerprint_local_image)
+    RuntimePlan {
+        name: plan.name.clone(),
+        cache_dir: plan.cache_dir.clone(),
+        runtime: plan.runtime.clone(),
+        slurm: plan.slurm.clone(),
+        ordered_services: plan
+            .ordered_services
+            .iter()
+            .map(|service| {
+                let local_image_fingerprint =
+                    prepared_local_image_fingerprint_with(service, &mut fingerprint_local_image);
+                let mount_fingerprints = service
+                    .prepare
+                    .as_ref()
+                    .and_then(|prepare| fingerprint_all_prepare_mounts(&prepare.mounts));
+                derive_runtime_service_with_mounts(
+                    plan,
+                    service,
+                    local_image_fingerprint.as_deref(),
+                    mount_fingerprints.as_deref(),
+                )
+            })
+            .collect(),
+    }
 }
 
 /// Converts a normalized [`Plan`] into a runtime plan using an explicit local
@@ -105,9 +132,30 @@ fn derive_runtime_service(
     service: &PlannedService,
     local_image_fingerprint: Option<&str>,
 ) -> RuntimeService {
+    derive_runtime_service_with_mounts(plan, service, local_image_fingerprint, None)
+}
+
+fn derive_runtime_service_with_mounts(
+    plan: &Plan,
+    service: &PlannedService,
+    local_image_fingerprint: Option<&str>,
+    mount_fingerprints: Option<&[String]>,
+) -> RuntimeService {
+    let mut prepare = service.prepare.clone();
+    if let Some(ref mut prep) = prepare
+        && !prep.mounts.is_empty()
+        && mount_fingerprints.is_some()
+    {
+        prep.force_rebuild = false;
+    }
     RuntimeService {
         name: service.name.clone(),
-        runtime_image: runtime_image_path(plan, service, local_image_fingerprint),
+        runtime_image: runtime_image_path(
+            plan,
+            service,
+            local_image_fingerprint,
+            mount_fingerprints,
+        ),
         execution: service.execution.clone(),
         environment: service.environment.clone(),
         volumes: service.volumes.clone(),
@@ -118,7 +166,7 @@ fn derive_runtime_service(
         failure_policy: service.failure_policy.clone(),
         placement: service.placement.clone(),
         slurm: service.slurm.clone(),
-        prepare: service.prepare.clone(),
+        prepare,
         source: service.image.clone(),
     }
 }
@@ -165,6 +213,7 @@ fn runtime_image_path(
     plan: &Plan,
     service: &PlannedService,
     local_image_fingerprint: Option<&str>,
+    mount_fingerprints: Option<&[String]>,
 ) -> PathBuf {
     let extension = image_artifact_extension(&service.image, plan.runtime.backend);
     match (&service.image, &service.prepare) {
@@ -183,6 +232,7 @@ fn runtime_image_path(
                 prepare,
                 plan.runtime.backend,
                 local_image_fingerprint,
+                mount_fingerprints,
             )),
             artifact_filename_token(&service.name),
             extension
@@ -197,11 +247,13 @@ pub(crate) fn prepared_image_cache_key_from_plan(
     backend: RuntimeBackend,
 ) -> String {
     let local_image_fingerprint = local_image_fingerprint_for_source(&service.image);
+    let mount_fingerprints = fingerprint_all_prepare_mounts(&prepare.mounts);
     prepared_image_cache_key_parts(
         &service.image,
         prepare,
         backend,
         local_image_fingerprint.as_deref(),
+        mount_fingerprints.as_deref(),
     )
 }
 
@@ -211,11 +263,13 @@ pub(crate) fn prepared_image_cache_key(
     backend: RuntimeBackend,
 ) -> String {
     let local_image_fingerprint = local_image_fingerprint_for_source(&service.source);
+    let mount_fingerprints = fingerprint_all_prepare_mounts(&prepare.mounts);
     prepared_image_cache_key_parts(
         &service.source,
         prepare,
         backend,
         local_image_fingerprint.as_deref(),
+        mount_fingerprints.as_deref(),
     )
 }
 
@@ -224,6 +278,7 @@ fn prepared_image_cache_key_parts(
     prepare: &PreparedImageSpec,
     backend: RuntimeBackend,
     local_image_fingerprint: Option<&str>,
+    mount_fingerprints: Option<&[String]>,
 ) -> String {
     let mut parts = vec![
         "prepared".to_string(),
@@ -244,6 +299,13 @@ fn prepared_image_cache_key_parts(
     }
     parts.extend(prepare.commands.iter().cloned());
     parts.extend(prepare.mounts.iter().cloned());
+    if let Some(digests) = mount_fingerprints {
+        parts.extend(
+            digests
+                .iter()
+                .map(|digest| format!("mount_digest={digest}")),
+        );
+    }
     parts.extend(
         prepare
             .env
@@ -252,6 +314,161 @@ fn prepared_image_cache_key_parts(
     );
     parts.push(format!("root={}", prepare.root));
     artifact_cache_key(&parts.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+const MAX_MOUNT_FINGERPRINT_FILES: usize = 4_096;
+const MAX_MOUNT_FINGERPRINT_BYTES: u64 = 256 * 1024 * 1024;
+const MOUNT_HASH_DOMAIN: &[u8] = b"hpc-compose-prepare-mount-v1\0";
+
+/// Returns exact SHA-256 content digests for every `prepare.mounts` entry when
+/// `mounts` is non-empty and every host source exists locally and fits within
+/// the fast-fingerprint safety bounds. Returns `None` when `mounts` is empty or
+/// any mount source is missing, unreadable, or oversized (preserving the
+/// conservative rebuild-on-prepare fallback).
+fn fingerprint_all_prepare_mounts(mounts: &[String]) -> Option<Vec<String>> {
+    if mounts.is_empty() {
+        return None;
+    }
+    let mut digests = Vec::with_capacity(mounts.len());
+    for mount in mounts {
+        let MountParts::HostContainer { host, .. } = split_mount_parts(mount) else {
+            return None;
+        };
+        digests.push(fingerprint_prepare_mount_path(Path::new(host.trim()))?);
+    }
+    Some(digests)
+}
+
+fn fingerprint_prepare_mount_path(host_path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(host_path).ok()?;
+    let file_type = meta.file_type();
+    let mut hasher = Sha256::new();
+    hasher.update(MOUNT_HASH_DOMAIN);
+
+    if file_type.is_symlink() {
+        let target = fs::read_link(host_path).ok()?;
+        hasher.update(b"symlink\0");
+        hasher.update(target.to_string_lossy().as_bytes());
+        return Some(format!("sha256:{}", hex::encode(hasher.finalize())));
+    }
+
+    if file_type.is_file() {
+        if meta.len() > MAX_MOUNT_FINGERPRINT_BYTES {
+            return None;
+        }
+        hasher.update(if mount_entry_is_exec(&meta) {
+            b"x\0"
+        } else {
+            b"f\0"
+        });
+        hasher.update(meta.len().to_le_bytes());
+        stream_file_into_hasher(host_path, &mut hasher, MAX_MOUNT_FINGERPRINT_BYTES)?;
+        return Some(format!("sha256:{}", hex::encode(hasher.finalize())));
+    }
+
+    if !file_type.is_dir() {
+        return None;
+    }
+
+    hasher.update(b"dir\0");
+    let mut entries: Vec<(String, PathBuf, bool, bool, u64)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+    let mut stack = vec![host_path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let listing = fs::read_dir(&dir).ok()?;
+        for entry in listing {
+            let entry = entry.ok()?;
+            let abs = entry.path();
+            let entry_meta = fs::symlink_metadata(&abs).ok()?;
+            let entry_type = entry_meta.file_type();
+            let rel = abs
+                .strip_prefix(host_path)
+                .ok()?
+                .to_str()?
+                .replace('\\', "/");
+            if entry_type.is_dir() {
+                entries.push((rel, abs.clone(), false, true, 0));
+                if entries.len() > MAX_MOUNT_FINGERPRINT_FILES {
+                    return None;
+                }
+                stack.push(abs);
+            } else if entry_type.is_symlink() {
+                entries.push((rel, abs, true, false, 0));
+                if entries.len() > MAX_MOUNT_FINGERPRINT_FILES {
+                    return None;
+                }
+            } else if entry_type.is_file() {
+                let len = entry_meta.len();
+                total_bytes = total_bytes.checked_add(len)?;
+                if total_bytes > MAX_MOUNT_FINGERPRINT_BYTES {
+                    return None;
+                }
+                entries.push((rel, abs, false, false, len));
+                if entries.len() > MAX_MOUNT_FINGERPRINT_FILES {
+                    return None;
+                }
+            } else {
+                return None;
+            }
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    for (rel, abs, is_symlink, is_dir, len) in entries {
+        hasher.update(rel.as_bytes());
+        hasher.update([0]);
+        if is_dir {
+            hasher.update(b"d\0");
+        } else if is_symlink {
+            let target = fs::read_link(&abs).ok()?;
+            hasher.update(b"l\0");
+            hasher.update(target.to_string_lossy().as_bytes());
+            hasher.update([0]);
+        } else {
+            let file_meta = fs::symlink_metadata(&abs).ok()?;
+            hasher.update(if mount_entry_is_exec(&file_meta) {
+                b"x\0"
+            } else {
+                b"f\0"
+            });
+            hasher.update(len.to_le_bytes());
+            let streamed = stream_file_into_hasher(&abs, &mut hasher, len)?;
+            if streamed != len {
+                return None;
+            }
+        }
+    }
+
+    Some(format!("sha256:{}", hex::encode(hasher.finalize())))
+}
+
+fn stream_file_into_hasher(path: &Path, hasher: &mut Sha256, max_bytes: u64) -> Option<u64> {
+    let mut file = File::open(path).ok()?;
+    let mut buffer = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        let read = file.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        total = total.checked_add(read as u64)?;
+        if total > max_bytes {
+            return None;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Some(total)
+}
+
+#[cfg(unix)]
+fn mount_entry_is_exec(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn mount_entry_is_exec(_meta: &fs::Metadata) -> bool {
+    false
 }
 
 fn prepared_local_image_fingerprint_with<F>(
@@ -702,6 +919,98 @@ mod tests {
                 "{}-local-prepared.sqsh",
                 short_digest_prefix(&expected_key)
             ))
+        );
+    }
+
+    #[test]
+    fn prepare_mounts_fingerprint_local_file_symlink_and_directory_contents() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let cache_dir = tmpdir.path().join("cache");
+        let req = tmpdir.path().join("requirements.txt");
+        fs::write(&req, b"click==8.1.7\n").expect("write req");
+        let deps = tmpdir.path().join("deps");
+        fs::create_dir_all(deps.join("wheels")).expect("deps dir");
+        fs::write(deps.join("wheels/pkg.whl"), b"wheel-v1").expect("wheel");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("wheels/pkg.whl", deps.join("latest.whl")).expect("symlink");
+
+        let make_plan = |mounts: Vec<String>| {
+            plan(
+                cache_dir.clone(),
+                vec![planned_service(
+                    "app",
+                    ImageSource::Remote("docker://python:3.11-slim".into()),
+                    Some(PreparedImageSpec {
+                        commands: vec!["pip install /deps/wheels/pkg.whl".into()],
+                        mounts,
+                        env: Vec::new(),
+                        root: true,
+                        force_rebuild: true,
+                    }),
+                )],
+            )
+        };
+
+        let mounts = vec![
+            format!("{}:/tmp/requirements.txt:ro", req.display()),
+            format!("{}:/deps", deps.display()),
+        ];
+        let first = build_runtime_plan(&make_plan(mounts.clone()));
+        let first_service = &first.ordered_services[0];
+        assert!(
+            !first_service
+                .prepare
+                .as_ref()
+                .expect("prepare")
+                .force_rebuild,
+            "locally readable prepare.mounts should clear force_rebuild"
+        );
+
+        let repeated = build_runtime_plan(&make_plan(mounts.clone()));
+        assert_eq!(
+            repeated.ordered_services[0].runtime_image,
+            first_service.runtime_image
+        );
+
+        fs::write(&req, b"click==8.1.8\n").expect("update req");
+        let after_file_change = build_runtime_plan(&make_plan(mounts.clone()));
+        assert_ne!(
+            after_file_change.ordered_services[0].runtime_image,
+            first_service.runtime_image
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&req).expect("meta").permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&req, perms).expect("chmod");
+            let after_exec_flip = build_runtime_plan(&make_plan(mounts.clone()));
+            assert_ne!(
+                after_exec_flip.ordered_services[0].runtime_image,
+                after_file_change.ordered_services[0].runtime_image
+            );
+        }
+
+        fs::write(deps.join("wheels/pkg.whl"), b"wheel-v2").expect("update dir file");
+        let after_dir_change = build_runtime_plan(&make_plan(mounts));
+        assert_ne!(
+            after_dir_change.ordered_services[0].runtime_image,
+            after_file_change.ordered_services[0].runtime_image
+        );
+
+        let missing_mount = vec![format!(
+            "{}:/deps",
+            tmpdir.path().join("absent-cluster-path").display()
+        )];
+        let fallback = build_runtime_plan(&make_plan(missing_mount));
+        assert!(
+            fallback.ordered_services[0]
+                .prepare
+                .as_ref()
+                .expect("prepare")
+                .force_rebuild,
+            "missing mount source must retain conservative rebuild-on-prepare"
         );
     }
 }

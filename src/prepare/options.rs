@@ -232,6 +232,19 @@ pub(super) fn enroot_data_dir(resolved_temp_dir: &Path, cache_dir: &Path) -> Pat
     }
 }
 
+/// The prepare-time parent directory for Apptainer/Singularity `--sandbox`
+/// unpacks. Mirrors [`enroot_data_dir`]: defaults to `<cache_dir>/prepared` when
+/// scratch is not redirected, and moves to an hpc-compose-owned per-process
+/// subdirectory on the node-local scratch root when `enroot_temp_dir` is set so
+/// unpacking/removing tens of thousands of rootfs files stays off shared storage.
+pub(super) fn sif_sandbox_root_dir(resolved_temp_dir: &Path, cache_dir: &Path) -> PathBuf {
+    if resolved_temp_dir == cache_dir.join("enroot/tmp") {
+        cache_dir.join("prepared")
+    } else {
+        resolved_temp_dir.join(format!("hpc-compose-sif-sandbox-{}", std::process::id()))
+    }
+}
+
 /// Resolves the effective enroot temporary scratch directory for a plan,
 /// applying the `HPC_COMPOSE_ENROOT_TEMP_DIR` env override, the compose
 /// `x-slurm.enroot_temp_dir`, the settings `cache.enroot_temp_dir`, then the

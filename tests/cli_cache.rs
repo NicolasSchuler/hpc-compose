@@ -43,7 +43,6 @@ fn write_cache_manifest(artifact: &Path, kind: CacheEntryKind, service_name: &st
 fn write_mixed_cache_inspect_compose(root: &Path, cache_dir: &Path) -> std::path::PathBuf {
     let local_sif = root.join("local.sif");
     fs::write(&local_sif, "sif").expect("local sif");
-    fs::create_dir_all(root.join("deps")).expect("deps");
     write_compose(
         root,
         "cache-inspect.yaml",
@@ -62,7 +61,7 @@ services:
         commands:
           - /bin/true
         mounts:
-          - ./deps:/deps
+          - ./cluster-only-deps:/deps
   local:
     image: {}
     command: /bin/true
@@ -1276,4 +1275,58 @@ compose_file = "profile-compose.yaml"
         !hpc_compose::runtime_plan::base_image_path(&plan.cache_dir, &plan.ordered_services[0])
             .exists()
     );
+}
+
+#[test]
+fn prepare_mounts_reuse_cached_image_until_mounted_content_changes() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache_root = safe_cache_dir();
+    let compose = write_mount_prepare_compose(tmpdir.path(), cache_root.path());
+    fs::write(tmpdir.path().join("deps/wheel.txt"), "wheel-v1\n").expect("seed dep");
+    let enroot = write_fake_enroot(tmpdir.path());
+
+    let run_prepare = || {
+        let out = run_cli(
+            tmpdir.path(),
+            &[
+                "prepare",
+                "-f",
+                compose.to_str().expect("path"),
+                "--enroot-bin",
+                enroot.to_str().expect("path"),
+                "--format",
+                "json",
+            ],
+        );
+        assert_success(&out);
+        let parsed: Value = serde_json::from_str(&stdout_text(&out)).expect("prepare json");
+        parsed
+    };
+
+    let first = run_prepare();
+    let first_runtime = &first["services"][0]["runtime_image"];
+    assert_eq!(first_runtime["action"], Value::from("built"));
+    let first_path = first_runtime["path"]
+        .as_str()
+        .expect("first path")
+        .to_string();
+
+    let second = run_prepare();
+    let second_runtime = &second["services"][0]["runtime_image"];
+    assert_eq!(
+        second_runtime["action"],
+        Value::from("reused"),
+        "unchanged prepare.mounts content should reuse the cached prepared image"
+    );
+    assert_eq!(second_runtime["path"], Value::from(first_path.as_str()));
+
+    fs::write(tmpdir.path().join("deps/wheel.txt"), "wheel-v2\n").expect("mutate dep");
+    let third = run_prepare();
+    let third_runtime = &third["services"][0]["runtime_image"];
+    assert_eq!(
+        third_runtime["action"],
+        Value::from("built"),
+        "modified prepare.mounts content must invalidate the prepared image cache key"
+    );
+    assert_ne!(third_runtime["path"], Value::from(first_path.as_str()));
 }

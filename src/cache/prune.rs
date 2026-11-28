@@ -125,6 +125,7 @@ pub(super) fn prune_by_age_with_hook(
             removed.push(PathBuf::from(&manifest.artifact_path));
         }
     }
+    reap_empty_transient_scratch_dirs(cache_dir);
     Ok(CachePruneResult { removed })
 }
 
@@ -149,7 +150,30 @@ pub fn prune_all_unused(cache_dir: &Path, plan: &RuntimePlan) -> Result<CachePru
             removed.push(artifact);
         }
     }
+    reap_empty_transient_scratch_dirs(cache_dir);
     Ok(CachePruneResult { removed })
+}
+
+/// Best-effort atomic `rmdir` sweep over empty per-PID prepare scratch subdirs
+/// left behind under `<cache_dir>/enroot/tmp` by interrupted processes. Non-empty
+/// directories (e.g. an active concurrent prepare) fail `remove_dir` atomically
+/// with `DirectoryNotEmpty` and are untouched.
+fn reap_empty_transient_scratch_dirs(cache_dir: &Path) {
+    let scratch_parent = cache_dir.join("enroot/tmp");
+    let Ok(entries) = fs::read_dir(&scratch_parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with("hpc-compose-enroot-")
+            || name_str.starts_with("hpc-compose-sif-sandbox-")
+        {
+            let _ = fs::remove_dir(entry.path());
+        }
+    }
 }
 
 /// Plans cached artifact removal for artifacts not referenced by the runtime plan.

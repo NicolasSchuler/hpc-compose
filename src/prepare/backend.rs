@@ -1,5 +1,6 @@
 //! Backend-specific container runtime preparation strategies.
 
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -7,7 +8,7 @@ use anyhow::{Result, bail};
 
 use super::options::{
     ENROOT_TEMP_DIR_ENV, NVIDIA_HOOK_DISABLED, PrepareOptions, PrepareReporter, enroot_data_dir,
-    enroot_env, enroot_scratch_dir, resolved_enroot_temp_dir, sif_cache_env,
+    enroot_env, enroot_scratch_dir, resolved_enroot_temp_dir, sif_cache_env, sif_sandbox_root_dir,
 };
 use super::stream::{
     StreamCtx, is_missing_image_error, is_stale_handle_error, run_container_command,
@@ -59,7 +60,22 @@ pub(super) struct PyxisBackend<'a> {
     verbose: bool,
     disable_nvidia_hook: bool,
     temp_dir: std::path::PathBuf,
+    data_dir: std::path::PathBuf,
+    owns_data_dir: bool,
+    failed: Cell<bool>,
     envs: Vec<(String, String)>,
+}
+
+impl Drop for PyxisBackend<'_> {
+    fn drop(&mut self) {
+        if self.keep_failed_prep && self.failed.get() {
+            return;
+        }
+        let _ = fs::remove_dir_all(&self.temp_dir);
+        if self.owns_data_dir {
+            let _ = fs::remove_dir_all(&self.data_dir);
+        }
+    }
 }
 
 impl<'a> PyxisBackend<'a> {
@@ -79,6 +95,7 @@ impl<'a> PyxisBackend<'a> {
         // where `enroot create` unsquashes the image) node-local alongside it so the
         // `unsquashfs` is fast too. The persistent layer cache stays on the shared cache.
         let data_dir = enroot_data_dir(&resolved_temp, &plan.cache_dir);
+        let owns_data_dir = data_dir != plan.cache_dir.join("enroot/data");
         let disable_nvidia_hook = !options.effective_gpu_hook();
         let envs = enroot_env(&plan.cache_dir, &data_dir, &temp_dir, disable_nvidia_hook);
         create_cache_dirs(plan)?;
@@ -101,6 +118,9 @@ impl<'a> PyxisBackend<'a> {
             verbose: options.effective_verbose(),
             disable_nvidia_hook,
             temp_dir,
+            data_dir,
+            owns_data_dir,
+            failed: Cell::new(false),
             envs,
         })
     }
@@ -249,7 +269,7 @@ impl ContainerPrepareBackend for PyxisBackend<'_> {
         staging: &Path,
         reporter: &dyn PrepareReporter,
     ) -> Result<()> {
-        import_base_image_with_verbose(
+        let result = import_base_image_with_verbose(
             self.enroot_bin,
             &self.envs,
             remote,
@@ -258,7 +278,11 @@ impl ContainerPrepareBackend for PyxisBackend<'_> {
             &service.name,
             reporter,
             self.verbose,
-        )
+        );
+        if result.is_err() {
+            self.failed.set(true);
+        }
+        result
     }
 
     fn build_prepared_image(
@@ -299,6 +323,7 @@ impl ContainerPrepareBackend for PyxisBackend<'_> {
                 Ok(())
             }
             Err(err) => {
+                self.failed.set(true);
                 if !self.keep_failed_prep {
                     let _ = remove_rootfs(
                         self.enroot_bin,
@@ -322,7 +347,21 @@ pub(super) struct SifBackend<'a> {
     runtime_bin: &'a str,
     keep_failed_prep: bool,
     verbose: bool,
+    sandbox_root: PathBuf,
+    owns_sandbox_root: bool,
+    failed: Cell<bool>,
     env: Vec<(String, String)>,
+}
+
+impl Drop for SifBackend<'_> {
+    fn drop(&mut self) {
+        if self.keep_failed_prep && self.failed.get() {
+            return;
+        }
+        if self.owns_sandbox_root {
+            let _ = fs::remove_dir_all(&self.sandbox_root);
+        }
+    }
 }
 
 impl<'a> SifBackend<'a> {
@@ -345,6 +384,15 @@ impl<'a> SifBackend<'a> {
             ),
         )?;
         create_cache_dirs(plan)?;
+        let resolved_temp = resolved_enroot_temp_dir(plan, options);
+        let sandbox_root = sif_sandbox_root_dir(&resolved_temp, &plan.cache_dir);
+        let owns_sandbox_root = sandbox_root != plan.cache_dir.join("prepared");
+        ensure_dir(&sandbox_root).map_err(|err| {
+            err.context(format!(
+                "failed to create SIF prepare sandbox directory {}",
+                sandbox_root.display()
+            ))
+        })?;
         let sif_env = sif_cache_env(plan, options);
         for (_, dir) in &sif_env {
             fs::create_dir_all(dir).map_err(|err| {
@@ -358,6 +406,9 @@ impl<'a> SifBackend<'a> {
             runtime_bin,
             keep_failed_prep: options.keep_failed_prep,
             verbose: options.effective_verbose(),
+            sandbox_root,
+            owns_sandbox_root,
+            failed: Cell::new(false),
             env: sif_env,
         })
     }
@@ -493,7 +544,7 @@ impl ContainerPrepareBackend for SifBackend<'_> {
         staging: &Path,
         reporter: &dyn PrepareReporter,
     ) -> Result<()> {
-        run_container_command(
+        let result = run_container_command(
             self.runtime_bin,
             &self.env,
             [
@@ -510,7 +561,11 @@ impl ContainerPrepareBackend for SifBackend<'_> {
                 target: Some(staging),
             },
             self.verbose,
-        )
+        );
+        if result.is_err() {
+            self.failed.set(true);
+        }
+        result
     }
 
     fn build_prepared_image(
@@ -520,7 +575,7 @@ impl ContainerPrepareBackend for SifBackend<'_> {
         staging: &Path,
         reporter: &dyn PrepareReporter,
     ) -> Result<()> {
-        let sandbox = temporary_sandbox_path(self.cache_dir, service);
+        let sandbox = temporary_sandbox_path(&self.sandbox_root, service);
         let base_image = match &service.source {
             ImageSource::LocalSif(path) => path.clone(),
             ImageSource::Remote(_) => {
@@ -537,6 +592,7 @@ impl ContainerPrepareBackend for SifBackend<'_> {
                 Ok(())
             }
             Err(err) => {
+                self.failed.set(true);
                 if !self.keep_failed_prep {
                     let _ = fs::remove_dir_all(&sandbox);
                 }
@@ -586,10 +642,8 @@ pub(super) fn temporary_rootfs_name(service: &RuntimeService) -> String {
     )
 }
 
-fn temporary_sandbox_path(cache_dir: &Path, service: &RuntimeService) -> PathBuf {
-    cache_dir
-        .join("prepared")
-        .join(format!("{}.sandbox", temporary_rootfs_name(service)))
+fn temporary_sandbox_path(sandbox_root: &Path, service: &RuntimeService) -> PathBuf {
+    sandbox_root.join(format!("{}.sandbox", temporary_rootfs_name(service)))
 }
 
 /// Imports a base image, streaming live progress, with a single retry on a

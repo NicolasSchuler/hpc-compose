@@ -172,6 +172,7 @@ use backend::{import_base_image_with_verbose, temporary_rootfs_name};
 #[cfg(test)]
 use options::{
     enroot_data_dir, enroot_env, gpu_flag_enabled, prepare_gpu_enabled, sif_cache_defaults,
+    sif_sandbox_root_dir,
 };
 #[cfg(test)]
 use std::path::Path;

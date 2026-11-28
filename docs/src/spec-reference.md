@@ -1500,7 +1500,7 @@ Rules:
 - If `x-runtime.prepare` or `x-enroot.prepare` is present, `commands` cannot be empty.
 - A service may not set both spellings.
 - `x-enroot.prepare` is rejected when `runtime.backend` is not `pyxis`.
-- If `prepare.mounts` is non-empty, the service rebuilds on every `prepare` or `up`.
+- Local files and bounded directories in `prepare.mounts` are content-hashed into the prepared image cache key so unchanged mounts reuse cached images; if any mount source is missing, unreadable, or exceeds the fingerprint limit at plan time, the service rebuilds on `prepare` or `up`.
 - Remote base images are imported under `cache_dir/base`.
 - Prepared images are exported under `cache_dir/prepared`.
 - Unknown keys under `x-runtime`, `x-enroot`, or `prepare` cause hard errors.

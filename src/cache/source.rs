@@ -118,8 +118,7 @@ fn stage_source_with_hook(
         let digest = content_hash.clone();
         let staged = ensure_staged_input(cache_dir, &spec, |dest| {
             before_copy(attempt);
-            copy_entries(&entries, dest)?;
-            let copied = hash_materialized_entries(&entries, dest)?;
+            let copied = copy_and_hash_entries(&entries, dest)?;
             if copied != digest {
                 return Err(SourceChangedDuringCapture {
                     expected: digest.clone(),
@@ -429,33 +428,90 @@ fn hash_source(entries: &[SourceEntry]) -> Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-/// Copies the enumerated entries into `dest`, recreating directory structure,
-/// preserving file permissions (via [`fs::copy`]) and symlinks.
-fn copy_entries(entries: &[SourceEntry], dest: &Path) -> Result<()> {
+/// Copies the enumerated entries into `dest` while streaming their exact
+/// written bytes through the source SHA-256 framing in a single pass, avoiding
+/// a full read-back pass over `dest` on network/shared filesystems while still
+/// catching any concurrent modification during capture.
+fn copy_and_hash_entries(entries: &[SourceEntry], dest: &Path) -> Result<String> {
+    use std::io::{Read, Write};
+
+    let mut hasher = Sha256::new();
+    hasher.update(SOURCE_HASH_DOMAIN);
+    let mut buf = [0u8; 64 * 1024];
+
     for entry in entries {
         let target = dest.join(&entry.rel);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)
                 .with_context(|| format!("failed to create {}", parent.display()))?;
         }
-        if entry.is_symlink {
+        hasher.update(entry.rel.as_bytes());
+        hasher.update([0]);
+
+        let meta = fs::symlink_metadata(&entry.abs)
+            .with_context(|| format!("failed to inspect {}", entry.abs.display()))?;
+        let file_type = meta.file_type();
+        if file_type.is_symlink() {
             let link_target = fs::read_link(&entry.abs)
                 .with_context(|| format!("failed to read symlink {}", entry.abs.display()))?;
             symlink_file(&link_target, &target)
                 .with_context(|| format!("failed to recreate symlink {}", target.display()))?;
+            hasher.update(b"l\0");
+            hasher.update(link_target.to_string_lossy().as_bytes());
+            hasher.update([0]);
+        } else if file_type.is_file() {
+            let mut src_file = fs::File::open(&entry.abs)
+                .with_context(|| format!("failed to open {}", entry.abs.display()))?;
+            let src_meta = src_file
+                .metadata()
+                .with_context(|| format!("failed to stat {}", entry.abs.display()))?;
+            if !src_meta.file_type().is_file() {
+                anyhow::bail!(
+                    "source entry {} changed type during capture",
+                    entry.abs.display()
+                );
+            }
+            let expected_len = src_meta.len();
+            let is_exec = is_executable(&src_meta);
+            hasher.update(if is_exec { b"x\0" } else { b"f\0" });
+            hasher.update(expected_len.to_le_bytes());
+
+            let mut dst_file = fs::File::create(&target)
+                .with_context(|| format!("failed to create {}", target.display()))?;
+            let mut copied_len: u64 = 0;
+            loop {
+                let read = src_file
+                    .read(&mut buf)
+                    .with_context(|| format!("failed to read {}", entry.abs.display()))?;
+                if read == 0 {
+                    break;
+                }
+                dst_file
+                    .write_all(&buf[..read])
+                    .with_context(|| format!("failed to write {}", target.display()))?;
+                hasher.update(&buf[..read]);
+                copied_len = copied_len.saturating_add(read as u64);
+            }
+            dst_file
+                .flush()
+                .with_context(|| format!("failed to flush {}", target.display()))?;
+            fs::set_permissions(&target, src_meta.permissions())
+                .with_context(|| format!("failed to set permissions on {}", target.display()))?;
+            if copied_len != expected_len {
+                return Ok(format!("size-changed:{copied_len}!={expected_len}"));
+            }
         } else {
-            fs::copy(&entry.abs, &target).with_context(|| {
-                format!(
-                    "failed to copy {} -> {}",
-                    entry.abs.display(),
-                    target.display()
-                )
-            })?;
+            anyhow::bail!(
+                "source entry {} has an unsupported type during capture",
+                entry.abs.display()
+            );
         }
     }
-    Ok(())
+
+    Ok(hex::encode(hasher.finalize()))
 }
 
+#[cfg(test)]
 fn hash_materialized_entries(entries: &[SourceEntry], dest: &Path) -> Result<String> {
     let mut copied = Vec::with_capacity(entries.len());
     for entry in entries {

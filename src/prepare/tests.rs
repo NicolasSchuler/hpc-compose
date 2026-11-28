@@ -2696,3 +2696,146 @@ fn prepare_options_explicit_verbose_and_gpu_hook_override_environment_without_re
     assert!(strict.effective_verbose());
     assert!(!strict.effective_gpu_hook());
 }
+
+#[cfg(unix)]
+#[test]
+fn sif_sandbox_root_dir_follows_scratch_redirect_and_cleans_up_on_drop() {
+    let cache = Path::new("/shared/cache");
+    assert_eq!(
+        sif_sandbox_root_dir(&cache.join("enroot/tmp"), cache),
+        cache.join("prepared")
+    );
+    let local = Path::new("/tmp/me-hpc-compose-scratch");
+    let redirected = sif_sandbox_root_dir(local, cache);
+    assert!(redirected.starts_with(local));
+    assert!(
+        redirected
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("hpc-compose-sif-sandbox-"))
+    );
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let log = tmpdir.path().join("apptainer.log");
+    let fake_apptainer = write_fake_sif_runtime(tmpdir.path(), &log);
+    let local_scratch = tmpdir.path().join("node-local-scratch");
+    let cache_dir = tmpdir.path().join("shared-cache");
+    let runtime_image = cache_dir.join("prepared/abc-app.sif");
+    let plan = RuntimePlan {
+        name: "sif-demo".into(),
+        cache_dir: cache_dir.clone(),
+        runtime: crate::spec::RuntimeConfig {
+            backend: crate::spec::RuntimeBackend::Apptainer,
+            ..crate::spec::RuntimeConfig::default()
+        },
+        slurm: SlurmConfig {
+            enroot_temp_dir: Some(local_scratch.display().to_string()),
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![RuntimeService {
+            name: "app".into(),
+            runtime_image,
+            execution: ExecutionSpec::ImageDefault,
+            environment: Vec::new(),
+            volumes: Vec::new(),
+            working_dir: None,
+            depends_on: Vec::new(),
+            readiness: None,
+            assertions: None,
+            failure_policy: ServiceFailurePolicy::default(),
+            placement: ServicePlacement::default(),
+            slurm: ServiceSlurmConfig::default(),
+            prepare: Some(PreparedImageSpec {
+                commands: vec!["echo build".into()],
+                mounts: Vec::new(),
+                env: Vec::new(),
+                root: true,
+                force_rebuild: false,
+            }),
+            source: ImageSource::Remote("docker://alpine:3.20".into()),
+        }],
+    };
+    let options = PrepareOptions {
+        apptainer_bin: fake_apptainer.display().to_string(),
+        ..test_prepare_options()
+    };
+
+    prepare_runtime_plan(&plan, &options).expect("sif prepare");
+    let logged = fs::read_to_string(&log).expect("apptainer log");
+    assert!(
+        logged.contains(&local_scratch.display().to_string()),
+        "sandbox unpack should target redirected node-local scratch, got:\n{logged}"
+    );
+    let remaining: Vec<_> = fs::read_dir(&local_scratch)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert!(
+        remaining.is_empty(),
+        "per-PID SIF sandbox root should be removed on Drop, left: {remaining:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn pyxis_backend_removes_transient_scratch_dirs_on_drop_unless_keep_failed_prep() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let log = tmpdir.path().join("enroot.log");
+    let fake = write_fake_enroot(tmpdir.path(), &log);
+    let local_scratch = tmpdir.path().join("pyxis-local-scratch");
+
+    let mut plan = RuntimePlan {
+        name: "demo".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: crate::spec::RuntimeConfig::default(),
+        slurm: SlurmConfig {
+            enroot_temp_dir: Some(local_scratch.display().to_string()),
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![fake_service(tmpdir.path())],
+    };
+    let options = PrepareOptions {
+        enroot_bin: fake.display().to_string(),
+        keep_failed_prep: false,
+        ..test_prepare_options()
+    };
+
+    prepare_runtime_plan(&plan, &options).expect("pyxis prepare");
+    let remaining: Vec<_> = fs::read_dir(&local_scratch)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert!(
+        remaining.is_empty(),
+        "successful Pyxis prepare should remove per-PID scratch/data dirs on Drop, left: {remaining:?}"
+    );
+
+    let failing = tmpdir.path().join("enroot-fail.sh");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(&failing, "#!/bin/sh\nexit 42\n").expect("write failing script");
+        fs::set_permissions(&failing, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    plan.ordered_services[0].runtime_image = tmpdir.path().join("cache/prepared/fail-app.sqsh");
+    let keep_options = PrepareOptions {
+        enroot_bin: failing.display().to_string(),
+        keep_failed_prep: true,
+        force_rebuild: true,
+        ..test_prepare_options()
+    };
+    assert!(prepare_runtime_plan(&plan, &keep_options).is_err());
+    let kept: Vec<_> = fs::read_dir(&local_scratch)
+        .expect("scratch dir exists")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        kept.iter()
+            .any(|name| name.starts_with("hpc-compose-enroot-")),
+        "keep_failed_prep should preserve per-PID scratch dirs after failure, got: {kept:?}"
+    );
+}

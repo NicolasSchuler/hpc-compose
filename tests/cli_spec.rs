@@ -2230,7 +2230,8 @@ fn inspect_and_preflight_commands_cover_dev_workflow() {
     );
     assert_success(&inspect);
     assert!(
-        stdout_text(&inspect).contains("rebuild on prepare because prepare.mounts are present")
+        stdout_text(&inspect)
+            .contains("reuse policy: reuse prepared image when the cached artifact exists")
     );
 
     let preflight = run_cli(

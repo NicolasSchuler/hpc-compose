@@ -1039,3 +1039,25 @@ fn scan_cache_and_prune_track_source_snapshots() {
         "source sidecar removed"
     );
 }
+
+#[test]
+fn prune_reaps_empty_transient_scratch_dirs_without_touching_active_ones() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let cache = tmp.path().join("cache");
+    let stale_enroot = cache.join("enroot/tmp/hpc-compose-enroot-999991");
+    let stale_sif = cache.join("enroot/tmp/hpc-compose-sif-sandbox-999992");
+    let active_enroot = cache.join("enroot/tmp/hpc-compose-enroot-999993");
+    fs::create_dir_all(&stale_enroot).expect("stale enroot");
+    fs::create_dir_all(&stale_sif).expect("stale sif");
+    fs::create_dir_all(&active_enroot).expect("active enroot");
+    fs::write(active_enroot.join("in-flight"), b"busy").expect("active marker");
+
+    prune_by_age(&cache, 30).expect("prune");
+
+    assert!(!stale_enroot.exists(), "empty enroot scratch dir reaped");
+    assert!(!stale_sif.exists(), "empty sif sandbox dir reaped");
+    assert!(
+        active_enroot.join("in-flight").is_file(),
+        "non-empty concurrent scratch dir must not be removed"
+    );
+}
