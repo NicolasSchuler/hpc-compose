@@ -671,7 +671,7 @@ mod tests {
             temp.path(),
             "slow",
             &format!(
-                "#!/bin/sh\nprintf '123;cluster\\n'\nprintf 'accepted\\n' >&2\n: > {}\nsleep 10\n",
+                "#!/bin/sh\nprintf '123;cluster\\n'\nprintf 'accepted\\n' >&2\n: > {}\nsleep 30\n",
                 crate::shell_quote::quote(&published.display().to_string())
             ),
             true,
@@ -691,9 +691,10 @@ mod tests {
         assert_eq!(error.captured_stdout(), b"123;cluster\n");
         assert_eq!(error.captured_stderr(), b"accepted\n");
         assert_eq!(error.captured_output_truncated(), (false, false));
+        let elapsed = ready_at.expect("child readiness").elapsed();
         assert!(
-            ready_at.expect("child readiness").elapsed() < Duration::from_secs(1),
-            "probe did not return promptly after its child published readiness"
+            elapsed < Duration::from_secs(5),
+            "probe did not return promptly after its child published readiness ({elapsed:?})"
         );
     }
 

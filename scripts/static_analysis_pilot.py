@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
@@ -720,26 +721,28 @@ def main(argv: list[str] | None = None) -> int:
             )
         cases = load_cases(args.cases)
         reference, labels = load_labels(args.labels, cases)
-        results = []
-        for case in cases:
+
+        def execute_case(case: dict) -> dict:
             lint, error = None, None
             try:
                 lint = run_case(binary, case, args.timeout)
             except (PilotError, OSError) as failure:
                 error = str(failure)
-            results.append(
-                {
-                    "id": case["id"],
-                    "group": case["group"],
-                    "track": GROUPS[case["group"]],
-                    "path": case["path"],
-                    "context": case.get("context"),
-                    "environment_names": sorted(case.get("environment", {})),
-                    "error": error,
-                    "lint": lint,
-                    "rules": classify(case, lint, error, labels),
-                }
-            )
+            return {
+                "id": case["id"],
+                "group": case["group"],
+                "track": GROUPS[case["group"]],
+                "path": case["path"],
+                "context": case.get("context"),
+                "environment_names": sorted(case.get("environment", {})),
+                "error": error,
+                "lint": lint,
+                "rules": classify(case, lint, error, labels),
+            }
+
+        workers = min(len(cases), max(1, min(8, os.cpu_count() or 1)))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            results = list(executor.map(execute_case, cases))
         mismatches = [
             {
                 "case": row["id"],

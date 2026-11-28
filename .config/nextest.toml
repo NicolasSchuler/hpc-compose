@@ -1,0 +1,10 @@
+# Shared cargo-nextest configuration (used when cargo-nextest is installed).
+[profile.default]
+slow-timeout = { period = "30s", terminate-after = 3 }
+fail-fast = false
+
+[profile.ci]
+slow-timeout = { period = "30s", terminate-after = 4 }
+fail-fast = false
+status-level = "fail"
+final-status-level = "flaky"

@@ -2292,15 +2292,14 @@ services:
 
     let log_dir = tmpdir.path().join(".hpc-compose/12345/logs");
     fs::create_dir_all(&log_dir).expect("log dir");
-    fs::write(
-        log_dir.join(log_file_name_for_service("api")),
-        "api ok\napi error\n",
-    )
-    .expect("api log");
-    // Genuine wall-clock wait: `--since 1s` filters on file mtime (whole-second
-    // resolution), so the api log must be aged >1s before the worker log is
-    // written for the `--since` assertion below to distinguish them.
-    thread::sleep(Duration::from_millis(2200));
+    let api_log = log_dir.join(log_file_name_for_service("api"));
+    fs::write(&api_log, "api ok\napi error\n").expect("api log");
+    // `--since 1s` filters on file mtime; backdate `api` deterministically so
+    // the test never sleeps on wall-clock resolution.
+    fs::File::open(&api_log)
+        .expect("open api log")
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(5))
+        .expect("backdate api log mtime");
     fs::write(
         log_dir.join(log_file_name_for_service("worker")),
         "worker error\nworker ok\n",
@@ -9507,7 +9506,26 @@ fn logs_follow_streams_appended_lines() {
         .spawn()
         .expect("spawn logs");
 
-    thread::sleep(Duration::from_millis(250));
+    let child_stdout = child.stdout.take().expect("logs stdout");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = thread::spawn(move || {
+        use std::io::BufRead;
+        let mut collected = String::new();
+        for line in std::io::BufReader::new(child_stdout).lines() {
+            let Ok(line) = line else {
+                break;
+            };
+            collected.push_str(&line);
+            collected.push('\n');
+            if line.contains("[app] follow-line") {
+                let _ = tx.send(());
+                break;
+            }
+        }
+        collected
+    });
+
+    thread::sleep(Duration::from_millis(80));
     let mut file = OpenOptions::new()
         .append(true)
         .open(&log_path)
@@ -9515,10 +9533,11 @@ fn logs_follow_streams_appended_lines() {
     writeln!(file, "ignored-line").expect("append ignored");
     writeln!(file, "follow-line").expect("append");
     file.flush().expect("flush");
-    thread::sleep(Duration::from_millis(1400));
-    child.kill().expect("kill");
-    let output = child.wait_with_output().expect("wait");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    rx.recv_timeout(Duration::from_secs(5))
+        .expect("logs --follow should emit follow-line within 5s");
+    let _ = child.kill();
+    let _ = child.wait();
+    let stdout = reader.join().expect("join logs reader");
     assert!(stdout.contains("[app] follow-line"));
     assert!(!stdout.contains("ignored-line"));
 }
@@ -10555,6 +10574,10 @@ fn up_dry_run_skips_preflight_prepare_scheduler_tools_and_locks() {
             "user.name=hpc-compose test",
             "-c",
             "user.email=hpc-compose@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "tag.gpgsign=false",
             "commit",
             "--quiet",
             "-m",

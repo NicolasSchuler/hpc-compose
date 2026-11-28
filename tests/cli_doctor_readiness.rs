@@ -1,7 +1,10 @@
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::support::*;
 use serde_json::Value;
@@ -170,9 +173,23 @@ services:
 #[test]
 fn doctor_readiness_runs_tcp_probe() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("tcp listener");
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking tcp listener");
     let port = listener.local_addr().expect("addr").port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
     let handle = thread::spawn(move || {
-        let _ = listener.accept();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !stop_flag.load(Ordering::Acquire) && Instant::now() < deadline {
+            match listener.accept() {
+                Ok(_) => break,
+                Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
     });
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let compose = write_compose(
@@ -204,8 +221,9 @@ services:
             "json",
         ],
     );
-    assert_success(&output);
+    stop.store(true, Ordering::Release);
     handle.join().expect("join listener");
+    assert_success(&output);
     let payload: Value = serde_json::from_str(&stdout_text(&output)).expect("json");
     assert_eq!(payload["ran"], Value::from(true));
     assert_eq!(payload["passed"], Value::from(true));
@@ -214,12 +232,32 @@ services:
 #[test]
 fn doctor_readiness_runs_http_probe_and_reports_failure() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("http listener");
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking http listener");
     let port = listener.local_addr().expect("addr").port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let served = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
+    let served_flag = Arc::clone(&served);
     let handle = thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
-            let mut buffer = [0_u8; 512];
-            let _ = stream.read(&mut buffer);
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !stop_flag.load(Ordering::Acquire) && Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                    let mut buffer = [0_u8; 512];
+                    let _ = stream.read(&mut buffer);
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                    let _ = stream.flush();
+                    served_flag.store(true, Ordering::Release);
+                }
+                Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
         }
     });
     let tmpdir = tempfile::tempdir().expect("tmpdir");
@@ -253,6 +291,8 @@ services:
             "json",
         ],
     );
+    stop.store(true, Ordering::Release);
+    handle.join().expect("join listener");
     assert_failure(&output);
     // A failed readiness probe is an environment failure: code 3.
     assert_eq!(
@@ -261,7 +301,11 @@ services:
         "a failed readiness probe should exit 3\nstderr:\n{}",
         stderr_text(&output),
     );
-    handle.join().expect("join listener");
+    assert!(
+        served.load(Ordering::Acquire),
+        "expected HTTP readiness probe to reach the local test server\nstderr:\n{}",
+        stderr_text(&output)
+    );
     let payload: Value = serde_json::from_str(&stdout_text(&output)).expect("json");
     assert_eq!(payload["ran"], Value::from(true));
     assert_eq!(payload["passed"], Value::from(false));

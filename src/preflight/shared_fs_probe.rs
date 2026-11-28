@@ -642,11 +642,12 @@ mv "$tmp_result" "$RESULT"
             ),
         );
 
+        const FAST_NO_RESULT_TIMEOUT: Duration = Duration::from_millis(1500);
         let err = run_shared_fs_probe(
             &target,
             sbatch.to_str().expect("path"),
             scancel.to_str().expect("path"),
-            PROBE_TEST_TIMEOUT,
+            FAST_NO_RESULT_TIMEOUT,
         )
         .expect_err("a submitted probe without a result must time out");
 
@@ -667,7 +668,7 @@ mv "$tmp_result" "$RESULT"
         assert_eq!(
             err,
             format!(
-                "shared filesystem probe job 5150 timed out after 10.0s; canceled submitted job 5150; probe files left at {}",
+                "shared filesystem probe job 5150 timed out after 1.5s; canceled submitted job 5150; probe files left at {}",
                 probe_root.display()
             )
         );
@@ -739,18 +740,19 @@ echo "777;test-cluster"
             ),
         );
 
+        const FAST_HANG_TIMEOUT: Duration = Duration::from_millis(1500);
         let started = std::time::Instant::now();
         let err = run_shared_fs_probe(
             &target,
             sbatch.to_str().expect("path"),
             scancel.to_str().expect("path"),
-            PROBE_TEST_TIMEOUT,
+            FAST_HANG_TIMEOUT,
         )
         .expect_err("hung scheduler probe must time out");
         let elapsed = started.elapsed();
 
         assert!(
-            elapsed < PROBE_TEST_TIMEOUT + FS_PROBE_CANCEL_TIMEOUT + Duration::from_secs(2),
+            elapsed < FAST_HANG_TIMEOUT + FS_PROBE_CANCEL_TIMEOUT + Duration::from_secs(2),
             "probe ignored its client deadline and ran for {elapsed:?}"
         );
         assert!(err.contains("timed out"), "unexpected error: {err}");

@@ -6,6 +6,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -32,8 +34,8 @@ pub(crate) fn run_cli_until_stdout_contains(
     needle: &str,
     timeout: Duration,
 ) -> Output {
-    let stdout_file = tempfile::NamedTempFile::new_in(cwd).expect("stdout temp file");
-    let stderr_file = tempfile::NamedTempFile::new_in(cwd).expect("stderr temp file");
+    let stdout_file = tempfile::NamedTempFile::new().expect("stdout temp file");
+    let stderr_file = tempfile::NamedTempFile::new().expect("stderr temp file");
     let mut command = Command::new(bin_path());
     command
         .current_dir(cwd)
@@ -45,6 +47,7 @@ pub(crate) fn run_cli_until_stdout_contains(
 
     let mut child = command.spawn().expect("spawn cli");
     let started = Instant::now();
+    let mut poll_delay = Duration::from_millis(2);
     loop {
         if let Some(status) = child.try_wait().expect("poll cli") {
             return captured_output(status, stdout_file.path(), stderr_file.path());
@@ -69,15 +72,40 @@ pub(crate) fn run_cli_until_stdout_contains(
                 fs::read_to_string(stderr_file.path()).unwrap_or_default()
             );
         }
-        thread::sleep(Duration::from_millis(20));
+        thread::sleep(poll_delay);
+        poll_delay = (poll_delay * 2).min(Duration::from_millis(20));
+    }
+}
+
+fn wait_for_child_exit_without_reaping(pid: u32) {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return;
+    }
+    loop {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if rc == 0 {
+            return;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::EINTR) {
+            return;
+        }
     }
 }
 
 fn run_cli_inner(cwd: &Path, args: &[&str], envs: &[(&str, &str)], stdin: Option<&str>) -> Output {
     const CLI_TIMEOUT: Duration = Duration::from_secs(300);
 
-    let stdout_file = tempfile::NamedTempFile::new_in(cwd).expect("stdout temp file");
-    let stderr_file = tempfile::NamedTempFile::new_in(cwd).expect("stderr temp file");
+    let stdout_file = tempfile::NamedTempFile::new().expect("stdout temp file");
+    let stderr_file = tempfile::NamedTempFile::new().expect("stderr temp file");
     let mut command = Command::new(bin_path());
     command
         .current_dir(cwd)
@@ -105,36 +133,57 @@ fn run_cli_inner(cwd: &Path, args: &[&str], envs: &[(&str, &str)], stdin: Option
             .expect("write stdin");
     }
 
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("poll cli") {
-            break status;
+    let pid = child.id();
+    let state = Arc::new((Mutex::new(false), Condvar::new()));
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let watchdog_state = Arc::clone(&state);
+    let watchdog_timed_out = Arc::clone(&timed_out);
+    let watchdog = thread::spawn(move || {
+        let (lock, cvar) = &*watchdog_state;
+        let guard = lock.lock().expect("cli timeout mutex");
+        let (mut guard, _) = cvar
+            .wait_timeout_while(guard, CLI_TIMEOUT, |done| !*done)
+            .expect("wait cli timeout");
+        if !*guard {
+            watchdog_timed_out.store(true, Ordering::SeqCst);
+            signal_process_group(pid, libc::SIGKILL);
+            *guard = true;
         }
-        if started.elapsed() >= CLI_TIMEOUT {
-            signal_process_group(child.id(), libc::SIGKILL);
-            let _ = child.kill();
-            let _ = child.wait();
-            let stdout = String::from_utf8_lossy(
-                &fs::read(stdout_file.path()).expect("read timed-out stdout"),
-            )
-            .into_owned();
-            let stderr = String::from_utf8_lossy(
-                &fs::read(stderr_file.path()).expect("read timed-out stderr"),
-            )
-            .into_owned();
-            let message = format!(
-                "cli timed out after {}s\ncwd: {}\nargs: {:?}\nstdout:\n{}\nstderr:\n{}",
-                CLI_TIMEOUT.as_secs(),
-                cwd.display(),
-                args,
-                stdout,
-                stderr
-            );
-            emit_github_error(&message);
-            panic!("{}", message);
-        }
-        thread::sleep(Duration::from_millis(20));
-    };
+    });
+
+    // Block in the kernel until the child exits without reaping its PID yet, so
+    // the watchdog can never race PID reuse before acquiring the mutex.
+    wait_for_child_exit_without_reaping(pid);
+    {
+        let (lock, cvar) = &*state;
+        let mut done = lock.lock().expect("cli timeout mutex");
+        *done = true;
+        cvar.notify_all();
+    }
+    let _ = watchdog.join();
+
+    if timed_out.load(Ordering::SeqCst) {
+        let _ = child.kill();
+        let _ = child.wait();
+        let stdout =
+            String::from_utf8_lossy(&fs::read(stdout_file.path()).expect("read timed-out stdout"))
+                .into_owned();
+        let stderr =
+            String::from_utf8_lossy(&fs::read(stderr_file.path()).expect("read timed-out stderr"))
+                .into_owned();
+        let message = format!(
+            "cli timed out after {}s\ncwd: {}\nargs: {:?}\nstdout:\n{}\nstderr:\n{}",
+            CLI_TIMEOUT.as_secs(),
+            cwd.display(),
+            args,
+            stdout,
+            stderr
+        );
+        emit_github_error(&message);
+        panic!("{}", message);
+    }
+
+    let status = child.wait().expect("wait cli");
 
     Output {
         status,
@@ -154,6 +203,7 @@ fn signal_process_group(pid: u32, signal: libc::c_int) {
 
 fn wait_or_kill(child: &mut std::process::Child, timeout: Duration) -> std::process::ExitStatus {
     let started = Instant::now();
+    let mut poll_delay = Duration::from_millis(1);
     loop {
         if let Some(status) = child.try_wait().expect("poll cli") {
             return status;
@@ -163,7 +213,8 @@ fn wait_or_kill(child: &mut std::process::Child, timeout: Duration) -> std::proc
             let _ = child.kill();
             return child.wait().expect("wait killed cli");
         }
-        thread::sleep(Duration::from_millis(20));
+        thread::sleep(poll_delay);
+        poll_delay = (poll_delay * 2).min(Duration::from_millis(20));
     }
 }
 
@@ -234,17 +285,22 @@ pub(crate) fn test_bash_path() -> PathBuf {
             return path;
         }
     }
-    for candidate in [
-        PathBuf::from("/opt/homebrew/bin/bash"),
-        PathBuf::from("/usr/local/bin/bash"),
-        PathBuf::from("bash"),
-        PathBuf::from("/bin/bash"),
-    ] {
-        if bash_supports_associative_arrays(&candidate) {
-            return candidate;
-        }
-    }
-    PathBuf::from("bash")
+    static DEFAULT_BASH: OnceLock<PathBuf> = OnceLock::new();
+    DEFAULT_BASH
+        .get_or_init(|| {
+            for candidate in [
+                PathBuf::from("/opt/homebrew/bin/bash"),
+                PathBuf::from("/usr/local/bin/bash"),
+                PathBuf::from("bash"),
+                PathBuf::from("/bin/bash"),
+            ] {
+                if bash_supports_associative_arrays(&candidate) {
+                    return candidate;
+                }
+            }
+            PathBuf::from("bash")
+        })
+        .clone()
 }
 
 fn bash_supports_associative_arrays(path: &Path) -> bool {
