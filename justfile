@@ -9,6 +9,7 @@ MARKDOWNLINT_CLI2_VERSION := "0.14.0"
 CARGO_DENY_VERSION := "0.19.9"
 CARGO_LLVM_COV_VERSION := "0.8.7"
 CARGO_SWEEP_VERSION := "0.8.0"
+CARGO_NEXTEST_VERSION := "0.9.98"
 
 _require-tools *tools:
     @missing=0; for tool in {{tools}}; do if ! command -v "$tool" >/dev/null 2>&1; then echo "missing required tool: $tool" >&2; missing=1; fi; done; exit "$missing"
@@ -34,6 +35,7 @@ bootstrap: bootstrap-docs-tools
     cargo install cargo-deny --locked --version "{{CARGO_DENY_VERSION}}"
     cargo install cargo-llvm-cov --locked --version "{{CARGO_LLVM_COV_VERSION}}"
     cargo install cargo-sweep --locked --version "{{CARGO_SWEEP_VERSION}}"
+    cargo install cargo-nextest --locked --version "{{CARGO_NEXTEST_VERSION}}"
     @echo "Next, install actionlint and shellcheck via your package manager:"
     @echo "  macOS:  brew install actionlint shellcheck"
     @echo "  Linux:  see https://github.com/rhysd/actionlint and https://www.shellcheck.net"
@@ -53,14 +55,14 @@ clean:
     rm -rf target .tmp coverage htmlcov tarpaulin-report.html lcov.info *.profraw *.profdata
 
 # Preview the size-budget policy before changing its default or applying a new budget.
-cache-sweep-preview max_size="8GB": _require-cargo-sweep
+cache-sweep-preview max_size="3GB": _require-cargo-sweep
     cargo sweep --dry-run --maxsize {{max_size}}
 
 # Trim stale build artifacts without a full `cargo clean` (keeps a bounded warm
 # debug cache). Run after comprehensive gates, not focused builds. Coverage and
 # mutants use disposable duplicate target trees; the main tree loses artifacts
 # older than N days first, then its oldest artifacts until it fits max_size.
-cache-sweep days="3" max_size="8GB": _require-cargo-sweep
+cache-sweep days="3" max_size="3GB": _require-cargo-sweep
     rm -rf target/llvm-cov-target target/mutants
     cargo sweep --time {{days}}
     cargo sweep --maxsize {{max_size}}
@@ -73,10 +75,13 @@ cache-sweep-installed: _require-cargo-sweep
 workflow-check: (_require-tools "actionlint")
     actionlint -color
 
+test:
+    if cargo nextest --version >/dev/null 2>&1; then CARGO_INCREMENTAL=0 cargo nextest run --workspace --locked; else CARGO_INCREMENTAL=0 cargo test --workspace --locked; fi
+
 check: workflow-check
     cargo fmt --all -- --check
     CARGO_INCREMENTAL=0 cargo clippy --workspace --all-targets --locked -- -D warnings
-    CARGO_INCREMENTAL=0 cargo test --workspace --locked
+    if cargo nextest --version >/dev/null 2>&1; then CARGO_INCREMENTAL=0 cargo nextest run --workspace --locked; else CARGO_INCREMENTAL=0 cargo test --workspace --locked; fi
 
 # Run the bounded offline workflow pilot. JSON goes to stdout; no jobs are submitted.
 static-analysis-pilot: (_require-tools "python3")
@@ -108,10 +113,10 @@ docs-check: (_require-tools "mdbook" "lychee" "pa11y-ci" "typos" "markdownlint-c
     python3 -c 'import functools, http.server; http.server.ThreadingHTTPServer.request_queue_size = 128; handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory="target/mdbook"); http.server.ThreadingHTTPServer(("127.0.0.1", 3000), handler).serve_forever()' >/tmp/hpc-compose-docs-http.log 2>&1 & server_pid=$!; trap 'kill "$server_pid"' EXIT; for _ in $(seq 1 30); do if curl -fsS http://127.0.0.1:3000/ >/dev/null; then break; fi; sleep 1; done; python3 scripts/generate_agent_assets.py --check --site-dir target/mdbook --base-url http://127.0.0.1:3000; pa11y-ci --config target/pa11y-ci.json
 
 examples-check: (_require-tools "shellcheck")
-    CARGO_INCREMENTAL=0 cargo build --workspace --locked
-    for f in examples/*.yaml; do echo "Validating $f"; env -u CACHE_DIR CARGO_INCREMENTAL=0 cargo run --locked -- validate -f "$f"; done
+    CARGO_INCREMENTAL=0 cargo build --locked --bin hpc-compose
+    for f in examples/*.yaml; do echo "Validating $f"; env -u CACHE_DIR ./target/debug/hpc-compose validate -f "$f"; done
     shellcheck install.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh dev-cluster/otp-sim.sh
-    tmpdir="$(mktemp -d)"; trap 'rm -rf "$tmpdir"' EXIT; for f in examples/*.yaml; do echo "Shellchecking rendered $f"; out="$tmpdir/$(basename "$f" .yaml).sbatch"; env -u CACHE_DIR CARGO_INCREMENTAL=0 cargo run --locked -- render -f "$f" --output "$out"; shellcheck -e SC2034 -x -s bash "$out"; done
+    tmpdir="$(mktemp -d)"; trap 'rm -rf "$tmpdir"' EXIT; for f in examples/*.yaml; do echo "Rendering $f"; out="$tmpdir/$(basename "$f" .yaml).sbatch"; env -u CACHE_DIR ./target/debug/hpc-compose render -f "$f" --output "$out"; done; printf '%s\0' "$tmpdir"/*.sbatch | xargs -0 -n 4 -P 8 shellcheck -e SC2034 -x -s bash
 
 # Boot the local single-node Slurm dev cluster and run the real
 # up -> sbatch -> slurmd -> sacct path end to end against every spec under
@@ -169,6 +174,7 @@ release-check: _require-cargo-subcommands
     cargo llvm-cov report --json --summary-only --locked --ignore-filename-regex 'commands/|output/mod\.rs|watch_ui\.rs|term\.rs|progress\.rs|manpages\.rs|main\.rs|cli/|job/model\.rs' --fail-under-lines 92 --fail-under-regions 91 --fail-under-functions 88
     # Strict whole-crate floor (only the four thin declarative shells excluded).
     cargo llvm-cov report --json --summary-only --locked --ignore-filename-regex '(^|/)commands/mod\.rs$|(^|/)cli/commands\.rs$|(^|/)main\.rs$|(^|/)job/model\.rs$' --fail-under-lines 87 --fail-under-regions 87 --fail-under-functions 85
+    rm -rf target/llvm-cov-target
 
 # `release-check` runs `cargo llvm-cov`, which leaves a full duplicate workspace build in
 # target/llvm-cov-target; sweep it (and prune >3d main-tree artifacts) once the suite passes.

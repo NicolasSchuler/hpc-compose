@@ -80,11 +80,13 @@ jobs:
           tar -xzf /tmp/mdbook.tar.gz -C /tmp
           echo "/tmp" >> "$GITHUB_PATH"
 
-      - name: Install docs QA tools
-        run: |
-          cargo install lychee --locked --version "${LYCHEE_VERSION}"
-          cargo install typos-cli --locked --version "${TYPOS_VERSION}"
-          npm install --global "pa11y-ci@${PA11Y_CI_VERSION}" "markdownlint-cli2@${MARKDOWNLINT_CLI2_VERSION}"
+      - name: Install Rust docs QA tools
+        uses: taiki-e/install-action@ddc7029b5ba1e37640598eb3580cdbefa9662f46
+        with:
+          tool: lychee@${{ env.LYCHEE_VERSION }},typos-cli@${{ env.TYPOS_VERSION }}
+
+      - name: Install Node docs QA tools
+        run: npm install --global "pa11y-ci@${PA11Y_CI_VERSION}" "markdownlint-cli2@${MARKDOWNLINT_CLI2_VERSION}"
 
       - name: Build mdBook docs
         run: |
@@ -155,6 +157,7 @@ jobs:
           toolchain: stable
           components: rustfmt
           rustflags: ""
+          cache: false
           cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
           cache-bin: false
 
@@ -261,10 +264,10 @@ jobs:
 
       - name: Validate all shipped examples
         run: |
-          cargo build --workspace --locked
+          cargo build --locked --bin hpc-compose
           for f in examples/*.yaml; do
             echo "Validating $f"
-            env -u CACHE_DIR cargo run -- validate -f "$f"
+            env -u CACHE_DIR ./target/debug/hpc-compose validate -f "$f"
           done
 
   shellcheck:
@@ -291,17 +294,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          shellcheck install.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh dev-cluster/otp-sim.sh
+          shellcheck install.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh dev-cluster/otp-sim.sh
 
-          cargo build --workspace --locked
+          cargo build --locked --bin hpc-compose
           tmpdir="$(mktemp -d)"
           trap 'rm -rf "$tmpdir"' EXIT
           for f in examples/*.yaml; do
-            echo "Shellchecking rendered $f"
+            echo "Rendering $f"
             out="$tmpdir/$(basename "$f" .yaml).sbatch"
-            env -u CACHE_DIR cargo run --locked -- render -f "$f" --output "$out"
-            shellcheck -e SC2034 -x -s bash "$out"
+            env -u CACHE_DIR ./target/debug/hpc-compose render -f "$f" --output "$out"
           done
+          printf '%s\0' "$tmpdir"/*.sbatch | xargs -0 -n 4 -P 4 shellcheck -e SC2034 -x -s bash
 
   macos-authoring:
     name: macOS Authoring (${{ matrix.os }})
@@ -395,11 +398,14 @@ jobs:
         with:
           toolchain: stable
           rustflags: ""
+          cache: false
           cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
           cache-bin: false
 
       - name: Install cargo-deny
-        run: cargo install cargo-deny --locked --version "${CARGO_DENY_VERSION}"
+        uses: taiki-e/install-action@ddc7029b5ba1e37640598eb3580cdbefa9662f46
+        with:
+          tool: cargo-deny@${{ env.CARGO_DENY_VERSION }}
 
       - name: Run cargo-deny
         run: cargo deny check
@@ -632,6 +638,7 @@ jobs:
         with:
           toolchain: stable
           rustflags: ""
+          cache-workspaces: ". -> target/llvm-cov-target"
           cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
           cache-bin: false
 

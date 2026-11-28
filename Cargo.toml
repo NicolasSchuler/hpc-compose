@@ -113,6 +113,14 @@ tempfile = "3.23.0"
 # here that the disk and compile-time win dominates.
 debug = "line-tables-only"
 
+[profile.dev.package."*"]
+# Optimize third-party dependencies once without debuginfo: shrinks
+# target/debug/deps, speeds up linking across all test/CLI binaries, and runs
+# proptest, YAML parsing, regex, sha2, and flate2 at near-release speed while
+# keeping hpc-compose itself fast to compile with line tables intact.
+opt-level = 2
+debug = false
+
 [profile.release]
 opt-level = "s"
 strip = "symbols"

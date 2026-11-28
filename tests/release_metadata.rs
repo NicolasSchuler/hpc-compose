@@ -924,7 +924,7 @@ fn ci_docs_qa_tools_are_version_pinned() {
         fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read CI workflow");
     assert!(
         workflow.contains("LYCHEE_VERSION: \"0.23.0\"")
-            && workflow.contains("cargo install lychee --locked --version"),
+            && workflow.contains("lychee@${{ env.LYCHEE_VERSION }}"),
         "CI should pin lychee so docs link checks remain reproducible"
     );
     assert!(
@@ -934,7 +934,7 @@ fn ci_docs_qa_tools_are_version_pinned() {
     );
     assert!(
         workflow.contains("TYPOS_VERSION: \"1.28.4\"")
-            && workflow.contains("cargo install typos-cli --locked --version"),
+            && workflow.contains("typos-cli@${{ env.TYPOS_VERSION }}"),
         "CI should pin typos so spell checks remain reproducible"
     );
     assert!(
@@ -1000,7 +1000,7 @@ fn ci_gating_cargo_subcommands_are_version_pinned() {
         fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read CI workflow");
     assert!(
         workflow.contains("CARGO_DENY_VERSION:")
-            && workflow.contains("cargo install cargo-deny --locked --version"),
+            && workflow.contains("cargo-deny@${{ env.CARGO_DENY_VERSION }}"),
         "CI should pin cargo-deny so the advisory/license gate stays reproducible"
     );
     assert!(

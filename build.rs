@@ -11,9 +11,10 @@
 //!
 //! Everything is best-effort: a release built from a source tarball with no
 //! `.git` simply reports clean (`"0"`/`""`), so released users never see the
-//! warning. No `rerun-if-changed` is emitted on purpose — that keeps Cargo's
-//! default "re-run when any package file changes" behavior, so the dirty flag
-//! and embedded docs stay roughly fresh as sources are edited.
+//! warning. Explicit `rerun-if-changed` directives scope rebuilds to `src/`,
+//! `Cargo.toml`, `docs/src/` (plus any `{{#include ...}}` targets), and git
+//! index/HEAD metadata so editing integration tests, scripts, or examples does
+//! not invalidate `libhpc_compose`.
 
 use std::{
     collections::BTreeSet,
@@ -30,7 +31,42 @@ fn git(args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+fn emit_git_rerun_hints() {
+    let Some(git_dir_raw) = git(&["rev-parse", "--git-dir"]) else {
+        return;
+    };
+    let git_dir = PathBuf::from(&git_dir_raw);
+    let head = git_dir.join("HEAD");
+    if head.exists() {
+        println!("cargo:rerun-if-changed={}", head.display());
+    }
+    let index = git_dir.join("index");
+    if index.exists() {
+        println!("cargo:rerun-if-changed={}", index.display());
+    }
+    if let Some(common_raw) = git(&["rev-parse", "--git-common-dir"]) {
+        let common_dir = PathBuf::from(common_raw);
+        let packed_refs = common_dir.join("packed-refs");
+        if packed_refs.exists() {
+            println!("cargo:rerun-if-changed={}", packed_refs.display());
+        }
+        if let Ok(head_contents) = fs::read_to_string(&head)
+            && let Some(ref_rel) = head_contents.trim().strip_prefix("ref: ")
+        {
+            let loose_ref = common_dir.join(ref_rel.trim());
+            if loose_ref.exists() {
+                println!("cargo:rerun-if-changed={}", loose_ref.display());
+            }
+        }
+    }
+}
+
 fn main() {
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=docs/src");
+    emit_git_rerun_hints();
+
     let rev = git(&["rev-parse", "--short", "HEAD"]).unwrap_or_default();
     // `--untracked-files=no`: only tracked modifications/staged changes count as
     // "unreleased", so a stray scratch file does not trip the warning.
@@ -45,10 +81,16 @@ fn main() {
     );
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR is set by Cargo"));
-    let index = build_docs_search_index(Path::new("docs/src"))
+    let mut tracked_doc_files = BTreeSet::new();
+    let index = build_docs_search_index(Path::new("docs/src"), &mut tracked_doc_files)
         .unwrap_or_else(|err| panic!("failed to build docs search index: {err}"));
-    fs::write(out_dir.join("docs_search_index.rs"), index)
-        .expect("write generated docs search index");
+    for path in tracked_doc_files {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    let index_path = out_dir.join("docs_search_index.rs");
+    if fs::read_to_string(&index_path).ok().as_deref() != Some(index.as_str()) {
+        fs::write(&index_path, index).expect("write generated docs search index");
+    }
 }
 
 #[derive(Debug)]
@@ -65,8 +107,13 @@ struct DocSection {
     body: String,
 }
 
-fn build_docs_search_index(docs_dir: &Path) -> Result<String, String> {
-    let summary = fs::read_to_string(docs_dir.join("SUMMARY.md"))
+fn build_docs_search_index(
+    docs_dir: &Path,
+    tracked_files: &mut BTreeSet<PathBuf>,
+) -> Result<String, String> {
+    let summary_path = docs_dir.join("SUMMARY.md");
+    tracked_files.insert(summary_path.clone());
+    let summary = fs::read_to_string(&summary_path)
         .map_err(|err| format!("read docs/src/SUMMARY.md: {err}"))?;
     let summary_links = summary_links(&summary);
 
@@ -79,7 +126,12 @@ fn build_docs_search_index(docs_dir: &Path) -> Result<String, String> {
         }
         let path = docs_dir.join(&relative_path);
         if path.is_file() {
-            docs.push(read_doc_source(&path, relative_path, Some(title_hint))?);
+            docs.push(read_doc_source(
+                &path,
+                relative_path,
+                Some(title_hint),
+                tracked_files,
+            )?);
         }
     }
 
@@ -106,6 +158,7 @@ fn build_docs_search_index(docs_dir: &Path) -> Result<String, String> {
             &docs_dir.join(&relative_path),
             relative_path,
             None,
+            tracked_files,
         )?);
     }
 
@@ -149,6 +202,7 @@ fn read_doc_source(
     path: &Path,
     relative_path: String,
     title_hint: Option<String>,
+    tracked_files: &mut BTreeSet<PathBuf>,
 ) -> Result<DocSource, String> {
     let repo_root = PathBuf::from(
         env::var_os("CARGO_MANIFEST_DIR")
@@ -156,7 +210,7 @@ fn read_doc_source(
     )
     .canonicalize()
     .map_err(|err| format!("resolve repository root: {err}"))?;
-    let body = expand_includes(path, &repo_root, &mut Vec::new())?;
+    let body = expand_includes(path, &repo_root, &mut Vec::new(), tracked_files)?;
     Ok(DocSource {
         relative_path,
         title_hint,
@@ -168,6 +222,7 @@ fn expand_includes(
     path: &Path,
     repo_root: &Path,
     stack: &mut Vec<PathBuf>,
+    tracked_files: &mut BTreeSet<PathBuf>,
 ) -> Result<String, String> {
     let canonical = path
         .canonicalize()
@@ -184,6 +239,7 @@ fn expand_includes(
             canonical.display()
         ));
     }
+    tracked_files.insert(canonical.clone());
 
     let source = fs::read_to_string(&canonical)
         .map_err(|err| format!("read {}: {err}", canonical.display()))?;
@@ -195,7 +251,7 @@ fn expand_includes(
                 .parent()
                 .ok_or_else(|| format!("included file has no parent: {}", canonical.display()))?
                 .join(include);
-            let included = expand_includes(&include_path, repo_root, stack)?;
+            let included = expand_includes(&include_path, repo_root, stack, tracked_files)?;
             expanded.push_str(&included);
             if !included.ends_with('\n') {
                 expanded.push('\n');
