@@ -229,6 +229,10 @@ class StaticAnalysisPilotTests(unittest.TestCase):
             self.assertEqual(options["env"]["XDG_CONFIG_HOME"], options["env"]["HOME"])
             self.assertNotIn("SBATCH_GPUS", options["env"])
             self.assertNotIn("OMP_NUM_THREADS", options["env"])
+            self.assertEqual(
+                options["env"].get("LLVM_PROFILE_FILE"),
+                "/tmp/coverage/hpc-compose-%p-%m.profraw",
+            )
             copied = Path(command[command.index("--file") + 1])
             self.assertEqual(copied.read_bytes(), source)
             self.assertEqual(copied.parent, Path(options["cwd"]))
@@ -239,7 +243,12 @@ class StaticAnalysisPilotTests(unittest.TestCase):
 
         with (
             mock.patch.dict(
-                os.environ, {"SBATCH_GPUS": "999", "OMP_NUM_THREADS": "999"}
+                os.environ,
+                {
+                    "SBATCH_GPUS": "999",
+                    "OMP_NUM_THREADS": "999",
+                    "LLVM_PROFILE_FILE": "/tmp/coverage/hpc-compose-%p-%m.profraw",
+                },
             ),
             mock.patch.object(pilot.subprocess, "run", side_effect=invoke),
         ):

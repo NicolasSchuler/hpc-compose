@@ -396,6 +396,8 @@ def run_case(binary: Path, case: dict, timeout: float) -> dict:
             "XDG_CONFIG_HOME": str(home),
             **case.get("environment", {}),
         }
+        if "LLVM_PROFILE_FILE" in os.environ:
+            environment["LLVM_PROFILE_FILE"] = os.environ["LLVM_PROFILE_FILE"]
         preview = work / "pilot-preview.sbatch"
         command = [
             str(binary),
