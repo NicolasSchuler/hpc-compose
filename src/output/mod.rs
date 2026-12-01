@@ -9,10 +9,6 @@ use hpc_compose::cache::CacheEntryKind;
 use hpc_compose::cli::CsvOutputFormat;
 use hpc_compose::cluster::ClusterProfile;
 use hpc_compose::diagnostics::Report;
-use hpc_compose::init::{
-    cache_dir_placeholder as init_cache_dir_placeholder, resolve_template, template_category,
-    templates,
-};
 use hpc_compose::job::{
     ArtifactExportReport, CleanupReport, EfficiencyScoreReport, JobDiffChange, JobDiffReport,
     JobInventoryScan, JobMatrixReport, JobMatrixRow, PsSnapshot, RightsizeConfidence,
@@ -43,12 +39,7 @@ use crate::tracked_paths::log_file_name_for_service;
 pub(crate) mod cache;
 pub(crate) mod common;
 pub(crate) mod contract;
-pub(crate) mod docs;
 mod doctor;
-mod evolve;
-mod examples;
-mod feedback;
-pub(crate) mod init;
 pub(crate) mod runtime;
 pub(crate) mod spec;
 mod sweep;
@@ -56,9 +47,6 @@ mod workspace;
 
 pub(crate) use common::{resolve_output_format, resolve_stats_output_format};
 pub(crate) use doctor::{ClusterReportJsonOutput, ReadinessDoctorOutput};
-pub(crate) use evolve::{LessonDescriptionOutput, LessonListOutput, StepDescriptionOutput};
-pub(crate) use examples::{ExamplesListOutput, ExamplesRecommendOutput};
-pub(crate) use feedback::{FeedbackOutput, FeedbackReport};
 pub(crate) use sweep::{
     SweepListOutput, SweepStatsOutput, SweepStatsTrial, SweepStopOutput, SweepSubmitOutput,
 };
@@ -76,12 +64,6 @@ pub(crate) const OUTPUT_SCHEMA_VERSION: u32 = 1;
 /// formatting shared by every `--format json` handler.
 pub(crate) fn to_pretty_json<T: Serialize>(value: &T) -> Result<String> {
     serde_json::to_string_pretty(value).context("failed to serialize JSON output")
-}
-
-/// Writes one pretty-printed JSON value to stdout followed by a newline.
-pub(crate) fn print_pretty_json<T: Serialize>(value: &T) -> Result<()> {
-    println!("{}", to_pretty_json(value)?);
-    Ok(())
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -372,49 +354,6 @@ pub(crate) struct CancelOutput {
     pub(crate) tracking_removed: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub(crate) purged_cache_paths: Vec<PathBuf>,
-}
-
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-pub(crate) struct TemplateInfoOutput {
-    pub(crate) name: String,
-    pub(crate) category: String,
-    pub(crate) description: String,
-}
-
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-pub(crate) struct TemplateDescriptionOutput {
-    pub(crate) schema_version: u32,
-    pub(crate) template: TemplateInfoOutput,
-    pub(crate) cache_dir_required: bool,
-    pub(crate) cache_dir_placeholder: String,
-    pub(crate) command: String,
-}
-
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-pub(crate) struct TemplateWriteOutput {
-    pub(crate) schema_version: u32,
-    pub(crate) template_name: String,
-    pub(crate) app_name: String,
-    pub(crate) cache_dir: Option<String>,
-    pub(crate) output_path: PathBuf,
-    pub(crate) next_commands: Vec<String>,
-}
-
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-pub(crate) struct SetupOutput {
-    pub(crate) schema_version: u32,
-    pub(crate) settings_path: PathBuf,
-    pub(crate) profile: String,
-    pub(crate) default_profile: String,
-    pub(crate) compose_file: String,
-    pub(crate) env_files: Vec<String>,
-    pub(crate) env: BTreeMap<String, String>,
-    pub(crate) binaries: hpc_compose::context::BinaryOverrides,
-    pub(crate) cache_dir: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) login_host: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) login_user: Option<String>,
 }
 
 #[cfg(test)]
@@ -3271,107 +3210,6 @@ fn service_names(plan: &RuntimePlan) -> Vec<&str> {
         .iter()
         .map(|service| service.name.as_str())
         .collect()
-}
-
-/// `init --list-templates` JSON output.
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-pub(crate) struct TemplateListOutput {
-    pub(crate) schema_version: u32,
-    pub(crate) templates: Vec<TemplateInfoOutput>,
-    pub(crate) cache_dir_required: bool,
-    pub(crate) cache_dir_placeholder: String,
-}
-
-pub(crate) fn template_infos() -> Vec<TemplateInfoOutput> {
-    templates()
-        .iter()
-        .map(|template| TemplateInfoOutput {
-            name: template.name.to_string(),
-            category: template_category(template.name).to_string(),
-            description: template.description.to_string(),
-        })
-        .collect()
-}
-
-pub(crate) fn print_template_list() {
-    // Preferred presentation order; categories the catalog uses beyond these
-    // are appended so a template can never silently vanish from the listing.
-    let mut categories = vec![
-        "basics",
-        "interactive",
-        "llm",
-        "training",
-        "distributed",
-        "workflow",
-    ];
-    for template in templates() {
-        let category = template_category(template.name);
-        if !categories.contains(&category) {
-            categories.push(category);
-        }
-    }
-    for category in categories {
-        let grouped = templates()
-            .iter()
-            .filter(|template| template_category(template.name) == category)
-            .collect::<Vec<_>>();
-        if grouped.is_empty() {
-            continue;
-        }
-        println!("{}:", term::styled_section_header(category));
-        for template in grouped {
-            println!(
-                "  {}\t{}",
-                term::styled_bold(template.name),
-                term::styled_dim(template.description)
-            );
-        }
-        println!();
-    }
-}
-
-pub(crate) fn build_template_description(template_name: &str) -> Result<TemplateDescriptionOutput> {
-    let template = resolve_template(template_name)?;
-    Ok(TemplateDescriptionOutput {
-        schema_version: OUTPUT_SCHEMA_VERSION,
-        template: TemplateInfoOutput {
-            name: template.name.to_string(),
-            category: template_category(template.name).to_string(),
-            description: template.description.to_string(),
-        },
-        cache_dir_required: false,
-        cache_dir_placeholder: init_cache_dir_placeholder().to_string(),
-        command: format!(
-            "hpc-compose new --template {} --name my-app --output compose.yaml",
-            template.name
-        ),
-    })
-}
-
-pub(crate) fn print_template_description(template_name: &str) -> Result<()> {
-    let description = build_template_description(template_name)?;
-    println!(
-        "{}",
-        term::styled_label("template", &description.template.name)
-    );
-    println!(
-        "{}",
-        term::styled_label("description", &description.template.description)
-    );
-    println!(
-        "{}",
-        term::styled_label(
-            "cache dir",
-            "optional; omit to use settings/default cache resolution"
-        )
-    );
-    println!(
-        "{}",
-        term::styled_label("placeholder", &description.cache_dir_placeholder)
-    );
-    println!("{}:", term::styled_bold("command"));
-    println!("{}", term::styled_dim(&description.command));
-    Ok(())
 }
 
 pub(crate) fn print_submit_details(

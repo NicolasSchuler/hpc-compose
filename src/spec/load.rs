@@ -43,9 +43,8 @@ pub fn missing_defaulted_variables_from_str(
     missing_defaulted_variables_from_str_at_path(Path::new("compose.yaml"), raw, vars)
 }
 
-/// Path-aware in-memory variant used by authoring diagnostics so `extends`
-/// files resolve exactly as they do during the real load.
-pub(crate) fn missing_defaulted_variables_from_str_at_path(
+/// Path-aware in-memory variant so `extends` files resolve as during real load.
+fn missing_defaulted_variables_from_str_at_path(
     path: &Path,
     raw: &str,
     vars: &BTreeMap<String, String>,

@@ -18,7 +18,7 @@ uname -sm
 pwd
 ```
 
-Read `VERSION` and compare it with the installed CLI version. If they differ, treat the installed binary's help, embedded docs, and schemas as authoritative; do not apply a command or field only because this skill mentions it. Offer the matching release skill archive or a CLI upgrade, but do not download or install without authorization.
+Read `VERSION` and compare it with the installed CLI version. If they differ, treat the installed binary's help and schemas as authoritative; do not apply a command or field only because this skill mentions it. Offer the matching release skill archive or a CLI upgrade, but do not download or install without authorization.
 
 Classify the current machine as one of: authoring workstation, Slurm login/submission host, active allocation, local Linux runtime host, or checked-in dev cluster. Then inspect the redacted context:
 
@@ -42,15 +42,7 @@ Read [command-safety.md](references/command-safety.md) before invoking hpc-compo
 - Read [cluster-setup.md](references/cluster-setup.md) for installation, execution context, site facts, profiles, shared storage, workspace provisioning, runtime backends, or remote submission.
 - Read [operations-recovery.md](references/operations-recovery.md) for a tracked failure, observation, artifacts, resume, preemption, sweeps, right-sizing, or cleanup.
 
-For site-specific facts, retrieve the installed version's embedded guide instead of relying on copied site prose:
-
-```bash
-hpc-compose --offline docs "<site and question>" --format json
-```
-
-Use published `/raw/*.md` only when no suitable installed binary is available,
-and label it as current-`main` guidance that may be newer than the installed
-release rather than as version-matched guidance.
+For site-specific facts, use the published `/raw/*.md` site guides matched to the binary or release archive when possible, and label current-`main` guidance if it may be newer than the installed release rather than treating it as version-matched guidance.
 
 ## 4. Gather repository evidence
 
@@ -60,11 +52,7 @@ Run the bounded evidence-only probe bundled with this skill when adapting an exi
 python3 <skill-dir>/scripts/hpc_compose_repo_probe.py /path/to/repository
 ```
 
-The JSON output contains confidence-labelled signals, evidence paths, scan limits, and derived `workload_phrases`; it contains no snippets or secret-file contents. Confirm material signals against the named files. Pass the derived phrases to the shipped recommender—do not select examples in the probe:
-
-```bash
-hpc-compose --offline examples recommend "<derived workload phrases>" --format json
-```
+The JSON output contains confidence-labelled signals, evidence paths, scan limits, and derived `workload_phrases`; it contains no snippets or secret-file contents. Confirm material signals against the named files and match against curated examples by entrypoints, topology, and prerequisites rather than keywords alone.
 
 Preserve existing Docker Compose, sbatch, CI, and user files unless replacement is explicitly requested. Prefer a separate `compose.hpc.yaml` for migration.
 

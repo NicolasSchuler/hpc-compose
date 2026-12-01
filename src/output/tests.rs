@@ -1621,8 +1621,6 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
     print_plan_inspect_verbose(&plan, &runtime).expect("print verbose inspect");
     print_job_inventory_scan(&scan, true).expect("print job inventory");
     print_cleanup_report(&cleanup, true).expect("print cleanup report");
-    print_template_list();
-    print_template_description("dev-python-app").expect("template description");
 }
 
 #[test]
@@ -1949,20 +1947,6 @@ fn run_command_covers_success_and_error_arms() {
             .to_string()
             .contains("scancel failed for job 12345")
     );
-
-    let init_output = tmpdir.path().join("init-compose.yaml");
-    run_command(Commands::New {
-        template: Some("dev-python-app".into()),
-        list_templates: false,
-        describe_template: None,
-        name: Some("custom-init".into()),
-        cache_dir: Some("/tmp/custom-cache".into()),
-        output: init_output.clone(),
-        force: true,
-        format: None,
-    })
-    .expect("init");
-    assert!(init_output.exists());
 }
 
 #[test]

@@ -25,10 +25,8 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::docs_search::DocsSearchOutput;
 use hpc_compose::cache::CacheEntryManifest;
 use hpc_compose::diagnostics::{GroupedReport, Notice};
-use hpc_compose::evolve::EvolveRunReport;
 use hpc_compose::job::{
     ArtifactExportReport, CheckpointHistory, CleanupReport, EfficiencyScoreReport, JobDiffReport,
     JobInventoryScan, JobMatrixReport, MetricsProbeReport, PsSnapshot, ReplayReport,
@@ -43,8 +41,7 @@ use hpc_compose::weather::WeatherReport;
 // Owned output DTOs that carry their own `schema_version` field (no envelope).
 use super::{
     CacheInspectReport, CachePruneReport, CancelOutput, DependencyGraphOutput,
-    InterpolationVarsOutput, RenderOutput, SetupOutput, SubmitOutput, TemplateDescriptionOutput,
-    TemplateListOutput, TemplateWriteOutput, ValidateOutput,
+    InterpolationVarsOutput, RenderOutput, SubmitOutput, ValidateOutput,
 };
 
 /// Defines a flatten-envelope output DTO: a named `$name` struct that prepends a
@@ -162,11 +159,6 @@ flatten_envelope!(
     RightsizeReport
 );
 flatten_envelope!(
-    /// `evolve` optimization run report (`--format json`).
-    EvolveOutput,
-    EvolveRunReport
-);
-flatten_envelope!(
     /// `weather` cluster weather report (`--format json`).
     WeatherOutput,
     WeatherReport
@@ -214,7 +206,6 @@ output_schemas! {
     "preflight" => PreflightOutput,
     "doctor" => DoctorOutput,
     "rightsize" => RightsizeOutput,
-    "evolve" => EvolveOutput,
     "weather" => WeatherOutput,
     // Owned DTOs with their own `schema_version` field (registered directly).
     "validate" => ValidateOutput,
@@ -224,9 +215,6 @@ output_schemas! {
     "up" => SubmitOutput,
     "cancel" => CancelOutput,
     "dependencies" => DependencyGraphOutput,
-    "setup" => SetupOutput,
-    "init-describe" => TemplateDescriptionOutput,
-    "init-write" => TemplateWriteOutput,
     // Bare-payload commands: output stays byte-unchanged; schema still published.
     "metrics-probe" => MetricsProbeReport,
     "rendezvous-resolve" => RendezvousRecord,
@@ -248,8 +236,6 @@ output_schemas! {
     "doctor-fabric-smoke" => crate::commands::doctor::FabricSmokeJsonOutput,
     "doctor-readiness" => super::doctor::ReadinessDoctorOutput,
     "doctor-cluster-report" => super::doctor::ClusterReportJsonOutput<'static>,
-    "docs" => DocsSearchOutput,
-    "feedback" => super::FeedbackOutput,
     "diagnostic-notice" => Notice,
     "experiment" => super::runtime::ExperimentShowOutput,
     "experiment-bundle" => hpc_compose::job::ExperimentBundleManifest,
@@ -272,12 +258,7 @@ output_schemas! {
     "workspace-allocate" => super::WorkspaceAllocateOutput,
     "workspace-extend" => super::WorkspaceExtendOutput,
     "workspace-release" => super::WorkspaceReleaseOutput,
-    "lessons-list" => super::evolve::LessonListOutput,
-    "lessons-describe" => super::evolve::LessonDescriptionOutput,
-    "examples-list" => super::ExamplesListOutput<'static>,
-    "examples-recommend" => super::ExamplesRecommendOutput<'static>,
     "vars" => InterpolationVarsOutput,
-    "init-list" => TemplateListOutput,
 }
 
 /// Pretty-prints the JSON Schema for `T` with a trailing newline. The same
@@ -562,9 +543,6 @@ mod tests {
             "diff-matrix",
             "diff-spec",
             "doctor",
-            "evolve",
-            "init-describe",
-            "init-write",
             "jobs-list",
             "metrics-probe",
             "prepare",
@@ -577,7 +555,6 @@ mod tests {
             "replay",
             "rightsize",
             "score",
-            "setup",
             "spec-config",
             "spec-inspect",
             "stats",
@@ -591,19 +568,12 @@ mod tests {
             "doctor-fabric-smoke",
             "doctor-mpi-smoke",
             "doctor-readiness",
-            "docs",
-            "examples-list",
-            "examples-recommend",
             "experiment",
             "experiment-bundle",
             "experiment-note",
             "experiment-tag",
             "explain",
-            "feedback",
             "germinate",
-            "init-list",
-            "lessons-describe",
-            "lessons-list",
             "lint",
             "notebook",
             "notebook-dry-run",

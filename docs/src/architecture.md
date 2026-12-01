@@ -1,6 +1,6 @@
 # Architecture for Contributors
 
-The library crate owns the core staged pipeline. The binary entrypoint only collects arguments, handles the hidden completion endpoint, invokes the library CLI parser and dispatcher, renders terminal errors, and selects the process exit code. `src/cli/` defines the Clap command tree, `src/commands/` owns dispatch and command orchestration, and crate-private presentation lives under `src/output/`. Reusable parsing, planning, runtime-plan derivation, prepare, render, tracking, cache, context, and template logic stay in library modules.
+The library crate owns the core staged pipeline. The binary entrypoint only collects arguments, handles the hidden completion endpoint, invokes the library CLI parser and dispatcher, renders terminal errors, and selects the process exit code. `src/cli/` defines the Clap command tree, `src/commands/` owns dispatch and command orchestration, and crate-private presentation lives under `src/output/`. Reusable parsing, planning, runtime-plan derivation, prepare, render, tracking, cache, and context logic stay in library modules.
 
 ## Module map
 
@@ -8,8 +8,6 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 - `spec`: thin public facade over an acyclic submodule DAG: layer-0 leaves (`validation`, `interpolate`, `raw_options`, `sweep`), domain modules (`env`, `healthcheck`, `storage`, `observability`, `rendezvous`, `mpi`, `slurm`, `service`, `compose`), and top-level loaders/projections (`parse`, `load`, `effective`). `spec` owns YAML schema shape, authoring `extends` resolution, interpolation, single-scope semantic validation, and idempotent service normalization (`ComposeSpec::validate`)
 - `planner`: applies settings resource-profile defaults (`x-slurm.resources`), re-runs `ComposeSpec::validate` as an enforcement chokepoint, and resolves project-relative paths, backend compatibility, multi-service placement geometry, and dependency order into a deterministic `Plan`
 - `lint`: run opinionated static checks over validated plans
-- `authoring_diagnostics`: diagnose one in-memory YAML document for editor and agent authoring loops
-- `lsp`: diagnostics-only stdio Language Server adapter over `authoring_diagnostics`
 - `context`: resolve `.hpc-compose/settings.toml`, profiles, env files, interpolation variables, and binary overrides
 - `cluster`: strictly discover/load the nearest upward cluster profile for authoring and runtime callers (a malformed nearest profile blocks ancestor fallback), and generate/apply best-effort capability profiles from `doctor cluster-report`; weather deliberately warns and continues on an invalid discovered profile, while completion lookup fails quietly
 - `domain`: privately own small pure shared policies for service identity, mounts, safe ASCII identifiers, artifact filename tokens, registries, rendezvous names, human scheduler IDs, sensitive env-name detection, and Hugging Face / staged-input vocabulary
@@ -50,24 +48,20 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 - `cache::observation`: privately own read-only artifact-presence, reuse-expectation, and rebuild-reason vocabulary
 - `cache::dataset::manifest`: privately own rebuildable staged-input tracking sidecars and their kind/suffix layout policy
 - `cache::dataset::store`: privately own mutable login-node staged-input CAS publication, completion records, and legacy migration
-- `docs_search`: privately own static offline search over the bundled mdBook index
 - `workspace`: privately own `hpc-workspace` (`ws_*`) lifecycle integration and persisted per-profile state
-- `init`: expose the shipped example templates for `hpc-compose new` plus the legacy `init` alias
 - `schema`: own the checked-in Compose/settings JSON Schema flow
 - `manpages`: own generated section-1 manpage rendering and checks
 - `commands::load`: provide `LoadRequest`, single-pass `load_submission_inputs`, `prepare_options`, and compose-parent cluster-profile discovery shared across command families
 - `commands/spec`: own spec-rooted schema, validation, planning, rendering, explanation, inspection, config/context, prepare, and preflight handlers
 - `commands/runtime`: submission, tracked-run, and local-development commands such as `up`, `when`, `run`, `alloc`, `debug`, `status`, `ps`, `watch`, `replay`, `stats`, `logs`, `artifacts`, `down`, `cancel`, `clean`, `dev`, `tmux`, `test`, `sweep`, `experiment`, `notebook`, `pull`, `reach`, `germinate`, and rendezvous operations
 - `commands/cache`: cache inspection and pruning; private `commands::cache::inspect_report` owns fallible cache-inspect filesystem queries and report assembly
-- `commands/doctor`, `commands/evolve`, `commands/examples`, `commands/weather`: the `doctor`, `evolve`, `examples`, and `weather` command families
-- `commands/docs`, `commands/feedback`, `commands/workspace`: documentation search, feedback reporting, and workspace lifecycle command families
-- `commands/init`: `new` / `init`, `setup`, and completions
+- `commands/doctor`, `commands/weather`, `commands/workspace`: the `doctor`, `weather`, and `workspace` command families
+- `commands/completions`: dynamic and static shell completion generation
 - `commands` (`mod.rs`): intentionally centralize global output-mode detection, offline policy, raw explicit-flag handling, context/binary resolution, destructive confirmation, and routing to handler modules
 - `watch_ui`: terminal UI controller and renderer for `up`, `watch`, and replay playback
 - `runtime_control`: privately own atomic local-supervisor control-message publication shared by dev watch and the watch TUI
-- `output`: crate-private text, JSON, CSV, and JSONL presentation; `output::contract` registers schema envelopes, while presentation-only DTO families live in `output::{runtime,spec,evolve,doctor,sweep,examples,feedback,workspace}`
+- `output`: crate-private text, JSON, CSV, and JSONL presentation; `output::contract` registers schema envelopes, while presentation-only DTO families live in `output::{runtime,spec,doctor,sweep,workspace}`
 - `output::common`: own shared output-format default and legacy-JSON selection policy
-- `output::docs`: own exact offline documentation-search text presentation through an injected writer
 - `output::spec`: own spec-family presentation models and exact dry-run diff rendering
 - `output::contract`: own versioned command-output envelopes plus checked-in output-schema registration and generation
 
@@ -75,7 +69,7 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 
 - `tests/architecture_contracts.rs` (wired into `project_contracts`) enforces the top-level module DAG so only the `commands`/`output` cycle remains, `spec`/`planner`/`diagnostics`/`context`/`preflight` layering does not regress, and `src/spec/`, `src/render/`, `src/prepare/`, `src/cache/`, and `src/job/` submodules each form strict internal acyclic DAGs without facade back-edges.
 - Seven schema-registered execution/result models remain command-owned: sweep status, observe, results, and score; doctor MPI and fabric smoke; and runtime smoke-test output. Their fields still drive scheduling, rollups, or command failure. Moving only their declarations would put execution policy in presentation; split a neutral result model first if a future behavior-backed refactor justifies it.
-- `output` still contains three compatibility-sensitive seams beyond pure formatting: inspect time-limit advisories, watch outcome-to-result handling, and failed-service state observation. Commands such as examples, weather, workspace, and sweep also retain presentation where exact writer fixtures or neutral result models are absent. Move these one characterized family at a time rather than relocating untyped filesystem reads, error ordering, ranking, or CSV policy mechanically.
+- `output` still contains three compatibility-sensitive seams beyond pure formatting: inspect time-limit advisories, watch outcome-to-result handling, and failed-service state observation. Commands such as weather, workspace, and sweep also retain presentation where exact writer fixtures or neutral result models are absent. Move these one characterized family at a time rather than relocating untyped filesystem reads, error ordering, ranking, or CSV policy mechanically.
 - Parent-module compatibility reexports are not treated as implementation-policy ownership. Public `job` reexports preserve the library API, `commands::runtime` remains the crate-private family facade used by the centralized router and sibling handlers, and the CLI command catalog imports its cohesive help-text catalog. Dependency reviews should distinguish these facade edges from nominal-type and call edges before proposing a cycle break.
 - The root command router retains workflows whose validation, context resolution, environment reads, raw-argument checks, and confirmation order are observable. Family routers move only when the root can pass resolved values without handing down global options or resolver callbacks.
 

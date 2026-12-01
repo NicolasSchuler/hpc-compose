@@ -162,7 +162,7 @@ fn manual_semantic_guards_share_the_usage_exit_code() {
     let cases: &[&[&str]] = &[
         &["--offline", "preflight"],
         &["when", "--after-job", "not-a-job-id"],
-        &["evolve", "--format", "json"],
+        &["validate", "--strict-env", "-f", "definitely-missing.yaml"],
         &["schema", "--output", "definitely-unknown"],
     ];
 

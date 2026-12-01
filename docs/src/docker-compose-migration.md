@@ -267,14 +267,13 @@ Unlike the `.env` loader, `env_file:` values are per-service and do **not** feed
 7. **Replace service hostnames** — Change any service-name references (e.g. `redis`, `postgres`) to `127.0.0.1` for same-node helpers, or to explicit allocation metadata for distributed runs.
 8. **Replace `healthcheck:`** — Convert to `readiness:` with `type: tcp`, `type: http`, `type: log`, or `type: sleep`.
 9. **Add `x-slurm:`** — Set `time`, `mem`, `cpus_per_task`, and optionally `gpus`, `partition`, `account`.
-10. **Set cache storage** — Point `x-slurm.cache_dir` or `setup --cache-dir` to shared storage visible from login and compute nodes.
+10. **Set cache storage** — Point `x-slurm.cache_dir` or `.hpc-compose/settings.toml` `cache_dir` to shared storage visible from login and compute nodes.
 11. **Validate** — Run `hpc-compose validate -f compose.yaml` to check the converted spec.
 12. **Inspect** — Run `hpc-compose inspect --verbose -f compose.yaml` to confirm the planner understood your intent.
 
 ## Related Docs
 
 - [Examples](examples.md)
-- [Guided Authoring Tutorial](evolve.md)
 - [Choose Your Workflow](task-guide.md)
 - [Execution Model](execution-model.md)
 - [Spec Reference](spec-reference.md)

@@ -8,9 +8,9 @@ Jump to the section that documents each command group:
 
 | Commands | Section |
 | --- | --- |
-| `new` / `init`, `examples`, `docs`, `evolve`, `setup`, `context`, `lsp`, `completions` | [Authoring and Setup](#authoring-and-setup) |
-| `--profile`, `--settings-file`, `setup`, `context`, `validate --strict-env`, `lint`, `lsp`, `schema`, `feedback` | [Settings-aware commands](#settings-aware-commands) |
-| `plan`, `validate`, `lint`, `lsp`, `config`, `schema`, `inspect`, `preflight`, `doctor`, `weather`, `prepare`, `render`, `explain`, `up`, `test`, `dev`, `tmux`, `germinate`, `sweep`, `when`, `alloc`, `run`, `shell`, `notebook` | [Plan and Run](#plan-and-run) |
+| `context`, `completions` | [Authoring and Setup](#authoring-and-setup) |
+| `--profile`, `--settings-file`, `context`, `validate --strict-env`, `lint`, `schema` | [Settings-aware commands](#settings-aware-commands) |
+| `plan`, `validate`, `lint`, `config`, `schema`, `inspect`, `preflight`, `doctor`, `weather`, `prepare`, `render`, `explain`, `up`, `test`, `dev`, `tmux`, `germinate`, `sweep`, `when`, `alloc`, `run`, `shell`, `notebook` | [Plan and Run](#plan-and-run) |
 | `lint` finding codes (`HPC001`–`HPC014`, `HPC900`) | [Lint Rules](lint-rules.md) |
 | `debug`, `status`, `ps`, `watch`, `replay`, `checkpoints`, `logs`, `inspect --rightsize`, `stats`, `score`, `diff`, `artifacts`, `reach`, `pull`, `experiment`, `cancel`, `down`, `jobs`, `clean`, `rendezvous` | [Tracked Runtime](#tracked-runtime) |
 | `cache list`, `cache inspect`, `cache prune` | [Cache Maintenance](#cache-maintenance) |
@@ -69,53 +69,14 @@ and common practice.
 
 | Command | Use it for | Notes |
 | --- | --- | --- |
-| `new` (alias: `init`) | Generate a starter compose file from a built-in template | Use `--list-templates` and `--describe-template <name>` to inspect templates before writing a file. `--cache-dir` is optional and writes an explicit `x-slurm.cache_dir`. |
-| `examples` | Search and recommend shipped examples and starter templates | Use `examples recommend` for a no-Slurm starting-point chooser, `examples list` or `examples search` to browse, and `examples coverage` to generate the docs coverage table. |
-| `docs` | Search the bundled manual offline | Static-safe lookup for SSH login nodes and agent workflows. Searches the shipped mdBook pages without resolving settings, opening a browser, contacting the network, or touching Slurm. Use `--format json` for machine-readable ranked matches. |
-| `evolve` | Learn spec features through a progressive valid-spec tutorial | Use `--list-lessons`, `--describe-lesson <id>`, and `--until <step>` to inspect or stop at a lesson step. `--format json` requires `--yes`. |
-| `setup` | Create or update the project-local settings file | Records compose path, env files, env vars, binary overrides, and an optional profile cache default. |
 | `context` | Print the resolved execution context | Shows the selected profile, binaries, interpolation vars, runtime paths, and value sources. |
-| `lsp` | Run the diagnostics-only stdio Language Server | Static-safe semantic diagnostics for editor or agent authoring loops. It accepts full-document `file://` YAML buffers, reuses parser/validator/planner/lint semantics, and publishes `Diagnostic.data.field` plus `Diagnostic.data.recommendation`. |
 | `completions` | Generate shell completion scripts | Bash, Zsh, and Fish include live local values for service names, resource profiles, partitions/QOS, tracked job ids, sweep ids, tags, and artifact bundles. PowerShell and Elvish use static command/flag completions from Clap. |
 
 ```bash
-hpc-compose new --list-templates
-hpc-compose new --describe-template minimal-batch
-hpc-compose new --template minimal-batch --name my-app --output compose.yaml
-hpc-compose new --template minimal-batch --name my-app --cache-dir '<shared-cache-dir>' --output compose.yaml
-hpc-compose examples list
-hpc-compose examples list --tag mpi --format json
-hpc-compose examples search 'vllm worker'
-hpc-compose examples recommend 'multi-node training' --tag gpu
-hpc-compose examples recommend --format json
-hpc-compose examples coverage --format markdown
-hpc-compose docs cache dir
-hpc-compose docs 'readiness never passes'
-hpc-compose docs x-slurm.cache_dir --format json
-hpc-compose evolve --list-lessons
-hpc-compose evolve --describe-lesson progressive-complexity
-hpc-compose evolve --output compose.yaml --name my-app
-hpc-compose evolve --yes --until readiness --format json
-hpc-compose setup
-hpc-compose setup --profile-name dev --cache-dir '<shared-cache-dir>' --default-profile dev --non-interactive
 hpc-compose context --format json
 hpc-compose context --show-values --format json
-hpc-compose lsp
-hpc-compose lsp --strict-env
 hpc-compose completions zsh
 ```
-
-### `evolve` Options
-
-`evolve` is authoring-only: it validates and writes candidate specs but does not prepare images, run preflight, or submit jobs. The default lesson is `progressive-complexity`, with steps `minimal`, `second-service`, `readiness`, `failure-policy`, and `multi-node-placement`.
-
-- `--list-lessons` prints shipped lessons.
-- `--describe-lesson <LESSON>` prints lesson steps and concepts.
-- `--lesson <LESSON>` selects the lesson to run.
-- `--until <STEP>` stops after a step id such as `readiness`.
-- `--yes` accepts steps noninteractively.
-- `--format json` is available for list/describe and for `--yes` runs.
-- `--force` allows overwriting the output file.
 
 ## Settings-aware commands
 
@@ -127,32 +88,12 @@ Use these commands and global flags when you want the project-local settings fil
 | `--debug` | Enable debug diagnostics | Global flag; shorthand for debug-level logging. `RUST_LOG` wins when present. |
 | `--profile <NAME>` | Select the profile from settings | Global flag; applies to every subcommand. |
 | `--settings-file <PATH>` | Use an explicit settings file | Global flag; bypasses upward auto-discovery of `.hpc-compose/settings.toml`. |
-| `hpc-compose setup` | Create or update the project-local settings file | Interactive by default; supports `--non-interactive` with `--profile-name`, `--compose-file`, `--env-file`, `--env`, `--binary`, `--cache-dir`, and `--default-profile`. `--login-host <host>` and `--login-user <user>` persist the `up --remote` SSH destination onto the selected profile (`[profiles.<name>]`). |
 | `hpc-compose context` | Print fully resolved execution context | Shows selected settings/profile, compose path, binaries, referenced interpolation vars, runtime paths, and value sources; supports `--format json`. Sensitive-looking interpolation values are redacted unless `--show-values` is passed. |
-| `hpc-compose feedback` | Prepare a local feedback report | Prints version, OS/arch, build metadata, selected feedback kind, and a GitHub issue URL. It does not send telemetry, open a browser, contact GitHub, or perform a version ping. |
 | `hpc-compose validate --strict-env` | Fail when interpolation fell back to defaults | Detects when `${VAR:-...}` or `${VAR-...}` consumed fallback values because `VAR` was missing, following resolved `extends` and only fields the typed loader actually interpolates. |
 | `hpc-compose lint` | Run opinionated authoring checks | Builds on validation and planning, then reports stable finding codes for risky dependencies, declared resource requests, thread settings, memory, and shared-write patterns. Use `--verbose` or `--format json` for analysis limitations. Auto-fixable findings can be applied with `--fix` (preview with `--fix --dry-run`). See [Lint rules](#lint-rules). |
-| `hpc-compose lsp` | Serve semantic authoring diagnostics over stdio | Uses the same settings/profile resolution as static commands and diagnoses open editor buffers without saving first. Add `--strict-env` to match `validate --strict-env`. |
-| `hpc-compose schema` | Print the checked-in JSON Schema | Useful for editor integration and authoring tools. Defaults to the compose schema; pass `--kind settings` to print the `settings.toml` authoring schema. Rust validation and `hpc-compose lsp` remain the semantic source of truth. |
-
-### `lsp` Agent Usage
-
-Agents can run `hpc-compose lsp` as a stdio JSON-RPC process. The transcript
-below omits `Content-Length` headers and most `initialize` fields for brevity:
-
-```json
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}
-{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///work/compose.yaml","languageId":"yaml","version":1,"text":"services:\n  app:\n    image: alpine:3.20\n    ports: []\n"}}}
-{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///work/compose.yaml","diagnostics":[{"source":"hpc-compose","code":"hpc_compose::spec::unsupported_key","message":"service 'app' uses unsupported key 'ports'","data":{"field":"services.app.ports","recommendation":"ports are not supported; use host-network semantics and explicit readiness checks"}}]}}
-{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}
-```
+| `hpc-compose schema` | Print the checked-in JSON Schema | Useful for editor integration and authoring tools. Defaults to the compose schema; pass `--kind settings` to print the `settings.toml` authoring schema. Rust validation remains the semantic source of truth. |
 
 `RUST_LOG` is honored by the internal tracing subscriber and takes precedence over the default filters selected by `-v`/`--debug`. User-facing warnings are still written through hpc-compose's diagnostic notice channel; when a command writes machine-readable JSON to stdout, warnings on stderr are emitted as one JSON object per line using the checked-in `diagnostic-notice` output schema.
-
-Editor diagnostics include the underlying parser reason and available recovery
-guidance in their visible message. Agents can also read the unchanged
-`Diagnostic.data.field` and `Diagnostic.data.recommendation` fields. Ranges use
-LSP's default UTF-16 positions, including lines containing emoji.
 
 ## Plan and Run
 
@@ -161,9 +102,8 @@ LSP's default UTF-16 positions, including lines containing emoji.
 | `plan` | Validate and preview the static runtime plan | Recommended before every first run. `--show-script` prints the generated launcher to stdout without writing a file (add `--annotate` to interleave provenance comments mapping script lines back to spec fields); `--explain` adds actionable cache, resume, preflight, and next-command hints. |
 | `validate` | Check YAML shape and field validation | Add `--strict-env` when interpolation fallbacks should fail. |
 | `lint` | Run stricter opinionated static checks | Flags risky-but-valid specs such as weak dependency readiness, unusual memory/CPU ratios, ignored services that can write shared paths, node-local cache or volume paths, and implicit `depends_on` conditions. Warnings fail by default; add `--allow-warnings` to make warning-only results successful. Pass `--fix` to apply auto-fixable findings in place (preview with `--fix --dry-run`). |
-| `lsp` | Publish editor/agent diagnostics over stdio | Diagnostics-only Language Server. It advertises full-document text sync, handles open/change/save/close, and clears diagnostics when documents are valid or closed. No hover, completion, code actions, editor extension, Slurm, SSH, network, prepare, or render side effects. |
 | `config` | Show the fully interpolated effective config | Use `--format json` when you need stable machine-readable snapshots or resume diffs. `config --variables` reports only interpolation variables referenced by the compose file and redacts sensitive-looking names unless `--show-values` is passed. |
-| `schema` | Print the checked-in JSON Schema | Use it for editor integration and authoring tools. Defaults to the compose schema; pass `--kind settings` for the `settings.toml` authoring schema. The compose schema is also published with the docs site for YAML Language Server and SchemaStore consumption. JSON Schema remains useful for shape and key completion; `hpc-compose lsp` provides real semantic diagnostics from Rust validation, planning, lint rules, and cluster-profile warnings. |
+| `schema` | Print the checked-in JSON Schema | Use it for editor integration and authoring tools. Defaults to the compose schema; pass `--kind settings` for the `settings.toml` authoring schema. The compose schema is also published with the docs site for YAML Language Server and SchemaStore consumption. |
 | `inspect` | View the normalized runtime plan | `--verbose` shows resolved argv and final mount mappings with secret values redacted. Add `--dependencies` for a service DAG in text, DOT, or JSON form. |
 | `preflight` | Check static findings, host and cluster prerequisites | Includes the shared static checks and recognized `SBATCH_*` resource overrides from the submission environment. Use `--strict` when warnings should block a later run; analysis limitations do not fail the command. Add `--fs-probes` on a Slurm login node to submit a tiny active shared-filesystem probe; accepted probes are tracked by job ID and canceled through `scancel` if the client deadline expires. |
 | `doctor cluster-report` | Generate a best-effort cluster capability profile | Writes `.hpc-compose/cluster.toml` by default; use `--out -` to print the TOML profile. |
@@ -197,8 +137,6 @@ hpc-compose lint -f compose.yaml --allow-warnings
 hpc-compose lint -f compose.yaml --fix
 hpc-compose lint -f compose.yaml --fix --dry-run
 hpc-compose lint -f compose.yaml --format json
-hpc-compose lsp
-hpc-compose lsp --strict-env
 hpc-compose config -f compose.yaml
 hpc-compose config -f compose.yaml --variables
 hpc-compose schema > hpc-compose.schema.json

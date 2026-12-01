@@ -21,13 +21,9 @@ use hpc_compose::when::{
 
 mod cache;
 mod completion_values;
+pub(crate) mod completions;
 mod confirm;
-pub(crate) mod docs;
 pub(crate) mod doctor;
-pub(crate) mod evolve;
-pub(crate) mod examples;
-pub(crate) mod feedback;
-pub(crate) mod init;
 pub(crate) mod load;
 pub(crate) mod runtime;
 pub(crate) mod spec;
@@ -302,7 +298,6 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         },
         Commands::Validate { .. }
         | Commands::Lint { .. }
-        | Commands::Lsp { .. }
         | Commands::Render { .. }
         | Commands::Explain { .. }
         | Commands::Config { .. }
@@ -312,17 +307,11 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         | Commands::Artifacts { .. }
         | Commands::Replay { .. }
         | Commands::Checkpoints { .. }
-        | Commands::New { .. }
-        | Commands::Evolve { .. }
         | Commands::Cache { .. }
         | Commands::Rendezvous { .. }
         | Commands::Jobs { .. }
         | Commands::Clean { .. }
         | Commands::Context { .. }
-        | Commands::Setup { .. }
-        | Commands::Examples { .. }
-        | Commands::Docs { .. }
-        | Commands::Feedback { .. }
         | Commands::Completions { .. } => None,
     }
 }
@@ -370,12 +359,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 options.verbose > 0,
             )
         }
-        Commands::Lsp { strict_env } => hpc_compose::lsp::run_stdio(hpc_compose::lsp::LspOptions {
-            cwd: env::current_dir().context("failed to determine current working directory")?,
-            profile: options.profile.clone(),
-            settings_file: options.settings_file.clone(),
-            strict_env,
-        }),
         Commands::Render {
             file,
             output,
@@ -628,13 +611,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 }
             }
         }
-        Commands::Examples { command } => examples::run(command),
-        Commands::Docs {
-            query,
-            limit,
-            format,
-        } => docs::search(query, limit, format),
-        Commands::Feedback { kind, format } => feedback::feedback(kind, format),
         Commands::Weather {
             format,
             sinfo_bin,
@@ -1744,48 +1720,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 },
             )
         }
-        Commands::New {
-            template,
-            list_templates,
-            describe_template,
-            name,
-            cache_dir,
-            output,
-            force,
-            format,
-        } => init::new_command(
-            template,
-            list_templates,
-            describe_template,
-            name,
-            cache_dir,
-            output,
-            force,
-            format,
-        ),
-        Commands::Evolve {
-            lesson,
-            list_lessons,
-            describe_lesson,
-            name,
-            cache_dir,
-            output,
-            force,
-            yes,
-            until,
-            format,
-        } => evolve::command(
-            lesson,
-            list_lessons,
-            describe_lesson,
-            name,
-            cache_dir,
-            output,
-            force,
-            yes,
-            until,
-            format,
-        ),
         Commands::Rendezvous { command } => {
             let cache_dir = match runtime::rendezvous_cmd::explicit_cache_dir(&command) {
                 Some(path) => path.to_path_buf(),
@@ -1919,33 +1853,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             let context = resolve_command_context(options, None, BinaryOverrides::default(), None)?;
             spec::context(context, format, show_values)
         }
-        Commands::Setup {
-            profile_name,
-            compose_file,
-            env_files,
-            env,
-            binaries,
-            cache_dir,
-            login_host,
-            login_user,
-            default_profile,
-            non_interactive,
-            format,
-        } => init::setup(
-            options.settings_file.clone(),
-            options.profile.clone(),
-            profile_name,
-            compose_file,
-            env_files,
-            env,
-            binaries,
-            cache_dir,
-            login_host,
-            login_user,
-            default_profile,
-            non_interactive,
-            format,
-        ),
         Commands::Notebook {
             command,
             kind,
@@ -2131,7 +2038,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 runtime::experiment_note(context, text, job_id, format)
             }
         },
-        Commands::Completions { shell } => init::completions(shell),
+        Commands::Completions { shell } => completions::completions(shell),
     }
 }
 

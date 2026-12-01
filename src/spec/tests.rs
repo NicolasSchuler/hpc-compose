@@ -21,15 +21,15 @@ fn missing_top_level_spec_reports_not_found_with_scaffolding_hint() {
     let missing = tmpdir.path().join("compose.yaml");
     let err = ComposeSpec::load(&missing).expect_err("missing spec");
     assert!(format!("{err:#}").contains("not found"), "{err:#}");
-    // The diagnostic help steers first-run users to `new`/`evolve`, not the
-    // schema/validate hint used for a present-but-invalid file.
+    // The diagnostic help steers first-run users to compose.yaml / examples/, not
+    // the schema/validate hint used for a present-but-invalid file.
     let help = crate::cli_error_report(err)
         .help()
         .map(|help| help.to_string())
         .unwrap_or_default();
     assert!(
-        help.contains("hpc-compose new") && help.contains("evolve"),
-        "help should point at scaffolding commands, got: {help}"
+        help.contains("compose.yaml") && help.contains("examples/"),
+        "help should point at creating a spec, got: {help}"
     );
 }
 

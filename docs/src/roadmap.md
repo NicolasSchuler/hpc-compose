@@ -10,7 +10,7 @@ only the durable strategic direction and non-goals.
 
 - make the supported Compose subset easier to discover from examples and docs
 - keep `validate`, `inspect`, `config`, and `render` as the fast path for authoring confidence
-- keep refining starter templates and example selection (now surfaced through `examples recommend`, `search`, and `coverage`) before adding more surface area
+- keep refining shipped examples and core authoring feedback before adding more surface area
 
 ## Runtime Visibility
 

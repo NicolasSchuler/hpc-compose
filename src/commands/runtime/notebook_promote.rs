@@ -81,7 +81,7 @@ fn promote(args: PromoteArgs, quiet: bool) -> Result<()> {
     let notebook_scan = scan_notebook_installs(&notebook)?;
 
     let build = build_promoted_yaml(&record, &args, &notebook, &params)?;
-    let written = hpc_compose::init::write_initialized_template(&output, &build.yaml, args.force)?;
+    let written = write_promoted_yaml(&output, &build.yaml, args.force)?;
 
     if !quiet {
         for warning in notebook_scan.iter().chain(build.warnings.iter()) {
@@ -97,6 +97,23 @@ fn promote(args: PromoteArgs, quiet: bool) -> Result<()> {
 struct PromoteBuild {
     yaml: String,
     warnings: Vec<String>,
+}
+
+fn write_promoted_yaml(output: &Path, rendered: &str, force: bool) -> Result<PathBuf> {
+    let output = crate::path_util::absolute_path_cwd(output)?;
+    if output.exists() && !force {
+        bail!(
+            "refusing to overwrite {}; choose another --output path, or pass --force only if you intend to replace the existing file",
+            output.display()
+        );
+    }
+    if let Some(parent) = output.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    crate::secure_io::write_atomic_preserving_mode(&output, rendered.as_bytes(), false)
+        .with_context(|| format!("failed to write {}", output.display()))?;
+    Ok(output)
 }
 
 fn build_promoted_yaml(

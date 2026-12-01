@@ -14,7 +14,7 @@
 //! 9. [`job`] tracks submitted jobs, status, logs, metrics, replay, and artifacts.
 //! 10. [`cache`] records and prunes reusable container, dataset, and source artifacts.
 //! 11. [`exit`] maps typed spec, usage, environment, lint, and child errors to stable exit codes.
-//! 12. [`cli`], [`commands`], [`init`], [`examples`], [`evolve`], and [`manpages`] provide the CLI surface, starter templates, lessons, and generated documentation assets.
+//! 12. [`cli`], [`commands`], and [`manpages`] provide the CLI surface and generated documentation assets.
 //!
 //! This crate is primarily an implementation detail of the CLI. Public items
 //! are exposed so the binary and integration tests can share the same logic;
@@ -41,7 +41,6 @@
 
 extern crate self as hpc_compose;
 
-pub(crate) mod authoring_diagnostics;
 pub mod cache;
 pub mod cli;
 pub(crate) mod cluster;
@@ -49,20 +48,15 @@ pub(crate) mod cluster;
 pub mod commands;
 pub mod context;
 pub(crate) mod diagnostics;
-pub(crate) mod docs_search;
 pub(crate) mod domain;
 pub(crate) mod dotenv;
-pub mod evolve;
-pub mod examples;
 /// Process exit-code propagation for direct-execution commands.
 pub mod exit;
 pub(crate) mod findings;
-pub mod init;
 pub mod job;
 pub(crate) mod launch_environment;
 pub(crate) mod lint;
 pub(crate) mod lint_fix;
-pub(crate) mod lsp;
 pub mod manpages;
 pub(crate) mod memory;
 pub(crate) mod mpi_util;

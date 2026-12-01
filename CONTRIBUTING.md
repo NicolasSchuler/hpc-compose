@@ -100,8 +100,7 @@ for f in examples/*.yaml; do
 done
 ```
 
-- When adding a new example, document when to use it in `docs/src/examples.md`.
-- If the example should be available through `hpc-compose new` (and the legacy `init` alias), add it to `src/init.rs` with a concise description.
+- When adding a new example, document when to use it in `docs/src/examples.md` and `examples/README.md`.
 
 ## Pull requests
 

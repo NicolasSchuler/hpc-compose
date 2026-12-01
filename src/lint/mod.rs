@@ -16,16 +16,6 @@ use crate::spec::{DependencyCondition, ScratchScope, ServiceFailureMode};
 const LOW_MEMORY_PER_CPU_BYTES: u64 = 512 * 1_024 * 1_024;
 const HIGH_MEMORY_PER_CPU_BYTES: u64 = 512 * 1_024 * 1_024 * 1_024;
 
-/// Runs opinionated static lint checks over a validated runtime plan.
-#[must_use]
-pub(crate) fn lint_plan(
-    plan: &Plan,
-    runtime_plan: &RuntimePlan,
-    cluster_profile: Option<&ClusterProfile>,
-) -> Vec<LintFinding> {
-    analyze_plan(plan, runtime_plan, cluster_profile).findings
-}
-
 /// Runs lint and the shared static checks, preserving non-failing limitations.
 pub(crate) fn analyze_plan(
     plan: &Plan,

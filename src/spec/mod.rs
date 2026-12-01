@@ -27,7 +27,6 @@ pub use effective::{
 };
 pub use env::{EnvFileSpec, EnvironmentSpec, ModuleEnvSpec, SoftwareEnvConfig, SpackEnvSpec};
 pub use healthcheck::{HealthcheckDuration, HealthcheckSpec, HealthcheckTest, ReadinessSpec};
-pub(crate) use load::missing_defaulted_variables_from_str_at_path;
 pub use load::{
     missing_defaulted_variables, missing_defaulted_variables_from_str, referenced_variables,
 };

@@ -4,9 +4,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use hpc_compose::cli::build_cli_command;
-use hpc_compose::evolve;
-use hpc_compose::examples::{ExampleAvailability, examples};
-use hpc_compose::init::templates;
 use regex::Regex;
 use serde_json::Value;
 
@@ -70,74 +67,6 @@ fn examples_readme_links_every_repository_yaml_example() {
             readme.contains(&format!("({file})")),
             "examples/README.md should link examples/{file} (the hand-maintained list drifted from the on-disk specs)"
         );
-    }
-}
-
-#[test]
-fn example_registry_covers_repository_examples_and_templates() {
-    let registry = examples();
-    for file in example_yaml_files() {
-        let name = file.trim_end_matches(".yaml");
-        let matches = registry
-            .iter()
-            .filter(|example| example.name == name)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            matches.len(),
-            1,
-            "registry should contain one entry for {file}"
-        );
-        assert_eq!(matches[0].path, format!("examples/{file}"));
-        assert!(!matches[0].tags.is_empty(), "{file} should have tags");
-    }
-
-    for template in templates() {
-        let example = registry
-            .iter()
-            .find(|example| example.name == template.name)
-            .unwrap_or_else(|| panic!("template {} should have example metadata", template.name));
-        assert_eq!(
-            example.availability,
-            ExampleAvailability::BuiltInTemplate,
-            "template {} should be marked built-in",
-            template.name
-        );
-    }
-}
-
-#[test]
-fn examples_docs_include_registry_tags_and_availability() {
-    let examples_guide =
-        fs::read_to_string(repo_root().join("docs/src/examples.md")).expect("read examples guide");
-    for example in examples() {
-        let row = examples_guide
-            .lines()
-            .find(|line| {
-                line.starts_with("| [") && line.contains(&format!("{}.yaml", example.name))
-            })
-            .unwrap_or_else(|| {
-                panic!(
-                    "examples docs should contain a matrix row for {}",
-                    example.name
-                )
-            });
-        assert!(
-            row.contains(&format!("{}.yaml", example.name)),
-            "examples docs should mention {}.yaml",
-            example.name
-        );
-        assert!(
-            row.contains(example.availability.label()),
-            "examples docs should mention availability {}",
-            example.availability.label()
-        );
-        for tag in example.tags {
-            assert!(
-                row.contains(&format!("`{tag}`")),
-                "examples docs should mention tag `{tag}` for {}",
-                example.name
-            );
-        }
     }
 }
 
@@ -221,44 +150,11 @@ fn cli_reference_documents_accessibility_and_automation_flags() {
         "hpc-compose logs -f compose.yaml --service app --follow",
         "hpc-compose status -f compose.yaml --format json",
         "hpc-compose doctor readiness -f compose.yaml --service api",
-        "hpc-compose examples list --tag mpi --format json",
-        "hpc-compose examples recommend 'multi-node training' --tag gpu",
     ] {
         assert!(
             cli_reference.contains(expected),
             "docs/src/cli-reference.md should mention CLI accessibility/automation detail '{expected}'"
         );
-    }
-}
-
-#[test]
-fn docs_mention_every_shipped_evolve_lesson_and_step() {
-    let mut docs = String::new();
-    for path in [
-        "docs/src/SUMMARY.md",
-        "docs/src/evolve.md",
-        "docs/src/quickstart.md",
-        "docs/src/examples.md",
-        "docs/src/task-guide.md",
-        "docs/src/cli-reference.md",
-    ] {
-        docs.push_str(&fs::read_to_string(repo_root().join(path)).expect("read evolve docs"));
-        docs.push('\n');
-    }
-
-    for lesson in evolve::lessons() {
-        assert!(
-            docs.contains(lesson.id()),
-            "docs should mention evolve lesson id '{}'",
-            lesson.id()
-        );
-        for step in lesson.steps() {
-            assert!(
-                docs.contains(step.id()),
-                "docs should mention evolve step id '{}'",
-                step.id()
-            );
-        }
     }
 }
 
@@ -735,7 +631,6 @@ fn ai_agent_setup_links_canonical_generated_contracts() {
         "llms.txt",
         "agent-command-safety.md",
         "agent-command-policy.json",
-        "hpc-compose --offline docs",
         "hpc-compose-skill-v${VERSION}.tar.gz",
     ] {
         assert!(

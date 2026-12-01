@@ -248,14 +248,6 @@
       "summary": "Compare tracked runs or a tracked snapshot with the current spec."
     },
     {
-      "path": "docs",
-      "authorization_tier": "automatic-read-only",
-      "effects": [
-        "local-read"
-      ],
-      "summary": "Search version-matched documentation embedded in the binary."
-    },
-    {
       "path": "doctor",
       "authorization_tier": "automatic-read-only",
       "effects": [
@@ -377,75 +369,6 @@
       "summary": "Cancel a tracked job, export by default, and reap tracked state."
     },
     {
-      "path": "evolve",
-      "authorization_tier": "scoped-local-mutation",
-      "effects": [
-        "local-read",
-        "local-write"
-      ],
-      "summary": "Interactively evolve and write an authoring-only spec.",
-      "overrides": [
-        {
-          "flags": [
-            "--list-lessons"
-          ],
-          "authorization_tier": "automatic-read-only",
-          "remove_effects": [
-            "local-write"
-          ],
-          "description": "Lists built-in lessons without writing a spec."
-        },
-        {
-          "flags": [
-            "--describe-lesson"
-          ],
-          "authorization_tier": "automatic-read-only",
-          "remove_effects": [
-            "local-write"
-          ],
-          "description": "Describes one built-in lesson without writing a spec."
-        }
-      ]
-    },
-    {
-      "path": "examples",
-      "authorization_tier": "automatic-read-only",
-      "effects": [],
-      "summary": "Command group; a subcommand is required."
-    },
-    {
-      "path": "examples coverage",
-      "authorization_tier": "automatic-read-only",
-      "effects": [
-        "local-read"
-      ],
-      "summary": "Print static example coverage metadata."
-    },
-    {
-      "path": "examples list",
-      "authorization_tier": "automatic-read-only",
-      "effects": [
-        "local-read"
-      ],
-      "summary": "List shipped examples from embedded registry metadata."
-    },
-    {
-      "path": "examples recommend",
-      "authorization_tier": "automatic-read-only",
-      "effects": [
-        "local-read"
-      ],
-      "summary": "Recommend shipped examples from a workload description and tags."
-    },
-    {
-      "path": "examples search",
-      "authorization_tier": "automatic-read-only",
-      "effects": [
-        "local-read"
-      ],
-      "summary": "Search shipped examples and templates."
-    },
-    {
       "path": "experiment",
       "authorization_tier": "automatic-read-only",
       "effects": [],
@@ -496,14 +419,6 @@
         "local-read"
       ],
       "summary": "Map generated script provenance without echoing the complete script."
-    },
-    {
-      "path": "feedback",
-      "authorization_tier": "automatic-read-only",
-      "effects": [
-        "local-read"
-      ],
-      "summary": "Print a local feedback report and issue URL without opening or sending it."
     },
     {
       "path": "germinate",
@@ -641,45 +556,6 @@
             "network-or-ssh"
           ],
           "description": "Delegates the read over SSH."
-        }
-      ]
-    },
-    {
-      "path": "lsp",
-      "authorization_tier": "automatic-read-only",
-      "effects": [
-        "local-read",
-        "polls"
-      ],
-      "summary": "Run the static diagnostics-only language server over stdio."
-    },
-    {
-      "path": "new",
-      "authorization_tier": "scoped-local-mutation",
-      "effects": [
-        "local-write"
-      ],
-      "summary": "Write a starter spec. `init` is the CLI alias for this command; apply this entry to it.",
-      "overrides": [
-        {
-          "flags": [
-            "--list-templates"
-          ],
-          "authorization_tier": "automatic-read-only",
-          "remove_effects": [
-            "local-write"
-          ],
-          "description": "Lists built-in templates without writing a spec."
-        },
-        {
-          "flags": [
-            "--describe-template"
-          ],
-          "authorization_tier": "automatic-read-only",
-          "remove_effects": [
-            "local-write"
-          ],
-          "description": "Describes one built-in template without writing a spec."
         }
       ]
     },
@@ -1003,16 +879,6 @@
           "description": "Delegates the read over SSH."
         }
       ]
-    },
-    {
-      "path": "setup",
-      "authorization_tier": "scoped-local-mutation",
-      "effects": [
-        "local-read",
-        "local-write",
-        "sensitive-output"
-      ],
-      "summary": "Create or update project settings, including possible environment values."
     },
     {
       "path": "shell",

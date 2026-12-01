@@ -400,7 +400,7 @@ pub(crate) enum SpecError {
     #[diagnostic(
         code(hpc_compose::spec::file_not_found),
         help(
-            "No spec file at that path. Create one with `hpc-compose new` (run `hpc-compose new --help` for templates) or scaffold it interactively with `hpc-compose evolve`. The default path is `compose.yaml`; pass `-f <path>` to point elsewhere."
+            "No spec file at that path. Create a `compose.yaml` (see the shipped specs under `examples/`) or pass `-f <path>` to point elsewhere."
         )
     )]
     SpecFileNotFound { path: PathBuf },

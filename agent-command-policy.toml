@@ -157,12 +157,6 @@ effects = ["local-read", "scheduler-read"]
 summary = "Compare tracked runs or a tracked snapshot with the current spec."
 
 [[commands]]
-path = "docs"
-authorization_tier = "automatic-read-only"
-effects = ["local-read"]
-summary = "Search version-matched documentation embedded in the binary."
-
-[[commands]]
 path = "doctor"
 authorization_tier = "automatic-read-only"
 effects = ["local-read", "scheduler-read"]
@@ -229,54 +223,6 @@ effects = ["local-read", "local-write", "local-delete", "scheduler-cancel"]
 summary = "Cancel a tracked job, export by default, and reap tracked state."
 
 [[commands]]
-path = "evolve"
-authorization_tier = "scoped-local-mutation"
-effects = ["local-read", "local-write"]
-summary = "Interactively evolve and write an authoring-only spec."
-
-[[commands.overrides]]
-flags = ["--list-lessons"]
-authorization_tier = "automatic-read-only"
-remove_effects = ["local-write"]
-description = "Lists built-in lessons without writing a spec."
-
-[[commands.overrides]]
-flags = ["--describe-lesson"]
-authorization_tier = "automatic-read-only"
-remove_effects = ["local-write"]
-description = "Describes one built-in lesson without writing a spec."
-
-[[commands]]
-path = "examples"
-authorization_tier = "automatic-read-only"
-effects = []
-summary = "Command group; a subcommand is required."
-
-[[commands]]
-path = "examples coverage"
-authorization_tier = "automatic-read-only"
-effects = ["local-read"]
-summary = "Print static example coverage metadata."
-
-[[commands]]
-path = "examples list"
-authorization_tier = "automatic-read-only"
-effects = ["local-read"]
-summary = "List shipped examples from embedded registry metadata."
-
-[[commands]]
-path = "examples recommend"
-authorization_tier = "automatic-read-only"
-effects = ["local-read"]
-summary = "Recommend shipped examples from a workload description and tags."
-
-[[commands]]
-path = "examples search"
-authorization_tier = "automatic-read-only"
-effects = ["local-read"]
-summary = "Search shipped examples and templates."
-
-[[commands]]
 path = "experiment"
 authorization_tier = "automatic-read-only"
 effects = []
@@ -311,12 +257,6 @@ path = "explain"
 authorization_tier = "automatic-read-only"
 effects = ["local-read"]
 summary = "Map generated script provenance without echoing the complete script."
-
-[[commands]]
-path = "feedback"
-authorization_tier = "automatic-read-only"
-effects = ["local-read"]
-summary = "Print a local feedback report and issue URL without opening or sending it."
 
 [[commands]]
 path = "germinate"
@@ -394,30 +334,6 @@ description = "Continues reading appended log data until interrupted."
 flags = ["--remote"]
 add_effects = ["network-or-ssh"]
 description = "Delegates the read over SSH."
-
-[[commands]]
-path = "lsp"
-authorization_tier = "automatic-read-only"
-effects = ["local-read", "polls"]
-summary = "Run the static diagnostics-only language server over stdio."
-
-[[commands]]
-path = "new"
-authorization_tier = "scoped-local-mutation"
-effects = ["local-write"]
-summary = "Write a starter spec. `init` is the CLI alias for this command; apply this entry to it."
-
-[[commands.overrides]]
-flags = ["--list-templates"]
-authorization_tier = "automatic-read-only"
-remove_effects = ["local-write"]
-description = "Lists built-in templates without writing a spec."
-
-[[commands.overrides]]
-flags = ["--describe-template"]
-authorization_tier = "automatic-read-only"
-remove_effects = ["local-write"]
-description = "Describes one built-in template without writing a spec."
 
 [[commands]]
 path = "notebook"
@@ -594,12 +510,6 @@ summary = "Compute a post-run score from tracked metrics and scheduler accountin
 flags = ["--remote"]
 add_effects = ["network-or-ssh"]
 description = "Delegates the read over SSH."
-
-[[commands]]
-path = "setup"
-authorization_tier = "scoped-local-mutation"
-effects = ["local-read", "local-write", "sensitive-output"]
-summary = "Create or update project settings, including possible environment values."
 
 [[commands]]
 path = "shell"

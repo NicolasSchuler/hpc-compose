@@ -4,22 +4,16 @@ Read this reference for new specs, repository adaptation, Docker Compose or sbat
 
 ## Source-of-truth order
 
-1. Installed CLI help and `hpc-compose --offline docs`.
+1. Installed CLI help.
 2. Installed authoring and output schemas from `hpc-compose --offline schema`.
 3. Repository evidence named by the probe.
-4. Published `/raw/*.md` guidance when installed docs are unavailable.
+4. Published `/raw/*.md` guidance when installed help/schemas need narrative context.
 
 Do not infer a shipped field or command from a newer skill or `main` checkout when the installed binary differs.
 
 ## Choose a starting point
 
-Pass the probe's derived `workload_phrases` to:
-
-```bash
-hpc-compose --offline examples recommend "<phrases>" --format json
-```
-
-Use the returned registry metadata to choose a built-in template or checked-in example. Do not hard-code an example from framework keywords alone. Confirm the actual entrypoint, image, data paths, topology, runtime, CPU/GPU/memory, walltime, readiness, and completion behavior.
+Use the probe's derived `workload_phrases` and repository evidence to match a checked-in example in `examples/` and adapt its pattern. Do not hard-code an example from framework keywords alone. Confirm the actual entrypoint, image, data paths, topology, runtime, CPU/GPU/memory, walltime, readiness, and completion behavior.
 
 Keep application intent in the spec and user/site policy in settings, a selected profile, environment inputs, or cluster documentation. Never commit secrets, personal absolute paths, or account values without an explicit request.
 

@@ -5,8 +5,8 @@ use clap_complete::Shell;
 
 use super::help::*;
 use super::{
-    ColorPolicy, CsvOutputFormat, DependencyOutputFormat, ExamplesOutputFormat, FeedbackKind,
-    HoldOnExit, OutputFormat, RemoteInstallMode, SchemaKind, StatsOutputFormat, WatchMode,
+    ColorPolicy, CsvOutputFormat, DependencyOutputFormat, HoldOnExit, OutputFormat,
+    RemoteInstallMode, SchemaKind, StatsOutputFormat, WatchMode,
 };
 
 #[derive(Debug, Parser)]
@@ -263,19 +263,6 @@ pub enum Commands {
         dry_run: bool,
         #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
         format: Option<OutputFormat>,
-    },
-    #[command(
-        display_order = 410,
-        about = "Run the diagnostics-only stdio Language Server",
-        long_about = "Run a static-safe Language Server over stdio for hpc-compose YAML files. The MVP publishes semantic diagnostics only, using the real parser, validator, planner, cluster-profile warnings, and lint rules. It does not contact Slurm, SSH, or the network and does not prepare or render mutable artifacts.",
-        after_help = LSP_HELP
-    )]
-    Lsp {
-        #[arg(
-            long,
-            help = "Report when ${VAR:-default} or ${VAR-default} fallbacks are used because VAR is missing"
-        )]
-        strict_env: bool,
     },
     #[command(
         display_order = 430,
@@ -2486,119 +2473,6 @@ pub enum Commands {
         format: Option<OutputFormat>,
     },
     #[command(
-        display_order = 10,
-        about = "Write a starter compose file from a built-in template",
-        long_about = "Write a starter compose specification from a built-in template, or list and describe the available templates without writing a file. Use --cache-dir when the generated spec should pin an explicit shared cache directory.",
-        after_help = NEW_HELP,
-        name = "new",
-        visible_alias = "init"
-    )]
-    New {
-        #[arg(
-            long,
-            value_name = "TEMPLATE",
-            help = "Built-in template name to render"
-        )]
-        template: Option<String>,
-        #[arg(
-            long,
-            help = "List the available built-in templates and exit",
-            conflicts_with_all = ["describe_template", "template", "name", "cache_dir", "output", "force"]
-        )]
-        list_templates: bool,
-        #[arg(
-            long = "describe-template",
-            value_name = "TEMPLATE",
-            help = "Describe one built-in template and exit",
-            conflicts_with_all = ["list_templates", "template", "name", "cache_dir", "output", "force"]
-        )]
-        describe_template: Option<String>,
-        #[arg(
-            long,
-            value_name = "NAME",
-            help = "Application name written into the generated spec"
-        )]
-        name: Option<String>,
-        #[arg(
-            long,
-            value_name = "CACHE_DIR",
-            help = "Optional shared cache directory written into the generated spec"
-        )]
-        cache_dir: Option<String>,
-        #[arg(
-            long,
-            value_name = "FILE",
-            default_value = "compose.yaml",
-            help = "Path to the compose file to create"
-        )]
-        output: PathBuf,
-        #[arg(long, help = "Overwrite the output file if it already exists")]
-        force: bool,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-    },
-    #[command(
-        display_order = 15,
-        about = "Learn specs by progressively evolving a valid compose file",
-        long_about = "Run an authoring-only tutorial that starts from a minimal valid spec and progressively adds services, readiness, failure policy, and multi-node placement. Each accepted step validates and writes the current spec without submitting a job, preparing images, or running preflight.",
-        after_help = EVOLVE_HELP
-    )]
-    Evolve {
-        #[arg(
-            long,
-            value_name = "LESSON",
-            help = "Lesson id to run; defaults to progressive-complexity"
-        )]
-        lesson: Option<String>,
-        #[arg(
-            long,
-            help = "List shipped evolve lessons and exit",
-            conflicts_with_all = ["describe_lesson", "lesson", "name", "cache_dir", "output", "force", "yes", "until"]
-        )]
-        list_lessons: bool,
-        #[arg(
-            long = "describe-lesson",
-            value_name = "LESSON",
-            help = "Describe one evolve lesson and exit",
-            conflicts_with_all = ["list_lessons", "lesson", "name", "cache_dir", "output", "force", "yes", "until"]
-        )]
-        describe_lesson: Option<String>,
-        #[arg(
-            long,
-            value_name = "NAME",
-            help = "Application name written into each accepted spec"
-        )]
-        name: Option<String>,
-        #[arg(
-            long,
-            value_name = "CACHE_DIR",
-            help = "Optional shared cache directory written into each accepted spec"
-        )]
-        cache_dir: Option<String>,
-        #[arg(
-            long,
-            value_name = "FILE",
-            default_value = "compose.yaml",
-            help = "Path to the compose file to evolve"
-        )]
-        output: PathBuf,
-        #[arg(long, help = "Overwrite the output file if it already exists")]
-        force: bool,
-        #[arg(
-            long,
-            help = "Accept each step noninteractively; required with --format json"
-        )]
-        yes: bool,
-        #[arg(
-            long,
-            value_name = "STEP",
-            help = "Stop after this step id, for example readiness"
-        )]
-        until: Option<String>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-    },
-    #[command(
         display_order = 300,
         about = "Inspect and prune cached image artifacts",
         long_about = "Inspect reusable imported and prepared image artifacts stored under the cache directory, or prune entries that are no longer needed.",
@@ -2698,124 +2572,6 @@ pub enum Commands {
             help = "Show sensitive-looking interpolation values instead of redacting them"
         )]
         show_values: bool,
-    },
-    #[command(
-        display_order = 20,
-        about = "Create or update the project-local settings file",
-        long_about = "Create or update .hpc-compose/settings.toml with profile defaults, environment files, explicit environment variables, and binary overrides.",
-        after_help = SETUP_HELP
-    )]
-    Setup {
-        #[arg(long, value_name = "PROFILE", help = "Profile to create or update")]
-        profile_name: Option<String>,
-        #[arg(
-            long,
-            value_name = "FILE",
-            help = "Compose file path recorded under the selected profile"
-        )]
-        compose_file: Option<String>,
-        #[arg(
-            long = "env-file",
-            value_name = "PATH",
-            help = "Environment file path to append under profile.env_files"
-        )]
-        env_files: Vec<String>,
-        #[arg(
-            long = "env",
-            value_name = "KEY=VALUE",
-            help = "Environment variable entry written into profile.env"
-        )]
-        env: Vec<String>,
-        #[arg(
-            long = "binary",
-            value_name = "NAME=PATH",
-            help = "Binary override such as srun=/opt/slurm/bin/srun"
-        )]
-        binaries: Vec<String>,
-        #[arg(
-            long = "cache-dir",
-            value_name = "PATH",
-            help = "Cache directory default written under the selected profile"
-        )]
-        cache_dir: Option<String>,
-        #[arg(
-            long,
-            value_name = "HOST",
-            help = "SSH login host used as the `up --remote` destination (bare host, ~/.ssh/config alias, or user@host)"
-        )]
-        login_host: Option<String>,
-        #[arg(
-            long,
-            value_name = "USER",
-            help = "SSH username applied to a bare login host for `up --remote` (destination becomes user@host)"
-        )]
-        login_user: Option<String>,
-        #[arg(
-            long,
-            value_name = "PROFILE",
-            help = "Set settings.default_profile to this profile name"
-        )]
-        default_profile: Option<String>,
-        #[arg(
-            long,
-            help = "Do not prompt; use provided flags and existing settings as defaults"
-        )]
-        non_interactive: bool,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-    },
-    #[command(
-        display_order = 466,
-        about = "Search shipped examples and starter templates",
-        long_about = "List, search, and render a coverage table for shipped hpc-compose examples and built-in starter templates.",
-        after_help = EXAMPLES_HELP
-    )]
-    Examples {
-        #[command(subcommand)]
-        command: ExamplesCommands,
-    },
-    #[command(
-        display_order = 467,
-        about = "Search the bundled documentation offline",
-        long_about = "Search the bundled mdBook documentation from the CLI without opening a browser, contacting the network, resolving settings, or touching Slurm. Useful on SSH login nodes and in agent workflows that need a static-safe documentation lookup.",
-        after_help = DOCS_HELP
-    )]
-    Docs {
-        #[arg(
-            value_name = "QUERY",
-            required = true,
-            num_args = 1..,
-            help = "Documentation query, such as `cache dir`, `readiness never passes`, or `x-slurm.cache_dir`"
-        )]
-        query: Vec<String>,
-        #[arg(
-            long,
-            value_name = "N",
-            default_value_t = 5,
-            value_parser = parse_docs_limit,
-            help = "Maximum matches to print (1-20)"
-        )]
-        limit: usize,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-    },
-    #[command(
-        display_order = 468,
-        about = "Prepare a local feedback report",
-        long_about = "Prepare a local pasteable feedback report and the matching GitHub issue link. This never sends telemetry, opens a browser, contacts GitHub, or performs a version ping.",
-        after_help = FEEDBACK_HELP
-    )]
-    Feedback {
-        #[arg(
-            long,
-            value_enum,
-            value_name = "KIND",
-            default_value = "adoption",
-            help = "Feedback kind to route: bug, feature, adoption, or question"
-        )]
-        kind: FeedbackKind,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
     },
     #[command(
         display_order = 225,
@@ -3019,75 +2775,6 @@ pub enum DoctorCommands {
         )]
         timeout: Option<String>,
     },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum ExamplesCommands {
-    #[command(about = "List shipped examples and starter templates")]
-    List {
-        #[arg(long, value_name = "TAG", help = "Only show examples with this tag")]
-        tag: Option<String>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<ExamplesOutputFormat>,
-    },
-    #[command(about = "Search shipped examples and starter templates")]
-    Search {
-        #[arg(value_name = "QUERY", help = "Free-text search query")]
-        query: String,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<ExamplesOutputFormat>,
-    },
-    #[command(
-        about = "Recommend starting examples for a workflow",
-        long_about = "Recommend shipped examples or starter templates from static registry metadata. This command does not inspect the cluster, contact Slurm, or submit jobs."
-    )]
-    Recommend {
-        #[arg(value_name = "QUERY", help = "Optional workflow description to match")]
-        query: Option<String>,
-        #[arg(
-            long = "tag",
-            value_name = "TAG",
-            help = "Require a matching example tag; repeat to require multiple tags"
-        )]
-        tags: Vec<String>,
-        #[arg(
-            long,
-            value_name = "N",
-            default_value_t = 5,
-            value_parser = parse_recommend_limit,
-            help = "Maximum recommendations to print (1-20)"
-        )]
-        limit: usize,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-    },
-    #[command(about = "Print the examples coverage table used by the docs")]
-    Coverage {
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<ExamplesOutputFormat>,
-    },
-}
-
-fn parse_recommend_limit(value: &str) -> Result<usize, String> {
-    let limit = value
-        .parse::<usize>()
-        .map_err(|error| format!("expected a positive integer: {error}"))?;
-    if (1..=20).contains(&limit) {
-        Ok(limit)
-    } else {
-        Err("limit must be between 1 and 20".to_string())
-    }
-}
-
-fn parse_docs_limit(value: &str) -> Result<usize, String> {
-    let limit = value
-        .parse::<usize>()
-        .map_err(|error| format!("expected a positive integer: {error}"))?;
-    if (1..=20).contains(&limit) {
-        Ok(limit)
-    } else {
-        Err("limit must be between 1 and 20".to_string())
-    }
 }
 
 #[derive(Debug, Subcommand)]

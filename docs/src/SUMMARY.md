@@ -21,7 +21,6 @@
 # Build a Spec
 
 - [Examples](examples.md)
-- [Guided Authoring Tutorial](evolve.md)
 - [Migrate a docker-compose.yaml](docker-compose-migration.md)
 - [Use Secrets](secrets.md)
 

@@ -12,10 +12,13 @@ mkdir -p "$CACHE_DIR"
 test -w "$CACHE_DIR"
 ```
 
-You can record that path in project settings instead of every compose file:
+You can record that path in `.hpc-compose/settings.toml` instead of every compose file:
 
-```bash
-hpc-compose setup --profile-name dev --cache-dir "$CACHE_DIR" --default-profile dev --non-interactive
+```toml
+default_profile = "dev"
+
+[profiles.dev]
+cache_dir = "<shared-cache-dir>"
 ```
 
 Do not use `/tmp`, `/var/tmp`, `/private/tmp`, or `/dev/shm`. Validation may accept those strings, but `preflight` reports them as unsafe because compute nodes must reuse artifacts prepared before submission.

@@ -62,17 +62,12 @@ cluster with an unidentified binary.
 | Compute quota | None; writes only `compose.yaml` |
 
 ```bash
-hpc-compose new \
-  --template minimal-batch \
-  --name my-app \
-  --output compose.yaml
+cp examples/minimal-batch.yaml compose.yaml
 ```
 
 Expected signal: `compose.yaml` exists and names one `app` service.
 
-Failure fork: if the file already exists or a template name is rejected, do not
-force an overwrite. Run `hpc-compose new --list-templates`, choose the intended
-output path, then repeat this step.
+Failure fork: if `examples/minimal-batch.yaml` is not in the current checkout, copy the `minimal-batch` spec from [Full Example Specs](example-source.md#minimal-batch) into `compose.yaml`.
 
 ## 3. Validate, Then Lint
 
@@ -159,11 +154,14 @@ and compute nodes.
 export CACHE_DIR=<shared-cache-dir>
 mkdir -p "$CACHE_DIR"
 test -w "$CACHE_DIR"
-hpc-compose setup \
-  --profile-name cluster \
-  --cache-dir "$CACHE_DIR" \
-  --default-profile cluster \
-  --non-interactive
+mkdir -p .hpc-compose
+cat <<EOF > .hpc-compose/settings.toml
+default_profile = "cluster"
+
+[profiles.cluster]
+compose_file = "compose.yaml"
+cache_dir = "$CACHE_DIR"
+EOF
 hpc-compose context --format json
 ```
 

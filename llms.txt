@@ -2,7 +2,7 @@
 
 > hpc-compose turns a Compose-style YAML specification into one inspectable Slurm allocation and launcher script for single-job, multi-service, and distributed HPC workflows.
 
-Invariant: services in one spec share one allocation. Establish the installed CLI version and execution context before authoring. Use version-matched embedded docs and machine-readable JSON, and apply the command policy before every action. Discovery is not authorization.
+Invariant: services in one spec share one allocation. Establish the installed CLI version and execution context before authoring. Use version-matched help, schemas, and machine-readable JSON, and apply the command policy before every action. Discovery is not authorization.
 
 ## Start here
 
@@ -13,7 +13,7 @@ Invariant: services in one spec share one allocation. Establish the installed CL
 
 ## Authoring and interfaces
 
-- [Examples and recommender](https://nicolasschuler.github.io/hpc-compose/raw/examples.md): Select shipped examples with `examples recommend --format json`.
+- [Examples guide](https://nicolasschuler.github.io/hpc-compose/raw/examples.md): Choose a starting spec from curated examples and prerequisites.
 - [Specification reference](https://nicolasschuler.github.io/hpc-compose/raw/spec-reference.md): Author every supported YAML field.
 - [CLI reference](https://nicolasschuler.github.io/hpc-compose/raw/cli-reference.md): Inspect every public command and flag.
 - [Compose authoring schema](https://nicolasschuler.github.io/hpc-compose/schema/hpc-compose.schema.json): Validate authoring shape and keys.

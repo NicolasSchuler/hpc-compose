@@ -8,11 +8,6 @@ pub(super) const FILE_ARG_HELP: &str = "Compose specification file to read; if o
 /// `reach`). Every non-hidden top-level command must appear in exactly one group.
 pub(super) const WORKFLOW_GROUPS: &[(&str, &str, &[&str])] = &[
     (
-        "Start",
-        "scaffold and configure a spec",
-        &["new", "evolve", "setup", "context"],
-    ),
-    (
         "Plan/Run",
         "inspect statically, then submit or launch",
         &["plan", "up", "when", "alloc", "run", "shell", "germinate"],
@@ -60,16 +55,13 @@ pub(super) const WORKFLOW_GROUPS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "Advanced",
-        "low-level spec authoring and tooling",
+        "low-level spec authoring, settings context, and tooling",
         &[
-            "examples",
-            "docs",
-            "feedback",
             "validate",
             "lint",
-            "lsp",
             "inspect",
             "config",
+            "context",
             "render",
             "explain",
             "prepare",
@@ -88,13 +80,6 @@ Start from an existing spec:
 
 `up` submits one Slurm job and may consume allocation quota; review the dry-run
 preview first when you are not ready to launch.
-
-Create or evolve a spec:
-  hpc-compose new --template minimal-batch --name my-app --output compose.yaml
-  hpc-compose evolve --output compose.yaml
-
-Not sure which command fits? Describe the goal and get a recommendation:
-  hpc-compose examples recommend 'multi-node training' --tag gpu
 
 Run when cluster conditions are friendlier:
   hpc-compose when -f compose.yaml --partition gpu8 --free-nodes 4
@@ -120,24 +105,13 @@ Choose an authoring command:
 fn workflow_groups_block() -> String {
     let mut block = String::from("Workflow groups:");
     for (label, description, names) in WORKFLOW_GROUPS {
-        let display_names = names
-            .iter()
-            .map(|name| workflow_group_command_label(name))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let display_names = names.join(", ");
         block.push_str(&format!(
             "\n  {label}: {description}\n    {}",
             display_names
         ));
     }
     block
-}
-
-fn workflow_group_command_label(name: &str) -> &str {
-    match name {
-        "new" => "new/init",
-        _ => name,
-    }
 }
 
 /// Builds the top-level `--help` epilogue (`after_help`). Generated rather than
@@ -163,17 +137,6 @@ Examples:
   hpc-compose lint -f compose.yaml --fix
   hpc-compose lint -f compose.yaml --fix --dry-run
   hpc-compose lint -f compose.yaml --format json";
-
-pub(super) const LSP_HELP: &str = "\
-Examples:
-  hpc-compose lsp
-  hpc-compose lsp --strict-env
-  hpc-compose --profile gpu lsp
-
-The server speaks LSP over stdio and publishes diagnostics only. Editors and
-agents should send full-document file:// YAML documents and inspect
-Diagnostic.data.field and Diagnostic.data.recommendation for structured
-authoring guidance.";
 
 pub(super) const RENDER_HELP: &str = "\
 Examples:
@@ -522,53 +485,6 @@ metadata when present. Artifact payload is copied only with --include-artifacts.
 The current compose file is not copied as submit-time source; use the recorded
 effective config, submitted script, and provenance/source hash when present.";
 
-pub(super) const NEW_HELP: &str = "\
-Examples:
-  hpc-compose init --template minimal-batch --name my-app --output compose.yaml
-  hpc-compose new --list-templates
-  hpc-compose new --describe-template minimal-batch
-  hpc-compose new --template minimal-batch --name my-app --output compose.yaml
-  hpc-compose new --template minimal-batch --name my-app --cache-dir '<shared-cache-dir>' --output compose.yaml
-
-`init` is a visible alias for `new`; `new` remains the canonical spelling in
-docs and generated scripts.";
-
-pub(super) const EXAMPLES_HELP: &str = "\
-Examples:
-  hpc-compose examples list
-  hpc-compose examples list --tag mpi --format json
-  hpc-compose examples search 'vllm worker'
-  hpc-compose examples recommend 'multi-node training' --tag gpu
-  hpc-compose examples recommend --format json
-  hpc-compose examples coverage --format markdown";
-
-pub(super) const DOCS_HELP: &str = "\
-Examples:
-  hpc-compose docs cache dir
-  hpc-compose docs 'readiness never passes'
-  hpc-compose docs x-slurm.cache_dir --format json
-
-This command searches the bundled documentation only. It is static-safe and
-works with --offline; it does not resolve settings, contact SSH, call Slurm, or
-open a browser.";
-
-pub(super) const FEEDBACK_HELP: &str = "\
-Examples:
-  hpc-compose feedback
-  hpc-compose feedback --kind bug
-  hpc-compose feedback --kind feature --format json
-
-This command prints a local report and GitHub issue link only. It never sends
-telemetry, opens a browser, contacts GitHub, or performs a version ping.";
-
-pub(super) const EVOLVE_HELP: &str = "\
-Examples:
-  hpc-compose evolve
-  hpc-compose evolve --list-lessons
-  hpc-compose evolve --describe-lesson progressive-complexity
-  hpc-compose evolve --output compose.yaml --name my-app --cache-dir '<shared-cache-dir>'
-  hpc-compose evolve --yes --until readiness --format json";
-
 pub(super) const CACHE_HELP: &str = "\
 Examples:
   hpc-compose cache list
@@ -652,13 +568,6 @@ Examples:
   hpc-compose context --format json
   hpc-compose --profile dev context";
 
-pub(super) const SETUP_HELP: &str = "\
-Examples:
-  hpc-compose setup
-  hpc-compose setup --profile-name dev --compose-file compose.yaml --default-profile dev --non-interactive
-  hpc-compose setup --profile-name dev --cache-dir '<shared-cache-dir>' --default-profile dev --non-interactive
-  hpc-compose setup --env 'CACHE_DIR=<shared-cache-dir>' --binary srun=/opt/slurm/bin/srun --non-interactive";
-
 pub(super) const COMPLETIONS_HELP: &str = "\
 Notes:
   Bash, Zsh, and Fish completions include live values for local project state, such as compose services, resource profiles, cluster partitions/QOS, tracked job ids, sweep ids, tags, and artifact bundles. PowerShell and Elvish use static command/flag completions.
@@ -672,7 +581,6 @@ const TOP_LEVEL_EXAMPLES: &[&str] = &[
     "hpc-compose up -f compose.yaml",
     "hpc-compose when -f compose.yaml --partition gpu8 --free-nodes 4",
     "hpc-compose plan -f compose.yaml",
-    "hpc-compose evolve --output compose.yaml",
     "hpc-compose debug -f compose.yaml --preflight",
     "hpc-compose validate -f compose.yaml",
     "hpc-compose inspect --verbose -f compose.yaml",
@@ -847,21 +755,6 @@ const SHELL_EXAMPLES: &[&str] = &[
     "hpc-compose shell --image docker://python:3.12 --resources cpu-small",
 ];
 
-const NEW_EXAMPLES: &[&str] = &[
-    "hpc-compose new --list-templates",
-    "hpc-compose new --describe-template minimal-batch",
-    "hpc-compose new --template minimal-batch --name my-app --output compose.yaml",
-    "hpc-compose new --template minimal-batch --name my-app --cache-dir '<shared-cache-dir>' --output compose.yaml",
-];
-
-const EVOLVE_EXAMPLES: &[&str] = &[
-    "hpc-compose evolve",
-    "hpc-compose evolve --list-lessons",
-    "hpc-compose evolve --describe-lesson progressive-complexity",
-    "hpc-compose evolve --output compose.yaml --name my-app --cache-dir '<shared-cache-dir>'",
-    "hpc-compose evolve --yes --until readiness --format json",
-];
-
 const CACHE_EXAMPLES: &[&str] = &[
     "hpc-compose cache list",
     "hpc-compose cache inspect -f compose.yaml",
@@ -912,13 +805,6 @@ const CONTEXT_EXAMPLES: &[&str] = &[
     "hpc-compose --profile dev context",
 ];
 
-const SETUP_EXAMPLES: &[&str] = &[
-    "hpc-compose setup",
-    "hpc-compose setup --profile-name dev --compose-file compose.yaml --default-profile dev --non-interactive",
-    "hpc-compose setup --profile-name dev --cache-dir '<shared-cache-dir>' --default-profile dev --non-interactive",
-    "hpc-compose setup --env 'CACHE_DIR=<shared-cache-dir>' --binary srun=/opt/slurm/bin/srun --non-interactive",
-];
-
 const COMPLETIONS_EXAMPLES: &[&str] = &[
     "hpc-compose completions bash",
     "hpc-compose completions zsh > ~/.zfunc/_hpc-compose",
@@ -932,21 +818,6 @@ const DOCTOR_EXAMPLES: &[&str] = &[
     "hpc-compose doctor readiness -f compose.yaml --service api --run",
     "hpc-compose doctor mpi-smoke -f compose.yaml --service trainer",
     "hpc-compose doctor fabric-smoke -f compose.yaml --service trainer --checks auto",
-];
-
-const EXAMPLES_EXAMPLES: &[&str] = &[
-    "hpc-compose examples list",
-    "hpc-compose examples list --tag mpi --format json",
-    "hpc-compose examples search 'vllm worker'",
-    "hpc-compose examples recommend 'multi-node training' --tag gpu",
-    "hpc-compose examples recommend --format json",
-    "hpc-compose examples coverage --format markdown",
-];
-
-const FEEDBACK_EXAMPLES: &[&str] = &[
-    "hpc-compose feedback",
-    "hpc-compose feedback --kind bug",
-    "hpc-compose feedback --kind feature --format json",
 ];
 
 #[must_use]
@@ -966,12 +837,6 @@ pub fn examples_for_path(path: &[&str]) -> &'static [&'static str] {
         ["doctor", "mpi-smoke"] => DOCTOR_EXAMPLES,
         ["doctor", "fabric-smoke"] => DOCTOR_EXAMPLES,
         ["doctor", "readiness"] => DOCTOR_EXAMPLES,
-        ["examples"] => EXAMPLES_EXAMPLES,
-        ["examples", "list"] => EXAMPLES_EXAMPLES,
-        ["examples", "search"] => EXAMPLES_EXAMPLES,
-        ["examples", "recommend"] => EXAMPLES_EXAMPLES,
-        ["examples", "coverage"] => EXAMPLES_EXAMPLES,
-        ["feedback"] => FEEDBACK_EXAMPLES,
         ["plan"] => PLAN_EXAMPLES,
         ["up"] => UP_EXAMPLES,
         ["when"] => WHEN_EXAMPLES,
@@ -994,8 +859,6 @@ pub fn examples_for_path(path: &[&str]) -> &'static [&'static str] {
         ["down"] => DOWN_EXAMPLES,
         ["run"] => RUN_EXAMPLES,
         ["shell"] => SHELL_EXAMPLES,
-        ["new"] => NEW_EXAMPLES,
-        ["evolve"] => EVOLVE_EXAMPLES,
         ["cache"] => CACHE_EXAMPLES,
         ["cache", "list"] => CACHE_LIST_EXAMPLES,
         ["cache", "inspect"] => CACHE_INSPECT_EXAMPLES,
@@ -1009,7 +872,6 @@ pub fn examples_for_path(path: &[&str]) -> &'static [&'static str] {
         ["jobs", "list"] => JOBS_EXAMPLES,
         ["clean"] => CLEAN_EXAMPLES,
         ["context"] => CONTEXT_EXAMPLES,
-        ["setup"] => SETUP_EXAMPLES,
         ["completions"] => COMPLETIONS_EXAMPLES,
         _ => &[],
     }
@@ -1101,7 +963,7 @@ mod tests {
         // signal surface with issue-template links.
         // Bumped 52 -> 53 for `lsp`, a diagnostics-only editor/agent authoring
         // surface that must be launched as a long-lived stdio server.
-        const MAX_TOP_LEVEL_COMMANDS: usize = 53;
+        const MAX_TOP_LEVEL_COMMANDS: usize = 46;
         let count = real_top_level_commands().len();
         assert!(
             count <= MAX_TOP_LEVEL_COMMANDS,
@@ -1111,10 +973,9 @@ mod tests {
         );
     }
 
-    /// The generated epilogue lists every group and surfaces `examples recommend`
-    /// as the "which command?" answer (Phase 2 discoverability).
+    /// The generated epilogue lists every group.
     #[test]
-    fn top_level_help_lists_all_groups_and_the_recommend_entrypoint() {
+    fn top_level_help_lists_all_groups() {
         let help = super::top_level_help();
         for (label, _, _) in WORKFLOW_GROUPS {
             assert!(
@@ -1122,10 +983,6 @@ mod tests {
                 "help missing group '{label}'"
             );
         }
-        assert!(
-            help.contains("examples recommend"),
-            "top-level help should point undecided users at `examples recommend`"
-        );
     }
 
     /// Phase 2 anti-drift: the structured `next_commands` hints printed after a

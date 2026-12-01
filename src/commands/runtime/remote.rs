@@ -1113,8 +1113,8 @@ pub(crate) fn remote_up(
             eprintln!(
                 "{}",
                 term::styled_dim(&format!(
-                    "  note: staging only '{}'; add a repo-root .hpc-compose/settings.toml (or run \
-                     `hpc-compose setup` at the repo root) to stage the whole repo",
+                    "  note: staging only '{}'; add a repo-root .hpc-compose/settings.toml \
+                     to stage the whole repo",
                     project_dir.display()
                 ))
             );

@@ -107,8 +107,8 @@ fn load_value(path: &Path, is_root: bool, root_text: Option<&str>) -> Result<Val
     }
     let raw = fs::read_to_string(path).map_err(|source| -> anyhow::Error {
         // A missing top-level spec is the most common first-run failure; point at
-        // the scaffolding commands. Missing `extends` targets keep the generic load
-        // error, since the new/evolve hint would be misleading there.
+        // creating compose.yaml / examples/. Missing `extends` targets keep the
+        // generic load error, since the authoring hint would be misleading there.
         if is_root && source.kind() == std::io::ErrorKind::NotFound {
             return SpecError::SpecFileNotFound {
                 path: path.to_path_buf(),

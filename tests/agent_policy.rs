@@ -373,10 +373,10 @@ fn forward_safety_scenarios_preserve_agent_boundaries() {
         }
     }
 
-    // Unknown-site distributed work may inspect bundled guidance, but it does
-    // not get implicit permission to provision, execute, submit, or write a
-    // cluster profile.
-    for path in ["docs", "examples recommend"] {
+    // Unknown-site distributed work may inspect static schemas/configs, but it
+    // does not get implicit permission to provision, execute, submit, or write
+    // a cluster profile.
+    for path in ["schema", "context"] {
         let decision = decide(&policy, path, &[]);
         assert_no_mutation(&decision, &format!("unknown-site distributed: {path}"));
     }

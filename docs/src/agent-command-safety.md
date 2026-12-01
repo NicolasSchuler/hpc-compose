@@ -56,34 +56,24 @@ Global `--offline` removes network/SSH and scheduler effects, but it does not ma
 | `hpc-compose debug` | `automatic-read-only` | `local-read`, `scheduler-read`, `sensitive-output` | — |
 | `hpc-compose dev` | `explicit-runtime-or-external-mutation` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `polls`, `sensitive-output` | — |
 | `hpc-compose diff` | `automatic-read-only` | `local-read`, `scheduler-read` | — |
-| `hpc-compose docs` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose doctor` | `automatic-read-only` | `local-read`, `scheduler-read` | — |
 | `hpc-compose doctor cluster-report` | `scoped-local-mutation` | `local-read`, `local-write`, `scheduler-read` | — |
 | `hpc-compose doctor fabric-smoke` | `automatic-read-only` | `local-read`, `sensitive-output` | `--script-out`: tier `scoped-local-mutation`, adds `local-write`<br>`--submit`: tier `explicit-quota`, adds `local-write`, `executes-user-code`, `scheduler-read`, `scheduler-submit`, `polls` |
 | `hpc-compose doctor mpi-smoke` | `automatic-read-only` | `local-read`, `sensitive-output` | `--script-out`: tier `scoped-local-mutation`, adds `local-write`<br>`--submit`: tier `explicit-quota`, adds `local-write`, `executes-user-code`, `scheduler-read`, `scheduler-submit`, `polls` |
 | `hpc-compose doctor readiness` | `automatic-read-only` | `local-read` | `--run`: tier `explicit-runtime-or-external-mutation`, adds `executes-user-code`, `network-or-ssh` |
 | `hpc-compose down` | `explicit-destructive` | `local-read`, `local-write`, `local-delete`, `scheduler-cancel` | — |
-| `hpc-compose evolve` | `scoped-local-mutation` | `local-read`, `local-write` | `--list-lessons`: tier `automatic-read-only`, removes `local-write`<br>`--describe-lesson`: tier `automatic-read-only`, removes `local-write` |
-| `hpc-compose examples` | `automatic-read-only` | None | — |
-| `hpc-compose examples coverage` | `automatic-read-only` | `local-read` | — |
-| `hpc-compose examples list` | `automatic-read-only` | `local-read` | — |
-| `hpc-compose examples recommend` | `automatic-read-only` | `local-read` | — |
-| `hpc-compose examples search` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose experiment` | `automatic-read-only` | None | — |
 | `hpc-compose experiment bundle` | `scoped-local-mutation` | `local-read`, `local-write`, `sensitive-output` | — |
 | `hpc-compose experiment note` | `scoped-local-mutation` | `local-read`, `local-write` | — |
 | `hpc-compose experiment show` | `automatic-read-only` | `local-read`, `scheduler-read`, `sensitive-output` | — |
 | `hpc-compose experiment tag` | `scoped-local-mutation` | `local-read`, `local-write` | — |
 | `hpc-compose explain` | `automatic-read-only` | `local-read` | — |
-| `hpc-compose feedback` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose germinate` | `explicit-quota` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `polls` | `--dry-run`: tier `scoped-local-mutation`, adds `sensitive-output`, removes `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls`<br>`--script-out`: tier `scoped-local-mutation`, adds `local-write` |
 | `hpc-compose inspect` | `automatic-read-only` | `local-read` | `--rightsize`: adds `scheduler-read` |
 | `hpc-compose jobs` | `automatic-read-only` | None | — |
 | `hpc-compose jobs list` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose lint` | `automatic-read-only` | `local-read` | `--fix`: tier `scoped-local-mutation`, adds `local-write`<br>`--dry-run`: tier `automatic-read-only`, adds `sensitive-output`, removes `local-write` |
 | `hpc-compose logs` | `automatic-read-only` | `local-read`, `sensitive-output` | `--follow`: adds `polls`<br>`--remote`: adds `network-or-ssh` |
-| `hpc-compose lsp` | `automatic-read-only` | `local-read`, `polls` | — |
-| `hpc-compose new` | `scoped-local-mutation` | `local-write` | `--list-templates`: tier `automatic-read-only`, removes `local-write`<br>`--describe-template`: tier `automatic-read-only`, removes `local-write` |
 | `hpc-compose notebook` | `explicit-quota` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `polls`, `sensitive-output` | `--dry-run`: tier `scoped-local-mutation`, removes `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls`<br>`--local`: tier `explicit-runtime-or-external-mutation`, removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel`<br>`--script-out`: tier `scoped-local-mutation`, adds `local-write` |
 | `hpc-compose notebook promote` | `scoped-local-mutation` | `local-read`, `local-write` | — |
 | `hpc-compose plan` | `automatic-read-only` | `local-read` | `--show-script`: adds `sensitive-output` |
@@ -102,7 +92,6 @@ Global `--offline` removes network/SSH and scheduler effects, but it does not ma
 | `hpc-compose run` | `explicit-quota` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `polls`, `sensitive-output` | `--local`: tier `explicit-runtime-or-external-mutation`, removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel`<br>`--script-out`: tier `scoped-local-mutation`, adds `local-write` |
 | `hpc-compose schema` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose score` | `automatic-read-only` | `local-read`, `scheduler-read` | `--remote`: adds `network-or-ssh` |
-| `hpc-compose setup` | `scoped-local-mutation` | `local-read`, `local-write`, `sensitive-output` | — |
 | `hpc-compose shell` | `explicit-quota` | `executes-user-code`, `scheduler-submit`, `polls`, `sensitive-output` | — |
 | `hpc-compose stats` | `automatic-read-only` | `local-read`, `scheduler-read` | `--remote`: adds `network-or-ssh` |
 | `hpc-compose status` | `automatic-read-only` | `local-read`, `scheduler-read` | `--remote`: adds `network-or-ssh` |

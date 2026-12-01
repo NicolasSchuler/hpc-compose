@@ -16,10 +16,10 @@ hpc-compose --version
 uname -sm
 ```
 
-The installed binary carries version-matched documentation and schemas:
+The installed binary carries version-matched help and schemas:
 
 ```bash
-hpc-compose --offline docs "first cluster run" --format json
+hpc-compose --offline help
 hpc-compose --offline schema
 hpc-compose --offline schema --kind settings
 ```
@@ -27,7 +27,7 @@ hpc-compose --offline schema --kind settings
 Published Pages and `/raw/*.md` describe a CI-verified snapshot of the `main`
 branch. They can be newer than the latest GitHub release and may mention commands
 or fields absent from an installed binary. When they disagree, use the installed
-binary's help, embedded docs, and schemas.
+binary's help and schemas.
 
 ## Install a matching release skill when available
 
@@ -53,7 +53,7 @@ Install the extracted directory in one of these locations, then start a fresh ag
 - another skill-aware client: its documented Agent Skills directory.
 
 If the matching release does not contain the archive, keep using the binary's
-embedded docs and schemas. Upgrade the CLI only when requested, or use
+help, schemas, and published `/raw/*.md` guides. Upgrade the CLI only when requested, or use
 `skills/hpc-compose/` from an exact matching source checkout. That directory's
 `VERSION` file is an explicit mismatch guard.
 
@@ -64,12 +64,12 @@ Use $hpc-compose to adapt this repository for my Slurm cluster.
 
 First establish the installed hpc-compose version and whether this machine is an
 authoring workstation, login/submission host, active allocation, local Linux
-runtime host, or dev cluster. Use the installed binary's `--offline docs`, help,
+runtime host, or dev cluster. Use the installed binary's `--offline` help
 and schemas as the version-matched source of truth.
 
-Inspect the repository with the skill's evidence-only JSON probe. Pass its
-derived workload phrases to `examples recommend --format json`; do not select an
-example from keywords alone. Iterate through redacted `validate`, `lint`, `plan`,
+Inspect the repository with the skill's evidence-only JSON probe, and compare
+derived workload signals against checked-in examples under `examples/` without
+selecting an example from keywords alone. Iterate through redacted `validate`, `lint`, `plan`,
 `inspect`, and `explain` JSON, inspecting each output schema before depending on
 fields.
 

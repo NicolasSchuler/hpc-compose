@@ -14,7 +14,7 @@ Record which machine is in use:
 | Local Linux runtime host | Explicitly approved local supervisor/testing commands. |
 | Checked-in dev cluster | Explicitly approved source-checkout Slurm integration tests. |
 
-Check the binary version and use `hpc-compose --offline docs` so command guidance matches it. Published raw Markdown describes the latest published manual and can differ from an older installed binary.
+Check the binary version and use `hpc-compose --help` so command guidance matches it. Published raw Markdown describes the latest published manual and can differ from an older installed binary.
 
 ## Required site facts
 
@@ -28,11 +28,7 @@ Verify from primary site docs, the user's account, or read-only tools:
 - MPI/PMIx/fabric requirements and container/host MPI compatibility;
 - support escalation and the verification date.
 
-Retrieve a named site guide with:
-
-```bash
-hpc-compose --offline docs "<site> accounts partitions qos gres storage runtime" --format json
-```
+Check any published site guide (for example under `docs/src/` or `/raw/`) for verified site details on accounts, partitions, QOS, GRES, storage, and runtimes.
 
 If no verified guide exists, keep settings as labelled hypotheses and do not invent account, partition, QOS, GRES, module, or filesystem values.
 

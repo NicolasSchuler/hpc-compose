@@ -6,44 +6,6 @@ use crate::support::*;
 use serde_json::Value;
 
 #[test]
-fn docs_command_searches_bundled_manual_offline() {
-    let tmpdir = tempfile::tempdir().expect("tmpdir");
-
-    let text = run_cli(
-        tmpdir.path(),
-        &["--offline", "docs", "x-slurm.cache_dir", "--limit", "3"],
-    );
-    assert_success(&text);
-    let stdout = stdout_text(&text);
-    assert!(stdout.contains("Docs matches"));
-    assert!(stdout.contains("x-slurm.cache_dir"));
-
-    let json = run_cli(
-        tmpdir.path(),
-        &[
-            "--offline",
-            "docs",
-            "readiness",
-            "never",
-            "passes",
-            "--limit",
-            "2",
-            "--format",
-            "json",
-        ],
-    );
-    assert_success(&json);
-    let payload: Value = serde_json::from_str(&stdout_text(&json)).expect("docs json");
-    assert_eq!(payload["schema_version"], Value::from(1));
-    assert_eq!(payload["query"], Value::from("readiness never passes"));
-    assert!(
-        payload["matches"]
-            .as_array()
-            .is_some_and(|matches| !matches.is_empty())
-    );
-}
-
-#[test]
 fn validate_and_render_commands_work() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let cache_root = safe_cache_dir();
@@ -3457,18 +3419,16 @@ fn schema_unknown_output_preserves_exact_registry_order_diagnostic() {
             "  × unknown output schema 'definitely-not-a-command'; known commands: score,\n",
             "  │ jobs-list, status, ps, stats, artifacts, diff, diff-matrix, diff-spec,\n",
             "  │ replay, clean, checkpoints, rendezvous-prune, prepare, preflight, doctor,\n",
-            "  │ rightsize, evolve, weather, validate, render, cache-inspect, cache-prune,\n",
-            "  │ up, cancel, dependencies, setup, init-describe, init-write, metrics-probe,\n",
-            "  │ rendezvous-resolve, rendezvous-list, cache-list, spec-config, spec-\n",
-            "  │ inspect, sweep-submit, sweep-status, sweep-list, sweep-observe, sweep-\n",
-            "  │ stop, sweep-results, sweep-score, sweep-stats, doctor-mpi-smoke, doctor-\n",
-            "  │ fabric-smoke, doctor-readiness, doctor-cluster-report, docs, feedback,\n",
-            "  │ diagnostic-notice, experiment, experiment-bundle, experiment-tag,\n",
+            "  │ rightsize, weather, validate, render, cache-inspect, cache-prune, up,\n",
+            "  │ cancel, dependencies, metrics-probe, rendezvous-resolve, rendezvous-list,\n",
+            "  │ cache-list, spec-config, spec-inspect, sweep-submit, sweep-status, sweep-\n",
+            "  │ list, sweep-observe, sweep-stop, sweep-results, sweep-score, sweep-stats,\n",
+            "  │ doctor-mpi-smoke, doctor-fabric-smoke, doctor-readiness, doctor-cluster-\n",
+            "  │ report, diagnostic-notice, experiment, experiment-bundle, experiment-tag,\n",
             "  │ experiment-note, germinate, when, test, pull, reach, notebook-dry-run,\n",
             "  │ notebook, debug, rendezvous-register, explain, lint, plan, context,\n",
             "  │ workspace-status, workspace-allocate, workspace-extend, workspace-release,\n",
-            "  │ lessons-list, lessons-describe, examples-list, examples-recommend, vars,\n",
-            "  │ init-list\n",
+            "  │ vars\n",
             "\n",
         )
     );

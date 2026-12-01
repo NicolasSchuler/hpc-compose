@@ -11,9 +11,9 @@ mod help;
 
 pub use crate::term::ColorPolicy;
 pub use commands::{
-    CacheCommands, Cli, Commands, CompletionValueKind, DoctorCommands, ExamplesCommands,
-    ExperimentCommands, JobsCommands, NotebookCommands, RendezvousCommands, RuntimeLaunchArgs,
-    SweepCommands, WorkspaceCommands, WorkspaceToolArgs,
+    CacheCommands, Cli, Commands, CompletionValueKind, DoctorCommands, ExperimentCommands,
+    JobsCommands, NotebookCommands, RendezvousCommands, RuntimeLaunchArgs, SweepCommands,
+    WorkspaceCommands, WorkspaceToolArgs,
 };
 pub use help::examples_for_path;
 
@@ -23,14 +23,6 @@ pub enum OutputFormat {
     Json,
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]
-pub enum FeedbackKind {
-    Bug,
-    Feature,
-    Adoption,
-    Question,
-}
-
 /// Interactive server preset for the `notebook` command.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]
 pub enum NotebookKindArg {
@@ -38,13 +30,6 @@ pub enum NotebookKindArg {
     Jupyter,
     /// VS Code remote tunnel (`code tunnel`).
     Vscode,
-}
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]
-pub enum ExamplesOutputFormat {
-    Text,
-    Json,
-    Markdown,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]

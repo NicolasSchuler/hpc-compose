@@ -1,7 +1,6 @@
 use std::fs;
 
 use crate::support::*;
-use hpc_compose::context::Settings;
 use serde_json::Value;
 
 #[test]
@@ -964,33 +963,6 @@ services:
     assert!(stdout.contains("compose file:"));
     assert!(stdout.contains("runtime paths:"));
     assert!(stdout.contains("interpolation vars:"));
-}
-
-#[test]
-fn setup_interactive_writes_settings_and_is_idempotent() {
-    let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let setup_input = "dev\ncompose.yaml\n.env,.env.dev\nCACHE_DIR=/shared/cache\nsrun=/opt/slurm/bin/srun\n\ndev\n";
-    let first = run_cli_with_stdin(tmpdir.path(), &["setup"], setup_input);
-    assert_success(&first);
-    let settings_path = tmpdir.path().join(".hpc-compose/settings.toml");
-    assert!(settings_path.exists());
-    let first_contents = fs::read_to_string(&settings_path).expect("settings");
-    assert!(first_contents.contains("default_profile = \"dev\""));
-    assert!(first_contents.contains("[profiles.dev]"));
-    assert!(first_contents.contains("compose_file = \"compose.yaml\""));
-    assert!(first_contents.contains("CACHE_DIR = \"/shared/cache\""));
-    assert!(first_contents.contains("srun = \"/opt/slurm/bin/srun\""));
-    let parsed: Settings = toml::from_str(&first_contents).expect("parse settings");
-    let profile = parsed.profiles.get("dev").expect("dev profile");
-    assert_eq!(
-        profile.env_files,
-        vec![".env".to_string(), ".env.dev".to_string()]
-    );
-
-    let second = run_cli_with_stdin(tmpdir.path(), &["setup"], setup_input);
-    assert_success(&second);
-    let second_contents = fs::read_to_string(&settings_path).expect("settings");
-    assert_eq!(first_contents, second_contents);
 }
 
 #[test]
