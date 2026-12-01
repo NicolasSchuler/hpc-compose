@@ -1,0 +1,3 @@
+# Scope `wt step copy-ignored` to Cargo build artifacts so live `.hpc-compose/`
+# state, Python virtualenvs, and local scratch files are never copied.
+target/

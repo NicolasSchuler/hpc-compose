@@ -4,7 +4,7 @@ mod agent_policy;
 mod architecture_contracts;
 #[path = "../docs_examples.rs"]
 mod docs_examples;
-#[path = "../install_script.rs"]
-mod install_script;
-#[path = "../static_analysis_pilot.rs"]
-mod static_analysis_pilot;
+#[path = "../public_api.rs"]
+mod public_api;
+#[path = "../release_metadata.rs"]
+mod release_metadata;

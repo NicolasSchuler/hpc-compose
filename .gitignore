@@ -14,6 +14,16 @@
 # Rendered scripts from `devcluster run` when dogfooding the repo at /workspace
 dev-cluster/specs/**/*.sbatch
 
-# Python bytecode (scripts/*.py, dev-cluster/pty-run.py)
+# Python virtualenvs, bytecode, and tool caches (scripts/*.py, dev-cluster/pty-run.py)
+.venv/
+venv/
 __pycache__/
 *.pyc
+.ruff_cache/
+.pytest_cache/
+
+# Local coverage and link-checker outputs
+lcov.info
+*.profraw
+*.profdata
+.lycheecache

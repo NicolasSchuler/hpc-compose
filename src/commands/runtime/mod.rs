@@ -2611,7 +2611,7 @@ fn wait_for_smoke_terminal_until(
         if Instant::now() >= deadline {
             return Ok((snapshot, true));
         }
-        thread::sleep(Duration::from_secs(1));
+        thread::sleep(hpc_compose::job::logs_poll_interval());
     }
 }
 
@@ -2631,7 +2631,7 @@ fn wait_for_preemption_ready_until(
         if Instant::now() >= deadline {
             return Ok((snapshot, false, true));
         }
-        thread::sleep(Duration::from_secs(1));
+        thread::sleep(hpc_compose::job::logs_poll_interval());
     }
 }
 
@@ -2651,7 +2651,7 @@ fn wait_for_preemption_attempt_until(
         if Instant::now() >= deadline {
             return Ok((snapshot, false, true));
         }
-        thread::sleep(Duration::from_secs(1));
+        thread::sleep(hpc_compose::job::logs_poll_interval());
     }
 }
 

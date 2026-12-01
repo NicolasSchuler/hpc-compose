@@ -1,10 +1,35 @@
 # Keep the dev-cluster build context small. The Dockerfile compiles hpc-compose
-# from source, so src/, Cargo.*, examples/ (include_str!'d), build.rs etc. MUST
-# stay; only exclude heavy build/VCS/tooling artifacts.
+# from source, so src/, Cargo.*, examples/ (include_str!'d), schema/, docs/src,
+# docs/plans/2026-07-feature-brainstorm.md, and build.rs MUST stay; exclude
+# heavy build, research, test, VCS, and local tooling trees.
 target/
 .git/
+.github/
 .tmp/
 .playwright-mcp/
 .code-review-graph/
 .hpc-compose/
+.claude/
+.pi/
+.config/
+.vscode/
+.venv/
+venv/
+.ruff_cache/
+.pytest_cache/
+**/__pycache__/
+**/*.pyc
+*.profraw
+*.profdata
+lcov.info
+.lycheecache
+docs/research/
+docs/site-guides/
+tests/
+scripts/
+fuzz/
+benches/
+skills/
+man/
+Formula/
 **/.DS_Store

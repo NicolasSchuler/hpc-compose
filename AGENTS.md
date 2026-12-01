@@ -4,13 +4,13 @@ This guide is for working **inside this repository** — contributors and coding
 
 ## Project Structure & Module Organization
 
-`hpc-compose` is a Rust CLI for turning a Compose-like spec into a single Slurm job. [`src/main.rs`](src/main.rs) is the CLI entrypoint; core behavior lives in [`src/spec/`](src/spec/), [`src/planner.rs`](src/planner.rs), [`src/prepare.rs`](src/prepare.rs), [`src/preflight.rs`](src/preflight.rs), [`src/render.rs`](src/render.rs), [`src/cache/`](src/cache/) (`mod.rs`, `dataset.rs`, `source.rs`), and [`src/job/mod.rs`](src/job/mod.rs). For the fuller contributor module map and execution flow, see [Architecture for Contributors](docs/src/architecture.md). Integration-test sources live in `tests/` and are registered through the shared harnesses in `tests/harnesses/`, with isolated targets retained where process boundaries matter. User-facing docs belong in [`docs/`](docs/), and runnable sample specs live in [`examples/`](examples/).
+`hpc-compose` is a Rust CLI for turning a Compose-like spec into a single Slurm job. [`src/main.rs`](src/main.rs) is the CLI entrypoint; core behavior lives in [`src/spec/`](src/spec/), [`src/planner.rs`](src/planner.rs), [`src/prepare.rs`](src/prepare.rs), [`src/preflight.rs`](src/preflight.rs), [`src/render.rs`](src/render.rs), [`src/cache/`](src/cache/) (`mod.rs`, `dataset.rs`, `source.rs`), and [`src/job/mod.rs`](src/job/mod.rs). For the fuller contributor module map and execution flow, see [Architecture for Contributors](docs/src/architecture.md). Integration-test sources live in `tests/` and are registered through the three shared harnesses in `tests/harnesses/` (`cli_authoring`, `cli_runtime`, and `project_contracts`). User-facing docs belong in [`docs/`](docs/), and runnable sample specs live in [`examples/`](examples/).
 
 ## Build, Test, and Development Commands
 
 - `cargo build --release --locked`: build the production binary with the checked-in dependency graph.
 - `cargo test --locked`: run the configured Rust test suite, including explicit integration targets.
-- `cargo test --locked --test cli_runtime up_command_runs_end_to_end_with_fake_tools -- --exact`: run one integration test while debugging.
+- `cargo test --locked --test cli_runtime cli_runtime::up_command_runs_end_to_end_with_fake_tools -- --exact`: run one integration test while debugging.
 - `cargo run --locked -- inspect --verbose -f examples/dev-python-app.yaml`: inspect a sample spec without producing a release build.
 - `just check`: run the fast Rust and workflow gate (workflow lint, formatting, Clippy, and Rust tests).
 - `just docs-check`: verify documentation, generated agent assets, manpages, links, spelling, and accessibility.

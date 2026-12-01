@@ -40,6 +40,8 @@ pub(crate) fn run_cli_until_stdout_contains(
     command
         .current_dir(cwd)
         .args(args)
+        .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.05")
+        .env("HPC_COMPOSE_INTERNAL_POLL_MS", "40")
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout_file.reopen().expect("reopen stdout")))
         .stderr(Stdio::from(stderr_file.reopen().expect("reopen stderr")));
@@ -110,6 +112,8 @@ fn run_cli_inner(cwd: &Path, args: &[&str], envs: &[(&str, &str)], stdin: Option
     command
         .current_dir(cwd)
         .args(args)
+        .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.05")
+        .env("HPC_COMPOSE_INTERNAL_POLL_MS", "40")
         .stdin(if stdin.is_some() {
             Stdio::piped()
         } else {
@@ -121,8 +125,12 @@ fn run_cli_inner(cwd: &Path, args: &[&str], envs: &[(&str, &str)], stdin: Option
         command.env(key, value);
     }
     // Put each CLI invocation in its own process group so a timed-out test can
-    // clean up descendants spawned by fake scheduler/runtime scripts.
-    command.process_group(0);
+    // clean up descendants spawned by fake scheduler/runtime scripts. Under
+    // nextest, nextest owns process-group termination and skipping the watchdog
+    // with a separate process group would orphan background descendants.
+    if std::env::var_os("NEXTEST").is_none() {
+        command.process_group(0);
+    }
 
     let mut child = command.spawn().expect("spawn cli");
     if let Some(input) = stdin
@@ -131,6 +139,15 @@ fn run_cli_inner(cwd: &Path, args: &[&str], envs: &[(&str, &str)], stdin: Option
         child_stdin
             .write_all(input.as_bytes())
             .expect("write stdin");
+    }
+
+    if std::env::var_os("NEXTEST").is_some() {
+        let status = child.wait().expect("wait cli");
+        return Output {
+            status,
+            stdout: fs::read(stdout_file.path()).expect("read stdout"),
+            stderr: fs::read(stderr_file.path()).expect("read stderr"),
+        };
     }
 
     let pid = child.id();
@@ -1323,27 +1340,31 @@ pub(crate) fn write_fake_watch_sbatch(
     sacct_state: &Path,
     terminal_state: &str,
     final_log_line: &str,
-    gap_seconds: u64,
+    include_sacct_gap: bool,
 ) -> PathBuf {
-    write_fake_watch_sbatch_with_pending_delay(
+    let gap_delay = if include_sacct_gap { "0.15" } else { "0" };
+    write_fake_watch_sbatch_with_delays(
         tmpdir,
         squeue_state,
         sacct_state,
         terminal_state,
         final_log_line,
-        gap_seconds,
-        1,
+        "0.15",
+        "0.15",
+        gap_delay,
     )
 }
 
-pub(crate) fn write_fake_watch_sbatch_with_pending_delay(
+#[allow(clippy::too_many_arguments)]
+fn write_fake_watch_sbatch_with_delays(
     tmpdir: &Path,
     squeue_state: &Path,
     sacct_state: &Path,
     terminal_state: &str,
     final_log_line: &str,
-    gap_seconds: u64,
-    pending_delay_seconds: u64,
+    pending_delay: &str,
+    running_delay: &str,
+    gap_delay: &str,
 ) -> PathBuf {
     let path = tmpdir.join(format!("sbatch-{}", terminal_state.to_lowercase()));
     let log_dir = tmpdir.join(".hpc-compose/12345/logs");
@@ -1351,8 +1372,8 @@ pub(crate) fn write_fake_watch_sbatch_with_pending_delay(
     write_script(
         &path,
         &format!(
-            r#"#!/bin/bash
-set -euo pipefail
+            r#"#!/bin/sh
+set -eu
 mkdir -p '{}'
 printf 'PENDING\n' > '{}'
 rm -f '{}'
@@ -1360,7 +1381,7 @@ rm -f '{}'
   sleep {}
   printf 'RUNNING\n' > '{}'
   printf 'booting\n' > '{}'
-  sleep 1
+  sleep {}
   printf '{}\n' >> '{}'
   printf 'NONE\n' > '{}'
   sleep {}
@@ -1371,13 +1392,14 @@ echo "Submitted batch job 12345"
             log_dir.display(),
             squeue_state.display(),
             sacct_state.display(),
-            pending_delay_seconds,
+            pending_delay,
             squeue_state.display(),
             service_log.display(),
+            running_delay,
             final_log_line,
             service_log.display(),
             squeue_state.display(),
-            gap_seconds,
+            gap_delay,
             terminal_state,
             sacct_state.display()
         ),

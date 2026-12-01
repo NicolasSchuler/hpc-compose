@@ -419,6 +419,7 @@ fn run_rendered_script_output(
         .env("SLURMD_NODENAME", "node01")
         .env("SLURM_SUBMIT_DIR", tmpdir)
         .env("SLURM_RESTART_COUNT", restart_count.to_string())
+        .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.05")
         .output()
         .expect("run rendered script")
 }
@@ -3416,7 +3417,7 @@ fn rendered_script_runs_host_hooks_on_each_restart_attempt() {
             failure_policy: ServiceFailurePolicy {
                 mode: ServiceFailureMode::RestartOnFailure,
                 max_restarts: 1,
-                backoff_seconds: 1,
+                backoff_seconds: 0,
                 window_seconds: 60,
                 max_restarts_in_window: 1,
             },
@@ -4772,4 +4773,40 @@ fn rendered_script_targets_preserve_exact_sbatch_active_allocation_and_local_con
     assert!(local.contains("echo '#SBATCH literal inside setup'\n"));
     assert!(local.ends_with("monitor_services\n"));
     assert_bash_syntax(&local);
+}
+
+#[test]
+fn internal_poll_sleep_validates_and_falls_back_to_one_second() {
+    let mut script = String::from("#!/bin/bash\nset -euo pipefail\n");
+    crate::render::runtime_env::render_poll_sleep_helper(&mut script);
+    script.push_str(
+        r#"
+sleep() {
+  printf '%s\n' "$*"
+}
+for val in "" "0.05" "1" "60" "0" "0.0" "-1" "--help" "abc" "61" "99999999999999999999"; do
+  if [[ -z "$val" ]]; then
+    unset HPC_COMPOSE_INTERNAL_POLL_SECONDS
+  else
+    export HPC_COMPOSE_INTERNAL_POLL_SECONDS="$val"
+  fi
+  internal_poll_sleep
+done
+"#,
+    );
+    let output = Command::new(bash_executable())
+        .arg("-c")
+        .arg(&script)
+        .output()
+        .expect("run internal_poll_sleep test");
+    assert!(
+        output.status.success(),
+        "internal_poll_sleep failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "1\n0.05\n1\n60\n1\n1\n1\n1\n1\n1\n1\n"
+    );
 }

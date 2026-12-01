@@ -80,11 +80,11 @@ pub use diff::{
     build_spec_diff_report,
 };
 pub use history::submission_history_advice;
-pub(crate) use logs::tail_lines;
 pub use logs::{
     LogPrintOptions, WatchOutcome, parse_log_since_duration, parse_queue_warn_after_duration,
     print_logs, wait_for_job_start, watch_submission,
 };
+pub(crate) use logs::{poll_interval as logs_poll_interval, tail_lines};
 pub use metrics_probe::{
     MetricsProbeOptions, MetricsProbeReport, build_metrics_probe_report,
     serialize_metrics_probe_report, validate_metrics_probe_options,

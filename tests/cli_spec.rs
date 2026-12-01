@@ -1,11 +1,9 @@
-mod support;
-
 use std::collections::BTreeSet;
 use std::fs;
 use std::process::Command;
 
+use crate::support::*;
 use serde_json::Value;
-use support::*;
 
 #[test]
 fn docs_command_searches_bundled_manual_offline() {

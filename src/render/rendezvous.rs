@@ -188,7 +188,7 @@ resolve_rendezvous_dependencies() {
         echo "warning: rendezvous '$name' not resolved before timeout" >&2
         break
       fi
-      sleep 1
+      internal_poll_sleep
     done
   done
 }

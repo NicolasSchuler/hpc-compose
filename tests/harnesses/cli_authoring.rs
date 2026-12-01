@@ -11,3 +11,5 @@ mod cli_feedback;
 mod cli_init;
 #[path = "../cli_lsp.rs"]
 mod cli_lsp;
+#[path = "../cli_spec.rs"]
+mod cli_spec;

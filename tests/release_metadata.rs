@@ -151,8 +151,8 @@ fn integration_test_sources_are_registered_once_within_binary_budget() {
     let sources = top_level_integration_test_sources();
     let targets = manifest["test"].as_array().expect("[[test]] targets");
     assert!(
-        targets.len() <= 9,
-        "integration-test binary budget exceeded: found {} explicit targets; group new suites in an existing harness unless they require process isolation",
+        targets.len() <= 3,
+        "integration-test binary budget exceeded: found {} explicit targets; group new suites in one of the three existing harnesses",
         targets.len()
     );
 
@@ -1007,6 +1007,11 @@ fn ci_gating_cargo_subcommands_are_version_pinned() {
         workflow.contains("CARGO_LLVM_COV_VERSION:")
             && workflow.contains("cargo-llvm-cov@${{ env.CARGO_LLVM_COV_VERSION }}"),
         "CI should pin cargo-llvm-cov so coverage region/function counts stay reproducible"
+    );
+    assert!(
+        workflow.contains("CARGO_NEXTEST_VERSION:")
+            && workflow.contains("nextest@${{ env.CARGO_NEXTEST_VERSION }}"),
+        "CI should pin cargo-nextest so test runner behavior stays reproducible"
     );
 }
 

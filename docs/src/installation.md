@@ -187,7 +187,7 @@ Regenerate checked-in manpages from a checkout with:
 
 ```bash
 cargo run --locked --features manpage-bin --bin gen-manpages
-cargo test --locked --test release_metadata
+cargo test --locked --test project_contracts release_metadata::
 man -l man/man1/hpc-compose.1
 ```
 

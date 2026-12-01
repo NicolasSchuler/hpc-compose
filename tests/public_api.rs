@@ -33,6 +33,15 @@ use std::path::{Path, PathBuf};
 
 #[test]
 fn public_context_and_manpage_apis_work_from_integration_tests() {
+    if let Some(expected_cwd) = env::var_os("HPC_COMPOSE_PUBLIC_API_EXPECTED_CWD") {
+        let request = ResolveRequest::from_current_dir().expect("request");
+        assert_eq!(
+            fs::canonicalize(&request.cwd).expect("request cwd"),
+            fs::canonicalize(expected_cwd).expect("expected cwd")
+        );
+        return;
+    }
+
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let repo_root = tmpdir.path().join("repo");
     let nested = repo_root.join("nested/work");
@@ -82,13 +91,21 @@ fn public_context_and_manpage_apis_work_from_integration_tests() {
     let loaded = load_settings(&settings_path).expect("load settings");
     assert_eq!(loaded.default_profile.as_deref(), Some("dev"));
 
-    let original_cwd = env::current_dir().expect("cwd");
-    env::set_current_dir(&nested).expect("set cwd");
-    let request = ResolveRequest::from_current_dir().expect("request");
-    env::set_current_dir(original_cwd).expect("restore cwd");
-    assert_eq!(
-        fs::canonicalize(&request.cwd).expect("request cwd"),
-        fs::canonicalize(&nested).expect("nested cwd")
+    let cwd_probe = std::process::Command::new(env::current_exe().expect("test exe"))
+        .current_dir(&nested)
+        .env("HPC_COMPOSE_PUBLIC_API_EXPECTED_CWD", &nested)
+        .args([
+            "--exact",
+            "public_api::public_context_and_manpage_apis_work_from_integration_tests",
+        ])
+        .output()
+        .expect("spawn isolated cwd probe");
+    assert!(
+        cwd_probe.status.success()
+            && String::from_utf8_lossy(&cwd_probe.stdout).contains("1 passed"),
+        "isolated cwd probe failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&cwd_probe.stdout),
+        String::from_utf8_lossy(&cwd_probe.stderr)
     );
 
     let resolved = resolve(&ResolveRequest {

@@ -18,7 +18,7 @@ pub(super) fn render_readiness_helpers(out: &mut String) {
     out.push_str("      record_wait_helper_exit \"$pid\"\n");
     out.push_str("      return 1\n");
     out.push_str("    fi\n");
-    out.push_str("    sleep 1\n");
+    out.push_str("    internal_poll_sleep\n");
     out.push_str("  done\n");
     out.push_str("  if ! kill -0 \"$pid\" 2>/dev/null; then\n");
     out.push_str("    record_wait_helper_exit \"$pid\"\n");
@@ -44,7 +44,7 @@ pub(super) fn render_readiness_helpers(out: &mut String) {
     out.push_str("      echo \"Timed out waiting for ${host}:${port} for service '$name'\" >&2\n");
     out.push_str("      return 1\n");
     out.push_str("    fi\n");
-    out.push_str("    sleep 1\n");
+    out.push_str("    internal_poll_sleep\n");
     out.push_str("  done\n");
     out.push_str("}\n\n");
 
@@ -68,7 +68,7 @@ pub(super) fn render_readiness_helpers(out: &mut String) {
     );
     out.push_str("      return 1\n");
     out.push_str("    fi\n");
-    out.push_str("    sleep 1\n");
+    out.push_str("    internal_poll_sleep\n");
     out.push_str("  done\n");
     out.push_str("}\n\n");
 
@@ -97,7 +97,7 @@ pub(super) fn render_readiness_helpers(out: &mut String) {
     );
     out.push_str("      return 1\n");
     out.push_str("    fi\n");
-    out.push_str("    sleep 1\n");
+    out.push_str("    internal_poll_sleep\n");
     out.push_str("  done\n");
     out.push_str("}\n\n");
 }

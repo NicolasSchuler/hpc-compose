@@ -19,7 +19,16 @@ use super::scheduler::{
 };
 use super::status::build_status_snapshot;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(1);
+const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+pub(crate) fn poll_interval() -> Duration {
+    std::env::var("HPC_COMPOSE_INTERNAL_POLL_MS")
+        .ok()
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .map(|ms| Duration::from_millis(ms.clamp(10, 60_000)))
+        .unwrap_or(DEFAULT_POLL_INTERVAL)
+}
 
 /// Final outcome returned by `watch_submission`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,10 +131,10 @@ pub fn wait_for_job_start(
         }
         match status.source {
             SchedulerSource::LocalOnly if is_transitional_local_only(&status) => {
-                thread::sleep(POLL_INTERVAL);
+                thread::sleep(poll_interval());
             }
             SchedulerSource::LocalOnly => return Ok(status),
-            _ => thread::sleep(POLL_INTERVAL),
+            _ => thread::sleep(poll_interval()),
         }
     }
 }
@@ -160,7 +169,7 @@ pub fn print_logs(record: &SubmissionRecord, options: &LogPrintOptions) -> Resul
         let emitted = drain_log_cursors_filtered(&mut cursors, grep.as_ref(), &mut stdout)?;
         stdout.flush().context("failed to flush log output")?;
         if !emitted {
-            thread::sleep(POLL_INTERVAL);
+            thread::sleep(poll_interval());
         }
     }
 }
@@ -239,7 +248,7 @@ pub fn watch_submission(
 
         match status.source {
             SchedulerSource::LocalOnly if is_transitional_local_only(&status) => {
-                thread::sleep(POLL_INTERVAL);
+                thread::sleep(poll_interval());
             }
             SchedulerSource::LocalOnly => return Ok(WatchOutcome::Unknown(status)),
             _ if status.terminal && status.failed => {
@@ -252,7 +261,7 @@ pub fn watch_submission(
                 stdout.flush().ok();
                 return Ok(WatchOutcome::Completed(status));
             }
-            _ => thread::sleep(POLL_INTERVAL),
+            _ => thread::sleep(poll_interval()),
         }
     }
 }
@@ -378,7 +387,7 @@ fn watch_local_submission(
             });
         }
 
-        thread::sleep(POLL_INTERVAL);
+        thread::sleep(poll_interval());
     }
 }
 
@@ -972,5 +981,35 @@ mod tests {
         assert!(rendered.contains("api-two"));
         assert!(rendered.contains("worker-only"));
         assert!(rendered.find("api-one") < rendered.find("api-two"));
+    }
+
+    #[test]
+    fn poll_interval_validates_and_clamps_internal_override() {
+        let _guard = crate::test_support::env_lock().lock().expect("env lock");
+        let previous = std::env::var_os("HPC_COMPOSE_INTERNAL_POLL_MS");
+        let set_var = |value: Option<&str>| unsafe {
+            match value {
+                Some(v) => std::env::set_var("HPC_COMPOSE_INTERNAL_POLL_MS", v),
+                None => std::env::remove_var("HPC_COMPOSE_INTERNAL_POLL_MS"),
+            }
+        };
+
+        for bad in [None, Some(""), Some("0"), Some("abc"), Some("-5")] {
+            set_var(bad);
+            assert_eq!(poll_interval(), DEFAULT_POLL_INTERVAL, "case {bad:?}");
+        }
+        set_var(Some("1"));
+        assert_eq!(poll_interval(), Duration::from_millis(10));
+        set_var(Some("40"));
+        assert_eq!(poll_interval(), Duration::from_millis(40));
+        set_var(Some("120000"));
+        assert_eq!(poll_interval(), Duration::from_millis(60_000));
+
+        unsafe {
+            match previous {
+                Some(v) => std::env::set_var("HPC_COMPOSE_INTERNAL_POLL_MS", v),
+                None => std::env::remove_var("HPC_COMPOSE_INTERNAL_POLL_MS"),
+            }
+        }
     }
 }

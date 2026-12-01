@@ -701,7 +701,7 @@ fn render_metrics_lifecycle_helpers(out: &mut String) {
     out.push_str("      kill \"$sample_pid\" 2>/dev/null || true\n");
     out.push_str("      break\n");
     out.push_str("    fi\n");
-    out.push_str("    sleep 1\n");
+    out.push_str("    internal_poll_sleep\n");
     out.push_str("  done\n");
     out.push_str("  wait \"$sample_pid\" 2>/dev/null || true\n");
     out.push_str("}\n\n");

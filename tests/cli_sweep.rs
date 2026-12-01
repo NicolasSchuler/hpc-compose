@@ -1,10 +1,8 @@
-mod support;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::support::*;
 use serde_json::Value;
-use support::*;
 
 fn write_sweep_compose(root: &Path, cache_dir: &Path, values: &[&str]) -> PathBuf {
     let values = values.join(", ");

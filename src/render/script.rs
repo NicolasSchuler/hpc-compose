@@ -13,7 +13,8 @@ use super::readiness::{
 use super::rendezvous::render_rendezvous_helpers;
 use super::runtime_env::{
     render_allocation_helpers, render_json_and_link_helpers, render_mount_helpers,
-    render_resume_metadata_writer, render_runtime_variables, render_service_state_arrays,
+    render_poll_sleep_helper, render_resume_metadata_writer, render_runtime_variables,
+    render_service_state_arrays,
 };
 use super::sbatch::{
     render_burst_buffer_directives, render_sbatch_directives, render_slurm_inheritance_preamble,
@@ -202,6 +203,7 @@ pub fn render_structured_script(
     render_slurm_inheritance_preamble(&mut out, &mut ann, plan);
 
     render_runtime_variables(&mut out, plan, &features, options.runtime_root.as_deref());
+    render_poll_sleep_helper(&mut out);
     render_service_state_arrays(&mut out, plan, &features);
     render_mount_helpers(&mut out);
     render_json_and_link_helpers(&mut out, &features);

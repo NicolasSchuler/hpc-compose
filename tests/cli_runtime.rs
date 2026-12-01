@@ -1,5 +1,3 @@
-mod support;
-
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -9,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
+use crate::support::*;
 use hpc_compose::job::{
     GitProvenance, JobProvenance, SWEEP_MANIFEST_SCHEMA_VERSION, SubmissionBackend, SubmissionKind,
     SubmissionRecord, SubmissionRecordBuildOptions, SweepManifest, SweepManifestTrial,
@@ -21,7 +20,6 @@ use hpc_compose::job::{
 use hpc_compose::render::log_file_name_for_service;
 use hpc_compose::rendezvous::{RendezvousRegisterRequest, build_record, register};
 use serde_json::Value;
-use support::*;
 
 fn replace_submission_record_for_test(
     mut record: SubmissionRecord,
@@ -1522,7 +1520,7 @@ services:
         &sacct_state,
         "COMPLETED",
         "ready",
-        0,
+        false,
     );
     let squeue = write_fake_squeue(tmpdir.path(), &squeue_state);
     let sacct = write_fake_sacct(tmpdir.path(), &sacct_state);
@@ -1559,7 +1557,7 @@ services:
         &sacct_state,
         "FAILED",
         "boom",
-        0,
+        false,
     );
     let failed = run_cli(
         tmpdir.path(),
@@ -2741,7 +2739,7 @@ fn watch_command_falls_back_to_line_mode_on_non_tty() {
         &sacct_state,
         "COMPLETED",
         "ready",
-        1,
+        true,
     );
 
     let submit = run_cli(
@@ -3325,7 +3323,7 @@ fn submit_watch_falls_back_when_ui_initialization_fails() {
         &sacct_state,
         "COMPLETED",
         "ready",
-        1,
+        true,
     );
 
     let submit = run_cli_with_env(
@@ -8156,7 +8154,7 @@ fn submit_watch_covers_completed_and_failed_states() {
         &success_sacct_state,
         "COMPLETED",
         "ready",
-        2,
+        true,
     );
 
     let success = run_cli(
@@ -8196,7 +8194,7 @@ fn submit_watch_covers_completed_and_failed_states() {
         &failure_sacct_state,
         "FAILED",
         "boom",
-        0,
+        false,
     );
 
     let failure = run_cli(
@@ -9360,7 +9358,7 @@ echo "Submitted batch job 12345"
         ),
     );
 
-    let output = run_cli(
+    let output = run_cli_with_env(
         tmpdir.path(),
         &[
             "up",
@@ -9382,6 +9380,7 @@ echo "Submitted batch job 12345"
             "--sacct-bin",
             sacct.to_str().expect("path"),
         ],
+        &[("HPC_COMPOSE_INTERNAL_POLL_MS", "1000")],
     );
     assert_success(&output);
     let stdout = stdout_text(&output);

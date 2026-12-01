@@ -720,6 +720,18 @@ pub(super) fn render_allocation_helpers(
     }
 }
 
+pub(super) fn render_poll_sleep_helper(out: &mut String) {
+    out.push_str("internal_poll_sleep() {\n");
+    out.push_str("  local interval=\"${HPC_COMPOSE_INTERNAL_POLL_SECONDS:-1}\"\n");
+    out.push_str("  if [[ \"$interval\" =~ ^([1-9][0-9]?(\\.[0-9]+)?|0\\.[0-9]*[1-9][0-9]*)$ ]] && (( 10#${interval%%.*} <= 60 )); then\n");
+    out.push_str("    if sleep \"$interval\" 2>/dev/null; then\n");
+    out.push_str("      return 0\n");
+    out.push_str("    fi\n");
+    out.push_str("  fi\n");
+    out.push_str("  sleep 1\n");
+    out.push_str("}\n\n");
+}
+
 pub(super) fn render_resume_metadata_writer(out: &mut String) {
     out.push_str("write_resume_metadata() {\n");
     out.push_str("  [[ \"$RESUME_ENABLED\" == \"1\" ]] || return 0\n");

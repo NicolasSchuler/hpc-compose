@@ -1,9 +1,13 @@
 # Worktrunk project config (shared, checked in).
-# Reclaim disk after each worktree merge: `cargo llvm-cov` and other heavy tasks leave
-# duplicate target/ trees behind. `just cache-sweep` drops target/llvm-cov-target and
-# target/mutants, then prunes main-tree artifacts older than 3 days via cargo-sweep,
-# keeping the warm incremental debug cache intact.
+# Seed new worktrees from the main checkout's ignored build directories via
+# Copy-on-Write reflinks (clonefile on macOS APFS) so parallel subagents start
+# with a warm incremental target/ at near-zero initial disk cost.
+pre-start = "wt step copy-ignored --require-include"
+
+# Reclaim disk after each worktree merge: `just cache-sweep` cleans workspace
+# coverage/mutant artifacts and prunes stale target/ hashes while keeping
+# compiled third-party crates warm.
 #
-# First run prompts for approval because the recipe uses `rm -rf` on regenerable build
+# First run prompts for approval because the recipe cleans regenerable build
 # dirs under target/. Pre-approve once with: `wt config approvals add`
 post-merge = "just cache-sweep"

@@ -699,7 +699,7 @@ pub(super) fn render_exit_handler_and_monitor(out: &mut String, features: &Scrip
     out.push_str("    if (( tracked == 0 )); then\n");
     out.push_str("      return 0\n");
     out.push_str("    fi\n");
-    out.push_str("    sleep 1\n");
+    out.push_str("    internal_poll_sleep\n");
     out.push_str("  done\n");
     out.push_str("}\n\n");
 }

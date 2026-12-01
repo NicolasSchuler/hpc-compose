@@ -24,7 +24,8 @@ RUN mkdir -p src/bin \
  && rm -rf src target/release/.fingerprint/hpc-compose-* target/release/deps/hpc_compose* target/release/deps/libhpc_compose* target/release/hpc-compose*
 COPY build.rs ./
 COPY src ./src
-COPY docs ./docs
+COPY docs/src ./docs/src
+COPY docs/plans/2026-07-feature-brainstorm.md ./docs/plans/2026-07-feature-brainstorm.md
 COPY examples ./examples
 COPY schema ./schema
 RUN cargo build --release --locked --bin hpc-compose

@@ -28,6 +28,7 @@ env:
   # red on an unrelated PR. Bump deliberately (like the docs tools above).
   CARGO_DENY_VERSION: "0.19.9"
   CARGO_LLVM_COV_VERSION: "0.8.7"
+  CARGO_NEXTEST_VERSION: "0.9.152"
 
 jobs:
   workflow-lint:
@@ -132,7 +133,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/gen_pa11y_urls.py --output target/pa11y-ci.json
-          python3 -m http.server 3000 --directory target/mdbook >/tmp/hpc-compose-docs-http.log 2>&1 &
+          python3 -c 'import functools, http.server; http.server.ThreadingHTTPServer.request_queue_size = 128; handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory="target/mdbook"); http.server.ThreadingHTTPServer(("127.0.0.1", 3000), handler).serve_forever()' >/tmp/hpc-compose-docs-http.log 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid"' EXIT
           for _ in $(seq 1 30); do
@@ -216,41 +217,15 @@ jobs:
           cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
           cache-bin: false
 
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@ddc7029b5ba1e37640598eb3580cdbefa9662f46
+        with:
+          tool: nextest@${{ env.CARGO_NEXTEST_VERSION }}
+
       - name: Run test suite
-        shell: bash
         run: |
-          set -o pipefail
-          cargo test --workspace --locked 2>&1 | tee "$RUNNER_TEMP/cargo-test.log"
-
-      - name: Surface Rust test failure
-        if: ${{ failure() }}
-        shell: bash
-        run: |
-          if [[ ! -s "$RUNNER_TEMP/cargo-test.log" ]]; then
-            exit 0
-          fi
-          python3 - "$RUNNER_TEMP/cargo-test.log" <<'PY'
-          import re
-          import sys
-          from pathlib import Path
-
-          output = Path(sys.argv[1]).read_text(errors="replace")
-          failed = set(re.findall(r"^test (.+) \.\.\. FAILED$", output, re.MULTILINE))
-          headers = list(
-              re.finditer(r"^---- (.+) stdout ----\n", output, re.MULTILINE)
-          )
-          details = {}
-          for index, header in enumerate(headers):
-              end = headers[index + 1].start() if index + 1 < len(headers) else len(output)
-              body = output[header.end() : end].split("\nfailures:\n", 1)[0].strip()
-              details[header.group(1)] = body
-
-          for name in sorted(failed | details.keys()):
-              message = f"{name}\n{details.get(name, '')}".strip()[-7000:]
-              message = message.replace("%", "%25").replace("\r", "%0D")
-              message = message.replace("\n", "%0A")
-              print(f"::error title=Failed Rust test::{message}")
-          PY
+          cargo nextest run --workspace --locked --profile ci
+          cargo test --workspace --doc --locked
 
       - name: Smoke test cargo install surface
         shell: bash
@@ -326,7 +301,7 @@ jobs:
           cache-bin: false
 
       - name: Run authoring-focused tests
-        run: cargo test --workspace --locked --test cli_authoring --test cli_spec --test public_api --test release_metadata
+        run: cargo test --workspace --locked --test cli_authoring --test project_contracts
 
       - name: Smoke test authoring commands
         shell: bash
@@ -353,7 +328,7 @@ jobs:
           cache-bin: false
 
       - name: Run authoring-focused tests
-        run: cargo test --workspace --locked --test cli_authoring --test cli_spec --test public_api --test release_metadata
+        run: cargo test --workspace --locked --test cli_authoring --test project_contracts
 
       - name: Smoke test authoring commands
         shell: bash
@@ -642,13 +617,13 @@ jobs:
           cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
           cache-bin: false
 
-      - name: Install cargo-llvm-cov
+      - name: Install cargo-llvm-cov and cargo-nextest
         uses: taiki-e/install-action@ddc7029b5ba1e37640598eb3580cdbefa9662f46
         with:
-          tool: cargo-llvm-cov@${{ env.CARGO_LLVM_COV_VERSION }}
+          tool: cargo-llvm-cov@${{ env.CARGO_LLVM_COV_VERSION }},nextest@${{ env.CARGO_NEXTEST_VERSION }}
 
       - name: Collect coverage data
-        run: cargo llvm-cov --workspace --locked --no-report
+        run: cargo llvm-cov nextest --workspace --locked --profile ci --no-report
 
       - name: Enforce coverage gate
         run: |

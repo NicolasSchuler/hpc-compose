@@ -1,4 +1,5 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
+export PYTHONDONTWRITEBYTECODE := "1"
 
 MDBOOK_VERSION := "0.5.2"
 LYCHEE_VERSION := "0.23.0"
@@ -9,7 +10,7 @@ MARKDOWNLINT_CLI2_VERSION := "0.14.0"
 CARGO_DENY_VERSION := "0.19.9"
 CARGO_LLVM_COV_VERSION := "0.8.7"
 CARGO_SWEEP_VERSION := "0.8.0"
-CARGO_NEXTEST_VERSION := "0.9.98"
+CARGO_NEXTEST_VERSION := "0.9.152"
 
 _require-tools *tools:
     @missing=0; for tool in {{tools}}; do if ! command -v "$tool" >/dev/null 2>&1; then echo "missing required tool: $tool" >&2; missing=1; fi; done; exit "$missing"
@@ -28,8 +29,8 @@ bootstrap-docs-tools: (_require-tools "cargo" "npm")
     npm install --global "pa11y-ci@{{PA11Y_CI_VERSION}}" "markdownlint-cli2@{{MARKDOWNLINT_CLI2_VERSION}}"
 
 # Install every cargo/npm-installable tool `just ci` needs: the docs tools plus
-# the merge-gating cargo subcommands (cargo-deny, cargo-llvm-cov) and the local
-# artifact-budget tool (cargo-sweep). Prints hints
+# the merge-gating cargo subcommands (cargo-deny, cargo-llvm-cov, cargo-nextest)
+# and the local artifact-budget tool (cargo-sweep). Prints hints
 # for the two system tools you install via your package manager.
 bootstrap: bootstrap-docs-tools
     cargo install cargo-deny --locked --version "{{CARGO_DENY_VERSION}}"
@@ -59,13 +60,15 @@ cache-sweep-preview max_size="3GB": _require-cargo-sweep
     cargo sweep --dry-run --maxsize {{max_size}}
 
 # Trim stale build artifacts without a full `cargo clean` (keeps a bounded warm
-# debug cache). Run after comprehensive gates, not focused builds. Coverage and
-# mutants use disposable duplicate target trees; the main tree loses artifacts
-# older than N days first, then its oldest artifacts until it fits max_size.
+# debug cache and preserves compiled third-party crates in target/ and
+# target/llvm-cov-target). Run after comprehensive gates, not focused builds.
 cache-sweep days="3" max_size="3GB": _require-cargo-sweep
-    rm -rf target/llvm-cov-target target/mutants
+    rm -rf target/mutants
+    if cargo llvm-cov --version >/dev/null 2>&1; then cargo llvm-cov clean --workspace; fi
+    if [ -d target ]; then find target -mindepth 3 -maxdepth 4 \( -path 'target/*/build/hpc-compose/*' -o -path 'target/*/build/hpc-compose-*' -o -path 'target/*/incremental/*' \) -mtime +{{days}} -exec rm -rf {} +; fi
     cargo sweep --time {{days}}
     cargo sweep --maxsize {{max_size}}
+    if [ -d target ]; then python3 -c 'import re, subprocess, sys; raw = sys.argv[1].strip().upper(); m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?I?B?)", raw); mult = {"": 1, "B": 1, "K": 1000, "KB": 1000, "KIB": 1024, "M": 1000**2, "MB": 1000**2, "MIB": 1024**2, "G": 1000**3, "GB": 1000**3, "GIB": 1024**3, "T": 1000**4, "TB": 1000**4, "TIB": 1024**4}.get(m.group(2), 0) if m else 0; budget = int(float(m.group(1)) * mult) if m else 0; used = int(subprocess.check_output(["du", "-sk", "target"]).split()[0]) * 1024; budget and used > budget and subprocess.run(["cargo", "clean", "--doc"], check=True)' "{{max_size}}"; fi
 
 # Drop artifacts not built by a currently-installed toolchain. Run after `rustup update`,
 # which orphans the entire previous toolchain's artifacts that `--time` alone won't catch.
@@ -75,17 +78,18 @@ cache-sweep-installed: _require-cargo-sweep
 workflow-check: (_require-tools "actionlint")
     actionlint -color
 
-test:
-    if cargo nextest --version >/dev/null 2>&1; then CARGO_INCREMENTAL=0 cargo nextest run --workspace --locked; else CARGO_INCREMENTAL=0 cargo test --workspace --locked; fi
-
-check: workflow-check
+lint: workflow-check
     cargo fmt --all -- --check
-    CARGO_INCREMENTAL=0 cargo clippy --workspace --all-targets --locked -- -D warnings
-    if cargo nextest --version >/dev/null 2>&1; then CARGO_INCREMENTAL=0 cargo nextest run --workspace --locked; else CARGO_INCREMENTAL=0 cargo test --workspace --locked; fi
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+
+test:
+    if cargo nextest --version >/dev/null 2>&1; then PROPTEST_CASES="${PROPTEST_CASES:-32}" cargo nextest run --workspace --locked && cargo test --workspace --doc --locked; else PROPTEST_CASES="${PROPTEST_CASES:-32}" cargo test --workspace --locked; fi
+
+check: workflow-check lint test
 
 # Run the bounded offline workflow pilot. JSON goes to stdout; no jobs are submitted.
 static-analysis-pilot: (_require-tools "python3")
-    CARGO_INCREMENTAL=0 cargo build --locked --bin hpc-compose
+    cargo build --locked --bin hpc-compose
     python3 scripts/static_analysis_pilot.py --binary target/debug/hpc-compose
 
 # Collect or report a bounded public-repository sample; stdout stays machine-readable.
@@ -102,9 +106,8 @@ docs-check: (_require-tools "mdbook" "lychee" "pa11y-ci" "typos" "markdownlint-c
     python3 -m unittest discover -s skills/hpc-compose/tests -v
     mdbook build docs
     python3 scripts/generate_agent_assets.py --site-dir target/mdbook
-    python3 scripts/generate_agent_assets.py --check --site-dir target/mdbook
-    CARGO_INCREMENTAL=0 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --locked --no-deps
-    CARGO_INCREMENTAL=0 cargo run --locked --features manpage-bin --bin gen-manpages -- --check
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --locked --no-deps
+    cargo run --locked --features manpage-bin --bin gen-manpages -- --check
     typos docs/src docs/brand docs/plans/2026-07-feature-brainstorm.md examples dev-cluster/README.md skills/hpc-compose llms.txt README.md AGENTS.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md
     markdownlint-cli2
     shopt -s globstar nullglob; lychee --no-progress --include-fragments=anchor-only --fallback-extensions md --exclude '^https://github\.com/NicolasSchuler/hpc-compose/edit/main/' --exclude '^https://nicolasschuler\.github\.io/hpc-compose/(raw/|llms-ctx(-full)?\.txt$|agent-command-policy(-v[0-9.]+)?\.json$|schema/)' --exclude '^https://nicolasschuler\.github\.io/hpc-compose/[^#]+\.html#' --exclude-path 'target/mdbook/404\.html$' README.md AGENTS.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md llms.txt dev-cluster/README.md docs/brand/README.md docs/plans/2026-07-feature-brainstorm.md docs/src/**/*.md examples/**/*.md skills/hpc-compose/**/*.md target/mdbook/**/*.html
@@ -113,10 +116,10 @@ docs-check: (_require-tools "mdbook" "lychee" "pa11y-ci" "typos" "markdownlint-c
     python3 -c 'import functools, http.server; http.server.ThreadingHTTPServer.request_queue_size = 128; handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory="target/mdbook"); http.server.ThreadingHTTPServer(("127.0.0.1", 3000), handler).serve_forever()' >/tmp/hpc-compose-docs-http.log 2>&1 & server_pid=$!; trap 'kill "$server_pid"' EXIT; for _ in $(seq 1 30); do if curl -fsS http://127.0.0.1:3000/ >/dev/null; then break; fi; sleep 1; done; python3 scripts/generate_agent_assets.py --check --site-dir target/mdbook --base-url http://127.0.0.1:3000; pa11y-ci --config target/pa11y-ci.json
 
 examples-check: (_require-tools "shellcheck")
-    CARGO_INCREMENTAL=0 cargo build --locked --bin hpc-compose
-    for f in examples/*.yaml; do echo "Validating $f"; env -u CACHE_DIR ./target/debug/hpc-compose validate -f "$f"; done
+    cargo build --locked --bin hpc-compose
+    printf '%s\0' examples/*.yaml | xargs -0 -n 1 -P 8 bash -euo pipefail -c 'echo "Validating $1"; env -u CACHE_DIR ./target/debug/hpc-compose validate -f "$1"' _
     shellcheck install.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh dev-cluster/otp-sim.sh
-    tmpdir="$(mktemp -d)"; trap 'rm -rf "$tmpdir"' EXIT; for f in examples/*.yaml; do echo "Rendering $f"; out="$tmpdir/$(basename "$f" .yaml).sbatch"; env -u CACHE_DIR ./target/debug/hpc-compose render -f "$f" --output "$out"; done; printf '%s\0' "$tmpdir"/*.sbatch | xargs -0 -n 4 -P 8 shellcheck -e SC2034 -x -s bash
+    tmpdir="$(mktemp -d)"; trap 'rm -rf "$tmpdir"' EXIT; printf '%s\0' examples/*.yaml | xargs -0 -n 1 -P 8 bash -euo pipefail -c 'out="$1/$(basename "$2" .yaml).sbatch"; echo "Rendering $2"; env -u CACHE_DIR ./target/debug/hpc-compose render -f "$2" --output "$out"' _ "$tmpdir"; printf '%s\0' "$tmpdir"/*.sbatch | xargs -0 -n 4 -P 8 shellcheck -e SC2034 -x -s bash
 
 # Boot the local single-node Slurm dev cluster and run the real
 # up -> sbatch -> slurmd -> sacct path end to end against every spec under
@@ -166,16 +169,16 @@ fuzz-check:
     cargo fuzz check spec_parser
 
 release-check: _require-cargo-subcommands
-    CARGO_INCREMENTAL=0 cargo test --workspace --locked --test release_metadata
     cargo deny check
-    CARGO_INCREMENTAL=0 cargo llvm-cov --workspace --locked --no-report
+    if cargo nextest --version >/dev/null 2>&1; then cargo llvm-cov nextest --workspace --locked --no-report && cargo test --workspace --doc --locked; else cargo llvm-cov --workspace --locked --no-report; fi
     # Broad core-logic gate (mirrors the CI Coverage job): excludes presentation
     # surfaces so a regression in core planner/runtime/job logic trips here first.
     cargo llvm-cov report --json --summary-only --locked --ignore-filename-regex 'commands/|output/mod\.rs|watch_ui\.rs|term\.rs|progress\.rs|manpages\.rs|main\.rs|cli/|job/model\.rs' --fail-under-lines 92 --fail-under-regions 91 --fail-under-functions 88
     # Strict whole-crate floor (only the four thin declarative shells excluded).
     cargo llvm-cov report --json --summary-only --locked --ignore-filename-regex '(^|/)commands/mod\.rs$|(^|/)cli/commands\.rs$|(^|/)main\.rs$|(^|/)job/model\.rs$' --fail-under-lines 87 --fail-under-regions 87 --fail-under-functions 85
-    rm -rf target/llvm-cov-target
+    cargo llvm-cov clean --workspace
 
-# `release-check` runs `cargo llvm-cov`, which leaves a full duplicate workspace build in
-# target/llvm-cov-target; sweep it (and prune >3d main-tree artifacts) once the suite passes.
-ci: check docs-check examples-check release-check cache-sweep
+# `release-check` runs the full workspace test suite under `cargo llvm-cov`, so
+# `ci` pairs static `lint` with `release-check` instead of running every test
+# twice, then sweeps stale workspace artifacts while keeping compiled deps warm.
+ci: workflow-check lint docs-check examples-check release-check cache-sweep
