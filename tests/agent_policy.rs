@@ -424,7 +424,7 @@ fn forward_safety_scenarios_preserve_agent_boundaries() {
 
     // Recovery observation remains non-mutating; export and cleanup retain their
     // separate local-write/destructive boundaries.
-    for path in ["status", "debug", "checkpoints"] {
+    for path in ["status", "debug"] {
         let decision = decide(&policy, path, &[]);
         assert!(!decision.effects.contains("scheduler-cancel"));
         assert!(!decision.effects.contains("local-delete"));
@@ -440,7 +440,6 @@ fn forward_safety_scenarios_preserve_agent_boundaries() {
         "cache prune",
         "down",
         "cancel",
-        "rendezvous prune",
         "workspace release",
     ] {
         let decision = decide(&policy, path, &["--yes"]);

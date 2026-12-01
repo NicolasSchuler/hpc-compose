@@ -350,10 +350,6 @@ pub(crate) fn clean_confirmation_details(
     details.push(format!("selected tracked paths: {selected_path_count}"));
     if deep && let Some(deep) = &report.deep {
         details.push(format!(
-            "expired rendezvous records: {}",
-            deep.rendezvous.removed.len()
-        ));
-        details.push(format!(
             "orphan runtime dirs: {}",
             deep.orphan_runtime_dirs
                 .iter()

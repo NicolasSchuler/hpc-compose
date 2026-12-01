@@ -14,10 +14,6 @@ use hpc_compose::context::{
 use hpc_compose::diagnostics::{self, NoticeFormat};
 use hpc_compose::job::parse_queue_warn_after_duration;
 use hpc_compose::term;
-use hpc_compose::when::{
-    AfterJobCondition, FreeNodesCondition, TimeWindow, WhenConditions, parse_after_job_condition,
-    parse_duration as parse_when_duration, parse_poll_interval,
-};
 
 mod cache;
 mod completion_values;
@@ -27,7 +23,6 @@ pub(crate) mod doctor;
 pub(crate) mod load;
 pub(crate) mod runtime;
 pub(crate) mod spec;
-mod weather;
 pub(crate) mod workspace;
 
 #[derive(Debug, Clone, Default)]
@@ -241,12 +236,10 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         Commands::Prepare { .. } => Some("image preparation and runtime artifact writes"),
         Commands::Preflight { .. } => Some("preflight runtime and scheduler probing"),
         Commands::Doctor { .. } => Some("doctor runtime and cluster probes"),
-        Commands::Weather { .. } => Some("Slurm scheduler weather queries"),
         Commands::Up { dry_run, .. } => (!*dry_run).then_some("real up submission or local launch"),
         Commands::Test { .. } => Some("test launches and submissions"),
         Commands::Dev { .. } => Some("development launches"),
         Commands::Tmux { .. } => Some("tmux launches"),
-        Commands::When { .. } => Some("conditional scheduler polling and submission"),
         Commands::Alloc { .. } => Some("Slurm allocation"),
         Commands::Status { .. } => Some("Slurm scheduler status queries"),
         Commands::Stats { .. } => Some("Slurm scheduler/accounting statistics queries"),
@@ -284,10 +277,7 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         | Commands::Plan { .. }
         | Commands::MetricsProbe { .. }
         | Commands::Artifacts { .. }
-        | Commands::Replay { .. }
-        | Commands::Checkpoints { .. }
         | Commands::Cache { .. }
-        | Commands::Rendezvous { .. }
         | Commands::Jobs { .. }
         | Commands::Clean { .. }
         | Commands::Context { .. }
@@ -574,24 +564,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     doctor::doctor(format, &binaries, None, cluster_report, cluster_report_out)
                 }
             }
-        }
-        Commands::Weather {
-            format,
-            sinfo_bin,
-            squeue_bin,
-            sshare_bin,
-            sprio_bin,
-        } => {
-            let binaries = resolve_bins(
-                options,
-                &[
-                    ("--sinfo-bin", &sinfo_bin),
-                    ("--squeue-bin", &squeue_bin),
-                    ("--sshare-bin", &sshare_bin),
-                    ("--sprio-bin", &sprio_bin),
-                ],
-            )?;
-            weather::weather(format, &binaries)
         }
         Commands::Up {
             launch,
@@ -888,106 +860,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 options.quiet,
             )
         }
-        Commands::When {
-            launch,
-            partition,
-            free_nodes,
-            after_job,
-            after_job_condition,
-            between,
-            poll_interval,
-            timeout,
-            script_out,
-            sbatch_bin,
-            srun_bin,
-            sinfo_bin,
-            squeue_bin,
-            sacct_bin,
-            allow_resume_changes,
-            detach,
-            watch_mode,
-            hold_on_exit,
-            format,
-        } => {
-            if format.is_some() && !detach {
-                return usage_error("when --format requires --detach");
-            }
-            let free_nodes = match free_nodes {
-                Some(0) => return usage_error("when --free-nodes must be greater than zero"),
-                Some(minimum_idle_nodes) => {
-                    let partition = partition.clone().ok_or_else(|| {
-                        hpc_compose::exit::UsageError::new("when --free-nodes requires --partition")
-                    })?;
-                    Some(FreeNodesCondition {
-                        partition,
-                        minimum_idle_nodes,
-                    })
-                }
-                None => None,
-            };
-            if after_job.is_none() && after_job_condition != "afterany" {
-                return usage_error("when --after-job-condition requires --after-job");
-            }
-            let after_job = match after_job {
-                Some(job_id) => {
-                    validate_when_job_id(&job_id)?;
-                    Some(AfterJobCondition {
-                        job_id,
-                        condition: parse_after_job_condition(&after_job_condition)?,
-                    })
-                }
-                None => None,
-            };
-            let time_window = between.as_deref().map(TimeWindow::parse).transpose()?;
-            let conditions = WhenConditions {
-                free_nodes,
-                after_job,
-                time_window,
-            };
-            if conditions.is_empty() {
-                return usage_error(
-                    "when requires at least one of --free-nodes, --after-job, or --between",
-                );
-            }
-            let poll_interval = parse_poll_interval(Some(&poll_interval))?;
-            let timeout = timeout.as_deref().map(parse_when_duration).transpose()?;
-            let context = resolve_ctx(
-                options,
-                launch.file,
-                &[
-                    ("--enroot-bin", &launch.enroot_bin),
-                    ("--sbatch-bin", &sbatch_bin),
-                    ("--srun-bin", &srun_bin),
-                    ("--sinfo-bin", &sinfo_bin),
-                    ("--squeue-bin", &squeue_bin),
-                    ("--sacct-bin", &sacct_bin),
-                    ("--apptainer-bin", &launch.apptainer_bin),
-                    ("--singularity-bin", &launch.singularity_bin),
-                    ("--huggingface-cli-bin", &launch.huggingface_cli_bin),
-                ],
-            )?;
-            runtime::when(
-                context,
-                conditions,
-                poll_interval,
-                timeout,
-                script_out,
-                runtime::PrepareFlags {
-                    keep_failed_prep: launch.keep_failed_prep,
-                    skip_prepare: launch.skip_prepare,
-                    force_rebuild: launch.force_rebuild,
-                    no_preflight: launch.no_preflight,
-                },
-                runtime::WhenOptions {
-                    allow_resume_changes,
-                    detach,
-                    quiet: options.quiet,
-                },
-                watch_mode,
-                hold_on_exit,
-                format,
-            )
-        }
         Commands::Alloc {
             launch,
             mut command,
@@ -1181,26 +1053,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
             )?;
             runtime::watch(context, job_id, service, lines, watch_mode, hold_on_exit)
-        }
-        Commands::Replay {
-            file,
-            job_id,
-            service,
-            speed,
-            lines,
-            watch_mode,
-            format,
-        } => {
-            let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
-            runtime::replay(context, job_id, service, speed, lines, watch_mode, format)
-        }
-        Commands::Checkpoints {
-            file,
-            job_id,
-            format,
-        } => {
-            let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
-            runtime::checkpoints(context, job_id, format)
         }
         Commands::Debug {
             file,
@@ -1446,17 +1298,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 },
             )
         }
-        Commands::Rendezvous { command } => {
-            let cache_dir = match runtime::rendezvous_cmd::explicit_cache_dir(&command) {
-                Some(path) => path.to_path_buf(),
-                None => {
-                    let context =
-                        resolve_command_context(options, None, BinaryOverrides::default(), None)?;
-                    context.cache_dir.value
-                }
-            };
-            runtime::rendezvous_cmd::run(command, cache_dir)
-        }
         Commands::Cache { command } => match command {
             CacheCommands::List { cache_dir, format } => {
                 let cache_dir = match cache_dir {
@@ -1554,9 +1395,9 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             if !dry_run {
                 let action = if deep {
                     if all {
-                        "remove tracked job residue except the latest run, expired rendezvous records, and orphaned per-job runtime cache dirs"
+                        "remove tracked job residue except the latest run and orphaned per-job runtime cache dirs"
                     } else {
-                        "remove tracked job residue by age, expired rendezvous records, and orphaned per-job runtime cache dirs"
+                        "remove tracked job residue by age and orphaned per-job runtime cache dirs"
                     }
                 } else if all {
                     "remove tracked job directories except the latest one"
@@ -1707,22 +1548,6 @@ fn cancel_confirmation_action(command: &str, job_id: Option<&str>, purge_cache: 
     } else {
         format!("{command} {target}")
     }
-}
-
-fn validate_when_job_id(job_id: &str) -> Result<()> {
-    let valid_decimal =
-        |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
-    let valid = if let Some((job, task)) = job_id.split_once('_') {
-        valid_decimal(job) && valid_decimal(task)
-    } else {
-        valid_decimal(job_id)
-    };
-    if !valid {
-        return usage_error(
-            "when --after-job must be a Slurm job id like 12345 or array task id like 12345_7",
-        );
-    }
-    Ok(())
 }
 
 fn ensure_run_image_mode_uses_separator(options: &GlobalCommandOptions) -> Result<()> {
@@ -1931,16 +1756,6 @@ fn explicit_huggingface_cli_bin(
         .map(|(_, value)| (*value).to_string())
 }
 
-/// Convenience wrapper that resolves per-command binary overrides and then
-/// only the resolved binary paths (skipping the rest of the [`ResolvedContext`]).
-fn resolve_bins(
-    options: &GlobalCommandOptions,
-    explicit_binaries: &[(&str, &str)],
-) -> Result<hpc_compose::context::ResolvedBinaries> {
-    let overrides = resolve_binary_overrides(options, explicit_binaries);
-    resolve_command_binaries(options, overrides)
-}
-
 fn resolve_command_binaries(
     options: &GlobalCommandOptions,
     binary_overrides: BinaryOverrides,
@@ -2035,13 +1850,6 @@ const BINARY_OVERRIDE_ENTRIES: &[BinaryOverrideEntry] = &[
         },
     },
     BinaryOverrideEntry {
-        flag: "--sinfo-bin",
-        setter: |mut o, v| {
-            o.sinfo = Some(v);
-            o
-        },
-    },
-    BinaryOverrideEntry {
         flag: "--squeue-bin",
         setter: |mut o, v| {
             o.squeue = Some(v);
@@ -2066,20 +1874,6 @@ const BINARY_OVERRIDE_ENTRIES: &[BinaryOverrideEntry] = &[
         flag: "--scancel-bin",
         setter: |mut o, v| {
             o.scancel = Some(v);
-            o
-        },
-    },
-    BinaryOverrideEntry {
-        flag: "--sshare-bin",
-        setter: |mut o, v| {
-            o.sshare = Some(v);
-            o
-        },
-    },
-    BinaryOverrideEntry {
-        flag: "--sprio-bin",
-        setter: |mut o, v| {
-            o.sprio = Some(v);
             o
         },
     },

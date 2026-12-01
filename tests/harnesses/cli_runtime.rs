@@ -3,8 +3,6 @@ mod support;
 
 #[path = "../cli_cache.rs"]
 mod cli_cache;
-#[path = "../cli_canary_rendezvous.rs"]
-mod cli_canary_rendezvous;
 #[path = "../cli_dev_workflow.rs"]
 mod cli_dev_workflow;
 #[path = "../cli_doctor_readiness.rs"]

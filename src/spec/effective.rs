@@ -14,7 +14,6 @@ use super::observability::{
     DEFAULT_WATCHDOG_MEMORY_RESIDENT_ABOVE_PCT, MetricsCollector, NotifyEvent, WatchdogAction,
     WatchdogConfig, WatchdogResourceConfig, normalize_notify_events,
 };
-use super::rendezvous::{RendezvousClientConfig, ServiceRendezvousConfig};
 use super::service::{CommandSpec, DependencyCondition, ServiceAssertSpec};
 use super::slurm::{
     JobDependencyCondition, JobDependencyMode, ParallelismConfig, ServiceEventHookSpec,
@@ -138,8 +137,6 @@ pub struct EffectiveSlurmConfig {
     pub setup: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub submit_args: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rendezvous: Option<RendezvousClientConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallelism: Option<ParallelismConfig>,
 }
@@ -329,8 +326,6 @@ pub struct EffectiveServiceSlurmConfig {
     pub hooks: Vec<ServiceEventHookSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scratch: Option<ServiceScratchConfig>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rendezvous: Option<ServiceRendezvousConfig>,
     pub failure_policy: EffectiveFailurePolicyConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallelism: Option<ParallelismConfig>,
@@ -551,7 +546,6 @@ impl ComposeSpec {
                         epilogue: service.slurm.epilogue.clone(),
                         hooks: service.slurm.hooks.clone(),
                         scratch: service.slurm.scratch.clone(),
-                        rendezvous: service.slurm.rendezvous.clone(),
                         failure_policy: EffectiveFailurePolicyConfig::from_policy(
                             &normalized_policy,
                         ),
@@ -649,7 +643,6 @@ impl ComposeSpec {
                     }),
                 setup: self.slurm.setup.clone(),
                 submit_args: self.slurm.submit_args.clone(),
-                rendezvous: self.slurm.rendezvous.clone(),
                 parallelism: self.slurm.parallelism.clone(),
             },
             services,

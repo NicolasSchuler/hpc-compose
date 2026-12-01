@@ -8,7 +8,7 @@ Apply the highest matching authorization tier. `sensitive-output` is an independ
 
 May run automatically when its independent sensitive-output guard is also satisfied.
 
-`cache`, `cache inspect`, `cache list`, `checkpoints`, `completions`, `config`, `context`, `debug`, `diff`, `doctor`, `doctor fabric-smoke`, `doctor mpi-smoke`, `doctor readiness`, `explain`, `inspect`, `jobs`, `jobs list`, `lint`, `logs`, `plan`, `preflight`, `ps`, `pull`, `reach`, `render`, `rendezvous`, `rendezvous list`, `rendezvous resolve`, `replay`, `schema`, `stats`, `status`, `validate`, `watch`, `weather`, `workspace`.
+`cache`, `cache inspect`, `cache list`, `completions`, `config`, `context`, `debug`, `diff`, `doctor`, `doctor fabric-smoke`, `doctor mpi-smoke`, `doctor readiness`, `explain`, `inspect`, `jobs`, `jobs list`, `lint`, `logs`, `plan`, `preflight`, `ps`, `pull`, `reach`, `render`, `schema`, `stats`, `status`, `validate`, `watch`, `workspace`.
 
 ## 2. `scoped-local-mutation`
 
@@ -20,19 +20,19 @@ Requires authorization for the named local write scope.
 
 Requires explicit authorization before executing workload code or changing an external non-scheduler resource.
 
-`dev`, `prepare`, `rendezvous register`, `test`, `tmux`, `workspace allocate`, `workspace extend`.
+`dev`, `prepare`, `test`, `tmux`, `workspace allocate`, `workspace extend`.
 
 ## 4. `explicit-quota`
 
 Requires explicit authorization for scheduler submission, allocation, or quota consumption.
 
-`alloc`, `notebook`, `run`, `shell`, `up`, `when`.
+`alloc`, `notebook`, `run`, `shell`, `up`.
 
 ## 5. `explicit-destructive`
 
 Requires explicit authorization for deletion, cancellation, requeue, or other destructive mutation.
 
-`cache prune`, `cancel`, `clean`, `down`, `rendezvous prune`, `workspace release`.
+`cache prune`, `cancel`, `clean`, `down`, `workspace release`.
 
 ## Complete flag overrides
 

@@ -353,7 +353,6 @@
           "items": { "$ref": "#/definitions/lineSafeString" },
           "description": "Raw SBATCH pass-through lines for options without a typed field. Planner-owned first-class flags are rejected; remaining entries are line-safe but not otherwise validated against Slurm semantics."
         },
-        "rendezvous": { "$ref": "#/definitions/rendezvousClient" },
         "parallelism": { "$ref": "#/definitions/parallelism" }
       }
     },
@@ -490,67 +489,6 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 100
-        }
-      }
-    },
-    "rendezvousName": {
-      "type": "string",
-      "pattern": "^[A-Za-z0-9_.-]+$"
-    },
-    "rendezvousClient": {
-      "oneOf": [
-        { "$ref": "#/definitions/rendezvousName" },
-        {
-          "type": "array",
-          "items": { "$ref": "#/definitions/rendezvousName" },
-          "minItems": 1
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["discover"],
-          "properties": {
-            "discover": {
-              "oneOf": [
-                { "$ref": "#/definitions/rendezvousName" },
-                {
-                  "type": "array",
-                  "items": { "$ref": "#/definitions/rendezvousName" },
-                  "minItems": 1
-                }
-              ]
-            },
-            "timeout_seconds": { "$ref": "#/definitions/positiveInteger" },
-            "require": { "type": "boolean" }
-          }
-        }
-      ]
-    },
-    "serviceRendezvous": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "register": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["name", "port"],
-          "properties": {
-            "name": { "$ref": "#/definitions/rendezvousName" },
-            "port": { "$ref": "#/definitions/positiveInteger" },
-            "protocol": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9.+-]+$"
-            },
-            "path": {
-              "type": "string",
-              "pattern": "^$|^/"
-            },
-            "ttl_seconds": { "$ref": "#/definitions/positiveInteger" },
-            "metadata": {
-              "type": "object",
-              "additionalProperties": { "type": "string" }
-            }
-          }
         }
       }
     },
@@ -855,7 +793,6 @@
           "items": { "$ref": "#/definitions/serviceEventHook" }
         },
         "scratch": { "$ref": "#/definitions/serviceScratch" },
-        "rendezvous": { "$ref": "#/definitions/serviceRendezvous" },
         "parallelism": { "$ref": "#/definitions/parallelism" }
       }
     },

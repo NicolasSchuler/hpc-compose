@@ -1310,7 +1310,7 @@ pub(crate) fn context(
                 term::styled_label(
                     "binaries",
                     &format!(
-                        "enroot={} ({:?}) sbatch={} ({:?}) srun={} ({:?}) squeue={} ({:?}) sacct={} ({:?}) sstat={} ({:?}) scancel={} ({:?}) sshare={} ({:?}) sprio={} ({:?})",
+                        "enroot={} ({:?}) sbatch={} ({:?}) srun={} ({:?}) squeue={} ({:?}) sacct={} ({:?}) sstat={} ({:?}) scancel={} ({:?})",
                         output.binaries.enroot.value,
                         output.binaries.enroot.source,
                         output.binaries.sbatch.value,
@@ -1325,10 +1325,6 @@ pub(crate) fn context(
                         output.binaries.sstat.source,
                         output.binaries.scancel.value,
                         output.binaries.scancel.source,
-                        output.binaries.sshare.value,
-                        output.binaries.sshare.source,
-                        output.binaries.sprio.value,
-                        output.binaries.sprio.source,
                     )
                 )
             );
@@ -1484,8 +1480,6 @@ mod tests {
             sacct: resolved("sacct"),
             sstat: resolved("sstat"),
             scancel: resolved("scancel"),
-            sshare: resolved("sshare"),
-            sprio: resolved("sprio"),
             ssh: resolved("ssh"),
             rsync: resolved("rsync"),
         }
@@ -1837,14 +1831,6 @@ services:
             },
             scancel: ResolvedValue {
                 value: "scancel".to_string(),
-                source: ValueSource::Builtin,
-            },
-            sshare: ResolvedValue {
-                value: "sshare".to_string(),
-                source: ValueSource::Builtin,
-            },
-            sprio: ResolvedValue {
-                value: "sprio".to_string(),
                 source: ValueSource::Builtin,
             },
             ssh: ResolvedValue {

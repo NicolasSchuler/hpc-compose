@@ -18,7 +18,6 @@ hpc-compose status -f compose.yaml --verify
 hpc-compose ps -f compose.yaml
 hpc-compose watch -f compose.yaml
 hpc-compose watch -f compose.yaml --hold-on-exit always
-hpc-compose replay -f compose.yaml --speed 10
 hpc-compose watch -f compose.yaml --watch-mode line
 hpc-compose logs -f compose.yaml --follow
 hpc-compose logs -f compose.yaml --grep 'error|oom' --since 30m
@@ -32,7 +31,6 @@ hpc-compose diff 12345 12346 -f compose.yaml
 | `status` | Scheduler state, batch log path, runtime paths, and failure-policy state. Add `--verify` when reconnecting after a laptop, SSH, or watch session was interrupted. |
 | `ps` | Stable per-service snapshot with readiness, status, restart counters, and log path. |
 | `watch` | Live terminal UI; falls back to line-oriented output on non-interactive terminals. |
-| `replay` | Best-effort DVR for a tracked run, reconstructed from existing runtime artifacts. |
 | `logs` | Text log output, optionally focused, searched, or coarsely time-filtered. |
 | `stats` | Tracked metrics, Slurm step statistics, and optional accounting rollups. |
 | `diff` | Compact comparison between two tracked submissions. |
@@ -76,7 +74,7 @@ Use `--hold-on-exit never|failure|always` on `up` or `watch` to control whether 
 
 The `r` restart action writes a request consumed by the local supervisor, the same mechanism `hpc-compose dev` uses for file-watch reloads; it applies to local supervised jobs and is reported as unavailable for Slurm batch jobs. Run `hpc-compose dev --tui` to get this live view during a dev session: file-watching keeps reloading changed services in the background while the watch UI (including `r` for an on-demand restart) runs in the foreground. Without `--tui`, `dev` keeps its line-oriented output, which is friendlier for CI and logs.
 
-The watch and replay views repaint only the rows that change between refreshes, which keeps the display flicker-free and minimizes bytes sent over SSH. Two environment variables tune the live view:
+The watch view repaints only the rows that change between refreshes, which keeps the display flicker-free and minimizes bytes sent over SSH. Two environment variables tune the live view:
 
 | Variable | Effect |
 | --- | --- |
@@ -106,62 +104,7 @@ the scheduler supplies them, even while the job remains pending. A pending
 reason explains what the scheduler is waiting for; it does not establish that
 the application has stalled.
 
-In watch and replay, the service list follows keyboard selection when the
-services do not all fit. Compact layouts reserve room for the selected log and
-keyboard controls. Use line mode or `logs --lines 200` when a very small terminal
-cannot show enough context.
-
-## Replay
-
-`hpc-compose replay` reconstructs a best-effort execution timeline after the run. It reuses the watch-style view, but reads only artifacts that already exist under the tracked job directory. This makes it useful for rewinding to the time a service failed, comparing the nearest prior metrics sample, or sharing a deterministic text/JSON summary without querying Slurm again.
-
-```bash
-hpc-compose replay -f compose.yaml
-hpc-compose replay -f compose.yaml --speed 10
-hpc-compose replay -f compose.yaml --job-id 12345 --service trainer
-hpc-compose replay -f compose.yaml --format json
-```
-
-Replay controls:
-
-| Key | Action |
-| --- | --- |
-| `Space` | Pause or play the replay. |
-| `+` / `-` | Move between speed presets such as `1x`, `10x`, and `100x`. |
-| `Left` / `Right` | Seek backward or forward by five seconds. |
-| `[` / `]` | Jump to the previous or next reconstructed event. |
-| `Home` / `End` | Jump to the first or final replay frame. |
-| `/`, `f`, `a`, `w`, `o`, `PgUp`, `PgDn`, `q` | Same filter, find, log-pane, wrap, sort, scroll, and quit behavior as `watch`. |
-
-A timeline scrubber under the header shows the playback cursor and reconstructed event ticks between the start and end of the run.
-
-Replay data sources:
-
-| Source | What replay uses | Fidelity notes |
-| --- | --- | --- |
-| `state.json` | Final per-service state, start/finish times, exit code fallback, placement metadata | This file is overwritten during the run, so intermediate readiness and scheduler transitions are not exact. |
-| `service-exits/*.jsonl` | Append-only service exit markers and restart evidence | Multiple exits reconstruct failure/restart sequences, but accepted restart relaunch time is inferred. |
-| `metrics/*.jsonl` | Historical GPU and Slurm sampler rows | Replay shows the latest metrics sample at or before the cursor and never displays future metrics as current. |
-| `logs/*.log` | Service log tails in the replay UI | Service logs do not include guaranteed per-line timestamps, so log panes are contextual tails, not exact log-time scrubbing. |
-| Scheduler commands | Not queried during replay | Historical queue state, pending reason changes, and accounting gaps are not reconstructed. |
-
-Use `--format json` when notebooks or dashboards need the reconstructed events, frame summaries, artifact paths, and fidelity notes.
-
-## Checkpoints
-
-`hpc-compose checkpoints` reports the attempt and requeue history of a tracked job from LOCAL tracked state only. It contacts no scheduler and reads nothing from the cluster filesystem, so it is safe to run from a laptop against a synced tracked directory.
-
-```bash
-hpc-compose checkpoints -f compose.yaml
-hpc-compose checkpoints --job-id 12345
-hpc-compose checkpoints --format json
-```
-
-The history derives from the per-attempt `state.json` files written under `.hpc-compose/<job>/attempts/<n>/`. These per-attempt directories are produced only when `x-slurm.resume` is configured and the job is requeued: each requeue records a new 0-based attempt index (`attempts = highest index + 1`, `requeues = attempts - 1`). A non-resume job has no `attempts/` directory and writes a single top-level `state.json`, which `checkpoints` reports as one attempt with zero requeues and no per-attempt index.
-
-For each attempt, the command reports the earliest service start, the latest service finish, the derived duration, the job status, and the job exit code. A missing or unreadable per-attempt `state.json` is skipped and surfaced under `degraded[]` rather than failing the command, and a gap in the 0-based attempt indices (for example, an early attempt reaped by retention) is flagged as a truncated history so requeue counts are not silently miscounted.
-
-`--format json` emits one object: `{job_id, compose_file, submitted_at, resume_configured, attempts, requeues, current_attempt, is_resume, resume_dir, entries[], degraded[]}`. This is distinct from the `artifacts --bundle checkpoints` export, which copies model checkpoint files rather than describing attempt history. See [Artifacts and Resume](artifacts-and-resume.md) for the attempt directory layout.
+In `watch`, the service list follows keyboard selection when the services do not all fit. Compact layouts reserve room for the selected log and keyboard controls. Use line mode or `logs --lines 200` when a very small terminal cannot show enough context.
 
 ## Logs
 
@@ -299,4 +242,3 @@ hpc-compose diff --against-spec --fail-on-change && hpc-compose up
 - [Troubleshoot a Failed Run](troubleshooting.md)
 - [Manage the Cache and Clean Up](cache-management.md)
 - [Artifacts and Resume](artifacts-and-resume.md)
-- [Observe Capacity and Gate Submission](canary-runs.md)

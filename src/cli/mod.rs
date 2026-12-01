@@ -12,7 +12,7 @@ mod help;
 pub use crate::term::ColorPolicy;
 pub use commands::{
     CacheCommands, Cli, Commands, CompletionValueKind, DoctorCommands, JobsCommands,
-    NotebookCommands, RendezvousCommands, RuntimeLaunchArgs, WorkspaceCommands, WorkspaceToolArgs,
+    NotebookCommands, RuntimeLaunchArgs, WorkspaceCommands, WorkspaceToolArgs,
 };
 pub use help::examples_for_path;
 

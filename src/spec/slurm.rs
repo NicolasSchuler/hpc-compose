@@ -14,7 +14,6 @@ use super::raw_options::{
     ExtraSrunArgConflictContext, SubmitArgConflictContext, validate_extra_srun_arg_conflicts,
     validate_submit_arg_conflicts,
 };
-use super::rendezvous::{RendezvousClientConfig, ServiceRendezvousConfig};
 use super::storage::{
     ArtifactCollectPolicy, ArtifactsConfig, BurstBufferConfig, CleanupConfig, ResumeConfig,
     ScratchConfig, ServiceScratchConfig, StageInConfig, StageOutConfig,
@@ -212,8 +211,6 @@ pub struct SlurmConfig {
     pub setup: Vec<String>,
     #[serde(default)]
     pub submit_args: Vec<String>,
-    #[serde(default)]
-    pub rendezvous: Option<RendezvousClientConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallelism: Option<ParallelismConfig>,
 }
@@ -377,8 +374,6 @@ pub struct ServiceSlurmConfig {
     pub hooks: Vec<ServiceEventHookSpec>,
     #[serde(default)]
     pub scratch: Option<ServiceScratchConfig>,
-    #[serde(default)]
-    pub rendezvous: Option<ServiceRendezvousConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallelism: Option<ParallelismConfig>,
 }
@@ -1063,9 +1058,6 @@ impl SlurmConfig {
         if let Some(notify) = &self.notify {
             notify.validate(self.array.is_some())?;
         }
-        if let Some(rendezvous) = &self.rendezvous {
-            rendezvous.validate()?;
-        }
         validate_parallelism(
             self.parallelism.as_ref(),
             self.nodes,
@@ -1125,9 +1117,6 @@ impl SlurmConfig {
             notify.interpolate(vars)?;
         }
         interpolate_vec_strings(&mut self.submit_args, vars)?;
-        if let Some(rendezvous) = &mut self.rendezvous {
-            rendezvous.interpolate(vars)?;
-        }
         Ok(())
     }
 }
@@ -1262,9 +1251,6 @@ impl ServiceSlurmConfig {
         for (index, hook) in self.hooks.iter().enumerate() {
             hook.validate(&format!("service '{service_name}' x-slurm.hooks[{index}]"))?;
         }
-        if let Some(rendezvous) = &self.rendezvous {
-            rendezvous.validate(service_name)?;
-        }
         validate_parallelism(
             self.parallelism.as_ref(),
             self.nodes,
@@ -1371,9 +1357,6 @@ impl ServiceSlurmConfig {
         interpolate_vec_strings(&mut self.extra_srun_args, vars)?;
         if let Some(mpi) = &mut self.mpi {
             mpi.interpolate(vars)?;
-        }
-        if let Some(rendezvous) = &mut self.rendezvous {
-            rendezvous.interpolate(vars)?;
         }
         Ok(())
     }

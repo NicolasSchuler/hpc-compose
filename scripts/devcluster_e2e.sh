@@ -337,17 +337,13 @@ pass "artifacts exported the declared bundles"
 note "Read-side smoke pack"
 [[ -n "$hello_jobid" ]] || fail "hello.yaml did not run (no job id for the read-side pack)"
 hello_rel=".tmp/devcluster-e2e/specs/hello.yaml"
-inctr hpc-compose replay --job-id "$hello_jobid" -f "$hello_rel" --watch-mode line >/dev/null 2>&1 \
-  || fail "replay failed for job $hello_jobid"
 inctr hpc-compose debug --job-id "$hello_jobid" -f "$hello_rel" >/dev/null 2>&1 \
   || fail "debug failed for job $hello_jobid"
-inctr hpc-compose checkpoints --job-id "$hello_jobid" -f "$hello_rel" >/dev/null 2>&1 \
-  || fail "checkpoints failed for job $hello_jobid"
 inctr hpc-compose jobs list 2>&1 | grep -qw "$hello_jobid" \
   || fail "jobs list did not include tracked job $hello_jobid"
 inctr hpc-compose clean -f "$hello_rel" --all --dry-run >/dev/null 2>&1 \
   || fail "clean --all --dry-run failed"
-pass "replay/debug/checkpoints/jobs/clean render over a real run"
+pass "debug/jobs/clean render over a real run"
 
 # --- 3b'. metrics-probe: exercise the real perf_event_open / NVML probe ------
 # The unit suite only drives mocks; this runs the genuine SYS_perf_event_open
@@ -407,20 +403,9 @@ printf '%s' "$dry_json" | grep -q '"job_id": null' \
 pass "dry-run JSON reports submitted=false, job_id=null"
 inctr rm -f "$rendered" >/dev/null 2>&1 || true
 
-# --- 3d. read-side affordances over the live scheduler (weather, diff) -------
-# Cheap reads that the unit suite can only fake: weather aggregates live
-# sinfo/squeue (sshare/sprio degrade to null on this build), and diff compares two
-# real tracked runs.
-note "Read-side affordance pack (weather, diff)"
-weather_text="$(inctr hpc-compose weather 2>&1)" || fail "weather failed"
-printf '%s' "$weather_text" | grep -q 'CLUSTER WEATHER' \
-  || { printf '%s' "$weather_text" | sed 's/^/    | /' >&2; fail "weather text missing the header"; }
-printf '%s' "$weather_text" | grep -qE 'Nodes: [0-9]+/[0-9]+ free' \
-  || fail "weather text missing the node summary"
-weather_json="$(inctr hpc-compose weather --format json 2>&1)" || fail "weather --format json failed"
-printf '%s' "$weather_json" | grep -q '"condition"' || fail "weather json missing condition"
-printf '%s' "$weather_json" | grep -q '"total_nodes": 1' || fail "weather json missing the node count"
-pass "weather renders live node/queue signals (text + json)"
+# --- 3d. read-side affordances over the live scheduler (diff) ----------------
+# diff compares two real tracked runs.
+note "Read-side affordance pack (diff)"
 
 # diff needs two real runs of the same spec: reuse the generic-loop hello job and
 # submit one more, then assert a pairwise render and an N-way matrix.
@@ -457,7 +442,7 @@ mkdir -p "$work_specs_dir/_extra"
 cp "${extra_specs[@]}" "$work_specs_dir/_extra"/
 # Every _extra spec must be handled by a block below; fail loudly on a new one so
 # it can never be silently skipped (mirrors the generic loop's spec registry).
-handled_extra=(array.yaml long-running.yaml dep-producer.yaml dep-consumer.yaml resume.yaml when.yaml watch-tui.yaml test-pass.yaml test-fail.yaml down.yaml)
+handled_extra=(array.yaml long-running.yaml dep-producer.yaml dep-consumer.yaml resume.yaml watch-tui.yaml test-pass.yaml test-fail.yaml down.yaml)
 for ex in "${extra_specs[@]}"; do
   exb="$(basename "$ex")"
   found=0
@@ -626,32 +611,7 @@ printf '%s' "$reuse_out" | grep -qF 'using active Slurm allocation' \
   || { printf '%s\n' "$reuse_out" | sed 's/^/    | /' >&2; fail "run did not reuse the active allocation"; }
 pass "run reuses the active allocation via srun (not a fresh sbatch)"
 
-# 4f. when: evaluate live scheduler conditions WITHOUT submitting. An impossible
-# --free-nodes on a single-node cluster means `when` checks once (--timeout 0s),
-# declines, exits nonzero, and submits nothing.
-note "When block (conditions unmet -> no submission)"
-when_rel=".tmp/devcluster-e2e/specs/_extra/when.yaml"
-when_acct_before="$(wait_for_sacct_count_stable)"
-when_out="$(mktemp)"
-when_status=0
-inctr hpc-compose when -f "$when_rel" --partition compose --free-nodes 9999 --timeout 0s \
-  --skip-prepare --no-preflight >"$when_out" 2>&1 || when_status=$?
-if [[ "$when_status" == 0 ]]; then
-  sed 's/^/    | /' "$when_out" >&2; rm -f "$when_out"
-  fail "when unexpectedly succeeded; it should decline the unmet condition"
-fi
-grep -qi 'conditions were not satisfied' "$when_out" \
-  || { sed 's/^/    | /' "$when_out" >&2; rm -f "$when_out"; fail "when did not report the unmet condition"; }
-if grep -q 'Submitted batch job' "$when_out"; then
-  rm -f "$when_out"; fail "when submitted a job despite the unmet condition"
-fi
-rm -f "$when_out"
-when_acct_after="$(wait_for_sacct_count_stable)"
-[[ "$when_acct_after" == "$when_acct_before" ]] \
-  || fail "when changed the accounting job count ($when_acct_before -> $when_acct_after)"
-pass "when evaluated live conditions, declined, and submitted nothing"
-
-# 4g. watch TUI: drive the interactive crossterm UI under a pseudo-terminal
+# 4f. watch TUI: drive the interactive crossterm UI under a pseudo-terminal
 # (pty-run.py) against a live job. The job succeeds, so the TUI auto-exits
 # (hold-on-exit defaults to failure); assert it ENTERED (1049h) and RESTORED
 # (1049l) the alternate screen -- i.e. it did not leave the terminal dirty.

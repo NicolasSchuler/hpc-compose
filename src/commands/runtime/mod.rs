@@ -34,14 +34,12 @@ use hpc_compose::runtime_plan::{RuntimePlan, base_image_path_for_backend};
 use hpc_compose::spec::{
     MetricsCollector, MetricsConfig, SignalShellTarget, parse_slurm_time_limit,
 };
-use hpc_compose::when::{MonitorOptions, RealMonitorRuntime, WhenConditions, monitor_until_ready};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::commands::load::{self, load_discovered_cluster_profile};
 use crate::domain::{extract_human_sbatch_job_id, service_step_name, service_token};
 use crate::output;
-pub(crate) use crate::output::runtime::WhenSubmitOutput;
 use crate::progress::{PrepareProgress, ProgressReporter};
 use crate::tracked_paths::{
     ALLOCATION_DIR_NAME, LEGACY_ACTIVE_ALLOCATION_NODELIST_FILE_NAME, METADATA_DIR_NAME,
@@ -58,7 +56,6 @@ pub(crate) use resources::ResourceCliOptions;
 // Command-family submodules. The launch/submit core and cross-cutting helpers
 // stay in this facade for now; children import only the specific helpers they
 // need, keeping their dependency boundaries visible.
-mod checkpoints;
 pub(crate) mod debug;
 mod dev;
 pub(crate) mod exec;
@@ -67,10 +64,8 @@ mod lifecycle;
 pub(crate) mod pull;
 pub(crate) mod reach;
 mod remote;
-pub(crate) mod rendezvous_cmd;
 mod ssh_hint;
 
-pub(crate) use checkpoints::*;
 pub(crate) use debug::*;
 pub(crate) use dev::*;
 pub(crate) use exec::*;
@@ -81,7 +76,7 @@ pub(crate) use reach::*;
 pub(crate) use remote::*;
 
 /// Bundle of the four preparation-related flags shared across the runtime
-/// launch command family (`up`, `test`, `dev`, `tmux`, `when`,
+/// launch command family (`up`, `test`, `dev`, `tmux`,
 /// `alloc`, `run`, and the internal `launch`/prepare helpers).
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PrepareFlags {
@@ -118,14 +113,6 @@ pub(crate) struct UpOptions {
     pub detach: bool,
     pub watch_queue: bool,
     pub print_endpoints: bool,
-    pub quiet: bool,
-}
-
-/// The three boolean toggles of the `when` command.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct WhenOptions {
-    pub allow_resume_changes: bool,
-    pub detach: bool,
     pub quiet: bool,
 }
 
@@ -1717,130 +1704,6 @@ where
         record_options,
         output_format,
     })
-}
-
-fn validate_when_plan_conditions(plan: &RuntimePlan, conditions: &WhenConditions) -> Result<()> {
-    if let Some(condition) = &conditions.free_nodes {
-        let Some(plan_partition) = plan.slurm.partition.as_deref() else {
-            bail!("--free-nodes requires x-slurm.partition to be set in the compose file");
-        };
-        if plan_partition != condition.partition {
-            bail!(
-                "--partition {} must match x-slurm.partition {} for --free-nodes",
-                condition.partition,
-                plan_partition
-            );
-        }
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn when(
-    context: ResolvedContext,
-    conditions: WhenConditions,
-    poll_interval: std::time::Duration,
-    timeout: Option<std::time::Duration>,
-    script_out: Option<PathBuf>,
-    flags: PrepareFlags,
-    options: WhenOptions,
-    watch_mode: WatchMode,
-    hold_on_exit: HoldOnExit,
-    format: Option<OutputFormat>,
-) -> Result<()> {
-    let WhenOptions {
-        allow_resume_changes,
-        detach,
-        quiet,
-    } = options;
-    let output_format = output::resolve_output_format(format);
-    let _up_lock = acquire_up_invocation_lock(&context.compose_file.value)?;
-    let prepared = prepare_slurm_submission(
-        &context,
-        script_out,
-        None,
-        flags,
-        !detach,
-        allow_resume_changes,
-        output_format,
-        quiet,
-        |plan| validate_when_plan_conditions(plan, &conditions),
-    )?;
-
-    if output_format == OutputFormat::Text && !quiet {
-        println!("waiting for conditions:");
-        for description in condition_descriptions(&conditions) {
-            println!("  - {description}");
-        }
-    }
-
-    let monitor_options = MonitorOptions {
-        conditions,
-        poll_interval,
-        timeout,
-        sinfo_bin: context.binaries.sinfo.value.clone(),
-        squeue_bin: context.binaries.squeue.value.clone(),
-        sacct_bin: context.binaries.sacct.value.clone(),
-    };
-    let mut runtime = RealMonitorRuntime::new();
-    let trigger = monitor_until_ready(&monitor_options, &mut runtime)?;
-
-    if output_format == OutputFormat::Text && !quiet {
-        println!("conditions satisfied:");
-        for condition in &trigger.conditions {
-            println!("  - {}", condition.detail);
-        }
-    }
-
-    let progress = ProgressReporter::new(!quiet && output_format == OutputFormat::Text);
-    let outcome = submit_prepared_slurm_submission(&context, &prepared, &progress)?;
-    match output_format {
-        OutputFormat::Text => {
-            print_slurm_submit_outcome(&context, &prepared, &outcome)?;
-        }
-        OutputFormat::Json => {
-            println!(
-                "{}",
-                crate::output::to_pretty_json(&WhenSubmitOutput {
-                    schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
-                    triggered: true,
-                    conditions: &trigger.conditions,
-                    submission: &outcome.submit_output,
-                })
-                .context("failed to serialize when output")?
-            );
-        }
-    }
-    maybe_watch_slurm_submission(
-        &context,
-        &outcome,
-        !detach,
-        false,
-        None,
-        watch_mode,
-        hold_on_exit,
-    )
-}
-
-fn condition_descriptions(conditions: &WhenConditions) -> Vec<String> {
-    let mut descriptions = Vec::new();
-    if let Some(condition) = &conditions.free_nodes {
-        descriptions.push(format!(
-            "partition {} has at least {} idle node(s)",
-            condition.partition, condition.minimum_idle_nodes
-        ));
-    }
-    if let Some(condition) = &conditions.after_job {
-        descriptions.push(format!(
-            "job {} satisfies {}",
-            condition.job_id,
-            condition.condition.as_str()
-        ));
-    }
-    if let Some(window) = &conditions.time_window {
-        descriptions.push(window.description());
-    }
-    descriptions
 }
 
 #[allow(clippy::too_many_arguments)]

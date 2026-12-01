@@ -160,9 +160,7 @@ hpc-compose stats --format json -f compose.yaml
 
 Use `watch --watch-mode line` for an ongoing text stream or ordinary `watch` for
 the TUI. A pending reason is scheduler evidence; it is not proof that the spec
-is invalid. `weather` describes observed cluster conditions, and `when` can
-gate one deliberate submission, but neither reserves capacity. See [Right-Size
-With Canary Runs](canary-runs.md) for the full advisory loop.
+is invalid.
 
 Telemetry warnings are part of the result. A batch-node-only or unknown
 multi-node collector may display partial measurements, but it cannot support an
@@ -191,10 +189,9 @@ Work from evidence already associated with the job:
 hpc-compose status --verify --format json -f compose.yaml
 hpc-compose debug --preflight -f compose.yaml
 hpc-compose logs --lines 200 -f compose.yaml
-hpc-compose checkpoints --format json -f compose.yaml
 ```
 
-Interpret scheduler state, service state, readiness, logs, checkpoints,
+Interpret scheduler state, service state, readiness, logs,
 artifacts, and telemetry as separate evidence sources. The worked sequence in
 [Failure Recovery](failure-recovery.md) demonstrates the handoff between them;
 [Troubleshooting](troubleshooting.md) remains the symptom index.
@@ -206,7 +203,6 @@ are exported copies and must not become the implicit source of the next attempt.
 
 ```bash
 hpc-compose up --resume-diff-only -f compose.yaml
-hpc-compose checkpoints --format json -f compose.yaml
 hpc-compose artifacts --tarball -f compose.yaml
 ```
 
@@ -224,7 +220,7 @@ hpc-compose cache prune --age 14 --cache-dir <shared-cache-dir>
 hpc-compose clean --age 14 --deep --dry-run --disk-usage -f compose.yaml
 ```
 
-Actual cache pruning, `clean`, `down`, rendezvous pruning, cancellation, and
+Actual cache pruning, `clean`, `down`, cancellation, and
 `workspace release` are destructive or externally mutating operations. Confirm
 the exact scope separately, preserve canonical checkpoints and evidence, and do
 not infer cleanup authorization from authorization to run a job.

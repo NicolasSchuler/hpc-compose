@@ -140,10 +140,7 @@ fn semantic_argument_combination_exits_2() {
 fn semantic_value_usage_error_exits_2() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
 
-    let output = run_cli(
-        tmpdir.path(),
-        &["when", "--free-nodes", "0", "--partition", "gpu"],
-    );
+    let output = run_cli(tmpdir.path(), &["cache", "prune"]);
 
     assert_failure(&output);
     assert_eq!(
@@ -153,7 +150,9 @@ fn semantic_value_usage_error_exits_2() {
         stdout_text(&output),
         stderr_text(&output),
     );
-    assert!(stderr_text(&output).contains("--free-nodes must be greater than zero"));
+    assert!(
+        stderr_text(&output).contains("cache prune requires either --age DAYS or --all-unused")
+    );
 }
 
 #[test]
@@ -161,7 +160,7 @@ fn manual_semantic_guards_share_the_usage_exit_code() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let cases: &[&[&str]] = &[
         &["--offline", "preflight"],
-        &["when", "--after-job", "not-a-job-id"],
+        &["clean"],
         &["validate", "--strict-env", "-f", "definitely-missing.yaml"],
         &["schema", "--output", "definitely-unknown"],
     ];

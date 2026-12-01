@@ -168,9 +168,6 @@
         "singularity": {
           "$ref": "#/$defs/ResolvedValue"
         },
-        "sprio": {
-          "$ref": "#/$defs/ResolvedValue"
-        },
         "squeue": {
           "$ref": "#/$defs/ResolvedValue"
         },
@@ -179,9 +176,6 @@
         },
         "ssh": {
           "description": "`ssh` client for the remote delegation path (`up --remote`, follow-ups,\n`reach --open`). Overridable via the settings `binaries` block; defaults\nto bare `ssh` on `PATH`.",
-          "$ref": "#/$defs/ResolvedValue"
-        },
-        "sshare": {
           "$ref": "#/$defs/ResolvedValue"
         },
         "sstat": {
@@ -201,8 +195,6 @@
         "sacct",
         "sstat",
         "scancel",
-        "sshare",
-        "sprio",
         "ssh",
         "rsync"
       ]

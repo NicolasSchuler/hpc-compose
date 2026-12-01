@@ -266,8 +266,6 @@ services:
                 sacct: binary("sacct"),
                 sstat: binary("sstat"),
                 scancel: binary("scancel"),
-                sshare: binary("sshare"),
-                sprio: binary("sprio"),
                 ssh: binary("ssh"),
                 rsync: binary("rsync"),
             },

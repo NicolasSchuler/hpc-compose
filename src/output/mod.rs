@@ -655,15 +655,6 @@ fn write_deep_cleanup_details(
     } else {
         "removed"
     };
-    writeln!(
-        writer,
-        "{} expired rendezvous records: {}",
-        action,
-        deep.rendezvous.removed.len()
-    )?;
-    for path in &deep.rendezvous.removed {
-        writeln!(writer, "  {}", path.display())?;
-    }
 
     let selected_orphans = deep
         .orphan_runtime_dirs

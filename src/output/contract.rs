@@ -11,7 +11,7 @@
 //! fields keep their exact bytes (guarded by
 //! [`tests::clean_output_only_prepends_schema_version`]). A few commands emit a
 //! bare JSON array or a record that already carries its own version
-//! (`cache list`, `rendezvous list`, `rendezvous resolve`, `metrics-probe`);
+//! (`cache list`, `metrics-probe`);
 //! those stay byte-unchanged and only register a published schema — wrapping
 //! them would be a breaking, non-additive shape change.
 //!
@@ -28,15 +28,12 @@ use serde::Serialize;
 use hpc_compose::cache::CacheEntryManifest;
 use hpc_compose::diagnostics::{GroupedReport, Notice};
 use hpc_compose::job::{
-    ArtifactExportReport, CheckpointHistory, CleanupReport, JobDiffReport, JobInventoryScan,
-    JobMatrixReport, MetricsProbeReport, PsSnapshot, ReplayReport, SpecDiffReport, StatsSnapshot,
-    StatusSnapshot,
+    ArtifactExportReport, CleanupReport, JobDiffReport, JobInventoryScan, JobMatrixReport,
+    MetricsProbeReport, PsSnapshot, SpecDiffReport, StatsSnapshot, StatusSnapshot,
 };
 use hpc_compose::prepare::PrepareSummary;
-use hpc_compose::rendezvous::{RendezvousPruneReport, RendezvousRecord};
 use hpc_compose::runtime_plan::RuntimePlan;
 use hpc_compose::spec::EffectiveComposeConfig;
-use hpc_compose::weather::WeatherReport;
 
 // Owned output DTOs that carry their own `schema_version` field (no envelope).
 use super::{
@@ -114,24 +111,9 @@ flatten_envelope!(
     SpecDiffReport
 );
 flatten_envelope!(
-    /// `replay` reconstructed run timeline (`--format json`).
-    ReplayOutput,
-    ReplayReport
-);
-flatten_envelope!(
     /// `clean` / `gc` tracked-job cleanup report (`--format json`).
     CleanOutput,
     CleanupReport
-);
-flatten_envelope!(
-    /// `checkpoints` attempt/requeue history (`--format json`).
-    CheckpointsOutput,
-    CheckpointHistory
-);
-flatten_envelope!(
-    /// `rendezvous prune` removal report (`--format json`).
-    RendezvousPruneOutput,
-    RendezvousPruneReport
 );
 flatten_envelope!(
     /// `spec prepare` image-preparation summary (`--format json`).
@@ -147,11 +129,6 @@ flatten_envelope!(
     /// `doctor` grouped environment diagnostics (`--format json`).
     DoctorOutput,
     GroupedReport
-);
-flatten_envelope!(
-    /// `weather` cluster weather report (`--format json`).
-    WeatherOutput,
-    WeatherReport
 );
 
 /// The registry of `--format json` output schemas. Each entry maps a schema stem
@@ -187,14 +164,10 @@ output_schemas! {
     "diff" => DiffOutput,
     "diff-matrix" => DiffMatrixOutput,
     "diff-spec" => DiffSpecOutput,
-    "replay" => ReplayOutput,
     "clean" => CleanOutput,
-    "checkpoints" => CheckpointsOutput,
-    "rendezvous-prune" => RendezvousPruneOutput,
     "prepare" => PrepareOutput,
     "preflight" => PreflightOutput,
     "doctor" => DoctorOutput,
-    "weather" => WeatherOutput,
     // Owned DTOs with their own `schema_version` field (registered directly).
     "validate" => ValidateOutput,
     "render" => RenderOutput,
@@ -205,8 +178,6 @@ output_schemas! {
     "dependencies" => DependencyGraphOutput,
     // Bare-payload commands: output stays byte-unchanged; schema still published.
     "metrics-probe" => MetricsProbeReport,
-    "rendezvous-resolve" => RendezvousRecord,
-    "rendezvous-list" => Vec<RendezvousRecord>,
     "cache-list" => Vec<CacheEntryManifest>,
     // Effective-config outputs: printed as a (redacted) value of these types.
     "spec-config" => EffectiveComposeConfig,
@@ -217,14 +188,12 @@ output_schemas! {
     "doctor-readiness" => super::doctor::ReadinessDoctorOutput,
     "doctor-cluster-report" => super::doctor::ClusterReportJsonOutput<'static>,
     "diagnostic-notice" => Notice,
-    "when" => super::runtime::WhenSubmitOutput<'static>,
     "test" => crate::commands::runtime::SmokeTestOutput,
     "pull" => super::runtime::PullOutput,
     "reach" => super::runtime::ReachOutput,
     "notebook-dry-run" => super::runtime::NotebookDryRunOutput,
     "notebook" => super::runtime::NotebookConnectionOutput,
     "debug" => super::runtime::DebugReport,
-    "rendezvous-register" => super::runtime::RendezvousRegisterOutput,
     "explain" => super::spec::ExplainOutput,
     "lint" => super::spec::LintOutput,
     "plan" => super::spec::PlanOutput,
@@ -503,7 +472,6 @@ mod tests {
             "cache-list",
             "cache-prune",
             "cancel",
-            "checkpoints",
             "clean",
             "dependencies",
             "diagnostic-notice",
@@ -516,18 +484,13 @@ mod tests {
             "prepare",
             "preflight",
             "ps",
-            "rendezvous-list",
-            "rendezvous-prune",
-            "rendezvous-resolve",
             "render",
-            "replay",
             "spec-config",
             "spec-inspect",
             "stats",
             "status",
             "up",
             "validate",
-            "weather",
             "context",
             "debug",
             "doctor-cluster-report",
@@ -541,10 +504,8 @@ mod tests {
             "plan",
             "pull",
             "reach",
-            "rendezvous-register",
             "test",
             "vars",
-            "when",
             "workspace-allocate",
             "workspace-extend",
             "workspace-release",

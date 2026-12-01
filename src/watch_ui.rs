@@ -25,11 +25,11 @@ use crossterm::execute;
 use crossterm::terminal::{self, Clear, ClearType};
 use hpc_compose::cli::HoldOnExit;
 use hpc_compose::job::{
-    GpuNodeSummary, PsServiceRow, PsSnapshot, ReplayReport, SchedulerOptions, SchedulerStatus,
-    StatsOptions, StatsSnapshot, SubmissionBackend, SubmissionRecord, WalltimeProgress,
-    WatchOutcome, build_ps_snapshot, build_stats_snapshot_with_status,
-    collector_coverage_summaries, format_walltime_summary, runtime_job_root_for_record, tail_lines,
-    telemetry_coverage_warnings, walltime_progress, walltime_progress_percent,
+    GpuNodeSummary, PsServiceRow, PsSnapshot, SchedulerOptions, SchedulerStatus, StatsOptions,
+    StatsSnapshot, SubmissionBackend, SubmissionRecord, WalltimeProgress, WatchOutcome,
+    build_ps_snapshot, build_stats_snapshot_with_status, collector_coverage_summaries,
+    format_walltime_summary, runtime_job_root_for_record, tail_lines, telemetry_coverage_warnings,
+    walltime_progress, walltime_progress_percent,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -159,13 +159,6 @@ pub(crate) enum WatchKey {
     First,
     Last,
     End,
-    SeekBackward,
-    SeekForward,
-    PreviousEvent,
-    NextEvent,
-    ReplayStart,
-    SpeedDown,
-    SpeedUp,
     Tab,
     TogglePause,
     ToggleAllLogs,
@@ -212,18 +205,6 @@ pub(crate) struct WatchHoldState {
     pub(crate) failed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ReplayWatchStatus {
-    pub(crate) cursor_unix: u64,
-    pub(crate) speed: f64,
-    pub(crate) paused: bool,
-    pub(crate) fidelity: String,
-    /// Timeline bounds and event positions for the scrubber bar.
-    pub(crate) start_unix: u64,
-    pub(crate) end_unix: u64,
-    pub(crate) event_unix: Vec<u64>,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct WatchModel {
     pub(crate) snapshot: PsSnapshot,
@@ -249,7 +230,6 @@ pub(crate) struct WatchModel {
     pub(crate) notice: Option<String>,
     /// When set, the body shows a detail panel for the selected service.
     pub(crate) show_detail: bool,
-    pub(crate) replay: Option<ReplayWatchStatus>,
 }
 
 struct WatchFrameModel<'a> {
@@ -271,7 +251,6 @@ struct WatchFrameModel<'a> {
     sort_mode: ServiceSort,
     notice: Option<&'a str>,
     show_detail: bool,
-    replay: Option<&'a ReplayWatchStatus>,
 }
 
 impl<'a> From<&'a WatchModel> for WatchFrameModel<'a> {
@@ -295,7 +274,6 @@ impl<'a> From<&'a WatchModel> for WatchFrameModel<'a> {
             sort_mode: model.sort_mode,
             notice: model.notice.as_deref(),
             show_detail: model.show_detail,
-            replay: model.replay.as_ref(),
         }
     }
 }
@@ -627,31 +605,25 @@ pub(crate) fn run_watch_ui(
     Ok(result.outcome)
 }
 
-pub(crate) fn run_replay_ui(
-    report: &ReplayReport,
-    initial_service: Option<&str>,
-    lines: usize,
-    speed: f64,
-    prefs: WatchPrefs,
-) -> Result<()> {
-    if disable_watch_ui() {
-        bail!("watch UI disabled by {DISABLE_WATCH_UI_ENV}");
-    }
-    let guard = TerminalGuard::enter(prefs.mouse)?;
-    let mut events = TerminalEventSource;
-    let result = run_replay_ui_loop(report, initial_service, lines, speed, &mut events, prefs);
-    drop(guard);
-    result.map(|_| ())
-}
-
 #[derive(Debug)]
 struct WatchLoopResult {
     outcome: WatchOutcome,
     command_hint: Option<String>,
-    /// Service focused when the loop exited, if any matched the active filter.
-    /// Only inspected by tests; production drives behavior off `outcome`.
+    /// State captured when the loop exited; tests assert on this without a TTY.
     #[cfg_attr(not(test), allow(dead_code))]
     selected_service: Option<String>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    filter: Option<String>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    log_view_mode: LogViewMode,
+    #[cfg_attr(not(test), allow(dead_code))]
+    log_query: Option<String>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    log_wrap: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
+    sort_mode: ServiceSort,
+    #[cfg_attr(not(test), allow(dead_code))]
+    show_detail: bool,
 }
 
 struct WatchLoopConfig<'a> {
@@ -660,286 +632,6 @@ struct WatchLoopConfig<'a> {
     lines: usize,
     hold_on_exit: HoldOnExit,
     prefs: WatchPrefs,
-}
-
-/// Final UI state captured when a replay loop exits. Lets tests assert on the
-/// state machine without a TTY; production discards it via `map(|_| ())`.
-#[derive(Debug)]
-#[cfg_attr(not(test), allow(dead_code))]
-struct ReplayLoopResult {
-    selected_service: Option<String>,
-    filter: Option<String>,
-    log_view_mode: LogViewMode,
-    log_query: Option<String>,
-    log_wrap: bool,
-    sort_mode: ServiceSort,
-    show_detail: bool,
-    playback: ReplayPlaybackState,
-}
-
-fn run_replay_ui_loop(
-    report: &ReplayReport,
-    initial_service: Option<&str>,
-    lines: usize,
-    speed: f64,
-    events: &mut dyn WatchEventSource,
-    prefs: WatchPrefs,
-) -> Result<ReplayLoopResult> {
-    if report.frames.is_empty() {
-        return Ok(ReplayLoopResult {
-            selected_service: None,
-            filter: None,
-            log_view_mode: LogViewMode::Selected,
-            log_query: None,
-            log_wrap: false,
-            sort_mode: ServiceSort::Spec,
-            show_detail: false,
-            playback: ReplayPlaybackState::new(report, speed),
-        });
-    }
-    let mut playback = ReplayPlaybackState::new(report, speed);
-    let mut snapshot = report.frames[playback.frame_index].snapshot.clone();
-    let initial_selected_index = initial_selected_index(&snapshot, initial_service)?;
-    let mut filter: Option<String> = None;
-    let mut sort_mode = prefs.sort;
-    let initial_selected_service = snapshot
-        .services
-        .get(initial_selected_index)
-        .map(|row| row.service_name.as_str());
-    let mut selected_index = preserve_selected_index(
-        &snapshot.services,
-        filter.as_deref(),
-        sort_mode,
-        initial_selected_service,
-        initial_selected_index,
-    );
-    let (_, height) = terminal_size();
-    let mut log_buffer = SelectedLogBuffer::seed(
-        selected_effective_service(
-            &snapshot.services,
-            filter.as_deref(),
-            sort_mode,
-            selected_index,
-        ),
-        lines,
-        log_capacity(height),
-    );
-    let mut show_help = false;
-    let mut input_mode = InputMode::Normal;
-    let mut search_buffer = String::new();
-    let mut log_scroll = 0usize;
-    let mut log_view_mode = LogViewMode::Selected;
-    let mut log_query: Option<String> = None;
-    let mut log_wrap = prefs.wrap;
-    let mut show_detail = false;
-    let mut last_tick = Instant::now();
-    let mut renderer = FrameRenderer::new();
-
-    loop {
-        if terminal_signal_pending() {
-            bail!("replay UI interrupted by external signal");
-        }
-        let now = Instant::now();
-        let elapsed = now.saturating_duration_since(last_tick);
-        last_tick = now;
-        if !playback.paused {
-            let advanced = playback.cursor_unix as f64 + elapsed.as_secs_f64() * playback.speed;
-            playback.cursor_unix = report.clamp_cursor(advanced.floor().max(0.0) as u64);
-            playback.frame_index = report.frame_index_at_or_before(playback.cursor_unix);
-            if Some(playback.cursor_unix) == report.timeline_end_unix {
-                playback.paused = true;
-            }
-        }
-
-        let frame = &report.frames[playback.frame_index];
-        let selected_name = selected_service_name(
-            &snapshot.services,
-            filter.as_deref(),
-            sort_mode,
-            selected_index,
-        );
-        snapshot = frame.snapshot.clone();
-        let effective = effective_services(&snapshot.services, filter.as_deref(), sort_mode);
-        selected_index =
-            preserve_selected_index_raw(&effective, selected_name.as_deref(), selected_index);
-        let (_, height) = terminal_size();
-        let resolved = effective.get(selected_index);
-        let original_index = resolved.and_then(|row| {
-            snapshot
-                .services
-                .iter()
-                .position(|service| service.service_name == row.service_name)
-        });
-        log_buffer.reseed_if_needed(
-            original_index.map(|index| &snapshot.services[index]),
-            lines,
-            log_capacity(height),
-        );
-        let all_log_lines = build_all_log_lines(&snapshot, lines, log_capacity(height));
-        let (frame_width, frame_height) = terminal_size();
-        let displayed_log_lines = match log_view_mode {
-            LogViewMode::Selected => log_buffer.lines.as_slice(),
-            LogViewMode::All => all_log_lines.as_slice(),
-        };
-        let replay_status = ReplayWatchStatus {
-            cursor_unix: playback.cursor_unix,
-            speed: playback.speed,
-            paused: playback.paused,
-            fidelity: report.fidelity.clone(),
-            start_unix: report.timeline_start_unix.unwrap_or(0),
-            end_unix: report.timeline_end_unix.unwrap_or(0),
-            event_unix: report.events.iter().map(|event| event.at_unix).collect(),
-        };
-        let rendered = render_watch_frame_model(
-            &WatchFrameModel {
-                snapshot: &snapshot,
-                selected_index,
-                walltime_progress: None,
-                log_lines: displayed_log_lines,
-                follow_logs: false,
-                log_scroll,
-                log_view_mode,
-                hold_state: None,
-                metrics_line: frame.metrics_line.as_deref(),
-                show_help,
-                filter: filter.as_deref(),
-                search_buffer: &search_buffer,
-                input_mode,
-                log_query: log_query.as_deref(),
-                log_wrap,
-                sort_mode,
-                notice: None,
-                show_detail,
-                replay: Some(&replay_status),
-            },
-            frame_width,
-            frame_height,
-        );
-        renderer.render(&rendered, (frame_width, frame_height))?;
-
-        if let Some(event) = events.poll_event(INPUT_POLL_INTERVAL, input_mode)? {
-            if input_mode == InputMode::Search || input_mode == InputMode::LogSearch {
-                let key = match event {
-                    WatchInput::Search(key) => key,
-                    WatchInput::Normal(WatchKey::Quit) => SearchKey::Cancel,
-                    _ => continue,
-                };
-                match key {
-                    SearchKey::Char(ch) => search_buffer.push(ch),
-                    SearchKey::Backspace => {
-                        search_buffer.pop();
-                    }
-                    SearchKey::Clear => search_buffer.clear(),
-                    SearchKey::Submit => {
-                        let value = (!search_buffer.is_empty()).then(|| search_buffer.clone());
-                        if input_mode == InputMode::LogSearch {
-                            log_query = value;
-                        } else {
-                            filter = value;
-                            selected_index = 0;
-                        }
-                        input_mode = InputMode::Normal;
-                    }
-                    SearchKey::Cancel => {
-                        search_buffer.clear();
-                        input_mode = InputMode::Normal;
-                    }
-                }
-            } else if show_detail && matches!(event, WatchInput::Search(SearchKey::Cancel)) {
-                show_detail = false;
-            } else if let WatchInput::Normal(key) = event {
-                match key {
-                    WatchKey::Quit => break,
-                    WatchKey::Help => show_help = !show_help,
-                    WatchKey::ShowDetail => {
-                        show_help = false;
-                        show_detail = !show_detail;
-                    }
-                    WatchKey::Search => {
-                        input_mode = InputMode::Search;
-                        search_buffer = filter.clone().unwrap_or_default();
-                    }
-                    WatchKey::LogSearch => {
-                        input_mode = InputMode::LogSearch;
-                        search_buffer = log_query.clone().unwrap_or_default();
-                    }
-                    WatchKey::ToggleWrap => {
-                        log_wrap = !log_wrap;
-                        log_scroll = 0;
-                    }
-                    WatchKey::CycleSort => {
-                        let current =
-                            effective_services(&snapshot.services, filter.as_deref(), sort_mode)
-                                .get(selected_index)
-                                .map(|row| row.service_name.clone());
-                        sort_mode = match sort_mode {
-                            ServiceSort::Spec => ServiceSort::Triage,
-                            ServiceSort::Triage => ServiceSort::Spec,
-                        };
-                        if let Some(name) = current {
-                            let reordered = effective_services(
-                                &snapshot.services,
-                                filter.as_deref(),
-                                sort_mode,
-                            );
-                            if let Some(index) =
-                                reordered.iter().position(|row| row.service_name == name)
-                            {
-                                selected_index = index;
-                            }
-                        }
-                    }
-                    WatchKey::TogglePause
-                    | WatchKey::SeekBackward
-                    | WatchKey::SeekForward
-                    | WatchKey::PreviousEvent
-                    | WatchKey::NextEvent
-                    | WatchKey::ReplayStart
-                    | WatchKey::SpeedDown
-                    | WatchKey::SpeedUp => {
-                        playback = apply_replay_key(playback, report, key);
-                    }
-                    WatchKey::ToggleAllLogs => {
-                        log_view_mode = match log_view_mode {
-                            LogViewMode::Selected => LogViewMode::All,
-                            LogViewMode::All => LogViewMode::Selected,
-                        };
-                        log_scroll = 0;
-                    }
-                    WatchKey::PageUp => {
-                        log_scroll = log_scroll.saturating_add(10);
-                    }
-                    WatchKey::PageDown => {
-                        log_scroll = log_scroll.saturating_sub(10);
-                    }
-                    WatchKey::End => {
-                        log_scroll = 0;
-                        playback = apply_replay_key(playback, report, WatchKey::Last);
-                    }
-                    other => {
-                        let effective =
-                            effective_services(&snapshot.services, filter.as_deref(), sort_mode);
-                        selected_index = apply_watch_key(selected_index, effective.len(), other);
-                        log_scroll = 0;
-                    }
-                }
-            }
-        }
-    }
-
-    let selected_service = effective_services(&snapshot.services, filter.as_deref(), sort_mode)
-        .get(selected_index)
-        .map(|row| row.service_name.clone());
-    Ok(ReplayLoopResult {
-        selected_service,
-        filter,
-        log_view_mode,
-        log_query,
-        log_wrap,
-        sort_mode,
-        show_detail,
-        playback,
-    })
 }
 
 /// Returns whether the live walltime progress changed since the last render.
@@ -1339,7 +1031,6 @@ fn run_watch_ui_loop(
                     sort_mode,
                     notice: notice.as_deref(),
                     show_detail,
-                    replay: None,
                 },
                 frame_width,
                 frame_height,
@@ -1548,6 +1239,12 @@ fn run_watch_ui_loop(
         outcome,
         command_hint,
         selected_service,
+        filter,
+        log_view_mode,
+        log_query,
+        log_wrap,
+        sort_mode,
+        show_detail,
     })
 }
 
@@ -1586,14 +1283,7 @@ pub(crate) fn apply_watch_key(selected_index: usize, service_count: usize, key: 
         WatchKey::Down | WatchKey::Tab => (selected_index + 1).min(service_count - 1),
         WatchKey::First => 0,
         WatchKey::Last => service_count - 1,
-        WatchKey::SeekBackward
-        | WatchKey::SeekForward
-        | WatchKey::PreviousEvent
-        | WatchKey::NextEvent
-        | WatchKey::ReplayStart
-        | WatchKey::SpeedDown
-        | WatchKey::SpeedUp
-        | WatchKey::PageUp
+        WatchKey::PageUp
         | WatchKey::PageDown
         | WatchKey::End
         | WatchKey::TogglePause
@@ -1611,92 +1301,6 @@ pub(crate) fn apply_watch_key(selected_index: usize, service_count: usize, key: 
         | WatchKey::ShowDetail
         | WatchKey::Yank => selected_index,
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct ReplayPlaybackState {
-    pub(crate) frame_index: usize,
-    pub(crate) cursor_unix: u64,
-    pub(crate) paused: bool,
-    pub(crate) speed: f64,
-}
-
-impl ReplayPlaybackState {
-    pub(crate) fn new(report: &ReplayReport, speed: f64) -> Self {
-        let cursor_unix = report.timeline_start_unix.unwrap_or(0);
-        Self {
-            frame_index: 0,
-            cursor_unix,
-            paused: false,
-            speed,
-        }
-    }
-}
-
-pub(crate) fn apply_replay_key(
-    mut state: ReplayPlaybackState,
-    report: &ReplayReport,
-    key: WatchKey,
-) -> ReplayPlaybackState {
-    if report.frames.is_empty() {
-        return state;
-    }
-    match key {
-        WatchKey::TogglePause => state.paused = !state.paused,
-        WatchKey::SeekBackward => {
-            state.cursor_unix = report.clamp_cursor(state.cursor_unix.saturating_sub(5));
-            state.frame_index = report.frame_index_at_or_before(state.cursor_unix);
-            state.paused = true;
-        }
-        WatchKey::SeekForward => {
-            state.cursor_unix = report.clamp_cursor(state.cursor_unix.saturating_add(5));
-            state.frame_index = report.frame_index_at_or_before(state.cursor_unix);
-            state.paused = true;
-        }
-        WatchKey::PreviousEvent => {
-            state.frame_index = state.frame_index.saturating_sub(1);
-            state.cursor_unix = report.frames[state.frame_index].cursor_unix;
-            state.paused = true;
-        }
-        WatchKey::NextEvent => {
-            state.frame_index = (state.frame_index + 1).min(report.frames.len() - 1);
-            state.cursor_unix = report.frames[state.frame_index].cursor_unix;
-            state.paused = true;
-        }
-        WatchKey::ReplayStart => {
-            state.frame_index = 0;
-            state.cursor_unix = report.frames[0].cursor_unix;
-            state.paused = true;
-        }
-        WatchKey::Last | WatchKey::End => {
-            state.frame_index = report.frames.len() - 1;
-            state.cursor_unix = report.frames[state.frame_index].cursor_unix;
-            state.paused = true;
-        }
-        WatchKey::SpeedDown => state.speed = previous_replay_speed(state.speed),
-        WatchKey::SpeedUp => state.speed = next_replay_speed(state.speed),
-        _ => {}
-    }
-    state
-}
-
-fn previous_replay_speed(current: f64) -> f64 {
-    const SPEEDS: [f64; 3] = [1.0, 10.0, 100.0];
-    SPEEDS
-        .iter()
-        .rev()
-        .copied()
-        .find(|speed| *speed < current)
-        .unwrap_or(SPEEDS[0])
-}
-
-fn next_replay_speed(current: f64) -> f64 {
-    const SPEEDS: [f64; 3] = [1.0, 10.0, 100.0];
-    SPEEDS
-        .iter()
-        .copied()
-        .find(|speed| *speed > current)
-        .unwrap_or(SPEEDS[SPEEDS.len() - 1])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1779,14 +1383,7 @@ fn map_key_event(key: KeyEvent, mode: InputMode) -> Option<WatchInput> {
         KeyCode::Char('j') | KeyCode::Down => Some(WatchInput::Normal(WatchKey::Down)),
         KeyCode::Char('k') | KeyCode::Up => Some(WatchInput::Normal(WatchKey::Up)),
         KeyCode::Char('g') => Some(WatchInput::Normal(WatchKey::First)),
-        KeyCode::Home => Some(WatchInput::Normal(WatchKey::ReplayStart)),
         KeyCode::Char('G') => Some(WatchInput::Normal(WatchKey::Last)),
-        KeyCode::Left => Some(WatchInput::Normal(WatchKey::SeekBackward)),
-        KeyCode::Right => Some(WatchInput::Normal(WatchKey::SeekForward)),
-        KeyCode::Char('[') => Some(WatchInput::Normal(WatchKey::PreviousEvent)),
-        KeyCode::Char(']') => Some(WatchInput::Normal(WatchKey::NextEvent)),
-        KeyCode::Char('-') => Some(WatchInput::Normal(WatchKey::SpeedDown)),
-        KeyCode::Char('+') | KeyCode::Char('=') => Some(WatchInput::Normal(WatchKey::SpeedUp)),
         KeyCode::Tab => Some(WatchInput::Normal(WatchKey::Tab)),
         KeyCode::PageUp => Some(WatchInput::Normal(WatchKey::PageUp)),
         KeyCode::PageDown => Some(WatchInput::Normal(WatchKey::PageDown)),
@@ -1822,7 +1419,7 @@ fn render_watch_frame_model(model: &WatchFrameModel<'_>, width: usize, height: u
     let width = width.max(1);
     let height = height.max(1);
     if width < MIN_USABLE_WIDTH || height < MIN_USABLE_HEIGHT {
-        return render_too_small_watch_frame(model, width, height);
+        return render_too_small_watch_frame(width, height);
     }
     let effective = effective_services(&model.snapshot.services, model.filter, model.sort_mode);
     let selected = effective.get(model.selected_index);
@@ -1847,24 +1444,14 @@ fn render_watch_frame_model(model: &WatchFrameModel<'_>, width: usize, height: u
         .map(|f| format!(" | {}", term::styled_warning(&format!("filter: {f}"))))
         .unwrap_or_default();
 
-    let title_line = if let Some(replay) = model.replay {
-        format!(
-            "{} | {} | job {}{}",
-            term::styled_bold("hpc-compose replay"),
-            replay_header_status(replay),
-            model.snapshot.record.job_id,
-            filter_indicator
-        )
-    } else {
-        format!(
-            "{} | {} | job {}{}{}",
-            term::styled_bold("hpc-compose watch"),
-            scheduler,
-            model.snapshot.record.job_id,
-            filter_indicator,
-            hold_indicator(model.hold_state)
-        )
-    };
+    let title_line = format!(
+        "{} | {} | job {}{}{}",
+        term::styled_bold("hpc-compose watch"),
+        scheduler,
+        model.snapshot.record.job_id,
+        filter_indicator,
+        hold_indicator(model.hold_state)
+    );
 
     let mut lines = vec![
         fit_line(&title_line, width),
@@ -1889,9 +1476,6 @@ fn render_watch_frame_model(model: &WatchFrameModel<'_>, width: usize, height: u
     ];
     if let Some(progress) = model.walltime_progress {
         lines.push(fit_line(&render_walltime_bar(progress, width), width));
-    }
-    if let Some(replay) = model.replay {
-        lines.push(fit_line(&render_replay_scrubber(replay, width), width));
     }
     if let Some(metrics) = model.metrics_line {
         lines.push(fit_line(metrics, width));
@@ -1941,22 +1525,9 @@ fn render_watch_frame_model(model: &WatchFrameModel<'_>, width: usize, height: u
         help_lines.push(fit_line("  G           last service", width));
         help_lines.push(fit_line("  /           filter services by name", width));
         help_lines.push(fit_line("  f           find in logs", width));
-        if model.replay.is_some() {
-            help_lines.push(fit_line("  Space       pause or play replay", width));
-            help_lines.push(fit_line("  +/-         change replay speed", width));
-            help_lines.push(fit_line("  Left/Right  seek replay by 5 seconds", width));
-            help_lines.push(fit_line(
-                "  [ / ]       previous or next replay event",
-                width,
-            ));
-            help_lines.push(fit_line("  Home/End    first or final replay frame", width));
-        } else {
-            help_lines.push(fit_line("  Space       pause or follow log tail", width));
-        }
+        help_lines.push(fit_line("  Space       pause or follow log tail", width));
         help_lines.push(fit_line("  PgUp/PgDn   scroll log tail", width));
-        if model.replay.is_none() {
-            help_lines.push(fit_line("  End         return to live log tail", width));
-        }
+        help_lines.push(fit_line("  End         return to live log tail", width));
         help_lines.push(fit_line("  a           toggle selected/all logs", width));
         help_lines.push(fit_line("  w           toggle log line wrap", width));
         help_lines.push(fit_line(
@@ -1966,24 +1537,20 @@ fn render_watch_frame_model(model: &WatchFrameModel<'_>, width: usize, height: u
         if restart_action_available(model) {
             help_lines.push(fit_line("  r           restart selected service", width));
         }
-        if model.replay.is_none() {
-            help_lines.push(fit_line(
-                "  y           yank logs command to clipboard",
-                width,
-            ));
-            help_lines.push(fit_line(
-                "  d/l/s       debug/logs/stats command after final state",
-                width,
-            ));
-        }
+        help_lines.push(fit_line(
+            "  y           yank logs command to clipboard",
+            width,
+        ));
+        help_lines.push(fit_line(
+            "  d/l/s       debug/logs/stats command after final state",
+            width,
+        ));
     }
 
     let footer = if model.input_mode == InputMode::Search
         || model.input_mode == InputMode::LogSearch
     {
         "Enter apply  Esc cancel  Ctrl-U clear  Backspace delete"
-    } else if model.replay.is_some() {
-        "q quit  Space play/pause  +/- speed  Left/Right seek  [/] event  f find  o sort"
     } else if model.hold_state.is_some() {
         "q exit  d debug  l logs  s stats  ? help"
     } else if model.show_detail {
@@ -2172,18 +1739,9 @@ fn truncate_full_help(mut help_lines: Vec<String>, budget: usize, width: usize) 
     help_lines
 }
 
-fn render_too_small_watch_frame(
-    model: &WatchFrameModel<'_>,
-    width: usize,
-    height: usize,
-) -> String {
-    let title = if model.replay.is_some() {
-        "hpc-compose replay"
-    } else {
-        "hpc-compose watch"
-    };
+fn render_too_small_watch_frame(width: usize, height: usize) -> String {
     let mut lines = Vec::new();
-    push_fit_line(&mut lines, width, height, title);
+    push_fit_line(&mut lines, width, height, "hpc-compose watch");
     if height > 2 {
         push_fit_line(&mut lines, width, height, "terminal too small");
     }
@@ -2212,19 +1770,11 @@ fn render_compact_watch_frame(
         &mut lines,
         width,
         height,
-        &match model.replay {
-            Some(replay) => format!(
-                "{} | {} | job {}",
-                term::styled_bold("hpc-compose replay"),
-                replay_header_status(replay),
-                model.snapshot.record.job_id
-            ),
-            None => format!(
-                "{} | job {}",
-                term::styled_bold("hpc-compose watch"),
-                model.snapshot.record.job_id
-            ),
-        },
+        &format!(
+            "{} | job {}",
+            term::styled_bold("hpc-compose watch"),
+            model.snapshot.record.job_id
+        ),
     );
     push_fit_line(
         &mut lines,
@@ -2414,8 +1964,6 @@ fn render_compact_watch_frame(
         height,
         if model.input_mode == InputMode::Search || model.input_mode == InputMode::LogSearch {
             "Enter apply  Esc cancel"
-        } else if model.replay.is_some() {
-            "q quit  Space play/pause  +/- speed  [/] event"
         } else if model.hold_state.is_some() {
             "q exit  d debug  l logs  s stats"
         } else {
@@ -2451,46 +1999,22 @@ fn hold_indicator(hold: Option<WatchHoldState>) -> String {
 }
 
 fn restart_action_available(model: &WatchFrameModel<'_>) -> bool {
-    model.replay.is_none() && model.snapshot.record.backend == SubmissionBackend::Local
+    model.snapshot.record.backend == SubmissionBackend::Local
 }
 
 fn compact_help_lines(model: &WatchFrameModel<'_>) -> Vec<&'static str> {
     let mut lines = vec!["j/k service | Enter detail | q quit"];
-    if model.hold_state.is_some() && model.replay.is_none() {
+    if model.hold_state.is_some() {
         lines.push("d debug | l logs | s stats");
     }
     lines.push("/ filter | f find | a logs | w wrap");
-    if model.replay.is_some() {
-        lines.push("o sort | Space play | +/- speed");
-        lines.push("Left/Right seek | [/] event");
+    lines.push("o sort | Space pause | PgUp/PgDn scroll");
+    if restart_action_available(model) {
+        lines.push("r restart | End live | y yank");
     } else {
-        lines.push("o sort | Space pause | PgUp/PgDn scroll");
-        if restart_action_available(model) {
-            lines.push("r restart | End live | y yank");
-        } else {
-            lines.push("End live | y yank logs command");
-        }
+        lines.push("End live | y yank logs command");
     }
     lines
-}
-
-fn replay_header_status(replay: &ReplayWatchStatus) -> String {
-    let playback = if replay.paused { "PAUSED" } else { "PLAY" };
-    format!(
-        "t={} | speed={} | {} | {}",
-        replay.cursor_unix,
-        replay_speed_label(replay.speed),
-        playback,
-        replay.fidelity
-    )
-}
-
-fn replay_speed_label(speed: f64) -> String {
-    if (speed.fract()).abs() < f64::EPSILON {
-        format!("{speed:.0}x")
-    } else {
-        format!("{speed:.2}x")
-    }
 }
 
 fn log_view_label(mode: LogViewMode) -> &'static str {
@@ -3273,36 +2797,6 @@ fn render_walltime_bar(progress: &WalltimeProgress, width: usize) -> String {
         format!("{}{}", "=".repeat(filled), "-".repeat(bar_width - filled))
     };
     summary.replacen("{}", &bar, 1)
-}
-
-/// Renders a one-line replay timeline scrubber: a track with event ticks and
-/// the playback cursor positioned between the timeline start and end.
-fn render_replay_scrubber(replay: &ReplayWatchStatus, width: usize) -> String {
-    let span = replay.end_unix.saturating_sub(replay.start_unix);
-    let elapsed = replay.cursor_unix.saturating_sub(replay.start_unix);
-    let label = format!("timeline {elapsed}s/{span}s ");
-    let bar_width = width.saturating_sub(visible_width(&label) + 2).clamp(8, 48);
-    let position = |unix: u64| -> usize {
-        if span == 0 {
-            0
-        } else {
-            ((u128::from(unix.saturating_sub(replay.start_unix)) * (bar_width - 1) as u128)
-                / u128::from(span)) as usize
-        }
-        .min(bar_width - 1)
-    };
-    let (track, tick, head) = if term::unicode_allowed_raw() {
-        ('\u{2500}', '\u{2506}', '\u{25cf}')
-    } else {
-        ('-', '|', '#')
-    };
-    let mut cells = vec![track; bar_width];
-    for event in &replay.event_unix {
-        cells[position(*event)] = tick;
-    }
-    cells[position(replay.cursor_unix)] = head;
-    let bar: String = cells.into_iter().collect();
-    format!("{label}[{bar}]")
 }
 
 fn format_duration_secs(secs: u64) -> String {

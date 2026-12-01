@@ -10,7 +10,6 @@ mod mpi;
 mod observability;
 mod parse;
 mod raw_options;
-mod rendezvous;
 mod service;
 mod slurm;
 mod storage;
@@ -35,7 +34,6 @@ pub use observability::{
     WatchdogConfig, WatchdogResourceConfig,
 };
 pub(crate) use raw_options::{raw_options, raw_options_are_opaque};
-pub use rendezvous::{RendezvousClientConfig, RendezvousRegisterConfig, ServiceRendezvousConfig};
 pub use service::{
     CommandSpec, DependencyCondition, DependsOnConditionSpec, DependsOnSpec, PrepareSpec,
     ServiceAssertSpec, ServiceDependency, ServiceEnrootConfig, ServiceRuntimeConfig, ServiceSpec,
@@ -65,8 +63,6 @@ use crate::spec_error::SpecError;
 use interpolate::interpolate_string;
 #[cfg(test)]
 use parse::load_raw_spec;
-#[cfg(test)]
-use rendezvous::{validate_rendezvous_metadata_key, validate_rendezvous_name};
 #[cfg(test)]
 use validation::{
     default_true, parse_duration_seconds, parse_healthcheck_argv, parse_http_probe, parse_nc_probe,

@@ -184,9 +184,6 @@ pub(super) fn render_cleanup_and_traps(out: &mut String, features: &ScriptFeatur
         out.push_str("    JOB_EXIT_CODE=\"$code\"\n");
         out.push_str("  fi\n");
     }
-    if features.rendezvous_enabled {
-        out.push_str("  deregister_rendezvous_records || true\n");
-    }
     out.push_str("  write_state_file\n");
     if features.artifacts_enabled {
         out.push_str("  collect_artifacts \"$code\" || true\n");
@@ -269,9 +266,6 @@ pub(super) fn render_service_registry(out: &mut String, features: &ScriptFeature
     out.push_str("    SERVICE_HOST_EPILOGUE_SCRIPTS[index]=\"$host_epilogue_script\"\n");
     out.push_str("    SERVICE_HOST_EPILOGUE_RAN[index]=\"0\"\n");
     out.push_str("    SERVICE_EVENT_HOOK_MANIFESTS[index]=\"$event_hooks_manifest\"\n");
-    if features.rendezvous_enabled {
-        out.push_str("    SERVICE_RDZV_REGISTERED[index]=\"0\"\n");
-    }
     out.push_str("    SERVICE_LAUNCH_FNS[index]=\"$launch_fn\"\n");
     out.push_str("    if [[ -n \"$dependents_csv\" ]]; then\n");
     out.push_str("      SERVICE_DEPENDENTS[index]=\"$dependents_csv\"\n");
@@ -308,15 +302,6 @@ pub(super) fn render_service_registry(out: &mut String, features: &ScriptFeature
     out.push_str("    SERVICE_HOST_EPILOGUE_SCRIPTS+=(\"$host_epilogue_script\")\n");
     out.push_str("    SERVICE_HOST_EPILOGUE_RAN+=(\"0\")\n");
     out.push_str("    SERVICE_EVENT_HOOK_MANIFESTS+=(\"$event_hooks_manifest\")\n");
-    if features.rendezvous_enabled {
-        out.push_str("    SERVICE_RDZV_NAMES+=(\"\")\n");
-        out.push_str("    SERVICE_RDZV_PORTS+=(\"\")\n");
-        out.push_str("    SERVICE_RDZV_PROTOCOLS+=(\"\")\n");
-        out.push_str("    SERVICE_RDZV_PATHS+=(\"\")\n");
-        out.push_str("    SERVICE_RDZV_TTLS+=(\"\")\n");
-        out.push_str("    SERVICE_RDZV_METADATA_JSON+=(\"{}\")\n");
-        out.push_str("    SERVICE_RDZV_REGISTERED+=(\"0\")\n");
-    }
     if features.assertions_enabled {
         out.push_str("    SERVICE_ASSERT_EXIT_CODES+=(\"\")\n");
         out.push_str("    SERVICE_ASSERT_ARTIFACT_PATTERNS+=(\"\")\n");
@@ -364,7 +349,7 @@ pub(super) fn render_service_registry(out: &mut String, features: &ScriptFeature
     out.push_str("}\n\n");
 }
 
-pub(super) fn render_dependency_wait_helpers(out: &mut String, features: &ScriptFeatures) {
+pub(super) fn render_dependency_wait_helpers(out: &mut String) {
     out.push_str("wait_for_service_started() {\n");
     out.push_str("  local dependency=$1\n");
     out.push_str("  local target=$2\n");
@@ -405,17 +390,11 @@ pub(super) fn render_dependency_wait_helpers(out: &mut String, features: &Script
     out.push_str("    wait_for_service_started \"$dependency\" \"$target\" || return 1\n");
     out.push_str("    index=$(service_index_for \"$dependency\") || return 1\n");
     out.push_str("    if [[ \"${SERVICE_HEALTHY[index]:-0}\" == \"1\" ]]; then\n");
-    if features.rendezvous_enabled {
-        out.push_str("      register_service_rendezvous_by_index \"$index\" || return 1\n");
-    }
     out.push_str("      return 0\n");
     out.push_str("    fi\n");
     out.push_str("    local pid=${SERVICE_PIDS[index]}\n");
     out.push_str("    if \"$wait_fn\" \"$pid\" \"$dependency\"; then\n");
     out.push_str("      SERVICE_HEALTHY[index]=\"1\"\n");
-    if features.rendezvous_enabled {
-        out.push_str("      register_service_rendezvous_by_index \"$index\" || return 1\n");
-    }
     out.push_str("      write_state_file\n");
     out.push_str("      return 0\n");
     out.push_str("    fi\n");

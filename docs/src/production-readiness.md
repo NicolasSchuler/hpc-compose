@@ -106,7 +106,7 @@ Labels state the operational boundary in text as well as color:
   cleanup with `cache prune`/`clean --dry-run`; record what must be retained for
   reproducibility and recovery.
 - [ ] <span class="risk-label destructive">DESTRUCTIVE</span> Run cache pruning,
-  `clean`, `down`, rendezvous pruning, or `workspace release` only as a separate
+  `clean`, `down`, or `workspace release` only as a separate
   confirmed operation after artifacts and canonical checkpoints are safe.
 
 ## Go / No-Go
@@ -121,5 +121,4 @@ cannot interpret is a no-go signal, not documentation noise.
 - [Quickstart](quickstart.md)
 - [Artifacts and Resume](artifacts-and-resume.md)
 - [Use Secrets](secrets.md)
-- [Right-Size With Canary Runs](canary-runs.md)
 - [Runtime Observability](runtime-observability.md)

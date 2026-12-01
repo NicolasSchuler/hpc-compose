@@ -16,8 +16,6 @@ pub(super) struct ScriptFeatures {
     pub(super) distributed_env_enabled: bool,
     pub(super) hooks_enabled: bool,
     pub(super) assertions_enabled: bool,
-    pub(super) rendezvous_client_names: Vec<String>,
-    pub(super) rendezvous_enabled: bool,
     pub(super) software_env_enabled: bool,
     pub(super) signal_forward_target: Option<&'static str>,
     pub(super) allocation_gpu_requested: bool,
@@ -53,21 +51,6 @@ impl ScriptFeatures {
             .ordered_services
             .iter()
             .any(|service| service.assertions.is_some());
-        let rendezvous_client_names = plan
-            .slurm
-            .rendezvous
-            .as_ref()
-            .map(|rendezvous| rendezvous.discover.clone())
-            .unwrap_or_default();
-        let rendezvous_enabled = !rendezvous_client_names.is_empty()
-            || plan.ordered_services.iter().any(|service| {
-                service
-                    .slurm
-                    .rendezvous
-                    .as_ref()
-                    .and_then(|rendezvous| rendezvous.register.as_ref())
-                    .is_some()
-            });
         let software_env_enabled = !plan.slurm.software_env.is_empty()
             || plan
                 .ordered_services
@@ -119,8 +102,6 @@ impl ScriptFeatures {
             distributed_env_enabled,
             hooks_enabled,
             assertions_enabled,
-            rendezvous_client_names,
-            rendezvous_enabled,
             software_env_enabled,
             signal_forward_target,
             allocation_gpu_requested,

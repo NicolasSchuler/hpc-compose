@@ -10,13 +10,12 @@ use crate::cluster::{ClusterProfile, DistributedProfile, RuntimeAvailability};
 use crate::planner::{ServicePlacement, ServicePlacementMode};
 use crate::spec::{
     ComposeSpec, DependencyCondition, DependsOnSpec, EnvironmentSpec, MpiConfig, MpiProfile,
-    MpiType, ParallelismConfig, ReadinessSpec, RendezvousRegisterConfig, ResumeConfig,
-    RuntimeConfig, RuntimeGpuPolicy, ScratchCleanupPolicy, ScratchConfig, ServiceAssertSpec,
-    ServiceDependency, ServiceEnrootConfig, ServiceEventHookSpec, ServiceFailureMode,
-    ServiceFailurePolicy, ServiceHookContext, ServiceHookEvent, ServiceHookSpec,
-    ServiceRendezvousConfig, ServiceRuntimeConfig, ServiceScratchConfig, ServiceSlurmConfig,
-    ServiceSpec, SignalConfig, SignalName, SignalShellTarget, SlurmConfig, StageInConfig,
-    StageMode, StageOutConfig, StageOutWhen,
+    MpiType, ParallelismConfig, ReadinessSpec, ResumeConfig, RuntimeConfig, RuntimeGpuPolicy,
+    ScratchCleanupPolicy, ScratchConfig, ServiceAssertSpec, ServiceDependency, ServiceEnrootConfig,
+    ServiceEventHookSpec, ServiceFailureMode, ServiceFailurePolicy, ServiceHookContext,
+    ServiceHookEvent, ServiceHookSpec, ServiceRuntimeConfig, ServiceScratchConfig,
+    ServiceSlurmConfig, ServiceSpec, SignalConfig, SignalName, SignalShellTarget, SlurmConfig,
+    StageInConfig, StageMode, StageOutConfig, StageOutWhen,
 };
 
 fn runtime_service() -> RuntimeService {
@@ -1721,43 +1720,6 @@ fn display_srun_command_shows_partition_indices_and_excludes() {
             .iter()
             .all(|arg| !arg.contains("<allocation-indices:"))
     );
-}
-
-#[test]
-fn render_rendezvous_registration_serializes_configured_metadata() {
-    let mut service = runtime_service();
-    service.name = "api".into();
-    service.readiness = None;
-    service.slurm.rendezvous = Some(ServiceRendezvousConfig {
-        register: Some(RendezvousRegisterConfig {
-            name: "api".into(),
-            port: 8080,
-            protocol: Some("http".into()),
-            path: Some("/ready".into()),
-            ttl_seconds: Some(60),
-            metadata: BTreeMap::from([
-                ("role".into(), "api".into()),
-                ("version".into(), "v1".into()),
-            ]),
-        }),
-    });
-    let plan = RuntimePlan {
-        name: "rdzv".into(),
-        cache_dir: PathBuf::from("/shared/cache"),
-        runtime: crate::spec::RuntimeConfig::default(),
-        slurm: SlurmConfig::default(),
-        ordered_services: vec![service],
-    };
-
-    let script = render_script(&plan).expect("script");
-    assert!(
-        script.contains(
-            "SERVICE_RDZV_METADATA_JSON[rdzv_index]='{\"role\":\"api\",\"version\":\"v1\"}'"
-        ),
-        "{script}"
-    );
-    assert!(script.contains("\"metadata\": $metadata_json"));
-    assert!(!script.contains("\"metadata\": {}"));
 }
 
 #[test]
@@ -3587,255 +3549,6 @@ fn render_omits_metrics_sampler_when_disabled() {
     assert!(!script.contains("metrics_sampler_loop"));
 }
 
-// --- Behavioral coverage of the generated rendezvous bash --------------------
-//
-// `render_rendezvous_helpers` emits ~100% line-covered bash that, until now, was
-// never executed by a test. These tests assemble that bash with faithful stand-ins
-// for the two cross-cutting helpers it depends on (`json_escape`/`first_word`, which
-// live elsewhere in render.rs) and actually run register/resolve/timeout, asserting
-// on the JSON record written and the env it exports.
-
-fn run_rendezvous_bash(tmpdir: &std::path::Path, driver: &str) -> std::process::Output {
-    let mut script = String::from("#!/usr/bin/env bash\nset -u\n");
-    // Minimal but faithful versions of the helpers defined elsewhere in render.rs;
-    // our inputs contain no characters that require JSON escaping.
-    script.push_str("json_escape() { printf '%s' \"$1\"; }\n");
-    script.push_str("first_word() { local v=${1-}; printf '%s' \"${v%% *}\"; }\n\n");
-    render_rendezvous_helpers(&mut script);
-    script.push_str(driver);
-    let path = tmpdir.join("rdzv.sh");
-    fs::write(&path, &script).expect("write rendezvous script");
-    Command::new(bash_executable())
-        .arg(&path)
-        .output()
-        .expect("run rendezvous script")
-}
-
-#[test]
-fn rendezvous_render_token_matches_bash_for_distinct_discovery_names() {
-    let names = vec!["model.server-v1".to_string(), "trainer".to_string()];
-    let env = rendezvous_environment_names(&names);
-    assert_eq!(env.len(), 24);
-    assert!(env.windows(2).all(|pair| pair[0] < pair[1]));
-    assert!(env.contains(&"HPC_COMPOSE_RDZV_MODEL_SERVER_V1_URL".to_string()));
-
-    let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let output = run_rendezvous_bash(
-        tmpdir.path(),
-        "printf '%s' \"$(rdzv_env_token 'model.server-v1')\"\n",
-    );
-    assert!(
-        output.status.success(),
-        "token helper failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(output.stdout, b"MODEL_SERVER_V1");
-}
-
-#[test]
-fn render_rejects_colliding_rendezvous_environment_tokens() {
-    let mut plan = RuntimePlan {
-        name: "rendezvous-collision".into(),
-        cache_dir: PathBuf::from("/shared/cache"),
-        runtime: crate::spec::RuntimeConfig::default(),
-        slurm: SlurmConfig::default(),
-        ordered_services: vec![runtime_service()],
-    };
-    plan.slurm.rendezvous = Some(crate::spec::RendezvousClientConfig {
-        discover: vec!["model.server-v1".into(), "model_server_v1".into()],
-        timeout_seconds: None,
-        require: None,
-    });
-
-    assert_eq!(
-        render_script(&plan)
-            .expect_err("colliding rendezvous environment names")
-            .to_string(),
-        "x-slurm.rendezvous.discover names 'model.server-v1' and 'model_server_v1' both map to environment token 'MODEL_SERVER_V1'; choose names that map to distinct environment tokens"
-    );
-}
-
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock after epoch")
-        .as_secs()
-}
-
-#[test]
-fn rendezvous_register_writes_valid_record_and_latest_pointer() {
-    let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let cache = tmpdir.path().join("cache");
-    let driver = format!(
-        r#"
-CACHE_ROOT="{cache}"
-SLURM_JOB_ID="12345"
-HPC_COMPOSE_PRIMARY_NODE="node01"
-SERVICE_NAMES=(model-server)
-SERVICE_RDZV_NAMES=(model)
-SERVICE_RDZV_PORTS=(8080)
-SERVICE_RDZV_PROTOCOLS=(http)
-SERVICE_RDZV_PATHS=(/infer)
-SERVICE_RDZV_TTLS=(3600)
-SERVICE_RDZV_METADATA_JSON=('{{"role":"server"}}')
-SERVICE_STEP_NODELIST=("")
-SERVICE_RDZV_REGISTERED=(0)
-register_service_rendezvous_by_index 0
-"#,
-        cache = cache.display()
-    );
-    let output = run_rendezvous_bash(tmpdir.path(), &driver);
-    assert!(
-        output.status.success(),
-        "register failed\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains("Registered rendezvous 'model'"),
-        "missing registration notice"
-    );
-    let latest = cache.join("rendezvous/model/latest.json");
-    let record: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&latest).expect("read latest.json"))
-            .expect("latest.json is valid JSON");
-    assert_eq!(record["schema_version"], 1);
-    assert_eq!(record["name"], "model");
-    assert_eq!(record["service"], "model-server");
-    assert_eq!(record["host"], "node01");
-    assert_eq!(record["port"], 8080);
-    assert_eq!(record["url"], "http://node01:8080/infer");
-    assert_eq!(record["job_id"], "12345");
-    assert_eq!(record["metadata"]["role"], "server");
-}
-
-#[test]
-fn rendezvous_resolve_exports_namespaced_env_from_live_record() {
-    let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let cache = tmpdir.path().join("cache");
-    let dir = cache.join("rendezvous/model");
-    fs::create_dir_all(&dir).expect("rendezvous dir");
-    // Seed a live record (registered just now, long TTL).
-    let record = format!(
-        "{{\n  \"url\": \"http://node01:8080/infer\",\n  \"host\": \"node01\",\n  \"port\": 8080,\n  \"protocol\": \"http\",\n  \"path\": \"/infer\",\n  \"job_id\": \"999\",\n  \"service\": \"model-server\",\n  \"registered_at\": {now},\n  \"ttl_seconds\": 3600\n}}\n",
-        now = unix_now()
-    );
-    fs::write(dir.join("latest.json"), record).expect("seed latest.json");
-    let driver = format!(
-        r#"
-CACHE_ROOT="{cache}"
-RDZV_CLIENT_NAMES=(model)
-RDZV_CLIENT_TIMEOUT_SECONDS=0
-RDZV_CLIENT_REQUIRED=1
-resolve_rendezvous_dependencies
-printf '%s\n' "${{RDZV_LAUNCH_ENV[@]}}"
-"#,
-        cache = cache.display()
-    );
-    let output = run_rendezvous_bash(tmpdir.path(), &driver);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "resolve failed: {stdout}");
-    assert!(
-        stdout.contains("HPC_COMPOSE_RDZV_URL=http://node01:8080/infer"),
-        "{stdout}"
-    );
-    // Namespaced (token-uppercased) variant.
-    assert!(
-        stdout.contains("HPC_COMPOSE_RDZV_MODEL_URL=http://node01:8080/infer"),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("HPC_COMPOSE_RDZV_MODEL_PORT=8080"),
-        "{stdout}"
-    );
-}
-
-#[test]
-fn rendezvous_resolve_required_times_out_but_optional_warns() {
-    let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let cache = tmpdir.path().join("cache"); // intentionally never created
-    // Required + immediate timeout -> exit 1 with a timeout error.
-    let required = format!(
-        r#"
-CACHE_ROOT="{cache}"
-RDZV_CLIENT_NAMES=(missing)
-RDZV_CLIENT_TIMEOUT_SECONDS=0
-RDZV_CLIENT_REQUIRED=1
-resolve_rendezvous_dependencies
-echo "exit=$?"
-"#,
-        cache = cache.display()
-    );
-    let out = run_rendezvous_bash(tmpdir.path(), &required);
-    assert!(
-        String::from_utf8_lossy(&out.stdout).contains("exit=1"),
-        "required should fail"
-    );
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("Timed out resolving rendezvous 'missing'"),
-        "missing timeout error"
-    );
-    // Optional + immediate timeout -> exit 0 with a warning.
-    let optional = format!(
-        r#"
-CACHE_ROOT="{cache}"
-RDZV_CLIENT_NAMES=(missing)
-RDZV_CLIENT_TIMEOUT_SECONDS=0
-RDZV_CLIENT_REQUIRED=0
-resolve_rendezvous_dependencies
-echo "exit=$?"
-"#,
-        cache = cache.display()
-    );
-    let out = run_rendezvous_bash(tmpdir.path(), &optional);
-    assert!(
-        String::from_utf8_lossy(&out.stdout).contains("exit=0"),
-        "optional should succeed"
-    );
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("warning: rendezvous 'missing' not resolved"),
-        "missing optional warning"
-    );
-}
-
-#[test]
-fn rendezvous_deregister_is_ownership_guarded() {
-    fn seed_and_deregister(owner_job_id: &str, self_job_id: &str) -> bool {
-        let tmpdir = tempfile::tempdir().expect("tmpdir");
-        let cache = tmpdir.path().join("cache");
-        let dir = cache.join("rendezvous/model");
-        fs::create_dir_all(&dir).expect("rendezvous dir");
-        fs::write(
-            dir.join("latest.json"),
-            format!("{{\n  \"job_id\": \"{owner_job_id}\"\n}}\n"),
-        )
-        .expect("seed latest.json");
-        let driver = format!(
-            r#"
-CACHE_ROOT="{cache}"
-SLURM_JOB_ID="{self_job_id}"
-SERVICE_NAMES=(model-server)
-SERVICE_RDZV_NAMES=(model)
-deregister_rendezvous_records
-"#,
-            cache = cache.display()
-        );
-        let out = run_rendezvous_bash(tmpdir.path(), &driver);
-        assert!(out.status.success(), "deregister should not error");
-        dir.join("latest.json").exists()
-    }
-    // The owner reaps its own record ...
-    assert!(
-        !seed_and_deregister("12345", "12345"),
-        "owner must remove its record"
-    );
-    // ... but a different job must not delete someone else's record.
-    assert!(
-        seed_and_deregister("999", "12345"),
-        "non-owner must preserve the record"
-    );
-}
-
 fn run_metrics_bash(tmpdir: &std::path::Path, driver: &str) -> std::process::Output {
     let mut script = String::from("#!/usr/bin/env bash\nset -u\n");
     // Helpers defined elsewhere in render.rs; faithful for our simple inputs.
@@ -4500,7 +4213,6 @@ fn annotate_banners_appear_only_when_their_feature_block_is_enabled() {
     assert!(!script.contains("artifact helpers (x-slurm.artifacts)"));
     assert!(!script.contains("metrics helpers (x-slurm.metrics)"));
     assert!(!script.contains("setup commands (x-slurm.setup)"));
-    assert!(!script.contains("rendezvous helpers (x-slurm.rendezvous)"));
     // Service banners always render: every service owns a launch function.
     assert!(script.contains("# --- service worker (services.worker) ---\n"));
 }

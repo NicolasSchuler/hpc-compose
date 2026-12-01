@@ -345,10 +345,7 @@ fn runtime_observability_documents_watch_ui_controls_and_line_mode() {
         "`q`",
         "--hold-on-exit never|failure|always",
         "--watch-mode line",
-        "best-effort",
-        "service-exits",
         "metrics",
-        "speed",
         "screen reader",
     ] {
         assert!(

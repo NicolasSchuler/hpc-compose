@@ -26,7 +26,6 @@ mod model;
 mod provenance;
 mod ps;
 mod record;
-mod replay;
 mod runtime_state;
 mod sampler_protocol;
 mod scheduler;
@@ -92,10 +91,6 @@ pub use record::{
     load_submission_record, load_submission_record_optional, log_dir_for_record, metadata_root_for,
     persist_submission_record, remove_submission_record, runtime_job_root_for_record,
     scan_job_inventory, scan_job_records, state_path_for_record, write_submission_record,
-};
-pub use replay::{
-    ReplayArtifactPaths, ReplayEvent, ReplayEventKind, ReplayFrame, ReplayReport,
-    ReplayServiceFrame, build_replay_report,
 };
 pub use sampler_protocol::load_collector_coverage_summaries;
 pub(crate) use scheduler::cancel_job;

@@ -20,7 +20,6 @@ use hpc_compose::planner::{
     cache_path_policy_issue, registry_host_for_remote, runtime_root_policy_issue,
 };
 use hpc_compose::render::{log_file_name_for_service, render_script};
-use hpc_compose::rendezvous::{env_token as rendezvous_env_token, validate_name};
 use hpc_compose::runtime_plan::{RuntimeService, build_runtime_plan};
 use hpc_compose::spec::{ComposeSpec, ServiceFailurePolicy, ServiceSlurmConfig};
 use schemars::JsonSchema;
@@ -135,38 +134,6 @@ fn public_context_and_manpage_apis_work_from_integration_tests() {
 fn public_resolved_context_secret_values_signature_remains_compatible() {
     let _: fn(&hpc_compose::context::ResolvedContext) -> std::collections::BTreeSet<String> =
         hpc_compose::context::ResolvedContext::secret_values;
-}
-
-#[test]
-fn public_rendezvous_vocabulary_paths_remain_compatible() {
-    let _: fn(&str) -> anyhow::Result<()> = validate_name;
-    let _: fn(&str) -> String = rendezvous_env_token;
-
-    validate_name("model-server_1.0").expect("valid rendezvous name");
-    for value in [".", ".."] {
-        assert_eq!(
-            validate_name(value)
-                .expect_err("reserved path component")
-                .to_string(),
-            "rendezvous name must not be '.' or '..'"
-        );
-    }
-    assert_eq!(
-        validate_name(" \t").expect_err("empty name").to_string(),
-        "rendezvous name must not be empty"
-    );
-    assert_eq!(
-        validate_name("bad/name")
-            .expect_err("unsupported name")
-            .to_string(),
-        "rendezvous name must contain only ASCII letters, digits, '.', '_', or '-'"
-    );
-
-    assert_eq!(rendezvous_env_token(""), "_");
-    assert_eq!(rendezvous_env_token("é"), "__");
-    assert_eq!(rendezvous_env_token("🙂"), "____");
-    assert_eq!(rendezvous_env_token("a-b"), rendezvous_env_token("a.b"));
-    assert_eq!(rendezvous_env_token("a.b"), rendezvous_env_token("a_b"));
 }
 
 #[test]

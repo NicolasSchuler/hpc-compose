@@ -77,8 +77,3 @@ Promoted starting points: [`minimal-batch.yaml`](minimal-batch.yaml), [`app-redi
 - [`preemptible-checkpoint.yaml`](preemptible-checkpoint.yaml)
 - [`array-sweep-lite.yaml`](array-sweep-lite.yaml)
 - [`training-tensorboard.yaml`](training-tensorboard.yaml)
-
-## Cross-job rendezvous
-
-- [`rendezvous-model-server.yaml`](rendezvous-model-server.yaml)
-- [`rendezvous-client.yaml`](rendezvous-client.yaml)

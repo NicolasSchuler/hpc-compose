@@ -63,24 +63,6 @@ def check_preemption(value: dict[str, Any], _job_id: str | None) -> None:
     require(bool(value.get("job_id")), "preemption report is missing job_id")
 
 
-def check_preemption_checkpoints(value: dict[str, Any], job_id: str | None) -> None:
-    require(value.get("schema_version") == 1, "schema_version must be 1")
-    require_job_id(job_id, value.get("job_id"))
-    require(value.get("resume_configured") is True, "checkpoint history has no resume contract")
-    require(value.get("attempts") == 2, "checkpoint history must contain exactly two attempts")
-    require(value.get("requeues") == 1, "checkpoint history must contain exactly one requeue")
-    require(value.get("current_attempt") == 1, "latest checkpoint attempt must be 1")
-    require(value.get("is_resume") is True, "latest checkpoint state must be resumed")
-    require(value.get("degraded") == [], "checkpoint history contains degraded entries")
-    entries = value.get("entries")
-    require(isinstance(entries, list) and len(entries) == 2, "checkpoint entries must contain two attempts")
-    require(
-        [entry.get("attempt") for entry in entries if isinstance(entry, dict)] == [0, 1],
-        "checkpoint attempt indices must be [0, 1]",
-    )
-    require(entries[-1].get("job_exit_code") == 0, "resumed attempt did not exit 0")
-
-
 def check_fs_probes(value: dict[str, Any], _job_id: str | None) -> None:
     require(value.get("schema_version") == 1, "schema_version must be 1")
     summary = value.get("summary")
@@ -139,7 +121,6 @@ def check_remote_stats(value: dict[str, Any], job_id: str | None) -> None:
 
 CHECKS = {
     "preemption": check_preemption,
-    "preemption-checkpoints": check_preemption_checkpoints,
     "fs-probes": check_fs_probes,
     "remote-status": check_remote_status,
     "remote-stats": check_remote_stats,

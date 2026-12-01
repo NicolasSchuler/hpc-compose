@@ -9,7 +9,6 @@ use super::hooks::{
     host_hook_file_body, push_hook_file,
 };
 use super::options::RenderOptions;
-use super::rendezvous::{render_service_rendezvous_registration, rendezvous_environment_names};
 use super::software_env::{render_apply_software_env, software_env_export_names};
 use super::text::{bash_array_literal, log_file_name_for_service, shell_quote};
 use crate::domain::{service_step_name, service_token};
@@ -114,9 +113,6 @@ fn collect_extra_container_env(
         .collect::<Vec<_>>();
     extra_container_env.extend(launch_defaults.names());
     extra_container_env.extend(software_env_keys.iter().cloned());
-    if let Some(rendezvous) = &context.slurm.rendezvous {
-        extra_container_env.extend(rendezvous_environment_names(&rendezvous.discover));
-    }
     if context.slurm.array.is_some() {
         extra_container_env.extend(
             [
@@ -592,9 +588,6 @@ fn render_service_launch_env(
             }
         }
     }
-    if context.slurm.rendezvous.is_some() {
-        out.push_str("  launch_env+=(\"${RDZV_LAUNCH_ENV[@]:-}\")\n");
-    }
     out.push_str("  if [[ \"$RESUME_ENABLED\" == \"1\" ]]; then\n");
     // Same host/container split as $HPC_COMPOSE_JOB_DIR and $HPC_COMPOSE_SCRATCH_DIR
     // above: $RESUME_CONTAINER_PATH (/hpc-compose/resume) is only bind-mounted under
@@ -711,18 +704,6 @@ fn render_service_launch_subshell_and_registration(
             "0"
         }
     ));
-    if let Some(register) = service
-        .slurm
-        .rendezvous
-        .as_ref()
-        .and_then(|rendezvous| rendezvous.register.as_ref())
-    {
-        let readiness_wait_fn = service
-            .readiness
-            .as_ref()
-            .map(|_| format!("wait_until_{}_ready", service_token(&service.name)));
-        render_service_rendezvous_registration(out, register, readiness_wait_fn.as_deref());
-    }
     if let Some(assertions) = &service.assertions {
         render_service_assertion_registration(out, assertions);
     }

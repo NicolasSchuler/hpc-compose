@@ -65,10 +65,6 @@ hpc-compose cache prune --age 7 --cache-dir '<shared-cache-dir>' --yes
 
 `--age` and `--all-unused` are mutually exclusive.
 
-## Rendezvous Records
-
-Cross-job rendezvous records live under the same shared cache root and are pruned separately (`rendezvous list`, `rendezvous prune`). See [Cross-Job Rendezvous](cross-job-rendezvous.md) for placement, TTL, and ownership rules.
-
 ## Clean Up Old Tracked Runs
 
 Tracked job metadata and logs accumulate in `.hpc-compose/`. Preview disk usage and cleanup before deleting:
@@ -88,10 +84,8 @@ hpc-compose clean -f compose.yaml --age 7 --deep --yes
 ```
 
 `--deep` keeps the same tracked-job selection (`--age DAYS` or `--all`), and
-adds expired rendezvous records plus unreferenced per-job enroot runtime dirs
-under `cache_dir/runtime/<job-id>`. It does not prune content-addressed cache
-artifacts; use `cache prune` for `base/`, `prepared/`, dataset, and model cache
-entries.
+adds unreferenced per-job enroot runtime dirs under `cache_dir/runtime/<job-id>`.
+It does not prune content-addressed cache artifacts; use `cache prune` for `base/`, `prepared/`, dataset, and model cache entries.
 
 ## After Upgrading
 
@@ -107,5 +101,4 @@ hpc-compose cache prune --age 0 --yes
 - [Monitor a Run](runtime-observability.md)
 - [Troubleshoot a Failed Run](troubleshooting.md)
 - [Execution Model](execution-model.md)
-- [Cross-Job Rendezvous](cross-job-rendezvous.md)
 - [CLI Reference](cli-reference.md#cache-maintenance)

@@ -194,22 +194,6 @@ Source: `examples/ray-symmetric.yaml`
 {{#include ../../examples/ray-symmetric.yaml}}
 ```
 
-## Rendezvous Client
-
-Source: `examples/rendezvous-client.yaml`
-
-```yaml
-{{#include ../../examples/rendezvous-client.yaml}}
-```
-
-## Rendezvous Model Server
-
-Source: `examples/rendezvous-model-server.yaml`
-
-```yaml
-{{#include ../../examples/rendezvous-model-server.yaml}}
-```
-
 ## Ray Head Workers
 
 Source: `examples/ray-head-workers.yaml`

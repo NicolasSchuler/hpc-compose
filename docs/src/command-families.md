@@ -57,8 +57,6 @@ partition remains unchanged.
 ## Execution and Finite Tests
 
 - `up` is the normal prepare, render, submit, track, and watch path.
-- `when` waits for advisory conditions, then submits; it does not reserve the
-  observed capacity.
 - `test --submit` spends a finite Slurm allocation to check behavior.
 - `test --preemption` additionally signals and requeues a deliberately prepared
   resume contract.
@@ -79,7 +77,7 @@ After submission, use the least expensive evidence first:
 4. `debug` for a joined failure report and next command.
 5. `stats` and `artifacts` only when those records are relevant.
 
-`cancel`, `down`, `clean`, cache pruning, rendezvous pruning, and workspace
+`cancel`, `down`, `clean`, cache pruning, and workspace
 release mutate or delete state. Their read-only previews or list commands are
 separate decisions from executing the mutation.
 

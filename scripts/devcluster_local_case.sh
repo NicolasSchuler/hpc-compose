@@ -120,7 +120,7 @@ stage_spec() {
 
 run_preemption() {
   local result="$host_case_dir/result.json" stderr="$host_case_dir/stderr.log"
-  local job_id logs row checkpoints script_path checkpoint
+  local job_id logs row script_path checkpoint
   stage_spec preemption
   note "Running synthetic preemption/requeue case"
   if ! inctr env DEVCLUSTER_CASE_ID="$case_id" hpc-compose test --preemption \
@@ -138,12 +138,6 @@ run_preemption() {
     || fail "sacct did not report COMPLETED for preemption job $job_id"
   row="$(inctr sacct -j "$job_id" -n -P -X --format=State,ExitCode 2>/dev/null | head -n1)"
   [[ "$row" == COMPLETED\|0:0* ]] || fail "unexpected sacct row for preemption job $job_id: $row"
-  checkpoints="$host_case_dir/checkpoints.json"
-  inctr hpc-compose checkpoints -f "$container_case_dir/compose.yaml" --job-id "$job_id" \
-    --format json >"$checkpoints" 2>"$host_case_dir/checkpoints.err" \
-    || fail "checkpoints failed for preemption job $job_id"
-  python3 "$repo_root/scripts/devcluster_case_assert.py" preemption-checkpoints \
-    "$checkpoints" --job-id "$job_id" || fail "preemption checkpoint history contract failed"
   checkpoint="$(inctr cat "$resume_dir/preemption.checkpoint" 2>/dev/null || true)"
   [[ "$checkpoint" == "signal=USR1 attempt=0" ]] \
     || fail "signal checkpoint had unexpected contents: $checkpoint"

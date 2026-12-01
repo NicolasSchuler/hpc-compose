@@ -10,11 +10,10 @@
 //! 5. `preflight` (crate-internal) checks login-node and cluster prerequisites.
 //! 6. [`prepare`] imports or rebuilds runtime container artifacts when needed.
 //! 7. [`render`] generates the batch or local script executed by Slurm or host runs.
-//! 8. [`rendezvous`] manages service readiness and peer-discovery coordination.
-//! 9. [`job`] tracks submitted jobs, status, logs, metrics, replay, and artifacts.
-//! 10. [`cache`] records and prunes reusable container, dataset, and source artifacts.
-//! 11. [`exit`] maps typed spec, usage, environment, lint, and child errors to stable exit codes.
-//! 12. [`cli`], [`commands`], and [`manpages`] provide the CLI surface and generated documentation assets.
+//! 8. [`job`] tracks submitted jobs, status, logs, metrics, and artifacts.
+//! 9. [`cache`] records and prunes reusable container, dataset, and source artifacts.
+//! 10. [`exit`] maps typed spec, usage, environment, lint, and child errors to stable exit codes.
+//! 11. [`cli`], [`commands`], and [`manpages`] provide the CLI surface and generated documentation assets.
 //!
 //! This crate is primarily an implementation detail of the CLI. Public items
 //! are exposed so the binary and integration tests can share the same logic;
@@ -72,7 +71,6 @@ pub(crate) mod readiness_analysis;
 pub(crate) mod readiness_util;
 pub(crate) mod redaction;
 pub mod render;
-pub mod rendezvous;
 pub(crate) mod runtime_control;
 pub mod runtime_plan;
 pub(crate) mod schema;
@@ -87,8 +85,6 @@ pub(crate) mod terminal_state;
 pub(crate) mod time_util;
 pub(crate) mod tracked_paths;
 pub(crate) mod watch_ui;
-pub(crate) mod weather;
-pub(crate) mod when;
 pub(crate) mod workspace;
 
 /// Converts a CLI failure into a rendered diagnostic report while preserving

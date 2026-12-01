@@ -15,8 +15,8 @@ One-line definitions; follow the link for the owning reference section.
 <dt id="cache-directory">cache directory</dt>
 <dd>Shared storage for imported and prepared images, visible from both the submission host and the compute nodes. See <a href="spec-reference.md#x-slurmcache_dir"><code>x-slurm.cache_dir</code></a>.</dd>
 
-<dt id="checkpoint">checkpoint</dt>
-<dd>Per-attempt run state recorded under <code>.hpc-compose/&lt;job-id&gt;/attempts/&lt;n&gt;/</code> for resume-aware runs, reconstructed with <code>hpc-compose checkpoints</code>; distinct from any model checkpoints your training code writes. See <a href="failure-recovery.md">Recover From Failures</a>.</dd>
+<dt id="checkpoint">checkpoint (attempt state)</dt>
+<dd>Per-attempt run state recorded under <code>.hpc-compose/&lt;job-id&gt;/attempts/&lt;n&gt;/</code> for resume-aware runs, surfaced by <code>status --verify</code> and distinct from any model checkpoints your training code writes. See <a href="failure-recovery.md">Recover From Failures</a>.</dd>
 
 <dt id="compose-file">compose file / spec</dt>
 <dd>The YAML file describing services, runtime backend, and Slurm settings; "spec" and "compose file" are the same thing. See <a href="spec-reference.md">Spec Reference</a>.</dd>
@@ -44,9 +44,6 @@ One-line definitions; follow the link for the owning reference section.
 
 <dt id="readiness">readiness</dt>
 <dd>A gate that holds a dependent service until a probe passes; types are <code>sleep</code>, <code>tcp</code>, <code>http</code>, and <code>log</code>. See <a href="spec-reference.md#readiness"><code>readiness</code></a>.</dd>
-
-<dt id="rendezvous">rendezvous</dt>
-<dd>Same-cluster service discovery through JSON records under the shared cache directory; not DNS, auth, or a service mesh. See <a href="spec-reference.md#x-slurmrendezvous"><code>x-slurm.rendezvous</code></a>.</dd>
 
 <dt id="resume">resume</dt>
 <dd>Resume-aware reruns backed by a shared <code>x-slurm.resume.path</code> and attempt-aware state. See <a href="spec-reference.md#x-slurmresume"><code>x-slurm.resume</code></a>.</dd>

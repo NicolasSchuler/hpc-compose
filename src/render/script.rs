@@ -10,7 +10,6 @@ use super::options::{RenderOptions, RenderTarget};
 use super::readiness::{
     readiness_source, render_dependency_waits, render_readiness_helpers, render_readiness_wait,
 };
-use super::rendezvous::render_rendezvous_helpers;
 use super::runtime_env::{
     render_allocation_helpers, render_json_and_link_helpers, render_mount_helpers,
     render_poll_sleep_helper, render_resume_metadata_writer, render_runtime_variables,
@@ -27,7 +26,7 @@ use super::supervisor::{
     render_process_teardown_helpers, render_runtime_bootstrap, render_service_registry,
     render_state_file_writer,
 };
-use crate::domain::{rendezvous_env_token_collision, service_token};
+use crate::domain::service_token;
 use crate::runtime_plan::RuntimePlan;
 
 /// Structured representation of a rendered Slurm script separated into its
@@ -270,19 +269,11 @@ pub fn render_structured_script(
     if features.assertions_enabled {
         render_assertion_helpers(&mut out);
     }
-    if features.rendezvous_enabled {
-        ann.section(
-            &mut out,
-            "rendezvous helpers",
-            &["x-slurm.rendezvous"],
-            render_rendezvous_helpers,
-        );
-    }
 
     render_cleanup_and_traps(&mut out, &features);
     render_service_registry(&mut out, &features);
     render_readiness_helpers(&mut out);
-    render_dependency_wait_helpers(&mut out, &features);
+    render_dependency_wait_helpers(&mut out);
     render_exit_handler_and_monitor(&mut out, &features);
 
     render_startup_and_services(&mut out, &mut ann, plan, options, &features);
@@ -311,17 +302,6 @@ fn validate_render_inputs(plan: &RuntimePlan, options: &RenderOptions) -> Result
         if value.is_some_and(|value| value.contains(['\n', '\r'])) {
             bail!("{field} must not contain line breaks: it is rendered into the #SBATCH header");
         }
-    }
-    if let Some(rendezvous) = &plan.slurm.rendezvous
-        && let Some(collision) =
-            rendezvous_env_token_collision(rendezvous.discover.iter().map(String::as_str))
-    {
-        bail!(
-            "x-slurm.rendezvous.discover names '{}' and '{}' both map to environment token '{}'; choose names that map to distinct environment tokens",
-            collision.first_name,
-            collision.second_name,
-            collision.token
-        );
     }
     Ok(())
 }
@@ -359,9 +339,6 @@ fn render_startup_and_services(
     }
     if features.hf_stage_enabled {
         out.push_str("stage_in_huggingface_artifacts\n\n");
-    }
-    if !features.rendezvous_client_names.is_empty() {
-        out.push_str("resolve_rendezvous_dependencies\n\n");
     }
 
     for service in &plan.ordered_services {

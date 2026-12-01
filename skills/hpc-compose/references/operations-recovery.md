@@ -8,8 +8,7 @@ Inspect output schemas before consuming JSON. Prefer bounded, non-following mach
 
 - `status` for scheduler plus tracked state;
 - `ps` for per-service state;
-- `stats` for metrics and accounting;
-- `checkpoints` for local attempt/requeue history.
+- `stats` for metrics and accounting.
 
 Logs, debug reports, generated scripts, verbose diagnostics, connection hints, tokens, paths, and provenance output can be sensitive. Do not paste or ingest them wholesale. Ask for the smallest redacted evidence needed, such as a bounded error class or a user-provided sanitized excerpt.
 
@@ -39,10 +38,8 @@ Before resuming, compare the current effective config with the tracked snapshot.
 
 Display partial observations as partial. Before accepting watchdog or idle-resource conclusions, check collector coverage and confidence. Unknown or degraded multi-node evidence must not justify allocation-wide idle conclusions.
 
-Queue weather is an observation, not a reservation or performance guarantee.
-
 ## Cleanup boundary
 
-`down`, `cancel`, `clean`, `cache prune`, `rendezvous prune`, and `workspace release` are never implied by a request to inspect, debug, recover, or finish documentation. `--yes` only suppresses a prompt; it does not grant authorization.
+`down`, `cancel`, `clean`, `cache prune`, and `workspace release` are never implied by a request to inspect, debug, recover, or finish documentation. `--yes` only suppresses a prompt; it does not grant authorization.
 
 Before any destructive action, name the exact job/cache/workspace/path scope, state what will be retained or exported, and obtain explicit authorization for that invocation.

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -313,71 +313,6 @@ pub(crate) fn service_step_name(value: &str) -> String {
     format!("hpc-compose:{}", service_token(value))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RendezvousNameIssue {
-    Empty,
-    ReservedPathComponent,
-    UnsupportedCharacter,
-}
-
-pub(crate) fn rendezvous_name_issue(value: &str) -> Option<RendezvousNameIssue> {
-    if value.trim().is_empty() {
-        return Some(RendezvousNameIssue::Empty);
-    }
-    if matches!(value, "." | "..") {
-        return Some(RendezvousNameIssue::ReservedPathComponent);
-    }
-    if value
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
-    {
-        None
-    } else {
-        Some(RendezvousNameIssue::UnsupportedCharacter)
-    }
-}
-
-pub(crate) fn rendezvous_env_token(name: &str) -> String {
-    let mut token = String::new();
-    for byte in name.bytes() {
-        if byte.is_ascii_alphanumeric() {
-            token.push((byte as char).to_ascii_uppercase());
-        } else {
-            token.push('_');
-        }
-    }
-    if token.is_empty() {
-        "_".to_string()
-    } else {
-        token
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RendezvousEnvTokenCollision<'a> {
-    pub(crate) first_name: &'a str,
-    pub(crate) second_name: &'a str,
-    pub(crate) token: String,
-}
-
-pub(crate) fn rendezvous_env_token_collision<'a>(
-    names: impl IntoIterator<Item = &'a str>,
-) -> Option<RendezvousEnvTokenCollision<'a>> {
-    let mut names_by_token = BTreeMap::new();
-    for name in names {
-        let token = rendezvous_env_token(name);
-        if let Some(&first_name) = names_by_token.get(&token) {
-            return Some(RendezvousEnvTokenCollision {
-                first_name,
-                second_name: name,
-                token,
-            });
-        }
-        names_by_token.insert(token, name);
-    }
-    None
-}
-
 #[cfg(test)]
 pub(crate) const ARTIFACT_FILENAME_TOKEN_CASES: &[(&str, &str)] = &[
     ("", ""),
@@ -587,65 +522,5 @@ mod tests {
             service_step_name("api.worker-1"),
             "hpc-compose:api_x2e_worker_x2d_1"
         );
-    }
-
-    #[test]
-    fn rendezvous_name_classifier_preserves_ascii_grammar_and_empty_split() {
-        for byte in 0_u8..=127 {
-            let value = format!("a{}b", char::from(byte));
-            let expected = if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.') {
-                None
-            } else {
-                Some(RendezvousNameIssue::UnsupportedCharacter)
-            };
-            assert_eq!(
-                rendezvous_name_issue(&value),
-                expected,
-                "ASCII byte 0x{byte:02x} in {value:?}"
-            );
-        }
-
-        for value in ["-", "_", "A0.z-_"] {
-            assert_eq!(rendezvous_name_issue(value), None, "value {value:?}");
-        }
-        for value in [".", ".."] {
-            assert_eq!(
-                rendezvous_name_issue(value),
-                Some(RendezvousNameIssue::ReservedPathComponent),
-                "value {value:?}"
-            );
-        }
-        for value in ["", " \t\n", "\u{00a0}"] {
-            assert_eq!(
-                rendezvous_name_issue(value),
-                Some(RendezvousNameIssue::Empty),
-                "value {value:?}"
-            );
-        }
-        for value in [" a", "a b", "a/b", "a\\b", "a\0b", "é", "🙂"] {
-            assert_eq!(
-                rendezvous_name_issue(value),
-                Some(RendezvousNameIssue::UnsupportedCharacter),
-                "value {value:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn rendezvous_env_token_preserves_byte_mapping_and_collisions() {
-        assert_eq!(rendezvous_env_token(""), "_");
-        assert_eq!(rendezvous_env_token("model-server.v1"), "MODEL_SERVER_V1");
-        assert_eq!(rendezvous_env_token("é"), "__");
-        assert_eq!(rendezvous_env_token("🙂"), "____");
-        for name in ["a-b", "a.b", "a_b"] {
-            assert_eq!(rendezvous_env_token(name), "A_B", "name {name:?}");
-        }
-
-        let collision = rendezvous_env_token_collision(["model.server-v1", "model_server_v1"])
-            .expect("colliding discovery names");
-        assert_eq!(collision.first_name, "model.server-v1");
-        assert_eq!(collision.second_name, "model_server_v1");
-        assert_eq!(collision.token, "MODEL_SERVER_V1");
-        assert!(rendezvous_env_token_collision(["model.server-v1", "trainer"]).is_none());
     }
 }

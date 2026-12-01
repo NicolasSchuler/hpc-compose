@@ -5,12 +5,12 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 ## Module map
 
 - `cli`: define and parse the Clap command tree and its typed arguments
-- `spec`: thin public facade over an acyclic submodule DAG: layer-0 leaves (`validation`, `interpolate`, `raw_options`), domain modules (`env`, `healthcheck`, `storage`, `observability`, `rendezvous`, `mpi`, `slurm`, `service`, `compose`), and top-level loaders/projections (`parse`, `load`, `effective`). `spec` owns YAML schema shape, authoring `extends` resolution, interpolation, single-scope semantic validation, and idempotent service normalization (`ComposeSpec::validate`)
+- `spec`: thin public facade over an acyclic submodule DAG: layer-0 leaves (`validation`, `interpolate`, `raw_options`), domain modules (`env`, `healthcheck`, `storage`, `observability`, `mpi`, `slurm`, `service`, `compose`), and top-level loaders/projections (`parse`, `load`, `effective`). `spec` owns YAML schema shape, authoring `extends` resolution, interpolation, single-scope semantic validation, and idempotent service normalization (`ComposeSpec::validate`)
 - `planner`: applies settings resource-profile defaults (`x-slurm.resources`), re-runs `ComposeSpec::validate` as an enforcement chokepoint, and resolves project-relative paths, backend compatibility, multi-service placement geometry, and dependency order into a deterministic `Plan`
 - `lint`: run opinionated static checks over validated plans
 - `context`: resolve `.hpc-compose/settings.toml`, profiles, env files, interpolation variables, and binary overrides
-- `cluster`: strictly discover/load the nearest upward cluster profile for authoring and runtime callers (a malformed nearest profile blocks ancestor fallback), and generate/apply best-effort capability profiles from `doctor cluster-report`; weather deliberately warns and continues on an invalid discovered profile, while completion lookup fails quietly
-- `domain`: privately own small pure shared policies for service identity, mounts, safe ASCII identifiers, artifact filename tokens, registries, rendezvous names, human scheduler IDs, sensitive env-name detection, and Hugging Face / staged-input vocabulary
+- `cluster`: strictly discover/load the nearest upward cluster profile for authoring and runtime callers (a malformed nearest profile blocks ancestor fallback), and generate/apply best-effort capability profiles from `doctor cluster-report`, while completion lookup fails quietly
+- `domain`: privately own small pure shared policies for service identity, mounts, safe ASCII identifiers, artifact filename tokens, registries, human scheduler IDs, sensitive env-name detection, and Hugging Face / staged-input vocabulary
 - `findings`: privately own pure finding, limitation, and static-analysis result models shared across linting and diagnostic reports
 - `dotenv`: privately own the path-free dotenv grammar shared by context and spec interpolation
 - `memory`: privately own shared memory parsing and binary-byte display policies
@@ -27,7 +27,7 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 - `prepare`: layered acyclic submodules unifying Pyxis/Enroot and SIF preparation through the `ContainerPrepareBackend` strategy, isolated transaction staging/locking, and explicit `PrepareOptions::{verbose, gpu_hook}` overrides
 - `prepare::stream`: privately own prepare-specific subprocess draining, bounded lossy output decoding and stderr tails, shared `run_container_command` dispatch, and streamed failure classification
 - `render`: layered acyclic submodules generating structured `RenderedScript` sections (`shebang`, `header_comments`, `sbatch_directives`, `body`, `spans`) and target-specific script serialization (`RenderTarget::Sbatch`, `RenderTarget::ActiveAllocation`); `render::local` embeds `RenderedScript::to_embedded_body()` into the local launcher wrapper
-- `job`: layered acyclic submodule DAG tracking submissions, status, logs, metrics, replay, verification, cleanup, and artifact export (layer-0 leaves → `model`/`record`/`runtime_state`/`telemetry` → `scheduler`/`sampler_protocol`/`cleanup` → `watchdog` → `status`/`stats`/`ps` → top-level reports/consumers)
+- `job`: layered acyclic submodule DAG tracking submissions, status, logs, metrics, verification, cleanup, and artifact export (layer-0 leaves → `model`/`record`/`runtime_state`/`telemetry` → `scheduler`/`sampler_protocol`/`cleanup` → `watchdog` → `status`/`stats`/`ps` → top-level reports/consumers)
 - `job::cleanup`: unify tracked-job and deep shared-cache cleanup planning/execution without back-edges into `job::record`
 - `job::config_snapshot`: privately own redacted effective-config YAML serialization persisted for resume and diff comparisons
 - `job::analytics`: privately own dependency-leaf TRES parsing and pure primitives shared by accounting, stats, and watchdog analysis
@@ -50,12 +50,12 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 - `manpages`: own generated section-1 manpage rendering and checks
 - `commands::load`: provide `LoadRequest`, single-pass `load_submission_inputs`, `prepare_options`, and compose-parent cluster-profile discovery shared across command families
 - `commands/spec`: own spec-rooted schema, validation, planning, rendering, explanation, inspection, config/context, prepare, and preflight handlers
-- `commands/runtime`: submission, tracked-run, and local-development commands such as `up`, `when`, `run`, `alloc`, `debug`, `status`, `ps`, `watch`, `replay`, `stats`, `logs`, `artifacts`, `down`, `cancel`, `clean`, `dev`, `tmux`, `test`, `notebook`, `pull`, `reach`, and rendezvous operations
+- `commands/runtime`: submission, tracked-run, and local-development commands such as `up`, `run`, `alloc`, `debug`, `status`, `ps`, `watch`, `stats`, `logs`, `artifacts`, `down`, `cancel`, `clean`, `dev`, `tmux`, `test`, `notebook`, `pull`, and `reach`
 - `commands/cache`: cache inspection and pruning; private `commands::cache::inspect_report` owns fallible cache-inspect filesystem queries and report assembly
-- `commands/doctor`, `commands/weather`, `commands/workspace`: the `doctor`, `weather`, and `workspace` command families
+- `commands/doctor`, `commands/workspace`: the `doctor` and `workspace` command families
 - `commands/completions`: dynamic and static shell completion generation
 - `commands` (`mod.rs`): intentionally centralize global output-mode detection, offline policy, raw explicit-flag handling, context/binary resolution, destructive confirmation, and routing to handler modules
-- `watch_ui`: terminal UI controller and renderer for `up`, `watch`, and replay playback
+- `watch_ui`: terminal UI controller and renderer for `up` and `watch`
 - `runtime_control`: privately own atomic local-supervisor control-message publication shared by dev watch and the watch TUI
 - `output`: crate-private text, JSON, CSV, and JSONL presentation; `output::contract` registers schema envelopes, while presentation-only DTO families live in `output::{runtime,spec,doctor,workspace}`
 - `output::common`: own shared output-format default and legacy-JSON selection policy
@@ -66,7 +66,7 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 
 - `tests/architecture_contracts.rs` (wired into `project_contracts`) enforces the top-level module DAG so only the `commands`/`output` cycle remains, `spec`/`planner`/`diagnostics`/`context`/`preflight` layering does not regress, and `src/spec/`, `src/render/`, `src/prepare/`, `src/cache/`, and `src/job/` submodules each form strict internal acyclic DAGs without facade back-edges.
 - Three schema-registered execution/result models remain command-owned: doctor MPI and fabric smoke, and runtime smoke-test output. Their fields still drive scheduling or command failure. Moving only their declarations would put execution policy in presentation; split a neutral result model first if a future behavior-backed refactor justifies it.
-- `output` still contains three compatibility-sensitive seams beyond pure formatting: inspect time-limit advisories, watch outcome-to-result handling, and failed-service state observation. Commands such as weather and workspace also retain presentation where exact writer fixtures or neutral result models are absent. Move these one characterized family at a time rather than relocating untyped filesystem reads, error ordering, ranking, or CSV policy mechanically.
+- `output` still contains three compatibility-sensitive seams beyond pure formatting: inspect time-limit advisories, watch outcome-to-result handling, and failed-service state observation. Commands such as `workspace` also retain presentation where exact writer fixtures or neutral result models are absent. Move these one characterized family at a time rather than relocating untyped filesystem reads, error ordering, ranking, or CSV policy mechanically.
 - Parent-module compatibility reexports are not treated as implementation-policy ownership. Public `job` reexports preserve the library API, `commands::runtime` remains the crate-private family facade used by the centralized router and sibling handlers, and the CLI command catalog imports its cohesive help-text catalog. Dependency reviews should distinguish these facade edges from nominal-type and call edges before proposing a cycle break.
 - The root command router retains workflows whose validation, context resolution, environment reads, raw-argument checks, and confirmation order are observable. Family routers move only when the root can pass resolved values without handing down global options or resolver callbacks.
 
@@ -82,7 +82,7 @@ A typical spec-rooted submission follows this order; commands that do not need a
 6. Submission-oriented handlers call `preflight::run` to check login-node prerequisites and cluster policy before mutation.
 7. `prepare::prepare_runtime_plan` imports or rebuilds artifacts when needed.
 8. `render::render_script` emits the batch script consumed by `sbatch`; runtime handlers submit it or adapt the rendered body for an already active or local execution environment.
-9. `job` persists tracked metadata under `.hpc-compose/` and powers `status`, `ps`, `watch`, `replay`, `stats`, `logs`, `cancel`, and artifact export. `job::replay` reconstructs a best-effort timeline from existing state, service-exit, metrics, and log artifacts while reusing the watch renderer for playback.
+9. `job` persists tracked metadata under `.hpc-compose/` and powers `status`, `ps`, `watch`, `stats`, `logs`, `cancel`, and artifact export.
 10. Crate-private `output` renders the selected text, JSON, CSV, or JSONL presentation; `main` is the only process-exit site and maps typed failures to the stable exit-code catalog.
 
 `authoring_diagnostics` is an alternate static path rather than a submission step: it overlays the open root YAML buffer, resolves the same spec/plan/runtime-plan core, and reports blocking errors or lint/cluster-profile warnings without prepare, render, Slurm, SSH, or network access.

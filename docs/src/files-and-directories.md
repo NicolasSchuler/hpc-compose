@@ -8,7 +8,7 @@
 | --- | --- | --- | --- | --- |
 | Metadata directory | `<compose-file-dir>/.hpc-compose/` | (always next to the compose file) | Per compose file | Tracked job records and latest pointers |
 | Per-job runtime root | `<submit-dir>/.hpc-compose/<job-id>/` | `x-slurm.runtime_root` | Per job | Logs, metrics, artifacts, allocation files, state |
-| Cache directory | `$HOME/.cache/hpc-compose/` | `x-slurm.cache_dir` | Shared across jobs | Content-addressed images, enroot caches, rendezvous records |
+| Cache directory | `$HOME/.cache/hpc-compose/` | `x-slurm.cache_dir` | Shared across jobs | Content-addressed images, enroot caches |
 
 The metadata directory and the *default* per-job runtime root share the same `.hpc-compose/` directory name, but they are addressed independently: the metadata root is anchored to the compose file's directory, while the runtime root is anchored to the submit directory (and is overridable). They coincide only when you submit from the directory that holds the compose file and leave `x-slurm.runtime_root` unset.
 
@@ -92,7 +92,7 @@ Each job gets its own runtime root: `<runtime-root>/<job-id>/`, where `<runtime-
 | `allocation/distributed-hostfiles/` | dir | Generated distributed (torchrun-style) hostfiles. |
 | `service-exits/` | dir | Per-service exit markers (`<service>.jsonl`). |
 | `hooks/` | dir | Materialized prologue/epilogue/event hook scripts and their manifest. |
-| `attempts/<n>/` | dir | Per-attempt copies of `logs/`, `metrics/`, `artifacts/`, and `state.json` for resume-aware runs. These per-attempt `state.json` files are the data source for `hpc-compose checkpoints` attempt/requeue history. |
+| `attempts/<n>/` | dir | Per-attempt copies of `logs/`, `metrics/`, `artifacts/`, and `state.json` for resume-aware runs. |
 
 The batch script keeps the root-level `logs/`, `metrics/`, `artifacts/`, and `state.json` as the "latest" view (it updates them to point at the most recent attempt) so status and export commands read the latest attempt without reconstructing shell logic.
 
@@ -125,10 +125,6 @@ The cache directory defaults to `$HOME/.cache/hpc-compose/` and is set with `x-s
 │       ├── cache/                 # ENROOT_CACHE_PATH
 │       ├── data/                  # ENROOT_DATA_PATH
 │       └── tmp/                   # ENROOT_TEMP_PATH
-└── rendezvous/
-    └── <name>/
-        ├── latest.json            # current provider for this rendezvous name
-        └── <token>.json           # historical per-registration records
 ```
 
 | Leaf | Kind | Contents |
@@ -143,10 +139,8 @@ The cache directory defaults to `$HOME/.cache/hpc-compose/` and is set with `x-s
 | `prepared/<hash>-<name>.sqsh.build.lock` | file | Strict persistent lock shared by prepared-image publication and destructive pruning. |
 | `enroot/cache/`, `enroot/data/`, `enroot/tmp/` | dir | The shared login-node enroot store used during host-side prepare. `enroot/tmp` is the default extraction scratch; redirect it to node-local storage with `x-slurm.enroot_temp_dir` (or `cache.enroot_temp_dir` / `HPC_COMPOSE_ENROOT_TEMP_DIR`) to avoid `Stale file handle` on shared filesystems. |
 | `runtime/<job-id>/{cache,data,tmp}/` | dir | The per-job compute-node enroot runtime cache; the renderer exports `ENROOT_CACHE_PATH`/`ENROOT_DATA_PATH`/`ENROOT_TEMP_PATH` at these paths (`enroot_runtime_job_dir`). Namespaced by job id so removing it never touches the shared cache root. |
-| `rendezvous/<name>/latest.json` | file | The current provider record for one rendezvous name (atomic latest pointer). |
-| `rendezvous/<name>/<token>.json` | file | Historical per-registration records, retained until TTL expiry or owner cleanup. |
 
-Lock sidecars carry no data and remain persistent so every process coordinates through the same inode. Builders and pruners take the strict build lock before the manifest lock; the manifest JSON next to each artifact is the persisted commit record. See [Connect Jobs Across Allocations](cross-job-rendezvous.md) for how rendezvous records are produced and resolved.
+Lock sidecars carry no data and remain persistent so every process coordinates through the same inode. Builders and pruners take the strict build lock before the manifest lock; the manifest JSON next to each artifact is the persisted commit record.
 
 ## Repo staging vs cluster workspace provisioning
 
@@ -215,7 +209,7 @@ A repo-root `.hpcignore` adds extra excludes on top of `.gitignore` when the sou
 | `HPC_COMPOSE_WATCH_METRICS_REFRESH_MS` | Read from environment | Metrics refresh cadence for the watch UI (default 5000 ms, clamped). |
 | `HPC_COMPOSE_WATCH_MOUSE` | Read from environment | Enables watch UI mouse capture when set to a non-zero value. |
 | `HPC_COMPOSE_FORCE_WATCH_UI` | Read from environment | Forces the alternate-screen watch UI even when terminal detection would normally fall back to line mode; intended for debugging terminal detection. |
-| `HPC_COMPOSE_DISABLE_WATCH_UI` | Read from environment | Disables alternate-screen watch/replay UI initialization even on a terminal. This takes precedence over `HPC_COMPOSE_FORCE_WATCH_UI` and makes line fallback deterministic in automation. |
+| `HPC_COMPOSE_DISABLE_WATCH_UI` | Read from environment | Disables alternate-screen watch UI initialization even on a terminal. This takes precedence over `HPC_COMPOSE_FORCE_WATCH_UI` and makes line fallback deterministic in automation. |
 | `HPC_COMPOSE_BACKEND_OVERRIDE` | Read from environment | Selects the runtime backend used by the batch script (defaults to `slurm`). |
 | `HPC_COMPOSE_DEV_CONTROL_DIR` | Read from environment | When set, enables the dev control directory used for live restart requests during local smoke-tests. |
 | `HPC_COMPOSE_DEBUG_STAGING` | Read from environment | When truthy, lists every path excluded from the source snapshot by `.hpcignore` during staging (a staged-file manifest aid for debugging ignore rules). |
@@ -231,13 +225,12 @@ Different commands reap different subsets of these roots. The table is precise a
 
 | Command / mechanism | Deletes | Preserves |
 | --- | --- | --- |
-| `down` (a.k.a. `cancel`) | The job's tracked record `jobs/<job-id>.json`, per-job runtime root `<runtime-root>/<job-id>/`, hpc-compose-managed default batch log when `x-slurm.output` was not set, per-job enroot dir `<cache_dir>/runtime/<job-id>/`, and this job's owned rendezvous records. Repairs the latest pointers afterward. | Other jobs' records and runtime roots; user-pinned `x-slurm.output` files; the shared cache root; `base/`/`prepared/` artifacts; and other jobs' rendezvous records. |
-| `clean` | The same per-job state as `down` for each reaped record (tracked record, per-job runtime root, managed default batch log, per-job enroot dir, owned rendezvous records), selected by `--age DAYS` or `--all` (all except the latest). | The retained records and runtime roots; user-pinned `x-slurm.output` files; the shared cache root; and content-addressed artifacts. |
-| `clean --deep` | Everything ordinary `clean` selects, plus expired rendezvous records and unreferenced per-job enroot runtime dirs under `<cache_dir>/runtime/<job-id>`. Use `--dry-run` to inspect the unified report before deletion. | The retained records and their runtime roots, user-pinned `x-slurm.output` files, the shared cache root, content-addressed artifacts, and per-job enroot runtime dirs still referenced by tracked records. |
+| `down` (a.k.a. `cancel`) | The job's tracked record `jobs/<job-id>.json`, per-job runtime root `<runtime-root>/<job-id>/`, hpc-compose-managed default batch log when `x-slurm.output` was not set, and per-job enroot dir `<cache_dir>/runtime/<job-id>/`. Repairs the latest pointers afterward. | Other jobs' records and runtime roots; user-pinned `x-slurm.output` files; the shared cache root; and `base/`/`prepared/` artifacts. |
+| `clean` | The same per-job state as `down` for each reaped record (tracked record, per-job runtime root, managed default batch log, per-job enroot dir), selected by `--age DAYS` or `--all` (all except the latest). | The retained records and runtime roots; user-pinned `x-slurm.output` files; the shared cache root; and content-addressed artifacts. |
+| `clean --deep` | Everything ordinary `clean` selects, plus unreferenced per-job enroot runtime dirs under `<cache_dir>/runtime/<job-id>`. Use `--dry-run` to inspect the unified report before deletion. | The retained records and their runtime roots, user-pinned `x-slurm.output` files, the shared cache root, content-addressed artifacts, and per-job enroot runtime dirs still referenced by tracked records. |
 | Batch teardown trap (`x-slurm.cleanup.runtime_cache`) | Only the per-job enroot runtime cache (`ENROOT_CACHE_PATH`/`DATA_PATH`/`TEMP_PATH` under `runtime/<job-id>/`), and only when the policy opts in. Default is `never`; `on_success` runs only on exit code 0; `always` runs on every clean exit. | Everything else. Because cancelled or crashed jobs never run the trap, host-side `down`/`clean` are the reliable reapers of `runtime/<job-id>`. |
 | `cache prune` (`--age DAYS` or `--all-unused`) | Content-addressed artifacts (`base/` and `prepared/` entries plus their manifest/lock sidecars) that are expired or no longer referenced, and now-empty parent directories left behind. | The cache root itself (never removed), still-referenced artifacts, and non-empty parent directories. |
 | `down --purge-cache` | In addition to the per-job teardown above, the cached artifacts attributed to this submission. | The shared cache root and artifacts belonging to other jobs. |
-| `rendezvous prune` | Expired rendezvous records (latest and historical) across all names. | Live `latest.json` pointers and other jobs' unexpired records. |
 
 Two things to keep in mind: tracked metadata records live next to the compose file while the managed default batch log lives under `<runtime-root>/logs/`, so cleanup uses the persisted record to remove only the log hpc-compose owns; and the per-job enroot dir is namespaced by job id, so reaping it can never touch the shared cache root or another job's runtime cache.
 
@@ -245,7 +238,7 @@ Two things to keep in mind: tracked metadata records live next to the compose fi
 
 The **default batch log** (sbatch stdout/stderr) is `<runtime-root>/logs/hpc-compose-%j.out` unless you set `x-slurm.output` (see [Default batch log location](#default-batch-log-location)).
 
-**Service logs** are written one-per-service under `<job-id>/logs/`. The filename is produced by a reversible token encoding of the service name: each non-alphanumeric byte becomes an `_x{hh}_` hex sequence. For example, `db.primary` (the `.` is byte `0x2e`) becomes `db_x2e_primary.log`. Do not parse these filenames by hand; the authoritative service-name to log-path map is `SubmissionRecord.service_logs`, which `logs`, `watch`, and `replay` read.
+**Service logs** are written one-per-service under `<job-id>/logs/`. The filename is produced by a reversible token encoding of the service name: each non-alphanumeric byte becomes an `_x{hh}_` hex sequence. For example, `db.primary` (the `.` is byte `0x2e`) becomes `db_x2e_primary.log`. Do not parse these filenames by hand; the authoritative service-name to log-path map is `SubmissionRecord.service_logs`, which `logs` and `watch` read.
 
 For **resume-aware runs**, each attempt's logs and state are preserved under `attempts/<n>/`, while the root-level `logs/`/`state.json` track the latest attempt.
 

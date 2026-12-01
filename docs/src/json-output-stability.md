@@ -58,8 +58,7 @@ own version, or a mirror of the compose spec surface, so a top-level
 exact current output and are versioned only through their published schema
 (and, where present, the record's own field):
 
-* `cache list` and `rendezvous list` — bare arrays.
-* `rendezvous resolve` — a record whose own `schema_version` is its disk format.
+* `cache list` — bare arrays.
 * `config` and `inspect` — retain their existing configuration and runtime-plan
   structures (see below), without a top-level `schema_version` field.
 

@@ -30,8 +30,6 @@ const DEFAULT_SQUEUE_BIN: &str = "squeue";
 const DEFAULT_SACCT_BIN: &str = "sacct";
 const DEFAULT_SSTAT_BIN: &str = "sstat";
 const DEFAULT_SCANCEL_BIN: &str = "scancel";
-const DEFAULT_SSHARE_BIN: &str = "sshare";
-const DEFAULT_SPRIO_BIN: &str = "sprio";
 const DEFAULT_SSH_BIN: &str = "ssh";
 const DEFAULT_RSYNC_BIN: &str = "rsync";
 
@@ -114,10 +112,6 @@ pub struct BinaryOverrides {
     pub sstat: Option<String>,
     #[serde(default)]
     pub scancel: Option<String>,
-    #[serde(default)]
-    pub sshare: Option<String>,
-    #[serde(default)]
-    pub sprio: Option<String>,
     /// Path to the `ssh` client used by the `up --remote` / follow-up delegation
     /// path (mkdir, probe, install, delegate) and the `reach --open` forward.
     /// Defaults to `ssh` on `PATH`.
@@ -357,8 +351,6 @@ pub struct ResolvedBinaries {
     pub sacct: ResolvedValue<String>,
     pub sstat: ResolvedValue<String>,
     pub scancel: ResolvedValue<String>,
-    pub sshare: ResolvedValue<String>,
-    pub sprio: ResolvedValue<String>,
     /// `ssh` client for the remote delegation path (`up --remote`, follow-ups,
     /// `reach --open`). Overridable via the settings `binaries` block; defaults
     /// to bare `ssh` on `PATH`.
@@ -936,18 +928,6 @@ fn resolve_binaries(
             profile.and_then(|p| p.scancel.clone()),
             defaults.and_then(|d| d.scancel.clone()),
             DEFAULT_SCANCEL_BIN,
-        ),
-        sshare: resolve_binary(
-            cli.sshare.clone(),
-            profile.and_then(|p| p.sshare.clone()),
-            defaults.and_then(|d| d.sshare.clone()),
-            DEFAULT_SSHARE_BIN,
-        ),
-        sprio: resolve_binary(
-            cli.sprio.clone(),
-            profile.and_then(|p| p.sprio.clone()),
-            defaults.and_then(|d| d.sprio.clone()),
-            DEFAULT_SPRIO_BIN,
         ),
         ssh: resolve_binary(
             cli.ssh.clone(),
@@ -1964,8 +1944,6 @@ mod tests {
             .env
             .insert("MAP".into(), "defaults-map".into());
         settings.defaults.binaries.squeue = Some("/defaults/squeue".into());
-        settings.defaults.binaries.sshare = Some("/defaults/sshare".into());
-        settings.defaults.binaries.sprio = Some("/defaults/sprio".into());
         write_settings(&settings_path, &settings).expect("write settings");
 
         fs::write(
@@ -1984,8 +1962,6 @@ mod tests {
         .expect("resolve explicit settings");
         assert_eq!(resolved.compose_file.source, ValueSource::Defaults);
         assert_eq!(resolved.binaries.squeue.source, ValueSource::Defaults);
-        assert_eq!(resolved.binaries.sshare.value, "/defaults/sshare");
-        assert_eq!(resolved.binaries.sprio.value, "/defaults/sprio");
         assert_eq!(
             resolved
                 .interpolation_vars

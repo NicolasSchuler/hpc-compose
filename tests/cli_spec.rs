@@ -2529,11 +2529,6 @@ x-slurm:
       on:
         - fail
         - start
-  rendezvous:
-    discover:
-      - api
-    timeout_seconds: 30
-    require: true
 services:
   app:
     image: redis:7
@@ -2555,15 +2550,6 @@ services:
       mpi:
         type: pmix
         expected_ranks: 3
-      rendezvous:
-        register:
-          name: api
-          port: 8080
-          protocol: http
-          path: /health
-          ttl_seconds: 60
-          metadata:
-            role: api
 "#,
             cache_root.path().display()
         ),
@@ -2629,9 +2615,6 @@ services:
         slurm["notify"]["email"],
         serde_json::json!({"to": "ops@example.com", "on": ["start", "fail"]})
     );
-    assert_eq!(slurm["rendezvous"]["discover"], serde_json::json!(["api"]));
-    assert_eq!(slurm["rendezvous"]["timeout_seconds"], Value::from(30));
-    assert_eq!(slurm["rendezvous"]["require"], Value::from(true));
 
     let service_slurm = &value["services"]["app"]["x-slurm"];
     assert_eq!(service_slurm["placement"]["node_count"], Value::from(2));
@@ -2650,10 +2633,6 @@ services:
     assert_eq!(service_slurm["gpu_bind"], Value::from("closest"));
     assert_eq!(service_slurm["time_limit"], Value::from("00:10:00"));
     assert_eq!(service_slurm["mpi"]["expected_ranks"], Value::from(3));
-    assert_eq!(
-        service_slurm["rendezvous"]["register"]["metadata"]["role"],
-        Value::from("api")
-    );
     assert_eq!(
         service_slurm["failure_policy"]["mode"],
         Value::from("fail_job")
@@ -3417,15 +3396,13 @@ fn schema_unknown_output_preserves_exact_registry_order_diagnostic() {
             "hpc_compose::error\n",
             "\n",
             "  × unknown output schema 'definitely-not-a-command'; known commands: jobs-\n",
-            "  │ list, status, ps, stats, artifacts, diff, diff-matrix, diff-spec, replay,\n",
-            "  │ clean, checkpoints, rendezvous-prune, prepare, preflight, doctor, weather,\n",
-            "  │ validate, render, cache-inspect, cache-prune, up, cancel, dependencies,\n",
-            "  │ metrics-probe, rendezvous-resolve, rendezvous-list, cache-list, spec-\n",
-            "  │ config, spec-inspect, doctor-mpi-smoke, doctor-fabric-smoke, doctor-\n",
-            "  │ readiness, doctor-cluster-report, diagnostic-notice, when, test, pull,\n",
-            "  │ reach, notebook-dry-run, notebook, debug, rendezvous-register, explain,\n",
-            "  │ lint, plan, context, workspace-status, workspace-allocate, workspace-\n",
-            "  │ extend, workspace-release, vars\n",
+            "  │ list, status, ps, stats, artifacts, diff, diff-matrix, diff-spec, clean,\n",
+            "  │ prepare, preflight, doctor, validate, render, cache-inspect, cache-prune,\n",
+            "  │ up, cancel, dependencies, metrics-probe, cache-list, spec-config, spec-\n",
+            "  │ inspect, doctor-mpi-smoke, doctor-fabric-smoke, doctor-readiness, doctor-\n",
+            "  │ cluster-report, diagnostic-notice, test, pull, reach, notebook-dry-run,\n",
+            "  │ notebook, debug, explain, lint, plan, context, workspace-status,\n",
+            "  │ workspace-allocate, workspace-extend, workspace-release, vars\n",
             "\n",
         )
     );
@@ -3661,7 +3638,6 @@ fn schema_definition_property_keys_match_exhaustive_catalog() {
                 "notify",
                 "setup",
                 "submit_args",
-                "rendezvous",
                 "parallelism",
             ],
         ),
@@ -3693,7 +3669,6 @@ fn schema_definition_property_keys_match_exhaustive_catalog() {
                 "epilogue",
                 "hooks",
                 "scratch",
-                "rendezvous",
                 "parallelism",
             ],
         ),
@@ -3773,7 +3748,6 @@ fn schema_definition_property_keys_match_exhaustive_catalog() {
                 "start_period",
             ],
         ),
-        ("serviceRendezvous", &["register"]),
         ("prepare", &["commands", "mounts", "env", "root"]),
         ("softwareEnv", &["modules", "spack", "env"]),
         ("runtime", &["backend", "gpu"]),
@@ -4076,8 +4050,6 @@ fn settings_schema_definition_keys_match_exhaustive_catalog() {
                 "sacct",
                 "sstat",
                 "scancel",
-                "sshare",
-                "sprio",
                 "ssh",
                 "rsync",
             ],

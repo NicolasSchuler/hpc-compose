@@ -32,7 +32,7 @@ If your workflow falls outside this roadmap, that is useful feedback. Open an [a
 
 Slurm's native mechanism for running components in different partitions, accounts, or QOS within one submission is a **heterogeneous job** (hetjob): `#SBATCH hetjob`-separated components launched with `srun --het-group=…`, each with its own partition/account/qos/nodes/gres. Supporting hetjobs would let a spec bind services to distinct allocation components (for example, a GPU trainer in a `gpu` partition alongside a CPU data loader in a `cpu` partition).
 
-This is a planned epic, not a shipped feature. It reshapes the planner (which currently assumes a single allocation and node set), the `#SBATCH` header renderer, and placement/MPI/rendezvous — so it needs its own design pass. Until then, per-service partition/account/qos routing is intentionally rejected rather than silently ignored.
+This is a planned epic, not a shipped feature. It reshapes the planner (which currently assumes a single allocation and node set), the `#SBATCH` header renderer, and placement/MPI — so it needs its own design pass. Until then, per-service partition/account/qos routing is intentionally rejected rather than silently ignored.
 
 ## Related Docs
 

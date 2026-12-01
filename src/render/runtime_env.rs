@@ -2,7 +2,6 @@ use std::path::Path;
 
 use super::distributed::{render_distributed_port_helper, render_mpi_hostfile_helper};
 use super::features::ScriptFeatures;
-use super::rendezvous::render_rendezvous_config_vars;
 use super::text::{bash_array_literal, flag, shell_quote};
 use crate::runtime_plan::RuntimePlan;
 use crate::spec::{
@@ -252,9 +251,6 @@ pub(super) fn render_runtime_variables(
     if features.distributed_env_enabled {
         out.push_str(" \"$DIST_HOSTFILE_DIR\"");
     }
-    if features.rendezvous_enabled {
-        out.push_str(" \"$CACHE_ROOT/rendezvous\"");
-    }
     out.push_str(" \"$ENROOT_CACHE_PATH\" \"$ENROOT_DATA_PATH\" \"$ENROOT_TEMP_PATH\"\n\n");
 }
 
@@ -293,15 +289,6 @@ pub(super) fn render_service_state_arrays(
     out.push_str("SERVICE_HOST_EPILOGUE_SCRIPTS=()\n");
     out.push_str("SERVICE_HOST_EPILOGUE_RAN=()\n");
     out.push_str("SERVICE_EVENT_HOOK_MANIFESTS=()\n");
-    if features.rendezvous_enabled {
-        out.push_str("SERVICE_RDZV_NAMES=()\n");
-        out.push_str("SERVICE_RDZV_PORTS=()\n");
-        out.push_str("SERVICE_RDZV_PROTOCOLS=()\n");
-        out.push_str("SERVICE_RDZV_PATHS=()\n");
-        out.push_str("SERVICE_RDZV_TTLS=()\n");
-        out.push_str("SERVICE_RDZV_METADATA_JSON=()\n");
-        out.push_str("SERVICE_RDZV_REGISTERED=()\n");
-    }
     if features.assertions_enabled {
         out.push_str("SERVICE_ASSERT_EXIT_CODES=()\n");
         out.push_str("SERVICE_ASSERT_ARTIFACT_PATTERNS=()\n");
@@ -317,9 +304,6 @@ pub(super) fn render_service_state_arrays(
     out.push_str("WAIT_HELPER_EXITED=0\n");
     out.push_str("WAIT_HELPER_EXIT_STATUS=\"\"\n");
     out.push_str("declare -A SERVICE_INDEX_BY_NAME=()\n\n");
-    if features.rendezvous_enabled {
-        render_rendezvous_config_vars(out, plan, &features.rendezvous_client_names);
-    }
     if features.artifacts_enabled {
         out.push_str(&format!(
             "ARTIFACTS_COLLECT_POLICY={}\n",

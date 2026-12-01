@@ -128,8 +128,8 @@ part):
 - `failure_policy: ignore` — a nonzero service exit does NOT fail the job
   (`specs/ignore-policy.yaml`); and `depends_on: service_completed_successfully`
   one-shot DAG ordering across three stages (`specs/pipeline-dag.yaml`)
-- the tracked-state readers over a real run — `replay`, `debug`,
-  `checkpoints`, `jobs list`, `clean --dry-run`
+- the tracked-state readers over a real run — `debug`,
+  `jobs list`, `clean --dry-run`
 - the host-backend resume dir — `$HPC_COMPOSE_RESUME_DIR` resolves to the real
   on-node path, not the unmounted container mount (`specs/_extra/resume.yaml`)
 - `alloc` opens a real `salloc` and `run` reuses that allocation via `srun`
@@ -141,9 +141,8 @@ part):
   stand-in is flipped into an OTP/2FA-requiring sshd, and a multi-command session
   (`up --remote`, a remote `status`, and a `pull`-style transfer)
   is shown to authenticate **exactly once** via SSH ControlMaster multiplexing
-- read-side affordances over the live scheduler: `weather` (live node/queue
-  signals), `diff` (pairwise + N-way comparison of two real runs), `when`
-  (evaluates live conditions and declines to submit when they are unmet), and the
+- read-side affordances over the live scheduler: `diff` (pairwise + N-way
+  comparison of two real runs), and the
   interactive `watch` TUI driven under a pseudo-terminal (it enters **and**
   restores the alternate screen, so it never leaves the terminal in a bad state)
 
@@ -185,8 +184,8 @@ just dev-cluster-case fs-probes
 just dev-cluster-case remote-reads
 ```
 
-`preemption` proves a real `USR1` checkpoint, `scontrol requeue`, attempt-2
-resume, and checkpoint history. `fs-probes` runs the active `sbatch --wait`
+`preemption` proves a real `USR1` checkpoint, `scontrol requeue`, and attempt-2
+resume. `fs-probes` runs the active `sbatch --wait`
 visibility/rename/headroom probe. `remote-reads` submits an artifact-producing
 job through the SSH stand-in, then reads that same job through remote `status`,
 `stats`, `logs`, and `pull` without creating another allocation.
@@ -211,8 +210,8 @@ a dedicated block fails the harness loudly, mirroring the generic registry. A
 post-loop block also proves the **dry-run-submits-nothing** property: `up
 --dry-run` renders a valid sbatch while the queue and accounting db stay
 unchanged (text and `--format json` forms). Further blocks drive the read-side
-affordances against the live scheduler — `weather`, an N-way `diff` of two real
-runs, a `when` that evaluates conditions and declines to submit, and the
+affordances against the live scheduler — an N-way `diff` of two real
+runs, and the
 interactive `watch` TUI under a pseudo-terminal (asserting it enters and restores
 the alternate screen).
 
@@ -301,7 +300,6 @@ unrelated production jobs — removes this run's remote stage dir
 | `specs/_extra/dep-producer.yaml` | Producer half of the scheduler inter-job dependency block |
 | `specs/_extra/dep-consumer.yaml` | Consumer half: `after_job` (afterok) held PENDING until the producer terminates |
 | `specs/_extra/resume.yaml` | Host-backend resume dir: `$HPC_COMPOSE_RESUME_DIR` is a real on-node path, not the container mount |
-| `specs/_extra/when.yaml` | Pins `x-slurm.partition` so the `when` block can evaluate `--free-nodes` against the live scheduler and decline to submit |
 | `specs/_extra/watch-tui.yaml` | A ~20s job that stays RUNNING long enough for the pty-driven `watch` TUI block to attach, render, and auto-exit on success |
 | `specs/_extra/test-pass.yaml` | Passing half of the `test --submit` smoke block (service completes → "smoke test passed", exit 0) |
 | `specs/_extra/test-fail.yaml` | Failing half of the `test --submit` smoke block (service exits nonzero → "smoke test failed", nonzero exit) |

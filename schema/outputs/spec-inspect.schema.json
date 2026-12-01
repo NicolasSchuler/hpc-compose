@@ -889,85 +889,6 @@
         }
       ]
     },
-    "RendezvousClientConfig": {
-      "description": "Top-level client-side cross-job rendezvous discovery config.",
-      "type": "object",
-      "properties": {
-        "discover": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "require": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "timeout_seconds": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "discover"
-      ]
-    },
-    "RendezvousRegisterConfig": {
-      "description": "Service registration written under `<cache_dir>/rendezvous/<name>/`.",
-      "type": "object",
-      "properties": {
-        "metadata": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "string"
-          },
-          "default": {}
-        },
-        "name": {
-          "type": "string"
-        },
-        "path": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "port": {
-          "type": "integer",
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0
-        },
-        "protocol": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "ttl_seconds": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "default": null,
-          "minimum": 0
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "name",
-        "port"
-      ]
-    },
     "ResumeConfig": {
       "description": "Top-level `x-slurm.resume` configuration.",
       "type": "object",
@@ -1599,24 +1520,6 @@
       },
       "additionalProperties": false
     },
-    "ServiceRendezvousConfig": {
-      "description": "Per-service provider-side rendezvous config.",
-      "type": "object",
-      "properties": {
-        "register": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RendezvousRegisterConfig"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        }
-      },
-      "additionalProperties": false
-    },
     "ServiceScratchConfig": {
       "description": "Per-service scratch mount override.",
       "type": "object",
@@ -1828,17 +1731,6 @@
           "anyOf": [
             {
               "$ref": "#/$defs/ServiceHookSpec"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "rendezvous": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ServiceRendezvousConfig"
             },
             {
               "type": "null"
@@ -2236,17 +2128,6 @@
           "type": [
             "string",
             "null"
-          ],
-          "default": null
-        },
-        "rendezvous": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RendezvousClientConfig"
-            },
-            {
-              "type": "null"
-            }
           ],
           "default": null
         },

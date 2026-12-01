@@ -416,8 +416,7 @@ fn serde_deny_unknown_fields<T: DeserializeOwned>() -> BTreeSet<String> {
 /// parallelism/ParallelismConfig, signal/SignalConfig, hostMpi/HostMpiConfig,
 /// failurePolicy/ServiceFailurePolicySpec, serviceEnroot/ServiceEnrootConfig,
 /// serviceRuntime/ServiceRuntimeConfig, prepare/PrepareSpec,
-/// softwareEnv/SoftwareEnvConfig, serviceRendezvous/ServiceRendezvousConfig,
-/// serviceRendezvous.register (inline)/RendezvousRegisterConfig,
+/// softwareEnv/SoftwareEnvConfig,
 /// serviceAssert/ServiceAssertSpec, healthcheck/HealthcheckSpec,
 /// dependencyCondition/DependsOnConditionSpec.
 ///
@@ -430,7 +429,7 @@ fn serde_deny_unknown_fields<T: DeserializeOwned>() -> BTreeSet<String> {
 ///   object: rootExtends, serviceExtends, stringList, nonNegativeInteger,
 ///   positiveInteger, lineSafeString, arraySpec, jobDependency, command,
 ///   envFile, environment, duration, secrets,
-///   stageMode, rendezvousName, rendezvousClient, signalName, dependsOn,
+///   stageMode, signalName, dependsOn,
 ///   readiness, serviceHook. Their Rust mirrors are custom untagged/tagged
 ///   enums or newtypes with no derived `deny_unknown_fields` field list to
 ///   compare.
@@ -439,12 +438,11 @@ fn schema_nested_definitions_match_spec_struct_fields() {
     use hpc_compose::spec::{
         ArtifactBundleSpec, ArtifactsConfig, BurstBufferConfig, CleanupConfig,
         DependsOnConditionSpec, EmailNotifyConfig, HealthcheckSpec, HfStageSource, HostMpiConfig,
-        MetricsConfig, MpiConfig, NotifyConfig, ParallelismConfig, PrepareSpec,
-        RendezvousRegisterConfig, ResumeConfig, RuntimeConfig, ScratchConfig, SecretSpec,
-        ServiceAssertSpec, ServiceEnrootConfig, ServiceEventHookSpec, ServiceFailurePolicySpec,
-        ServicePlacementSpec, ServiceRendezvousConfig, ServiceRuntimeConfig, ServiceScratchConfig,
-        ServiceSlurmConfig, SignalConfig, SlurmConfig, SoftwareEnvConfig, StageInConfig,
-        StageOutConfig, WatchdogConfig, WatchdogResourceConfig,
+        MetricsConfig, MpiConfig, NotifyConfig, ParallelismConfig, PrepareSpec, ResumeConfig,
+        RuntimeConfig, ScratchConfig, SecretSpec, ServiceAssertSpec, ServiceEnrootConfig,
+        ServiceEventHookSpec, ServiceFailurePolicySpec, ServicePlacementSpec, ServiceRuntimeConfig,
+        ServiceScratchConfig, ServiceSlurmConfig, SignalConfig, SlurmConfig, SoftwareEnvConfig,
+        StageInConfig, StageOutConfig, WatchdogConfig, WatchdogResourceConfig,
     };
 
     let schema: JsonValue = serde_json::from_str(
@@ -498,11 +496,6 @@ fn schema_nested_definitions_match_spec_struct_fields() {
     assert_definition_matches_struct!("/definitions/serviceRuntime", ServiceRuntimeConfig);
     assert_definition_matches_struct!("/definitions/prepare", PrepareSpec);
     assert_definition_matches_struct!("/definitions/softwareEnv", SoftwareEnvConfig);
-    assert_definition_matches_struct!("/definitions/serviceRendezvous", ServiceRendezvousConfig);
-    assert_definition_matches_struct!(
-        "/definitions/serviceRendezvous/properties/register",
-        RendezvousRegisterConfig
-    );
     assert_definition_matches_struct!("/definitions/serviceAssert", ServiceAssertSpec);
     assert_definition_matches_struct!("/definitions/healthcheck", HealthcheckSpec);
     assert_definition_matches_struct!("/definitions/dependencyCondition", DependsOnConditionSpec);

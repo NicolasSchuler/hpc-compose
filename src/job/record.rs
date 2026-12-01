@@ -311,8 +311,7 @@ fn latest_pointer_path_for_kind(compose_file: &Path, kind: SubmissionKind) -> Op
 /// Removes one tracked submission record and repairs the latest pointer.
 ///
 /// Also reaps host-side per-job state that the batch teardown trap cannot
-/// (cancelled/crashed jobs never run it): the per-job enroot runtime cache and
-/// this job's owned rendezvous records. Both are job-namespaced / owner-guarded.
+/// (cancelled/crashed jobs never run it): the per-job enroot runtime cache.
 pub fn remove_submission_record(record: &SubmissionRecord) -> Result<()> {
     let record_path = checked_record_path_for_job_id(&record.compose_file, &record.job_id)?;
     let metadata_root = metadata_root_for(&record.compose_file);
@@ -344,8 +343,6 @@ pub fn remove_submission_record(record: &SubmissionRecord) -> Result<()> {
     if canonical.batch_log_managed {
         remove_path_if_present(&canonical.batch_log)?;
     }
-    // Best-effort: never block teardown on a stale/unreadable rendezvous file.
-    let _ = crate::rendezvous::reap_job_records(&canonical.cache_dir, &canonical.job_id);
     // The canonical record is the retry authority for every owned path above.
     // Commit its deletion, and the matching pointer repair, only after those
     // removals succeed.

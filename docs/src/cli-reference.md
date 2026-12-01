@@ -10,9 +10,9 @@ Jump to the section that documents each command group:
 | --- | --- |
 | `context`, `completions` | [Authoring and Setup](#authoring-and-setup) |
 | `--profile`, `--settings-file`, `context`, `validate --strict-env`, `lint`, `schema` | [Settings-aware commands](#settings-aware-commands) |
-| `plan`, `validate`, `lint`, `config`, `schema`, `inspect`, `preflight`, `doctor`, `weather`, `prepare`, `render`, `explain`, `up`, `test`, `dev`, `tmux`, `when`, `alloc`, `run`, `shell`, `notebook` | [Plan and Run](#plan-and-run) |
+| `plan`, `validate`, `lint`, `config`, `schema`, `inspect`, `preflight`, `doctor`, `prepare`, `render`, `explain`, `up`, `test`, `dev`, `tmux`, `alloc`, `run`, `shell`, `notebook` | [Plan and Run](#plan-and-run) |
 | `lint` finding codes (`HPC001`–`HPC014`, `HPC900`) | [Lint Rules](lint-rules.md) |
-| `debug`, `status`, `ps`, `watch`, `replay`, `checkpoints`, `logs`, `stats`, `diff`, `artifacts`, `reach`, `pull`, `cancel`, `down`, `jobs`, `clean`, `rendezvous` | [Tracked Runtime](#tracked-runtime) |
+| `debug`, `status`, `ps`, `watch`, `logs`, `stats`, `diff`, `artifacts`, `reach`, `pull`, `cancel`, `down`, `jobs`, `clean` | [Tracked Runtime](#tracked-runtime) |
 | `cache list`, `cache inspect`, `cache prune` | [Cache Maintenance](#cache-maintenance) |
 | `workspace status`, `workspace allocate`, `workspace extend`, `workspace release` | [Workspace Lifecycle](#workspace-lifecycle) |
 | `--<tool>-bin` overrides | [Tool overrides](#tool-overrides) |
@@ -24,7 +24,7 @@ Every command also ships a Unix man page, generated from the same definitions as
 ```bash
 man hpc-compose
 man hpc-compose-up
-man hpc-compose-checkpoints
+man hpc-compose-status
 ```
 
 Release archives install them under `share/man/man1/`. From a source checkout, regenerate them with `cargo run --features manpage-bin --bin gen-manpages`.
@@ -109,7 +109,6 @@ Use these commands and global flags when you want the project-local settings fil
 | `doctor readiness` | Explain or run one service readiness probe from the current host | Does not start services or submit jobs. Use `--run` only against an already reachable endpoint, tracked log, tunnel, or login-node-visible service. |
 | `doctor mpi-smoke` | Render or run a small MPI probe for one service | Reports requested/advertised MPI types, MPI profile metadata, discovered MPI installs, host MPI binds/env, and rendered `srun`; add `--submit` to consume a Slurm allocation. |
 | `doctor fabric-smoke` | Render or run MPI/NCCL/UCX/OFI smoke probes for one MPI service | Use `--checks auto` or a comma-separated list such as `mpi,nccl`; render-only by default, `--submit` consumes a Slurm allocation. |
-| `weather` | Show advisory live cluster conditions | One-shot dashboard from `sinfo`, `squeue`, optional `sshare`, and optional `sprio`; does not reserve resources or change submission behavior. |
 | `prepare` | Import images and build prepared runtime artifacts | Use `--force-rebuild` when the base image or prepare inputs changed. |
 | `render` | Write the generated launcher script without submitting | Good for reviewing the final batch script. `--annotate` interleaves provenance comments (`# <- x-slurm.mem`) mapping script lines back to spec fields; annotations are preview-only and never appear in submitted scripts. |
 | `explain` | Map spec fields to generated script lines and back | Static-safe. `--field x-slurm.time` lists the script lines a field produced (prefix matching allowed), `--line N` names the field behind a line, bare `explain` prints the full provenance map. Line numbers match the `render` / `plan --show-script` preview, not a submitted `.sbatch`; echoed lines are secret-redacted. |
@@ -117,7 +116,6 @@ Use these commands and global flags when you want the project-local settings fil
 | `test` | Smoke-test a finite spec end to end | Requires explicit `--local` or `--submit`; every service must start, pass configured readiness, and complete successfully. |
 | `dev` | Run local hot-reload mode | Watches bind-mounted source directories and restarts affected services through the local supervisor. |
 | `tmux` | Open a multi-pane local service log dashboard | Tails one tracked local service log per pane; tmux does not own service processes. |
-| `when` | Submit after cluster conditions are met | Prepares and renders now, then monitors typed conditions such as idle nodes, prior job completion, or a local time window before calling `sbatch`. |
 | `alloc` | Open an interactive Slurm allocation for iterative service runs | Uses top-level `x-slurm` allocation settings, exports `HPC_COMPOSE_*`, and lets `run SERVICE -- CMD` reuse the active allocation. |
 | `run` | Launch a one-off command | Service mode uses an existing compose service. Image mode uses `--image IMAGE -- CMD` and builds an ephemeral one-service plan. |
 | `shell` | Open an interactive Pyxis shell | Thin wrapper around `srun --pty --container-image=<image> bash -l`. |
@@ -150,8 +148,6 @@ hpc-compose doctor mpi-smoke -f compose.yaml --service trainer --script-out mpi-
 hpc-compose doctor mpi-smoke -f compose.yaml --service trainer --submit
 hpc-compose doctor fabric-smoke -f compose.yaml --service trainer --checks auto --script-out fabric-smoke.sbatch
 hpc-compose doctor fabric-smoke -f compose.yaml --service trainer --checks mpi,nccl --submit
-hpc-compose weather
-hpc-compose weather --format json
 hpc-compose prepare -f compose.yaml
 hpc-compose render -f compose.yaml --output job.sbatch
 hpc-compose render -f compose.yaml --annotate
@@ -168,10 +164,6 @@ hpc-compose test --local -f compose.yaml
 hpc-compose test --submit --time 00:01:00 -f compose.yaml
 hpc-compose dev -f examples/dev-python-app.yaml
 hpc-compose tmux -f examples/dev-python-app.yaml --no-attach
-hpc-compose when -f compose.yaml --partition gpu8 --free-nodes 4
-hpc-compose when -f compose.yaml --after-job 12345
-hpc-compose when -f compose.yaml --between 22:00-06:00
-hpc-compose when --detach --format json -f compose.yaml --partition gpu8 --free-nodes 4
 hpc-compose alloc -f compose.yaml
 hpc-compose run app -- python -m smoke_test
 hpc-compose run --image docker://python:3.12 --resources cpu-small -- python -V
@@ -306,21 +298,18 @@ Commands that interact with Slurm or container runtimes accept `--<tool>-bin <PA
 
 | Flag | Default | Accepted by |
 | --- | --- | --- |
-| `--sbatch-bin` | `sbatch` | `up`, `when`, `test`, `run`, `notebook`, `preflight`, `debug`, `doctor` |
-| `--srun-bin` | `srun` | `up`, `when`, `alloc`, `test`, `run`, `notebook`, `shell`, `preflight`, `debug`, `doctor` |
-| `--squeue-bin` | `squeue` | `up`, `when`, `test`, `run`, `notebook`, `watch`, `status`, `stats`, `ps`, `diff`, `reach`, `debug`, `weather` |
-| `--sacct-bin` | `sacct` | `up`, `when`, `test`, `run`, `notebook`, `watch`, `status`, `stats`, `ps`, `diff`, `reach`, `debug` |
+| `--sbatch-bin` | `sbatch` | `up`, `test`, `run`, `notebook`, `preflight`, `debug`, `doctor` |
+| `--srun-bin` | `srun` | `up`, `alloc`, `test`, `run`, `notebook`, `shell`, `preflight`, `debug`, `doctor` |
+| `--squeue-bin` | `squeue` | `up`, `test`, `run`, `notebook`, `watch`, `status`, `stats`, `ps`, `diff`, `reach`, `debug` |
+| `--sacct-bin` | `sacct` | `up`, `test`, `run`, `notebook`, `watch`, `status`, `stats`, `ps`, `diff`, `reach`, `debug` |
 | `--salloc-bin` | `salloc` | `alloc` |
 | `--scontrol-bin` | `scontrol` | `alloc`, `test`, `preflight`, `debug`, `doctor` |
-| `--sinfo-bin` | `sinfo` | `when`, `weather` |
 | `--scancel-bin` | `scancel` | `test`, `cancel`, `down`, `preflight` |
 | `--sstat-bin` | `sstat` | `stats` |
-| `--sshare-bin` | `sshare` | `weather` |
-| `--sprio-bin` | `sprio` | `weather` |
-| `--enroot-bin` | `enroot` | `up`, `when`, `alloc`, `test`, `dev`, `tmux`, `run`, `notebook`, `prepare`, `preflight`, `debug`, `doctor` |
-| `--apptainer-bin` | `apptainer` | `up`, `when`, `alloc`, `test`, `dev`, `tmux`, `run`, `notebook`, `prepare`, `preflight`, `debug`, `doctor` |
-| `--singularity-bin` | `singularity` | `up`, `when`, `alloc`, `test`, `dev`, `tmux`, `run`, `notebook`, `prepare`, `preflight`, `debug`, `doctor` |
-| `--huggingface-cli-bin` | `huggingface-cli` | `up`, `when`, `alloc`, `test`, `dev`, `tmux`, `run`, `notebook`, `prepare` |
+| `--enroot-bin` | `enroot` | `up`, `alloc`, `test`, `dev`, `tmux`, `run`, `notebook`, `prepare`, `preflight`, `debug`, `doctor` |
+| `--apptainer-bin` | `apptainer` | `up`, `alloc`, `test`, `dev`, `tmux`, `run`, `notebook`, `prepare`, `preflight`, `debug`, `doctor` |
+| `--singularity-bin` | `singularity` | `up`, `alloc`, `test`, `dev`, `tmux`, `run`, `notebook`, `prepare`, `preflight`, `debug`, `doctor` |
+| `--huggingface-cli-bin` | `huggingface-cli` | `up`, `alloc`, `test`, `dev`, `tmux`, `run`, `notebook`, `prepare` |
 | `--tmux-bin` | `tmux` | `tmux` |
 | `--ws-find-bin` | `ws_find` | `workspace status`, `workspace allocate`, `workspace extend`, `workspace release` |
 | `--ws-allocate-bin` | `ws_allocate` | `workspace status`, `workspace allocate`, `workspace extend`, `workspace release` |
@@ -331,34 +320,6 @@ Commands that interact with Slurm or container runtimes accept `--<tool>-bin <PA
 > **Note:** `doctor` accepts the `--*-bin` overrides only through its deprecated top-level flag form, not the recommended `doctor <subcommand>` forms (`doctor cluster-report`, `doctor readiness`, `doctor mpi-smoke`, `doctor fabric-smoke`), which reject them with an "unexpected argument" error.
 
 Settings profiles can also configure these via `[defaults.binaries]` or `[profiles.<name>.binaries]` (see [Runbook](runbook.md)).
-
-### `when` Conditional Submission
-
-`when` is a foreground monitor for constrained partitions and off-hour workflows. It runs the normal pre-submit work first, then polls until every supplied condition is true:
-
-```bash
-hpc-compose when -f compose.yaml --partition gpu8 --free-nodes 4
-hpc-compose when -f compose.yaml --after-job 12345 --after-job-condition afterok
-hpc-compose when -f compose.yaml --between 22:00-06:00
-```
-
-All conditions must hold (logical AND). `--free-nodes` counts only `idle` rows from `sinfo -h -p <partition> -o "%T|%D"` and requires `--partition` to match `x-slurm.partition`. `--after-job` polls `squeue` first and then `sacct`; `afterok` and `afternotok` fail immediately when the prior job reaches a terminal state that can never satisfy the requested condition. `--between` uses local login-node wall-clock time and supports wraparound windows such as `22:00-06:00`.
-
-Useful options:
-
-- `--poll-interval <DURATION>` defaults to `60s`; the minimum is `5s`.
-- `--timeout <DURATION>` gives up if conditions are not met; `0s` performs one check.
-- `--detach` returns after submission and tracking metadata are written.
-- `--format json` is accepted with `--detach` and returns the condition summaries plus normal submission metadata.
-- `--skip-prepare`, `--force-rebuild`, `--keep-failed-prep`, `--no-preflight`, and `--script-out` match the corresponding `up` preparation flags.
-
-Example JSON automation:
-
-```bash
-hpc-compose when --detach --format json -f compose.yaml --partition gpu8 --free-nodes 4
-```
-
-There is no `x-when` YAML field. Conditional submission is intentionally a CLI workflow layered over the normal compose spec.
 
 ### `up --local`
 
@@ -552,8 +513,6 @@ hpc-compose status -f compose.yaml --format json
 | `ps` | Show a stable per-service runtime snapshot | Useful when you want a point-in-time view instead of the live TUI. |
 | `watch` | Reconnect to the live watch UI | Falls back to line-oriented output on non-interactive terminals. |
 | `reach` | Print the SSH tunnel to reach a tracked service from a laptop | Resolves the compute node from tracked status and the port from the service's TCP/HTTP readiness, then prints an `ssh -L` command (with `ControlMaster` multiplexing so an OTP login node prompts once) or runs it in the foreground with `--open`. Pass `--port` for services without TCP/HTTP readiness; `--format json` emits `{service, job_id, compute_node, login_host, local_port, remote_port, url, ssh_command}`. |
-| `replay` | Reanimate a tracked job timeline from existing artifacts | Best-effort DVR view built from final state, service-exit markers, metrics JSONL, and logs. Use `--speed` or `--format json` as needed. |
-| `checkpoints` | Show attempt and requeue history from tracked state | Reads LOCAL tracked state only: the per-attempt `state.json` files written under `.hpc-compose/<job>/attempts/<n>/` when `x-slurm.resume` is configured (each requeue is a new attempt), or the single latest `state.json` otherwise (reported as one attempt, zero requeues). Reports per-attempt start/finish/duration and exit code. Contacts no scheduler and reads nothing from the cluster filesystem; missing or unreadable state degrades into `degraded[]` notes instead of failing. `--format json` emits `{job_id, compose_file, submitted_at, resume_configured, attempts, requeues, current_attempt, is_resume, resume_dir, entries[], degraded[]}`. Not to be confused with the `artifacts --bundle checkpoints` model-checkpoint export. |
 | `logs` | Print tracked service logs | Add `--follow`, `--grep <pattern>`, or coarse `--since <duration>` as needed. |
 | `stats` | Report tracked runtime metrics, step stats, and optional accounting | Supports `--accounting`, `--format json`, `--format jsonl`, and `--format csv`. |
 | `diff` | Compare two tracked job submissions, an N-way matrix of several runs, or the current spec against a past run | Pairwise: two positional job ids, compact text by default, `--format json` for full detail. N-way matrix: `--jobs a,b,c` compares an explicit list, showing one column per run and one row per field that differs in at least one run (fields identical across all runs are collapsed); pick `--matrix-format text\|csv\|json` (CSV emits `section,field,<job_id>...` for spreadsheets). Pre-submit: `--against-spec` compares the current compose file's effective config (interpolated and profile-merged, so an env-var change shows up even when the file is untouched) against the snapshot recorded on a tracked run (`--job-id <ID>`, default: the latest tracked run); `--fail-on-change` exits non-zero when anything differs, for scripted gates. Secret values are redacted on both sides, so a changed secret does not appear as a change. |
@@ -562,11 +521,7 @@ hpc-compose status -f compose.yaml --format json
 | `cancel` | Cancel the latest tracked job or an explicit job id | Uses tracked metadata instead of making you retype paths. |
 | `down` | Cancel a tracked job and clean tracked state | Supports `--purge-cache` when the tracked snapshot names concrete cache artifacts. |
 | `jobs list` | Scan the current repo tree for tracked runs | Start here when you need to rediscover an older run. |
-| `clean` | Remove old tracked job directories for one compose context | Use `--dry-run` first when you are unsure. Add `--deep` to also report/reap expired rendezvous records and orphaned per-job enroot runtime dirs under the active cache. |
-| `rendezvous list` | List live shared-cache service records | Defaults to the resolved cache dir; `--cache-dir` inspects a specific cache. |
-| `rendezvous resolve NAME` | Resolve one provider record | Prints endpoint fields or JSON for automation. |
-| `rendezvous register NAME` | Manually register a provider record | Intended for debugging and custom workflows; declarative specs usually register providers. |
-| `rendezvous prune` | Remove expired provider records | Cleans stale latest and historical rendezvous JSON files. |
+| `clean` | Remove old tracked job directories for one compose context | Use `--dry-run` first when you are unsure. Add `--deep` to also report/reap orphaned per-job enroot runtime dirs under the active cache. |
 
 Add `--remote[=<HOST>]` to `status`, `ps`, `stats`, `logs`, or `pull` to run that command on the login node's staged checkout from a prior `up --remote`, over SSH, streaming output back. With no value it uses the configured `login_host`; pass `user@host` to override.
 
@@ -580,12 +535,6 @@ hpc-compose status -f compose.yaml --job-id 12345_7 --array
 hpc-compose ps -f compose.yaml
 hpc-compose watch -f compose.yaml --watch-mode line
 hpc-compose watch -f compose.yaml --hold-on-exit always
-hpc-compose replay -f compose.yaml
-hpc-compose replay -f compose.yaml --speed 10
-hpc-compose replay -f compose.yaml --job-id 12345 --service app
-hpc-compose replay -f compose.yaml --format json
-hpc-compose checkpoints -f compose.yaml
-hpc-compose checkpoints --job-id 12345 --format json
 hpc-compose logs -f compose.yaml --service app --follow
 hpc-compose logs -f compose.yaml --grep 'error|oom' --since 30m
 hpc-compose stats -f compose.yaml --format jsonl
@@ -600,10 +549,6 @@ hpc-compose cancel -f compose.yaml --yes
 hpc-compose clean -f compose.yaml --age 7 --dry-run
 hpc-compose clean -f compose.yaml --age 7 --deep --dry-run --disk-usage
 hpc-compose clean -f compose.yaml --age 7 --deep --yes
-hpc-compose rendezvous list
-hpc-compose rendezvous resolve model-server
-hpc-compose rendezvous register model-server --host node01 --port 8000 --job-id 12345
-hpc-compose rendezvous prune
 ```
 
 ## Cache Maintenance

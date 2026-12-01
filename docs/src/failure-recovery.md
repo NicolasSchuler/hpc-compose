@@ -98,12 +98,12 @@ hpc-compose status --format json -f compose.yaml
 | Step | Result |
 | --- | --- |
 | Symptom | The tracked job remains `PENDING`; no service log exists yet. |
-| Evidence | Status JSON includes the scheduler reason. `hpc-compose weather --format json` provides a separate advisory queue snapshot. |
+| Evidence | Status JSON includes the scheduler reason. |
 | Interpretation | A reason such as `Priority` or `Resources` means the scheduler accepted the job but has not started it. Queue observations are not reservations or start-time guarantees. |
-| Fix | Usually wait. If policy permits, deliberately reduce geometry/walltime or use `when`; do not submit duplicate copies to “try again.” |
+| Fix | Usually wait. If policy permits, deliberately reduce geometry/walltime; do not submit duplicate copies to “try again.” |
 | Expected next signal | The same job id moves to `RUNNING`, then service state and logs appear. |
 
-`status` and `weather` read scheduler state but do not create another allocation.
+`status` reads scheduler state and does not create another allocation.
 The pending job begins consuming compute quota only when Slurm starts it.
 
 ## Stage 4: Runtime and Readiness Disagree
@@ -155,8 +155,8 @@ payload and canonical resume data are verified.
 ## What the Sequence Established
 
 ```text
-validate ─► preflight ─► status/weather ─► debug/readiness ─► verify/artifacts
- syntax       environment       queue          runtime          recovery
+validate ─► preflight ─► status ─► debug/readiness ─► verify/artifacts
+ syntax       environment  queue        runtime          recovery
 ```
 
 Each command narrows the failure boundary. Repeating submission before that

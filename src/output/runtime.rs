@@ -2,7 +2,6 @@
 
 use std::path::PathBuf;
 
-use hpc_compose::when::WhenConditionSummary;
 use serde::Serialize;
 
 use crate::output;
@@ -47,14 +46,6 @@ pub(crate) struct ReachOutput {
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
-pub(crate) struct RendezvousRegisterOutput {
-    pub(crate) schema_version: u32,
-    pub(crate) cache_dir: PathBuf,
-    pub(crate) record_path: PathBuf,
-    pub(crate) record: hpc_compose::rendezvous::RendezvousRecord,
-}
-
-#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(crate) struct NotebookDryRunOutput {
     pub(crate) schema_version: u32,
     pub(crate) dry_run: bool,
@@ -62,18 +53,6 @@ pub(crate) struct NotebookDryRunOutput {
     pub(crate) kind: String,
     pub(crate) script_path: PathBuf,
     pub(crate) cache_dir: PathBuf,
-}
-
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-pub(crate) struct WhenSubmitOutput<'a> {
-    pub(crate) schema_version: u32,
-    pub(crate) triggered: bool,
-    // `WhenConditionSummary` (in `hpc_compose::when`) does not derive `JsonSchema`
-    // and is outside this task's editable scope, so describe the array as
-    // permissive JSON values in the published schema. Serde output is unchanged.
-    #[schemars(with = "Vec<serde_json::Value>")]
-    pub(crate) conditions: &'a [WhenConditionSummary],
-    pub(crate) submission: &'a output::SubmitOutput,
 }
 
 /// Machine-readable form of [`NotebookConnection`] for `--format json`.

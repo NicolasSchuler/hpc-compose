@@ -196,14 +196,10 @@
           "items": {
             "$ref": "#/$defs/OrphanRuntimeDirReport"
           }
-        },
-        "rendezvous": {
-          "$ref": "#/$defs/RendezvousPruneReport"
         }
       },
       "required": [
         "cache_dir",
-        "rendezvous",
         "orphan_runtime_dirs"
       ]
     },
@@ -245,25 +241,6 @@
         "path",
         "selected",
         "reason"
-      ]
-    },
-    "RendezvousPruneReport": {
-      "description": "Summary returned by pruning expired records.",
-      "type": "object",
-      "properties": {
-        "cache_dir": {
-          "type": "string"
-        },
-        "removed": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "required": [
-        "cache_dir",
-        "removed"
       ]
     },
     "SubmissionKind": {

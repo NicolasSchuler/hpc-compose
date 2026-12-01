@@ -39,8 +39,6 @@
 
 # Optimize and Scale
 
-- [Right-Size With Canary Runs](canary-runs.md)
-- [Connect Jobs Across Allocations](cross-job-rendezvous.md)
 - [Artifacts and Resume](artifacts-and-resume.md)
 - [Wire Up CI](ci-integration.md)
 

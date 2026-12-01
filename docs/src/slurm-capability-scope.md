@@ -9,7 +9,7 @@ These capabilities are modeled, validated, and intentionally supported by the pl
 | Area | Support |
 | --- | --- |
 | Allocation model | One Slurm allocation per application |
-| Submission flow | `new`, `plan`, `validate`, `config`, `inspect`, `preflight`, `prepare`, `render`, `up`, `when`, `alloc`, `run`, `debug` |
+| Submission flow | `plan`, `validate`, `config`, `inspect`, `preflight`, `prepare`, `render`, `up`, `alloc`, `run`, `debug` |
 | Tracked job workflow | `status`, `ps`, `watch`, `stats`, `logs`, `down`, `cancel`, `artifacts`, `clean`, cache inspection/pruning |
 | Top-level Slurm fields | `job_name`, `partition`, `account`, `qos`, `reservation`, `licenses`, `time`, `nodes`, `ntasks`, `ntasks_per_node`, `cpus_per_task`, `mem`, `gres`, `gpus`, GPU/CPU binding fields, `constraint`, `output`, `error`, `chdir` |
 | Service step fields | `nodes`, `placement`, `ntasks`, `ntasks_per_node`, `cpus_per_task`, `gres`, `gpus`, GPU/CPU binding fields, `mpi` |
@@ -19,9 +19,6 @@ These capabilities are modeled, validated, and intentionally supported by the pl
 | Runtime workflow | Pyxis/Enroot `.sqsh`, Apptainer/Singularity `.sif`, host runtime commands, `x-runtime.prepare`, shared cache handling |
 | Scratch and staging | `x-slurm.scratch`, `stage_in`, `stage_out`, per-service scratch opt-out, raw `#BB`/`#DW` burst-buffer directives |
 | Job tracking | Scheduler state via `squeue`/`sacct`, step stats via `sstat`, tracked logs, runtime state, metrics, artifacts, resume metadata |
-| Advisory cluster weather | `weather` summarizes current node and queue conditions from read-only Slurm probes without reserving resources or changing submission behavior |
-| Conditional submission | `when` actively monitors typed conditions, then submits one normal `hpc-compose` allocation |
-| Cross-job rendezvous | Provider/client discovery through shared-cache JSON records under one cluster-visible cache directory |
 
 ## Raw pass-through
 
@@ -44,13 +41,12 @@ These capabilities are intentionally outside the product seam.
 | `sacctmgr` account administration | Out of scope |
 | Reservation creation or lifecycle management | Out of scope |
 | Federation / multi-cluster control | Out of scope |
-| Cross-cluster service discovery | Out of scope; rendezvous is same-cluster shared-storage coordination only |
 | Generic `scontrol` mutation | Out of scope |
-| Broad cluster inspection tools such as a full `sinfo` / `sprio` / `sreport` frontend | Out of scope; `weather` is limited to a compact advisory snapshot |
-| Background submit daemons or reservations | Out of scope; `when` is a foreground advisory monitor and does not reserve resources |
+| Broad cluster inspection tools such as a full `sinfo` / `sprio` / `sreport` frontend | Out of scope |
+| Background submit daemons or reservations | Out of scope |
 | Dynamic scheduling or bin packing across nodes | Not supported; use explicit `x-slurm.placement` selectors |
 | Heterogeneous jobs | Not supported |
-| Slurm arrays | Supported only through `x-slurm.array` for detached Slurm submissions. Local mode and live watch do not fan out array tasks; sweeps deliberately submit many normal allocations instead of Slurm arrays. |
+| Slurm arrays | Supported only through `x-slurm.array` for detached Slurm submissions. Local mode and live watch do not fan out array tasks. |
 | Compose `build`, `ports`, custom networks, `restart` policy, `deploy` | Not supported |
 
 ## Non-goals

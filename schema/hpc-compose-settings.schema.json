@@ -40,7 +40,7 @@
     "watchSettings": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Watch/replay TUI display defaults. Environment variables and CLI flags still take precedence.",
+      "description": "Watch TUI display defaults. Environment variables and CLI flags still take precedence.",
       "properties": {
         "sort": {
           "type": "string",
@@ -149,12 +149,6 @@
           "type": "string"
         },
         "scancel": {
-          "type": "string"
-        },
-        "sshare": {
-          "type": "string"
-        },
-        "sprio": {
           "type": "string"
         },
         "ssh": {

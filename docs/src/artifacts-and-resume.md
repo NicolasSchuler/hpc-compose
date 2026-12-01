@@ -54,7 +54,7 @@ Use the shared resume directory for the canonical checkpoint a restarted run sho
 - Add `x-slurm.signal` (for example `name: USR1`, `at_seconds: 60`) so the job receives an early-warning signal before its time limit and can checkpoint into the shared resume path.
 - On the requeued attempt, `SLURM_RESTART_COUNT` is one higher, `HPC_COMPOSE_IS_RESUME` is `1`, and the service reloads the latest checkpoint exactly as it would after any restart.
 
-`hpc-compose checkpoints` reports requeues as `attempts - 1`, so a job that ran once and was requeued twice shows two requeues. Pair `requeue` with `resume` (and usually `signal`) whenever a run may be preempted; requeue alone re-runs the batch script but a run without a resume path starts from scratch each time.
+Pair `requeue` with `resume` (and usually `signal`) whenever a run may be preempted; requeue alone re-runs the batch script but a run without a resume path starts from scratch each time.
 
 ## Useful Commands
 
@@ -66,7 +66,6 @@ hpc-compose artifacts -f compose.yaml
 
 ## Related Docs
 
-- [Connect Jobs Across Allocations](cross-job-rendezvous.md)
 - [Runtime Observability](runtime-observability.md)
 - [Spec Reference](spec-reference.md#x-slurmartifacts)
 - [Examples](examples.md)

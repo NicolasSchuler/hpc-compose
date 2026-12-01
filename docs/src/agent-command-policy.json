@@ -139,14 +139,6 @@
       "summary": "Cancel a tracked job and reap tracked state."
     },
     {
-      "path": "checkpoints",
-      "authorization_tier": "automatic-read-only",
-      "effects": [
-        "local-read"
-      ],
-      "summary": "Read local checkpoint and requeue history."
-    },
-    {
       "path": "clean",
       "authorization_tier": "explicit-destructive",
       "effects": [
@@ -664,57 +656,6 @@
       ]
     },
     {
-      "path": "rendezvous",
-      "authorization_tier": "automatic-read-only",
-      "effects": [],
-      "summary": "Command group; a subcommand is required."
-    },
-    {
-      "path": "rendezvous list",
-      "authorization_tier": "automatic-read-only",
-      "effects": [
-        "local-read"
-      ],
-      "summary": "List provider records in the shared cache."
-    },
-    {
-      "path": "rendezvous prune",
-      "authorization_tier": "explicit-destructive",
-      "effects": [
-        "local-read",
-        "local-write",
-        "local-delete"
-      ],
-      "summary": "Delete expired provider records from the shared cache."
-    },
-    {
-      "path": "rendezvous register",
-      "authorization_tier": "explicit-runtime-or-external-mutation",
-      "effects": [
-        "local-read",
-        "local-write"
-      ],
-      "summary": "Write a provider record to shared cache storage."
-    },
-    {
-      "path": "rendezvous resolve",
-      "authorization_tier": "automatic-read-only",
-      "effects": [
-        "local-read"
-      ],
-      "summary": "Resolve one provider record from the shared cache."
-    },
-    {
-      "path": "replay",
-      "authorization_tier": "automatic-read-only",
-      "effects": [
-        "local-read",
-        "polls",
-        "sensitive-output"
-      ],
-      "summary": "Replay tracked state and logs locally."
-    },
-    {
       "path": "run",
       "authorization_tier": "explicit-quota",
       "effects": [
@@ -951,28 +892,6 @@
         "sensitive-output"
       ],
       "summary": "Continuously display scheduler state and logs for a tracked run."
-    },
-    {
-      "path": "weather",
-      "authorization_tier": "automatic-read-only",
-      "effects": [
-        "scheduler-read"
-      ],
-      "summary": "Read one-shot cluster queue, node, fairshare, and priority signals."
-    },
-    {
-      "path": "when",
-      "authorization_tier": "explicit-quota",
-      "effects": [
-        "local-read",
-        "local-write",
-        "executes-user-code",
-        "network-or-ssh",
-        "scheduler-read",
-        "scheduler-submit",
-        "polls"
-      ],
-      "summary": "Prepare, poll conditions, and submit automatically when they match."
     },
     {
       "path": "workspace",

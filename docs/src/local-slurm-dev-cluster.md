@@ -140,7 +140,7 @@ Validated locally:
 - artifact teardown collection resolved by `pull`/`artifacts` against a real manifest
 - scheduler inter-job dependencies (`after_job` holds a consumer until the producer ends)
 - `failure_policy: ignore` and `depends_on: service_completed_successfully` ordering
-- tracked-state readers over a real run (`replay`, `debug`, `checkpoints`, `jobs`, `clean`)
+- tracked-state readers over a real run (`debug`, `jobs`, `clean`)
 - the host-backend resume dir resolving to a real on-node path
 - `alloc` + `run` reusing one allocation via `srun`
 - synthetic preemption: USR1 checkpoint, requeue, resumed attempt, and history

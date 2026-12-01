@@ -1,4 +1,4 @@
-use std::io::{self, Write};
+use std::io;
 
 use anyhow::{Context, Result, bail};
 use hpc_compose::cli::{CsvOutputFormat, HoldOnExit, OutputFormat, StatsOutputFormat, WatchMode};
@@ -6,10 +6,9 @@ use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::{
     ArtifactExportOptions, MetricsProbeOptions, SchedulerOptions, StatsOptions,
     build_array_status_snapshot, build_job_diff_report, build_job_matrix_report,
-    build_metrics_probe_report, build_ps_snapshot, build_replay_report, build_spec_diff_report,
-    build_stats_snapshot, build_status_snapshot_with_array, export_artifacts,
-    parse_log_since_duration, print_logs, serialize_metrics_probe_report,
-    validate_metrics_probe_options,
+    build_metrics_probe_report, build_ps_snapshot, build_spec_diff_report, build_stats_snapshot,
+    build_status_snapshot_with_array, export_artifacts, parse_log_since_duration, print_logs,
+    serialize_metrics_probe_report, validate_metrics_probe_options,
 };
 
 use super::{resolve_tracked_record, watch_with_fallback};
@@ -418,139 +417,6 @@ pub(crate) fn watch(
             watch_ui::WatchPrefs::resolve(&context.watch),
         )?,
     )
-}
-
-pub(crate) fn replay(
-    context: ResolvedContext,
-    job_id: Option<String>,
-    service: Option<String>,
-    speed: f64,
-    lines: usize,
-    watch_mode: WatchMode,
-    format: Option<OutputFormat>,
-) -> Result<()> {
-    if !speed.is_finite() || speed <= 0.0 {
-        bail!("replay --speed must be a positive finite number");
-    }
-    let record = resolve_tracked_record(&context, job_id.as_deref())?
-        .with_context(|| tracked_job_hint(job_id.as_deref()))?;
-    let report = build_replay_report(&record, service.as_deref())?;
-    match output::resolve_output_format(format) {
-        OutputFormat::Json => {
-            println!(
-                "{}",
-                crate::output::to_pretty_json(&output::contract::ReplayOutput::new(report))
-                    .context("failed to serialize replay output")?
-            );
-            Ok(())
-        }
-        OutputFormat::Text => match watch_mode {
-            WatchMode::Line => print_replay_summary(&report),
-            WatchMode::Tui => watch_ui::run_replay_ui(
-                &report,
-                service.as_deref(),
-                lines,
-                speed,
-                watch_ui::WatchPrefs::resolve(&context.watch),
-            )
-            .context("replay UI requested with --watch-mode tui but could not be started"),
-            WatchMode::Auto => {
-                if watch_ui::can_use_watch_ui() {
-                    match watch_ui::run_replay_ui(
-                        &report,
-                        service.as_deref(),
-                        lines,
-                        speed,
-                        watch_ui::WatchPrefs::resolve(&context.watch),
-                    ) {
-                        Ok(()) => Ok(()),
-                        Err(err) => {
-                            hpc_compose::diagnostics::warn(format!(
-                                "replay UI unavailable ({err}); printing static replay summary"
-                            ));
-                            print_replay_summary(&report)
-                        }
-                    }
-                } else {
-                    print_replay_summary(&report)
-                }
-            }
-        },
-    }
-}
-
-fn print_replay_summary(report: &hpc_compose::job::ReplayReport) -> Result<()> {
-    let mut stdout = io::stdout();
-    writeln!(
-        stdout,
-        "hpc-compose replay | job {} | {}",
-        report.job_id, report.fidelity
-    )
-    .context("failed to write replay output")?;
-    if let (Some(start), Some(end)) = (report.timeline_start_unix, report.timeline_end_unix) {
-        writeln!(stdout, "timeline: {start}..{end}")?;
-    }
-    writeln!(stdout, "events: {}", report.events.len())?;
-    if !report.notes.is_empty() {
-        writeln!(stdout, "notes:")?;
-        for note in &report.notes {
-            writeln!(stdout, "  - {note}")?;
-        }
-    }
-    writeln!(stdout, "artifacts:")?;
-    for path in &report.artifacts.runtime_roots {
-        writeln!(stdout, "  runtime: {}", path.display())?;
-    }
-    for path in &report.artifacts.service_exit_dirs {
-        writeln!(stdout, "  service-exits: {}", path.display())?;
-    }
-    for path in &report.artifacts.metrics_dirs {
-        writeln!(stdout, "  metrics: {}", path.display())?;
-    }
-    writeln!(stdout, "timeline:")?;
-    for frame in &report.frames {
-        let event = &frame.event;
-        let service = event
-            .service
-            .as_deref()
-            .map(|service| format!(" service={service}"))
-            .unwrap_or_default();
-        let exit = event
-            .exit_code
-            .map(|code| format!(" exit={code}"))
-            .unwrap_or_default();
-        let detail = event
-            .detail
-            .as_deref()
-            .map(|detail| format!(" ({detail})"))
-            .unwrap_or_default();
-        let metrics = frame
-            .metrics_line
-            .as_deref()
-            .map(|line| format!(" | metrics: {line}"))
-            .unwrap_or_default();
-        writeln!(
-            stdout,
-            "  {} {}{}{}{}{}",
-            event.at_unix,
-            replay_event_kind_label(event.kind),
-            service,
-            exit,
-            detail,
-            metrics
-        )?;
-    }
-    stdout.flush().context("failed to flush replay output")
-}
-
-fn replay_event_kind_label(kind: hpc_compose::job::ReplayEventKind) -> &'static str {
-    match kind {
-        hpc_compose::job::ReplayEventKind::AttemptStart => "attempt_start",
-        hpc_compose::job::ReplayEventKind::ServiceStart => "service_start",
-        hpc_compose::job::ReplayEventKind::MetricsSample => "metrics_sample",
-        hpc_compose::job::ReplayEventKind::ServiceExit => "service_exit",
-        hpc_compose::job::ReplayEventKind::FinalSnapshot => "final_snapshot",
-    }
 }
 
 pub(crate) fn tracked_job_hint(job_id: Option<&str>) -> String {

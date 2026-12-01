@@ -72,7 +72,7 @@ pub struct Cli {
 }
 
 /// Common runtime launch flags shared across `up`, `test`, `dev`,
-/// `tmux`, `when`, `alloc`, and `run`.
+/// `tmux`, `alloc`, and `run`.
 #[derive(Debug, clap::Args)]
 pub struct RuntimeLaunchArgs {
     #[arg(
@@ -714,48 +714,6 @@ pub enum Commands {
         singularity_bin: String,
     },
     #[command(
-        display_order = 465,
-        about = "Show advisory live cluster conditions",
-        long_about = "Show a compact one-shot dashboard of live Slurm node, queue, fairshare, and priority signals. This is advisory cluster weather, not a reservation, scheduler mutation, or full Slurm inspection frontend.",
-        after_help = WEATHER_HELP
-    )]
-    Weather {
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sinfo",
-            help_heading = "Tool overrides",
-            help = "Path to the sinfo executable"
-        )]
-        sinfo_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "squeue",
-            help_heading = "Tool overrides",
-            help = "Path to the squeue executable"
-        )]
-        squeue_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sshare",
-            help_heading = "Tool overrides",
-            help = "Path to the sshare executable"
-        )]
-        sshare_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sprio",
-            help_heading = "Tool overrides",
-            help = "Path to the sprio executable"
-        )]
-        sprio_bin: String,
-    },
-    #[command(
         display_order = 110,
         about = "Submit, watch, and stream logs in one command",
         long_about = "Run the normal end-to-end workflow: static spec checks, optional host and cluster preflight, image preparation, script rendering, sbatch submission or local launch, and immediate live watching with log streaming and exit-code propagation. Static findings remain visible with --dry-run or --no-preflight.",
@@ -1084,138 +1042,6 @@ pub enum Commands {
             help = "Write the rendered local launcher script to this path when launching"
         )]
         script_out: Option<PathBuf>,
-    },
-    #[command(
-        display_order = 117,
-        about = "Submit once cluster conditions are met",
-        long_about = "Prepare and render the compose job now, then monitor Slurm or local wall-clock conditions in the foreground and submit automatically when every condition is satisfied.",
-        after_help = WHEN_HELP
-    )]
-    When {
-        #[command(flatten)]
-        launch: RuntimeLaunchArgs,
-        #[arg(
-            long,
-            value_name = "PARTITION",
-            requires = "free_nodes",
-            help = "Partition to monitor for --free-nodes; must match x-slurm.partition"
-        )]
-        partition: Option<String>,
-        #[arg(
-            long,
-            value_name = "NODES",
-            requires = "partition",
-            help = "Submit when the monitored partition has at least this many idle nodes"
-        )]
-        free_nodes: Option<u32>,
-        #[arg(
-            long,
-            value_name = "JOB_ID",
-            help = "Submit after this Slurm job reaches a terminal state matching --after-job-condition"
-        )]
-        after_job: Option<String>,
-        #[arg(
-            long,
-            value_name = "CONDITION",
-            default_value = "afterany",
-            help = "Dependency condition for --after-job: afterany, afterok, or afternotok"
-        )]
-        after_job_condition: String,
-        #[arg(
-            long,
-            value_name = "HH:MM-HH:MM",
-            help = "Submit only inside this local wall-clock window, e.g. 22:00-06:00"
-        )]
-        between: Option<String>,
-        #[arg(
-            long,
-            value_name = "DURATION",
-            default_value = "60s",
-            help = "Polling interval for active monitoring; minimum 5s"
-        )]
-        poll_interval: String,
-        #[arg(
-            long,
-            value_name = "DURATION",
-            help = "Give up if conditions are not met within this duration; 0s performs one check"
-        )]
-        timeout: Option<String>,
-        #[arg(
-            long,
-            value_name = "OUTPUT",
-            help = "Write the rendered launcher script to this path before monitoring"
-        )]
-        script_out: Option<PathBuf>,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sbatch",
-            help_heading = "Tool overrides",
-            help = "Path to the sbatch executable"
-        )]
-        sbatch_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "srun",
-            help_heading = "Tool overrides",
-            help = "Path to the srun executable"
-        )]
-        srun_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sinfo",
-            help_heading = "Tool overrides",
-            help = "Path to the sinfo executable"
-        )]
-        sinfo_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "squeue",
-            help_heading = "Tool overrides",
-            help = "Path to the squeue executable"
-        )]
-        squeue_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sacct",
-            help_heading = "Tool overrides",
-            help = "Path to the sacct executable"
-        )]
-        sacct_bin: String,
-        #[arg(
-            long,
-            help = "Allow submission even when resume config drift is detected"
-        )]
-        allow_resume_changes: bool,
-        #[arg(long, help = "Submit and return after tracking metadata is written")]
-        detach: bool,
-        #[arg(
-            long,
-            value_enum,
-            value_name = "MODE",
-            default_value = "auto",
-            help = "Watch output mode after submission"
-        )]
-        watch_mode: WatchMode,
-        #[arg(
-            long,
-            value_enum,
-            value_name = "WHEN",
-            default_value = "failure",
-            help = "Keep the watch UI open after terminal states"
-        )]
-        hold_on_exit: HoldOnExit,
-        #[arg(
-            long,
-            value_enum,
-            value_name = "FORMAT",
-            help = "Output format for --detach"
-        )]
-        format: Option<OutputFormat>,
     },
     #[command(
         display_order = 115,
@@ -1671,81 +1497,6 @@ pub enum Commands {
             help = "Keep the watch UI open after terminal states"
         )]
         hold_on_exit: HoldOnExit,
-    },
-    #[command(
-        display_order = 215,
-        about = "Replay a tracked job timeline from runtime artifacts",
-        long_about = "Reconstruct a best-effort timeline from tracked state, service-exit markers, metrics JSONL, and logs, then replay it in the watch-style terminal UI or print a static summary.",
-        after_help = REPLAY_HELP
-    )]
-    Replay {
-        #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
-        #[arg(
-            long,
-            value_name = "JOB_ID",
-            help = "Tracked Slurm job id to replay instead of the latest recorded submission"
-        )]
-        job_id: Option<String>,
-        #[arg(
-            long,
-            value_name = "SERVICE",
-            help = "Service to focus initially and include in the replay"
-        )]
-        service: Option<String>,
-        #[arg(
-            long,
-            value_name = "MULTIPLIER",
-            default_value_t = 1.0,
-            allow_hyphen_values = true,
-            help = "Replay speed multiplier, e.g. 1, 10, or 100"
-        )]
-        speed: f64,
-        #[arg(
-            long,
-            value_name = "LINES",
-            default_value_t = 100,
-            help = "Number of trailing log lines to seed into the replay view"
-        )]
-        lines: usize,
-        #[arg(
-            long,
-            value_enum,
-            value_name = "MODE",
-            default_value = "auto",
-            help = "Replay output mode; use line to avoid alternate-screen controls for recording, piping, or assistive tools"
-        )]
-        watch_mode: WatchMode,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-    },
-    #[command(
-        display_order = 245,
-        about = "Show attempt and requeue history from tracked state",
-        long_about = "Reconstruct the attempt and requeue history of a tracked job from LOCAL tracked state only: the per-attempt state.json files written under .hpc-compose/<job>/attempts/<n>/ when x-slurm.resume is configured, or the single latest state.json otherwise. Contacts no scheduler and reads nothing from the cluster filesystem; missing or unreadable state degrades gracefully into notes instead of failing.",
-        after_help = CHECKPOINTS_HELP
-    )]
-    Checkpoints {
-        #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
-        #[arg(
-            long,
-            value_name = "JOB_ID",
-            help = "Tracked Slurm job id to inspect instead of the latest recorded submission"
-        )]
-        job_id: Option<String>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
     },
     #[command(
         display_order = 200,
@@ -2258,15 +2009,6 @@ pub enum Commands {
         command: WorkspaceCommands,
     },
     #[command(
-        display_order = 305,
-        about = "Inspect and manage shared-cache rendezvous records",
-        long_about = "Register, resolve, list, or prune cross-job service discovery records under the active cache directory."
-    )]
-    Rendezvous {
-        #[command(subcommand)]
-        command: RendezvousCommands,
-    },
-    #[command(
         display_order = 310,
         about = "List tracked jobs under the current repo tree",
         long_about = "Scan the current repository tree for tracked hpc-compose submissions and list the recorded jobs without querying the scheduler.",
@@ -2308,10 +2050,7 @@ pub enum Commands {
             help = "Preview the tracked job cleanup plan without deleting files"
         )]
         dry_run: bool,
-        #[arg(
-            long,
-            help = "Also prune expired rendezvous records and orphaned per-job enroot runtime dirs"
-        )]
+        #[arg(long, help = "Also prune orphaned per-job enroot runtime dirs")]
         deep: bool,
         #[arg(long, help = "Confirm this destructive action without prompting")]
         yes: bool,
@@ -2704,86 +2443,6 @@ pub enum WorkspaceCommands {
         yes: bool,
         #[command(flatten)]
         tools: WorkspaceToolArgs,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum RendezvousCommands {
-    #[command(about = "Register a provider record in the shared cache")]
-    Register {
-        #[arg(value_name = "NAME", help = "Rendezvous name")]
-        name: String,
-        #[arg(long, value_name = "HOST", help = "Reachable provider host")]
-        host: String,
-        #[arg(long, value_name = "PORT", help = "Reachable provider port")]
-        port: u16,
-        #[arg(
-            long,
-            value_name = "JOB_ID",
-            help = "Owning Slurm job id; defaults to $SLURM_JOB_ID when set"
-        )]
-        job_id: Option<String>,
-        #[arg(long, value_name = "SERVICE", help = "Optional owning service name")]
-        service: Option<String>,
-        #[arg(
-            long,
-            value_name = "PROTOCOL",
-            default_value = "http",
-            help = "URL protocol written into the record"
-        )]
-        protocol: String,
-        #[arg(long, value_name = "PATH", help = "Optional URL path, such as /v1")]
-        path: Option<String>,
-        #[arg(
-            long,
-            value_name = "SECONDS",
-            default_value_t = 3600,
-            help = "Registration TTL"
-        )]
-        ttl_seconds: u64,
-        #[arg(
-            long,
-            value_name = "CACHE_DIR",
-            help = "Cache directory to use instead of the active context cache"
-        )]
-        cache_dir: Option<PathBuf>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-    },
-    #[command(about = "Resolve one provider record from the shared cache")]
-    Resolve {
-        #[arg(value_name = "NAME", help = "Rendezvous name")]
-        name: String,
-        #[arg(
-            long,
-            value_name = "CACHE_DIR",
-            help = "Cache directory to use instead of the active context cache"
-        )]
-        cache_dir: Option<PathBuf>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-    },
-    #[command(about = "List live provider records in the shared cache")]
-    List {
-        #[arg(
-            long,
-            value_name = "CACHE_DIR",
-            help = "Cache directory to use instead of the active context cache"
-        )]
-        cache_dir: Option<PathBuf>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-    },
-    #[command(about = "Remove expired provider records from the shared cache")]
-    Prune {
-        #[arg(
-            long,
-            value_name = "CACHE_DIR",
-            help = "Cache directory to use instead of the active context cache"
-        )]
-        cache_dir: Option<PathBuf>,
         #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
         format: Option<OutputFormat>,
     },

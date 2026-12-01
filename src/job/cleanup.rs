@@ -71,7 +71,6 @@ pub enum CleanupMode {
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DeepCleanupDetails {
     pub cache_dir: PathBuf,
-    pub rendezvous: crate::rendezvous::RendezvousPruneReport,
     pub orphan_runtime_dirs: Vec<OrphanRuntimeDirReport>,
 }
 
@@ -263,9 +262,8 @@ pub fn run_cleanup_report(report: &CleanupReport) -> Result<()> {
 /// Builds a unified cleanup report without deleting anything.
 ///
 /// The base tracked-job fields match [`build_cleanup_report`]. The optional
-/// `deep` section adds expired rendezvous records and orphaned per-job enroot
-/// runtime directories, but never broadens into content-addressed cache
-/// artifacts.
+/// `deep` section adds orphaned per-job enroot runtime directories, but never
+/// broadens into content-addressed cache artifacts.
 pub fn build_deep_cleanup_report(
     spec_path: &Path,
     cache_dir: &Path,
@@ -275,7 +273,6 @@ pub fn build_deep_cleanup_report(
 ) -> Result<CleanupReport> {
     let mut report = build_cleanup_report(spec_path, mode, include_disk_usage, dry_run)?;
     let now = unix_timestamp_now();
-    let rendezvous = crate::rendezvous::build_prune_report(cache_dir, now)?;
     let protected_job_ids = protected_runtime_job_ids(spec_path, cache_dir, include_disk_usage)?;
     let orphan_runtime_dirs = build_orphan_runtime_dir_report(
         cache_dir,
@@ -287,21 +284,15 @@ pub fn build_deep_cleanup_report(
     )?;
     if include_disk_usage {
         let tracked_bytes = report.total_bytes_reclaimed.unwrap_or(0);
-        let rendezvous_bytes = size_of_files(&rendezvous.removed)?;
         let orphan_bytes = orphan_runtime_dirs
             .iter()
             .filter(|entry| entry.selected)
             .filter_map(|entry| entry.bytes_reclaimed)
             .fold(0_u64, u64::saturating_add);
-        report.total_bytes_reclaimed = Some(
-            tracked_bytes
-                .saturating_add(rendezvous_bytes)
-                .saturating_add(orphan_bytes),
-        );
+        report.total_bytes_reclaimed = Some(tracked_bytes.saturating_add(orphan_bytes));
     }
     report.deep = Some(DeepCleanupDetails {
         cache_dir: cache_dir.to_path_buf(),
-        rendezvous,
         orphan_runtime_dirs,
     });
     Ok(report)
@@ -314,7 +305,6 @@ pub fn build_deep_cleanup_report(
 pub fn run_deep_cleanup_report(report: &CleanupReport) -> Result<()> {
     run_cleanup_report(report)?;
     if let Some(deep) = &report.deep {
-        crate::rendezvous::run_prune_report(&deep.rendezvous)?;
         for entry in deep
             .orphan_runtime_dirs
             .iter()
@@ -602,17 +592,6 @@ fn modified_unix_seconds(path: &Path) -> Option<u64> {
         .and_then(|metadata| metadata.modified().ok())
         .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
         .map(|duration| duration.as_secs())
-}
-
-fn size_of_files(paths: &[PathBuf]) -> Result<u64> {
-    paths.iter().try_fold(0_u64, |total, path| {
-        let bytes = match fs::metadata(path) {
-            Ok(metadata) if metadata.is_file() => metadata.len(),
-            Ok(metadata) if metadata.is_dir() => size_of_orphan_path(path)?,
-            Ok(_) | Err(_) => 0,
-        };
-        Ok(total.saturating_add(bytes))
-    })
 }
 
 fn size_of_orphan_path(path: &Path) -> Result<u64> {

@@ -231,7 +231,6 @@ These fields live under the top-level `x-slurm` block.
 | `notify` | mapping | omitted | First-class Slurm email notification settings. |
 | `setup` | list of strings | omitted | Raw shell lines inserted into the generated batch script before service launches. |
 | `submit_args` | list of strings | omitted | Raw Slurm arguments for options without a typed field, appended as `#SBATCH ...` lines. Planner-owned first-class flags are rejected here. |
-| `rendezvous` | string, list, or mapping | omitted | Resolve cross-job service records from the shared cache and inject `HPC_COMPOSE_RDZV_*` env vars. |
 | `parallelism` | mapping `{ tensor, pipeline }` | omitted | Descriptive tensor/pipeline geometry. Validation-only: no `#SBATCH`/`srun` flag is emitted. See [`x-slurm.parallelism`](#x-slurmparallelism). |
 
 ### `x-slurm.parallelism`
@@ -623,30 +622,6 @@ x-slurm:
   - GPU compute uses `utilization_gpu`. GPU memory bandwidth (`utilization_memory`) is not treated as memory residency. GPU memory residency is computed as `memory_used_mib / memory_total_mib` when both are available.
   - CPU compute uses the `cpu` sampler's host utilization rows. CPU memory residency uses `slurm.jsonl` step RSS against memory in `AllocTRES` when Slurm reports both; otherwise CPU warnings are compute-only and say that memory residency is unavailable.
   - The warning is conservative: the scheduler must report `RUNNING`, the grace period must have elapsed, and the configured history window must be covered by sampler timestamps before an idle classification is emitted.
-
-### `x-slurm.rendezvous`
-
-Client-side cross-job discovery resolves records from `<cache_dir>/rendezvous/<name>/latest.json` before launching services:
-
-```yaml
-x-slurm:
-  cache_dir: /cluster/shared/hpc-compose-cache
-  rendezvous: model-server
-```
-
-The mapping form supports multiple names and a timeout:
-
-```yaml
-x-slurm:
-  rendezvous:
-    discover:
-      - model-server
-      - tokenizer
-    timeout_seconds: 60
-    require: true
-```
-
-Resolved records become generic variables such as `HPC_COMPOSE_RDZV_URL` and name-scoped variables such as `HPC_COMPOSE_RDZV_MODEL_SERVER_URL`.
 
 ### `x-slurm.artifacts`
 
@@ -1118,7 +1093,6 @@ These fields live under `services.<name>.x-slurm`.
 | `epilogue` | string or mapping | omitted | Per-service shell hook run after each service exit attempt. String shorthand runs on the host. |
 | `hooks` | list of mappings | omitted | Host-side event hooks for failure-policy transitions such as accepted restarts and crash-loop window exhaustion. |
 | `scratch` | mapping | omitted | Per-service scratch opt-out. Set `enabled: false` to exclude a service from the shared scratch mount when top-level `x-slurm.scratch` is configured. |
-| `rendezvous` | mapping | omitted | Provider registration config for cross-job service discovery. |
 | `parallelism` | mapping `{ tensor, pipeline }` | omitted | Descriptive per-service tensor/pipeline geometry. Validation-only and cross-checked against this service's `gpus_per_node`. See [`x-slurm.parallelism`](#x-slurmparallelism). |
 
 `partition`, `qos`, and `account` are deliberately **absent** from this table. They are job-level attributes fixed at submission: a single hpc-compose allocation runs in exactly one partition/account/qos, so they cannot be routed per service. Setting `services.<name>.x-slurm.partition`/`qos`/`account` is a validation error that points you at the top-level [`x-slurm`](#x-slurm) fields. Routing different components to different partitions/accounts is a heterogeneous-job feature; see [Heterogeneous Jobs](roadmap.md#heterogeneous-jobs) on the roadmap.
@@ -1167,30 +1141,6 @@ submission host when the spec is loaded, and an escaped `$$VAR` stays the
 literal text `$VAR` on the `srun` line, so job-time values such as
 `$SLURM_JOB_ID` cannot be passed this way. Read them inside the service command
 or script instead.
-
-### `services.<name>.x-slurm.rendezvous`
-
-Provider-side registration writes an atomic shared-cache record after readiness succeeds when readiness is configured:
-
-```yaml
-services:
-  model:
-    image: python:3.12-slim
-    command: python -m http.server 8000
-    readiness:
-      type: tcp
-      port: 8000
-    x-slurm:
-      rendezvous:
-        register:
-          name: model-server
-          port: 8000
-          protocol: http
-          path: /
-          ttl_seconds: 3600
-```
-
-Names are single safe path components using ASCII letters, digits, `.`, `_`, and `-`. Rendezvous is same-cluster shared-storage coordination only; it does not provide DNS, tunneling, or authentication.
 
 ### `services.<name>.x-slurm.prologue` / `epilogue`
 

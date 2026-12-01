@@ -19,7 +19,7 @@ Keep application intent in the spec and user/site policy in settings, a selected
 
 ## Preserve the execution model
 
-One spec becomes one Slurm allocation and one launcher script. Services become steps within that allocation. Use one spec when services share lifecycle and allocation resources. Use separate jobs plus rendezvous or dependencies when lifecycles or allocations differ.
+One spec becomes one Slurm allocation and one launcher script. Services become steps within that allocation. Use one spec when services share lifecycle and allocation resources. Use separate jobs plus scheduler dependencies when lifecycles or allocations differ.
 
 For multi-node work, identify whether one distributed service spans the allocation or multiple services have explicit placement. Confirm the framework's launcher and cluster fabric; do not turn a single-node service into multi-node merely by raising `nodes`.
 

@@ -88,17 +88,14 @@ fn help_and_template_discovery_surface_guided_workflows() {
     assert!(top_help_stdout.contains("Start from an existing spec:"));
     assert!(top_help_stdout.contains("plan -f compose.yaml"));
     assert!(top_help_stdout.contains("up -f compose.yaml"));
-    assert!(top_help_stdout.contains("Run when cluster conditions are friendlier:"));
-    assert!(top_help_stdout.contains("when -f compose.yaml --partition gpu8 --free-nodes 4"));
     assert!(top_help_stdout.contains("Debug failed run:"));
     assert!(top_help_stdout.contains("debug -f compose.yaml --preflight"));
     assert!(top_help_stdout.contains("Workflow groups:"));
     assert!(top_help_stdout.contains("Plan/Run: inspect statically, then submit or launch"));
-    assert!(top_help_stdout.contains("plan, up, when, alloc, run, shell"));
+    assert!(top_help_stdout.contains("plan, up, alloc, run, shell"));
     assert!(top_help_stdout.contains("Observe/Debug: monitor, inspect, and diagnose runs"));
     assert!(
-        top_help_stdout
-            .contains("weather, doctor, debug, watch, replay, status, logs, ps, stats, diff")
+        top_help_stdout.contains("doctor, debug, watch, status, logs, ps, stats, diff, artifacts")
     );
     assert!(top_help_stdout.contains("--color <WHEN>"));
     assert!(top_help_stdout.contains("--quiet"));
@@ -145,14 +142,6 @@ fn help_and_template_discovery_surface_guided_workflows() {
     assert!(up_help_stdout.contains("--watch-mode <MODE>"));
     assert!(!up_help_stdout.contains("--no-tui"));
     assert!(up_help_stdout.contains("Tool overrides"));
-
-    let when_help = run_cli(tmpdir.path(), &["when", "--help"]);
-    assert_success(&when_help);
-    let when_help_stdout = stdout_text(&when_help);
-    assert!(when_help_stdout.contains("--free-nodes <NODES>"));
-    assert!(when_help_stdout.contains("--after-job <JOB_ID>"));
-    assert!(when_help_stdout.contains("--between <HH:MM-HH:MM>"));
-    assert!(when_help_stdout.contains("--poll-interval <DURATION>"));
 
     let debug_help = run_cli(tmpdir.path(), &["debug", "--help"]);
     assert_success(&debug_help);

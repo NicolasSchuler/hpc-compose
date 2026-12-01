@@ -10,7 +10,7 @@ pub(super) const WORKFLOW_GROUPS: &[(&str, &str, &[&str])] = &[
     (
         "Plan/Run",
         "inspect statically, then submit or launch",
-        &["plan", "up", "when", "alloc", "run", "shell"],
+        &["plan", "up", "alloc", "run", "shell"],
     ),
     (
         "Develop/Test",
@@ -21,11 +21,9 @@ pub(super) const WORKFLOW_GROUPS: &[(&str, &str, &[&str])] = &[
         "Observe/Debug",
         "monitor, inspect, and diagnose runs",
         &[
-            "weather",
             "doctor",
             "debug",
             "watch",
-            "replay",
             "status",
             "logs",
             "ps",
@@ -34,21 +32,12 @@ pub(super) const WORKFLOW_GROUPS: &[(&str, &str, &[&str])] = &[
             "artifacts",
             "reach",
             "pull",
-            "checkpoints",
         ],
     ),
     (
         "Maintain",
         "clean up tracked state and resources",
-        &[
-            "cache",
-            "workspace",
-            "jobs",
-            "clean",
-            "down",
-            "cancel",
-            "rendezvous",
-        ],
+        &["cache", "workspace", "jobs", "clean", "down", "cancel"],
     ),
     (
         "Advanced",
@@ -77,9 +66,6 @@ Start from an existing spec:
 
 `up` submits one Slurm job and may consume allocation quota; review the dry-run
 preview first when you are not ready to launch.
-
-Run when cluster conditions are friendlier:
-  hpc-compose when -f compose.yaml --partition gpu8 --free-nodes 4
 
 Debug failed run:
   hpc-compose debug -f compose.yaml --preflight";
@@ -167,12 +153,6 @@ Examples:
   hpc-compose preflight -f compose.yaml --fs-probes
   hpc-compose preflight -f compose.yaml --format json";
 
-pub(super) const WEATHER_HELP: &str = "\
-Examples:
-  hpc-compose weather
-  hpc-compose weather --format json
-  hpc-compose weather --sinfo-bin /site/bin/sinfo --squeue-bin /site/bin/squeue";
-
 pub(super) const INSPECT_HELP: &str = "\
 Examples:
   hpc-compose inspect -f compose.yaml
@@ -250,13 +230,6 @@ Examples:
 
 tmux panes tail service logs; the local supervisor still owns process launch and restarts.";
 
-pub(super) const WHEN_HELP: &str = "\
-Examples:
-  hpc-compose when -f compose.yaml --partition gpu8 --free-nodes 4
-  hpc-compose when -f compose.yaml --after-job 12345
-  hpc-compose when -f compose.yaml --between 22:00-06:00
-  hpc-compose when --detach --format json -f compose.yaml --partition gpu8 --free-nodes 4";
-
 pub(super) const ALLOC_HELP: &str = "\
 Examples:
   hpc-compose alloc -f compose.yaml
@@ -314,19 +287,6 @@ Examples:
   hpc-compose watch -f compose.yaml --job-id 12345 --lines 200
   hpc-compose watch -f compose.yaml --watch-mode line
   hpc-compose watch -f compose.yaml --hold-on-exit always";
-
-pub(super) const REPLAY_HELP: &str = "\
-Examples:
-  hpc-compose replay -f compose.yaml
-  hpc-compose replay -f compose.yaml --speed 10
-  hpc-compose replay -f compose.yaml --job-id 12345 --service app
-  hpc-compose replay -f compose.yaml --format json";
-
-pub(super) const CHECKPOINTS_HELP: &str = "\
-Examples:
-  hpc-compose checkpoints -f compose.yaml
-  hpc-compose checkpoints --job-id 12345
-  hpc-compose checkpoints --format json";
 
 pub(super) const DEBUG_HELP: &str = "\
 Examples:
@@ -558,13 +518,6 @@ const UP_EXAMPLES: &[&str] = &[
     "hpc-compose up --hold-on-exit always -f compose.yaml",
 ];
 
-const WHEN_EXAMPLES: &[&str] = &[
-    "hpc-compose when -f compose.yaml --partition gpu8 --free-nodes 4",
-    "hpc-compose when -f compose.yaml --after-job 12345",
-    "hpc-compose when -f compose.yaml --between 22:00-06:00",
-    "hpc-compose when --detach --format json -f compose.yaml --partition gpu8 --free-nodes 4",
-];
-
 const STATUS_EXAMPLES: &[&str] = &[
     "hpc-compose status -f compose.yaml",
     "hpc-compose status -f compose.yaml --format json",
@@ -600,19 +553,6 @@ const WATCH_EXAMPLES: &[&str] = &[
     "hpc-compose watch -f compose.yaml --job-id 12345 --lines 200",
     "hpc-compose watch -f compose.yaml --watch-mode line",
     "hpc-compose watch -f compose.yaml --hold-on-exit always",
-];
-
-const REPLAY_EXAMPLES: &[&str] = &[
-    "hpc-compose replay -f compose.yaml",
-    "hpc-compose replay -f compose.yaml --speed 10",
-    "hpc-compose replay -f compose.yaml --job-id 12345 --service app",
-    "hpc-compose replay -f compose.yaml --format json",
-];
-
-const CHECKPOINTS_EXAMPLES: &[&str] = &[
-    "hpc-compose checkpoints -f compose.yaml",
-    "hpc-compose checkpoints --job-id 12345",
-    "hpc-compose checkpoints --format json",
 ];
 
 const DEBUG_EXAMPLES: &[&str] = &[
@@ -730,15 +670,12 @@ pub fn examples_for_path(path: &[&str]) -> &'static [&'static str] {
         ["doctor", "readiness"] => DOCTOR_EXAMPLES,
         ["plan"] => PLAN_EXAMPLES,
         ["up"] => UP_EXAMPLES,
-        ["when"] => WHEN_EXAMPLES,
         ["status"] => STATUS_EXAMPLES,
         ["stats"] => STATS_EXAMPLES,
         ["artifacts"] => ARTIFACTS_EXAMPLES,
         ["logs"] => LOGS_EXAMPLES,
         ["ps"] => PS_EXAMPLES,
         ["watch"] => WATCH_EXAMPLES,
-        ["replay"] => REPLAY_EXAMPLES,
-        ["checkpoints"] => CHECKPOINTS_EXAMPLES,
         ["debug"] => DEBUG_EXAMPLES,
         ["cancel"] => CANCEL_EXAMPLES,
         ["down"] => DOWN_EXAMPLES,
@@ -848,7 +785,7 @@ mod tests {
         // signal surface with issue-template links.
         // Bumped 52 -> 53 for `lsp`, a diagnostics-only editor/agent authoring
         // surface that must be launched as a long-lived stdio server.
-        const MAX_TOP_LEVEL_COMMANDS: usize = 42;
+        const MAX_TOP_LEVEL_COMMANDS: usize = 37;
         let count = real_top_level_commands().len();
         assert!(
             count <= MAX_TOP_LEVEL_COMMANDS,

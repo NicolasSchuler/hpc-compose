@@ -1,13 +1,11 @@
 use super::*;
 use hpc_compose::job::{
     CollectorCoverage, CollectorCoverageScope, CollectorStatus, CpuNodeSample, CpuSnapshot,
-    CpuSummary, GpuNodeSummary, PsSnapshot, QueueDiagnostics, ReplayArtifactPaths, ReplayEvent,
-    ReplayEventKind, ReplayFrame, ReplayReport, ReplayServiceFrame, RequestedWalltime,
-    SamplerSnapshot, SchedulerOptions, SchedulerSource, SchedulerStatus, StatsSnapshot,
-    SubmissionBackend, SubmissionKind, SubmissionRecord, WalltimeProgress, WatchOutcome,
-    WatchdogClassification, WatchdogObservation, WatchdogResource, WatchdogSnapshot,
-    WatchdogStatus, build_submission_record_with_backend, state_path_for_record,
-    write_submission_record,
+    CpuSummary, GpuNodeSummary, PsSnapshot, QueueDiagnostics, RequestedWalltime, SamplerSnapshot,
+    SchedulerOptions, SchedulerSource, SchedulerStatus, StatsSnapshot, SubmissionBackend,
+    SubmissionKind, SubmissionRecord, WalltimeProgress, WatchOutcome, WatchdogClassification,
+    WatchdogObservation, WatchdogResource, WatchdogSnapshot, WatchdogStatus,
+    build_submission_record_with_backend, state_path_for_record, write_submission_record,
 };
 use hpc_compose::spec::WatchdogAction;
 
@@ -357,87 +355,11 @@ fn sample_watch_model() -> WatchModel {
         sort_mode: ServiceSort::Spec,
         notice: None,
         show_detail: false,
-        replay: None,
     }
 }
 
-fn sample_replay_report() -> ReplayReport {
-    let snapshot = sample_snapshot();
-    let events = vec![
-        ReplayEvent {
-            at_unix: 100,
-            attempt: None,
-            kind: ReplayEventKind::ServiceStart,
-            service: Some("api".into()),
-            exit_code: None,
-            detail: Some("started".into()),
-        },
-        ReplayEvent {
-            at_unix: 110,
-            attempt: None,
-            kind: ReplayEventKind::ServiceExit,
-            service: Some("api".into()),
-            exit_code: Some(7),
-            detail: Some("node=n1".into()),
-        },
-    ];
-    let frames = events
-        .iter()
-        .enumerate()
-        .map(|(index, event)| ReplayFrame {
-            cursor_unix: event.at_unix,
-            event_index: index,
-            event: event.clone(),
-            services: vec![ReplayServiceFrame {
-                service_name: "api".into(),
-                status: if index == 0 {
-                    "running".into()
-                } else {
-                    "failed".into()
-                },
-                started_at: Some(100),
-                finished_at: (index == 1).then_some(110),
-                last_exit_code: (index == 1).then_some(7),
-                restart_count: Some(0),
-            }],
-            metrics_line: (index == 1).then_some("gpu: 1 util=90% mem=4/8 MiB".into()),
-            fidelity_note: Some("best-effort replay from existing tracked artifacts".into()),
-            snapshot: {
-                let mut snapshot = snapshot.clone();
-                snapshot.scheduler.state = if index == 0 {
-                    "RUNNING".into()
-                } else {
-                    "FAILED".into()
-                };
-                snapshot.scheduler.failed = index == 1;
-                snapshot.scheduler.terminal = index == 1;
-                snapshot.scheduler.detail =
-                    Some("best-effort replay from existing tracked artifacts".into());
-                snapshot.services[0].status = Some(if index == 0 {
-                    "running".into()
-                } else {
-                    "failed".into()
-                });
-                snapshot.services[0].last_exit_code = (index == 1).then_some(7);
-                snapshot
-            },
-        })
-        .collect::<Vec<_>>();
-    ReplayReport {
-        job_id: "12345".into(),
-        record: snapshot.record.clone(),
-        fidelity: "best-effort".into(),
-        notes: vec!["best-effort".into()],
-        artifacts: ReplayArtifactPaths::default(),
-        events,
-        frames,
-        timeline_start_unix: Some(100),
-        timeline_end_unix: Some(110),
-    }
-}
-
-/// Deterministic event source that replays a scripted sequence of inputs,
-/// then quits so the watch and replay loops always terminate.
+/// Deterministic event source that delivers a scripted sequence of inputs,
+/// then quits so the watch loop always terminates.
 struct ScriptedEvents {
     events: std::collections::VecDeque<WatchInput>,
 }
@@ -572,148 +494,149 @@ fn walltime_changed_gates_idle_redraws() {
     assert!(walltime_changed(&progress(300), &progress(301)));
 }
 
-#[test]
-fn replay_loop_navigation_selects_service_via_injected_events() {
-    let report = sample_replay_report();
-    let mut events = ScriptedEvents::new([normal(WatchKey::Down), normal(WatchKey::Quit)]);
-    let result = run_replay_ui_loop(&report, None, 5, 1.0, &mut events, WatchPrefs::default())
-        .expect("replay loop runs");
-    assert_eq!(result.selected_service.as_deref(), Some("worker"));
+fn run_watch_keys_with(
+    root: &Path,
+    initial_service: Option<&str>,
+    prefs: WatchPrefs,
+    keys: impl IntoIterator<Item = WatchInput>,
+) -> WatchLoopResult {
+    let snapshot = compact_watch_snapshot(root);
+    let record = snapshot.record.clone();
+    let options = SchedulerOptions {
+        squeue_bin: "/definitely/missing-squeue".into(),
+        sacct_bin: "/definitely/missing-sacct".into(),
+    };
+    let mut events = ScriptedEvents::new(keys);
+    run_watch_ui_loop(
+        &record,
+        &options,
+        WatchLoopConfig {
+            initial_snapshot: snapshot,
+            initial_service,
+            lines: 5,
+            hold_on_exit: HoldOnExit::Always,
+            prefs: WatchPrefs {
+                data_refresh: Duration::from_secs(60),
+                ..prefs
+            },
+        },
+        &mut events,
+    )
+    .expect("watch loop runs")
 }
 
 #[test]
-fn replay_loop_initial_triage_sort_preserves_service_selection() {
-    let report = sample_replay_report();
-    let mut events = ScriptedEvents::new([normal(WatchKey::Quit)]);
-    let result = run_replay_ui_loop(
-        &report,
+fn watch_loop_initial_triage_sort_preserves_service_selection() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let result = run_watch_keys_with(
+        tmpdir.path(),
         Some("api"),
-        5,
-        1.0,
-        &mut events,
         WatchPrefs {
             sort: ServiceSort::Triage,
             ..WatchPrefs::default()
         },
-    )
-    .expect("replay loop runs");
+        [normal(WatchKey::Quit)],
+    );
     assert_eq!(result.sort_mode, ServiceSort::Triage);
     assert_eq!(result.selected_service.as_deref(), Some("api"));
 }
 
 #[test]
-fn replay_loop_filter_narrows_to_matching_service() {
-    let report = sample_replay_report();
-    let mut events = ScriptedEvents::new([
-        normal(WatchKey::Search),
-        search(SearchKey::Char('w')),
-        search(SearchKey::Char('o')),
-        search(SearchKey::Submit),
-        normal(WatchKey::Quit),
-    ]);
-    let result = run_replay_ui_loop(&report, None, 5, 1.0, &mut events, WatchPrefs::default())
-        .expect("replay loop runs");
+fn watch_loop_filter_narrows_to_matching_service() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let result = run_watch_keys_with(
+        tmpdir.path(),
+        None,
+        WatchPrefs::default(),
+        [
+            normal(WatchKey::Search),
+            search(SearchKey::Char('w')),
+            search(SearchKey::Char('o')),
+            search(SearchKey::Submit),
+            normal(WatchKey::Quit),
+        ],
+    );
     assert_eq!(result.filter.as_deref(), Some("wo"));
     assert_eq!(result.selected_service.as_deref(), Some("worker"));
 }
 
 #[test]
-fn replay_loop_search_cancel_restores_unfiltered_view() {
-    let report = sample_replay_report();
-    let mut events = ScriptedEvents::new([
-        normal(WatchKey::Search),
-        search(SearchKey::Char('z')),
-        search(SearchKey::Cancel),
-        normal(WatchKey::Quit),
-    ]);
-    let result = run_replay_ui_loop(&report, None, 5, 1.0, &mut events, WatchPrefs::default())
-        .expect("replay loop runs");
+fn watch_loop_search_cancel_restores_unfiltered_view() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let result = run_watch_keys_with(
+        tmpdir.path(),
+        None,
+        WatchPrefs::default(),
+        [
+            normal(WatchKey::Search),
+            search(SearchKey::Char('z')),
+            search(SearchKey::Cancel),
+            normal(WatchKey::Quit),
+        ],
+    );
     assert!(result.filter.is_none());
     assert_eq!(result.selected_service.as_deref(), Some("api"));
 }
 
 #[test]
-fn replay_loop_speed_and_pause_keys_update_playback() {
-    let report = sample_replay_report();
-    let mut events = ScriptedEvents::new([
-        normal(WatchKey::SpeedUp),
-        normal(WatchKey::TogglePause),
-        normal(WatchKey::Quit),
-    ]);
-    let result = run_replay_ui_loop(&report, None, 5, 1.0, &mut events, WatchPrefs::default())
-        .expect("replay loop runs");
-    assert_eq!(result.playback.speed, 10.0);
-    assert!(result.playback.paused);
-}
-
-#[test]
-fn replay_loop_event_step_advances_cursor_and_pauses() {
-    let report = sample_replay_report();
-    let mut events = ScriptedEvents::new([normal(WatchKey::NextEvent), normal(WatchKey::Quit)]);
-    let result = run_replay_ui_loop(&report, None, 5, 1.0, &mut events, WatchPrefs::default())
-        .expect("replay loop runs");
-    assert_eq!(result.playback.frame_index, 1);
-    assert_eq!(result.playback.cursor_unix, 110);
-    assert!(result.playback.paused);
-}
-
-#[test]
-fn replay_loop_toggle_all_logs_changes_view_mode() {
-    let report = sample_replay_report();
-    let mut events = ScriptedEvents::new([normal(WatchKey::ToggleAllLogs), normal(WatchKey::Quit)]);
-    let result = run_replay_ui_loop(&report, None, 5, 1.0, &mut events, WatchPrefs::default())
-        .expect("replay loop runs");
+fn watch_loop_toggle_all_logs_changes_view_mode() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let result = run_watch_keys_with(
+        tmpdir.path(),
+        None,
+        WatchPrefs::default(),
+        [normal(WatchKey::ToggleAllLogs), normal(WatchKey::Quit)],
+    );
     assert_eq!(result.log_view_mode, LogViewMode::All);
 }
 
 #[test]
-fn replay_loop_empty_report_returns_without_reading_events() {
-    let mut report = sample_replay_report();
-    report.frames.clear();
-    let mut events = ScriptedEvents::new([normal(WatchKey::Quit)]);
-    let result = run_replay_ui_loop(&report, None, 5, 1.0, &mut events, WatchPrefs::default())
-        .expect("replay loop runs");
-    assert!(result.selected_service.is_none());
-}
-
-#[test]
-fn replay_loop_log_search_sets_query_without_touching_filter() {
-    let report = sample_replay_report();
-    let mut events = ScriptedEvents::new([
-        normal(WatchKey::LogSearch),
-        search(SearchKey::Char('e')),
-        search(SearchKey::Char('r')),
-        search(SearchKey::Char('r')),
-        search(SearchKey::Submit),
-        normal(WatchKey::Quit),
-    ]);
-    let result = run_replay_ui_loop(&report, None, 5, 1.0, &mut events, WatchPrefs::default())
-        .expect("replay loop runs");
+fn watch_loop_log_search_sets_query_without_touching_filter() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let result = run_watch_keys_with(
+        tmpdir.path(),
+        None,
+        WatchPrefs::default(),
+        [
+            normal(WatchKey::LogSearch),
+            search(SearchKey::Char('e')),
+            search(SearchKey::Char('r')),
+            search(SearchKey::Char('r')),
+            search(SearchKey::Submit),
+            normal(WatchKey::Quit),
+        ],
+    );
     assert_eq!(result.log_query.as_deref(), Some("err"));
     assert!(result.filter.is_none());
 }
 
 #[test]
-fn replay_loop_toggle_wrap_flips_state() {
-    let report = sample_replay_report();
-    let mut events = ScriptedEvents::new([normal(WatchKey::ToggleWrap), normal(WatchKey::Quit)]);
-    let result = run_replay_ui_loop(&report, None, 5, 1.0, &mut events, WatchPrefs::default())
-        .expect("replay loop runs");
+fn watch_loop_toggle_wrap_flips_state() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let result = run_watch_keys_with(
+        tmpdir.path(),
+        None,
+        WatchPrefs::default(),
+        [normal(WatchKey::ToggleWrap), normal(WatchKey::Quit)],
+    );
     assert!(result.log_wrap);
 }
 
 #[test]
-fn replay_loop_cycle_sort_switches_and_preserves_selection() {
-    let report = sample_replay_report();
+fn watch_loop_cycle_sort_switches_and_preserves_selection() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
     // Select `worker` (unhealthy), then switch to triage order. `worker`
     // moves to the front but stays selected.
-    let mut events = ScriptedEvents::new([
-        normal(WatchKey::Down),
-        normal(WatchKey::CycleSort),
-        normal(WatchKey::Quit),
-    ]);
-    let result = run_replay_ui_loop(&report, None, 5, 1.0, &mut events, WatchPrefs::default())
-        .expect("replay loop runs");
+    let result = run_watch_keys_with(
+        tmpdir.path(),
+        None,
+        WatchPrefs::default(),
+        [
+            normal(WatchKey::Down),
+            normal(WatchKey::CycleSort),
+            normal(WatchKey::Quit),
+        ],
+    );
     assert_eq!(result.sort_mode, ServiceSort::Triage);
     assert_eq!(result.selected_service.as_deref(), Some("worker"));
 }
@@ -842,33 +765,6 @@ fn log_wrapping_uses_terminal_cells_without_splitting_graphemes() {
 }
 
 #[test]
-fn replay_scrubber_renders_label_cursor_and_handles_zero_span() {
-    let replay = ReplayWatchStatus {
-        cursor_unix: 105,
-        speed: 1.0,
-        paused: false,
-        fidelity: "best-effort".into(),
-        start_unix: 100,
-        end_unix: 110,
-        event_unix: vec![100, 110],
-    };
-    let bar = render_replay_scrubber(&replay, 80);
-    assert!(bar.contains("timeline 5s/10s"));
-    let visible = strip_ansi_for_snapshot(&bar);
-    // Cursor head is drawn (ASCII `#` or unicode ●).
-    assert!(visible.contains('#') || visible.contains('\u{25cf}'));
-    // A zero-span timeline must not panic.
-    let zero = ReplayWatchStatus {
-        cursor_unix: 100,
-        start_unix: 100,
-        end_unix: 100,
-        event_unix: vec![100],
-        ..replay
-    };
-    let _ = render_replay_scrubber(&zero, 80);
-}
-
-#[test]
 fn render_service_detail_surfaces_table_omitted_fields() {
     let snapshot = sample_snapshot();
     let detail = render_service_detail(&snapshot.services[0], 80, 40).join("\n");
@@ -882,44 +778,31 @@ fn render_service_detail_surfaces_table_omitted_fields() {
 }
 
 #[test]
-fn replay_loop_enter_toggles_detail_panel() {
-    let report = sample_replay_report();
-    let mut events = ScriptedEvents::new([normal(WatchKey::ShowDetail), normal(WatchKey::Quit)]);
-    let result = run_replay_ui_loop(&report, None, 5, 1.0, &mut events, WatchPrefs::default())
-        .expect("replay loop runs");
+fn watch_loop_enter_toggles_detail_panel() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let result = run_watch_keys_with(
+        tmpdir.path(),
+        None,
+        WatchPrefs::default(),
+        [normal(WatchKey::ShowDetail), normal(WatchKey::Quit)],
+    );
     assert!(result.show_detail);
 }
 
 #[test]
-fn replay_loop_escape_closes_detail_panel() {
-    let report = sample_replay_report();
-    let mut events = ScriptedEvents::new([
-        normal(WatchKey::ShowDetail),
-        search(SearchKey::Cancel),
-        normal(WatchKey::Quit),
-    ]);
-    let result = run_replay_ui_loop(&report, None, 5, 1.0, &mut events, WatchPrefs::default())
-        .expect("replay loop runs");
+fn watch_loop_escape_closes_detail_panel() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let result = run_watch_keys_with(
+        tmpdir.path(),
+        None,
+        WatchPrefs::default(),
+        [
+            normal(WatchKey::ShowDetail),
+            search(SearchKey::Cancel),
+            normal(WatchKey::Quit),
+        ],
+    );
     assert!(!result.show_detail);
-}
-
-#[test]
-fn compact_replay_help_enter_reveals_detail_panel() {
-    let report = sample_replay_report();
-    let mut events = ScriptedEvents::new([
-        normal(WatchKey::Help),
-        normal(WatchKey::ShowDetail),
-        normal(WatchKey::Quit),
-    ]);
-    let (result, frames) = with_watch_test_display((80, 24), || {
-        run_replay_ui_loop(&report, None, 5, 1.0, &mut events, WatchPrefs::default())
-            .expect("replay loop runs")
-    });
-    assert!(result.show_detail);
-    assert!(frames.iter().any(|frame| frame.contains("? close help")));
-    let detail = frames.last().expect("detail frame");
-    assert!(detail.contains("nodelist    node001"), "{detail}");
-    assert!(!detail.contains("? close help"), "{detail}");
 }
 
 #[test]
@@ -1507,104 +1390,6 @@ fn help_only_advertises_actions_available_in_the_current_mode() {
             .any(|line| line.contains("r restart"))
     );
     assert!(render_watch_frame(&local, 120, 40).contains("r           restart"));
-
-    let mut replay = sample_watch_model();
-    replay.show_help = true;
-    replay.replay = Some(ReplayWatchStatus {
-        cursor_unix: 100,
-        speed: 1.0,
-        paused: true,
-        fidelity: "best-effort".into(),
-        start_unix: 100,
-        end_unix: 110,
-        event_unix: vec![100, 110],
-    });
-    let replay_frame = WatchFrameModel::from(&replay);
-    let replay_help = compact_help_lines(&replay_frame).join("\n");
-    assert!(!replay_help.contains("restart"));
-    assert!(!replay_help.contains("End live"));
-    assert!(!replay_help.contains("PgUp/PgDn"));
-    assert!(replay_help.contains("Left/Right seek"));
-    assert!(!replay_help.contains("yank"));
-    let rendered_replay_help = render_watch_frame(&replay, 120, 40);
-    assert!(!rendered_replay_help.contains("r           restart"));
-    assert!(!rendered_replay_help.contains("debug/logs/stats"));
-    assert!(!rendered_replay_help.contains("return to live"));
-    assert!(!rendered_replay_help.contains("yank"));
-}
-
-#[test]
-fn render_watch_frame_shows_replay_status_and_controls() {
-    let report = sample_replay_report();
-    let frame = render_watch_frame(
-        &WatchModel {
-            snapshot: report.frames[1].snapshot.clone(),
-            metrics_line: report.frames[1].metrics_line.clone(),
-            replay: Some(ReplayWatchStatus {
-                cursor_unix: 110,
-                speed: 10.0,
-                paused: true,
-                fidelity: "best-effort".into(),
-                start_unix: 100,
-                end_unix: 110,
-                event_unix: vec![100, 110],
-            }),
-            ..sample_watch_model()
-        },
-        110,
-        22,
-    );
-    let stripped = strip_ansi_for_snapshot(&frame);
-    assert!(stripped.contains("hpc-compose replay"));
-    assert!(stripped.contains("t=110 | speed=10x | PAUSED | best-effort"));
-    assert!(stripped.contains("gpu: 1 util=90% mem=4/8 MiB"));
-    assert!(stripped.contains("Space play/pause"));
-    assert!(stripped.contains("[/] event"));
-}
-
-#[test]
-fn render_compact_watch_frame_shows_replay_header() {
-    let report = sample_replay_report();
-    let frame = render_watch_frame(
-        &WatchModel {
-            snapshot: report.frames[0].snapshot.clone(),
-            replay: Some(ReplayWatchStatus {
-                cursor_unix: 100,
-                speed: 1.0,
-                paused: false,
-                fidelity: "best-effort".into(),
-                start_unix: 100,
-                end_unix: 110,
-                event_unix: vec![100, 110],
-            }),
-            ..sample_watch_model()
-        },
-        60,
-        10,
-    );
-    let stripped = strip_ansi_for_snapshot(&frame);
-    assert!(stripped.contains("hpc-compose replay"));
-    assert!(stripped.contains("speed=1x"));
-    assert!(stripped.contains("Space play/pause"));
-}
-
-#[test]
-fn replay_key_navigation_updates_playback_state() {
-    let report = sample_replay_report();
-    let state = ReplayPlaybackState::new(&report, 1.0);
-    let paused = apply_replay_key(state, &report, WatchKey::TogglePause);
-    assert!(paused.paused);
-    let next = apply_replay_key(paused, &report, WatchKey::NextEvent);
-    assert_eq!(next.frame_index, 1);
-    assert_eq!(next.cursor_unix, 110);
-    let faster = apply_replay_key(next, &report, WatchKey::SpeedUp);
-    assert_eq!(faster.speed, 10.0);
-    let slower = apply_replay_key(faster, &report, WatchKey::SpeedDown);
-    assert_eq!(slower.speed, 1.0);
-    let first = apply_replay_key(next, &report, WatchKey::ReplayStart);
-    assert_eq!(first.frame_index, 0);
-    let final_state = apply_replay_key(first, &report, WatchKey::End);
-    assert_eq!(final_state.frame_index, 1);
 }
 
 #[test]
@@ -2468,26 +2253,6 @@ fn compact_help_keeps_held_job_actions_visible() {
         );
         assert!(lines.len() <= height);
     }
-}
-
-#[test]
-fn compact_replay_help_shows_playback_controls() {
-    let mut model = sample_watch_model();
-    model.show_help = true;
-    model.replay = Some(ReplayWatchStatus {
-        cursor_unix: 100,
-        speed: 1.0,
-        paused: false,
-        fidelity: "best-effort".into(),
-        start_unix: 100,
-        end_unix: 110,
-        event_unix: vec![100, 110],
-    });
-    let frame = render_watch_frame(&model, 40, 7);
-    assert!(frame.contains("Space play"));
-    assert!(frame.contains("Left/Right seek"));
-    assert!(frame.contains("? close help"));
-    assert!(!frame.contains("d debug"));
 }
 
 #[test]

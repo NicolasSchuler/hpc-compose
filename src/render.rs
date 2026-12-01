@@ -11,7 +11,6 @@ mod local;
 mod metrics;
 mod options;
 mod readiness;
-mod rendezvous;
 mod runtime_env;
 mod sbatch;
 mod script;
@@ -53,8 +52,6 @@ use distributed::derive_nproc_per_node;
 use metrics::render_metrics_helpers;
 #[cfg(test)]
 use readiness::render_readiness_wait;
-#[cfg(test)]
-use rendezvous::{render_rendezvous_helpers, rendezvous_environment_names};
 #[cfg(test)]
 use service::service_needs_nv;
 #[cfg(test)]

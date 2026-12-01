@@ -95,8 +95,6 @@ fn context_for(compose: &Path, cwd: &Path) -> ResolvedContext {
             sacct: resolved_string("/definitely/missing-sacct"),
             sstat: resolved_string("/definitely/missing-sstat"),
             scancel: resolved_string("/definitely/missing-scancel"),
-            sshare: resolved_string("/definitely/missing-sshare"),
-            sprio: resolved_string("/definitely/missing-sprio"),
             ssh: resolved_string("/definitely/missing-ssh"),
             rsync: resolved_string("/definitely/missing-rsync"),
         },
@@ -860,64 +858,6 @@ fn tracking_resolution_and_cache_purge_helpers_cover_edge_cases() {
 }
 
 #[test]
-fn checkpoints_command_resolves_and_bails_on_unknown_job() {
-    let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let compose = write_local_compose(tmpdir.path());
-    let runtime_plan = load::load_runtime_plan_from_path(&compose).expect("runtime plan");
-    let context = context_for(&compose, tmpdir.path());
-
-    // Unknown --job-id bails with the shared tracked-job hint.
-    let err = checkpoints(
-        context.clone(),
-        Some("missing".into()),
-        Some(OutputFormat::Json),
-    )
-    .expect_err("unknown job should bail");
-    assert!(err.to_string().contains("tracked job 'missing'"));
-
-    // No tracked submission at all bails (the underlying lookup reports the
-    // missing-metadata error, surfaced like the other tracked-runtime commands).
-    let err = checkpoints(context.clone(), None, Some(OutputFormat::Json))
-        .expect_err("missing tracked submission should bail");
-    assert!(
-        err.to_string()
-            .contains("no tracked submission metadata exists")
-    );
-
-    // With a tracked record and attempt fixtures, the command runs cleanly.
-    let mut record = build_submission_record_with_backend(
-        &compose,
-        tmpdir.path(),
-        &tmpdir.path().join("job.local.sh"),
-        &runtime_plan,
-        "12345",
-        SubmissionBackend::Local,
-    )
-    .expect("record");
-    record.submitted_at = 100;
-    write_submission_record(&record).expect("write record");
-    let job_root = tmpdir.path().join(".hpc-compose/12345");
-    for attempt in [0u32, 1] {
-        let attempt_root = job_root.join(format!("attempts/{attempt}"));
-        fs::create_dir_all(&attempt_root).expect("attempt dir");
-        fs::write(
-            attempt_root.join("state.json"),
-            format!(
-                r#"{{"attempt":{attempt},"services":[{{"service_name":"app","started_at":{attempt}0,"finished_at":{attempt}9,"last_exit_code":0}}]}}"#
-            ),
-        )
-        .expect("attempt state");
-    }
-    checkpoints(
-        context.clone(),
-        Some("12345".into()),
-        Some(OutputFormat::Json),
-    )
-    .expect("json checkpoints");
-    checkpoints(context, Some("12345".into()), None).expect("text checkpoints");
-}
-
-#[test]
 fn local_submit_support_and_warning_helpers_cover_non_linux_paths() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let compose = write_local_compose(tmpdir.path());
@@ -1551,37 +1491,6 @@ fn diff_lines_reports_changes_and_none_when_equal() {
 }
 
 #[test]
-fn condition_descriptions_renders_free_nodes_and_after_job() {
-    use hpc_compose::spec::JobDependencyCondition;
-    use hpc_compose::when::{AfterJobCondition, FreeNodesCondition};
-
-    let conditions = WhenConditions {
-        free_nodes: Some(FreeNodesCondition {
-            partition: "gpu8".to_string(),
-            minimum_idle_nodes: 4,
-        }),
-        after_job: Some(AfterJobCondition {
-            job_id: "12345".to_string(),
-            condition: JobDependencyCondition::AfterOk,
-        }),
-        time_window: None,
-    };
-    assert_eq!(
-        condition_descriptions(&conditions),
-        vec![
-            "partition gpu8 has at least 4 idle node(s)".to_string(),
-            "job 12345 satisfies afterok".to_string(),
-        ]
-    );
-    let empty = WhenConditions {
-        free_nodes: None,
-        after_job: None,
-        time_window: None,
-    };
-    assert!(condition_descriptions(&empty).is_empty());
-}
-
-#[test]
 fn requested_walltime_parses_time_and_ignores_invalid() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let compose = write_compose(tmpdir.path());
@@ -1737,53 +1646,4 @@ fn enrich_sbatch_failure_adds_association_hint_only_for_account_errors() {
     let other = enrich_sbatch_failure("  sbatch: error: Unable to open file script.sh  ");
     assert_eq!(other, "sbatch: error: Unable to open file script.sh");
     assert!(!other.contains("sacctmgr"));
-}
-
-#[test]
-fn when_submit_output_preserves_exact_pretty_json_bytes() {
-    let submission = crate::output::SubmitOutput {
-        schema_version: 1,
-        backend: hpc_compose::job::SubmissionBackend::Slurm,
-        compose_file: PathBuf::from("compose.yaml"),
-        script_path: PathBuf::from("scripts/hpc-compose.sbatch"),
-        cache_dir: PathBuf::from("cache"),
-        dry_run: false,
-        launched: false,
-        submitted: true,
-        sbatch_stdout: None,
-        job_id: None,
-        tracking_persisted: false,
-        tracked_metadata_path: None,
-        endpoints: Vec::new(),
-        next_commands: Vec::new(),
-    };
-    let output = WhenSubmitOutput {
-        schema_version: 1,
-        triggered: true,
-        conditions: &[],
-        submission: &submission,
-    };
-
-    let actual = crate::output::to_pretty_json(&output).expect("serialize when fixture");
-    let expected = r#"{
-  "schema_version": 1,
-  "triggered": true,
-  "conditions": [],
-  "submission": {
-    "schema_version": 1,
-    "backend": "slurm",
-    "compose_file": "compose.yaml",
-    "script_path": "scripts/hpc-compose.sbatch",
-    "cache_dir": "cache",
-    "dry_run": false,
-    "launched": false,
-    "submitted": true,
-    "sbatch_stdout": null,
-    "job_id": null,
-    "tracking_persisted": false,
-    "tracked_metadata_path": null
-  }
-}"#;
-    assert_eq!(actual, expected);
-    assert!(!actual.ends_with('\n'));
 }
