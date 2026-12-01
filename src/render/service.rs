@@ -17,7 +17,6 @@ use crate::planner::ExecutionSpec;
 use crate::runtime_plan::{RuntimeService, service_allows_configured_scratch};
 use crate::spec::{
     RuntimeConfig, RuntimeGpuPolicy, ServiceHookContext, SlurmConfig, SoftwareEnvConfig,
-    gres_requests_gpu,
 };
 use crate::tracked_paths;
 
@@ -405,7 +404,7 @@ fn render_service_placement_and_hostfiles(
     ));
     out.push_str("  write_nodelist_file \"$service_nodelist_file\" \"$service_nodelist\"\n");
     if distributed.enabled {
-        let dist_hostfile_name = format!("{}.hostfile", service_token(&service.name));
+        let dist_hostfile_name = format!("{service_id}.hostfile");
         out.push_str(&format!(
             "  local dist_nproc_per_node={}\n",
             distributed.nproc_per_node
@@ -434,7 +433,7 @@ fn render_service_placement_and_hostfiles(
         ));
     }
     if let Some(mpi) = &service.slurm.mpi {
-        let hostfile_name = format!("{}.hostfile", service_token(&service.name));
+        let hostfile_name = format!("{service_id}.hostfile");
         let slots = mpi_hostfile_slots(service)
             .map(|value| value.to_string())
             .unwrap_or_default();
@@ -567,25 +566,23 @@ fn render_service_launch_env(
         }
     }
     out.push_str("  fi\n");
-    if service.slurm.mpi.is_some() {
+    if let Some(mpi) = &service.slurm.mpi {
         out.push_str("  launch_env+=(\"HPC_COMPOSE_MPI_HOSTFILE=$mpi_hostfile_container\")\n");
         out.push_str("  launch_env+=(\"HPC_COMPOSE_MPI_TYPE=$mpi_type\")\n");
-        if let Some(mpi) = &service.slurm.mpi {
-            if let Some(profile) = mpi.profile {
-                out.push_str(&format!(
-                    "  launch_env+=({})\n",
-                    shell_quote(&format!("HPC_COMPOSE_MPI_PROFILE={}", profile.as_str()))
-                ));
-            }
-            if let Some(implementation) = mpi.resolved_implementation() {
-                out.push_str(&format!(
-                    "  launch_env+=({})\n",
-                    shell_quote(&format!(
-                        "HPC_COMPOSE_MPI_IMPLEMENTATION={}",
-                        implementation.as_str()
-                    ))
-                ));
-            }
+        if let Some(profile) = mpi.profile {
+            out.push_str(&format!(
+                "  launch_env+=({})\n",
+                shell_quote(&format!("HPC_COMPOSE_MPI_PROFILE={}", profile.as_str()))
+            ));
+        }
+        if let Some(implementation) = mpi.resolved_implementation() {
+            out.push_str(&format!(
+                "  launch_env+=({})\n",
+                shell_quote(&format!(
+                    "HPC_COMPOSE_MPI_IMPLEMENTATION={}",
+                    implementation.as_str()
+                ))
+            ));
         }
     }
     out.push_str("  if [[ \"$RESUME_ENABLED\" == \"1\" ]]; then\n");
@@ -753,14 +750,6 @@ pub(super) fn service_needs_nv(
     match runtime.gpu {
         RuntimeGpuPolicy::None => false,
         RuntimeGpuPolicy::Nvidia => true,
-        RuntimeGpuPolicy::Auto => {
-            allocation_gpu_requested
-                || service.slurm.gpus.unwrap_or(0) > 0
-                || service.slurm.gpus_per_node.unwrap_or(0) > 0
-                || service.slurm.gpus_per_task.unwrap_or(0) > 0
-                || service.slurm.cpus_per_gpu.unwrap_or(0) > 0
-                || service.slurm.mem_per_gpu.is_some()
-                || service.slurm.gres.as_deref().is_some_and(gres_requests_gpu)
-        }
+        RuntimeGpuPolicy::Auto => allocation_gpu_requested || service.slurm.requests_gpu(),
     }
 }

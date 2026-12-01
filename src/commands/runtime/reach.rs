@@ -15,7 +15,7 @@ use super::exec::current_hostname;
 use super::ssh_hint::{CONTROL_MASTER_SSH_OPTS, OTP_MULTIPLEX_NOTE, ssh_forward_command};
 use super::{resolve_tracked_record, tracked_job_hint};
 use crate::commands::load;
-pub(crate) use crate::output::runtime::ReachOutput;
+use crate::output::runtime::ReachOutput;
 use crate::readiness_analysis::readiness_endpoint;
 use crate::{output, term};
 

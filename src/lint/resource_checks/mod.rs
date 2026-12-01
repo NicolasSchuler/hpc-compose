@@ -5,19 +5,11 @@ mod limitations;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cluster::ClusterProfile;
-pub(crate) use crate::findings::StaticAnalysis;
-use crate::findings::{LimitationScope, LintFinding};
+use crate::findings::{LimitationScope, LintFinding, StaticAnalysis};
 use crate::launch_environment::LaunchEnvironment;
 use crate::runtime_plan::{RuntimePlan, RuntimeService};
 use crate::spec::{DependencyCondition, ReadinessSpec, raw_options_are_opaque};
 use limitations::{LimitationContext, Limitations, Reason};
-
-const INCOMPLETE_RESOURCES: &str = "Resource request analysis: some CPU/GPU comparisons are unavailable because explicit resource bounds or task counts are missing, inherited, or ambiguous; omitted requests are not treated as zero.";
-const INCOMPLETE_PLACEMENT: &str = "Per-node request analysis: some comparisons are unavailable because node selection or tasks per node are not explicit; total requests are not divided equally across nodes.";
-const OPAQUE_OPTIONS: &str = "Resource request analysis: opaque raw Slurm options make the affected resource comparisons unknown.";
-const ARITHMETIC_OVERFLOW: &str = "Resource request analysis: arithmetic exceeding the u64 range makes the affected comparison unknown.";
-const UNKNOWN_OPENMP: &str = "OpenMP thread analysis: a supplied OMP_NUM_THREADS value is not a positive scalar integer (for example a nested list or unresolved expression); its thread count is unknown.";
-const UNKNOWN_OPENMP_OVERRIDES: &str = "OpenMP thread analysis: raw Slurm options or CPUs-per-GPU settings leave environment forwarding or CPU semantics unresolved.";
 
 /// Analyze declarations only: no environment, filesystem, or scheduler reads.
 pub(crate) fn analyze(runtime: &RuntimePlan, profile: Option<&ClusterProfile>) -> StaticAnalysis {
@@ -85,7 +77,7 @@ pub(crate) fn analyze(runtime: &RuntimePlan, profile: Option<&ClusterProfile>) -
 }
 
 /// HPC008: the total exceeds the declared maximum tasks across all nodes.
-pub(crate) fn lint_task_geometry(runtime_plan: &RuntimePlan, findings: &mut Vec<LintFinding>) {
+pub(super) fn lint_task_geometry(runtime_plan: &RuntimePlan, findings: &mut Vec<LintFinding>) {
     check_task_geometry(
         runtime_plan.slurm.nodes,
         runtime_plan.slurm.ntasks,

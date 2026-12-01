@@ -74,14 +74,10 @@ fn raw_args_request_json_output(raw_args: &[OsString]) -> bool {
             expect_format_value = false;
         }
         match arg.as_ref() {
-            "--format" | "--matrix-format" | "--dependencies-format" => {
+            "--format" | "--matrix-format" => {
                 expect_format_value = true;
             }
-            value
-                if value == "--format=json"
-                    || value == "--matrix-format=json"
-                    || value == "--dependencies-format=json" =>
-            {
+            value if value == "--format=json" || value == "--matrix-format=json" => {
                 return true;
             }
             _ => {}
@@ -903,7 +899,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             {
                 result
             } else {
-                runtime::stats(context, job_id, false, format, accounting)
+                runtime::stats(context, job_id, format, accounting)
             }
         }
         Commands::MetricsProbe {
@@ -1075,15 +1071,47 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 options.quiet,
             )
         }
-        Commands::Cancel {
-            file,
-            job_id,
-            scancel_bin,
-            purge_cache,
-            no_export,
-            yes,
-            format,
-        } => {
+        command @ (Commands::Cancel { .. } | Commands::Down { .. }) => {
+            let (action_name, file, job_id, scancel_bin, purge_cache, no_export, yes, format) =
+                match command {
+                    Commands::Cancel {
+                        file,
+                        job_id,
+                        scancel_bin,
+                        purge_cache,
+                        no_export,
+                        yes,
+                        format,
+                    } => (
+                        "cancel",
+                        file,
+                        job_id,
+                        scancel_bin,
+                        purge_cache,
+                        no_export,
+                        yes,
+                        format,
+                    ),
+                    Commands::Down {
+                        file,
+                        job_id,
+                        scancel_bin,
+                        purge_cache,
+                        no_export,
+                        yes,
+                        format,
+                    } => (
+                        "down",
+                        file,
+                        job_id,
+                        scancel_bin,
+                        purge_cache,
+                        no_export,
+                        yes,
+                        format,
+                    ),
+                    _ => unreachable!(),
+                };
             let binary_overrides =
                 resolve_binary_overrides(options, &[("--scancel-bin", &scancel_bin)]);
             let context = resolve_command_context(options, file, binary_overrides, None)?;
@@ -1095,34 +1123,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     no_export,
                 )?;
                 confirm::confirm_destructive_action_with_details(
-                    &cancel_confirmation_action("cancel", job_id.as_deref(), purge_cache),
-                    &details,
-                    yes,
-                )?;
-            }
-            runtime::cancel(context, job_id, purge_cache, no_export, format)
-        }
-        Commands::Down {
-            file,
-            job_id,
-            scancel_bin,
-            purge_cache,
-            no_export,
-            yes,
-            format,
-        } => {
-            let binary_overrides =
-                resolve_binary_overrides(options, &[("--scancel-bin", &scancel_bin)]);
-            let context = resolve_command_context(options, file, binary_overrides, None)?;
-            if cancel_requires_confirmation(job_id.as_deref(), purge_cache) {
-                let details = runtime::cancel_confirmation_details(
-                    &context,
-                    job_id.as_deref(),
-                    purge_cache,
-                    no_export,
-                )?;
-                confirm::confirm_destructive_action_with_details(
-                    &cancel_confirmation_action("down", job_id.as_deref(), purge_cache),
+                    &cancel_confirmation_action(action_name, job_id.as_deref(), purge_cache),
                     &details,
                     yes,
                 )?;
@@ -1588,12 +1589,12 @@ fn run_flag_takes_value(value: &str) -> bool {
             | "--dataset"
             | "--output"
             | "--script-out"
-            | "--salloc-bin"
             | "--sbatch-bin"
             | "--srun-bin"
             | "--enroot-bin"
             | "--apptainer-bin"
             | "--singularity-bin"
+            | "--huggingface-cli-bin"
             | "--squeue-bin"
             | "--sacct-bin"
     )
@@ -1756,23 +1757,16 @@ fn value_is_explicit(options: &GlobalCommandOptions, long_flag: &str) -> bool {
     if options.assume_explicit_values {
         return true;
     }
-    if long_flag == "--file" && has_short_flag(options, "-f") {
-        return true;
-    }
     has_long_flag(options, long_flag)
 }
 
-fn has_short_flag(options: &GlobalCommandOptions, short_flag: &str) -> bool {
-    options.raw_args.iter().any(|arg| arg == short_flag)
-}
-
 fn has_long_flag(options: &GlobalCommandOptions, long_flag: &str) -> bool {
-    options.raw_args.iter().any(|arg| {
-        arg == long_flag
-            || arg
-                .to_str()
-                .is_some_and(|value| value.starts_with(&format!("{long_flag}=")))
-    })
+    let prefix = format!("{long_flag}=");
+    options
+        .raw_args
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == long_flag || arg.to_str().is_some_and(|value| value.starts_with(&prefix)))
 }
 
 struct BinaryOverrideEntry {
@@ -1929,15 +1923,14 @@ mod tests {
     fn flag_helpers_and_strategy_validation_cover_remaining_paths() {
         let options = GlobalCommandOptions {
             raw_args: vec![
-                OsString::from("-f"),
-                OsString::from("compose.yaml"),
                 OsString::from("--srun-bin=/opt/slurm/bin/srun"),
                 OsString::from("--sbatch-bin"),
+                OsString::from("--"),
+                OsString::from("--enroot-bin=/ignored/after/separator"),
             ],
             ..GlobalCommandOptions::default()
         };
-        assert!(value_is_explicit(&options, "--file"));
-        assert!(has_short_flag(&options, "-f"));
+        assert!(value_is_explicit(&options, "--srun-bin"));
         assert!(has_long_flag(&options, "--srun-bin"));
         assert!(has_long_flag(&options, "--sbatch-bin"));
         assert!(!value_is_explicit(&options, "--enroot-bin"));
@@ -2054,5 +2047,27 @@ mod tests {
             )
         })
         .expect("run cli jobs list");
+    }
+
+    #[test]
+    fn run_image_mode_accepts_huggingface_cli_bin_value_before_separator() {
+        assert!(run_flag_takes_value("--huggingface-cli-bin"));
+        assert!(!run_flag_takes_value("--salloc-bin"));
+        let options = GlobalCommandOptions {
+            raw_args: vec![
+                OsString::from("hpc-compose"),
+                OsString::from("run"),
+                OsString::from("--image"),
+                OsString::from("ubuntu:24.04"),
+                OsString::from("--huggingface-cli-bin"),
+                OsString::from("/opt/bin/hf"),
+                OsString::from("--"),
+                OsString::from("echo"),
+                OsString::from("hi"),
+            ],
+            ..GlobalCommandOptions::default()
+        };
+        ensure_run_image_mode_uses_separator(&options)
+            .expect("--huggingface-cli-bin value should not be mistaken for a service name");
     }
 }

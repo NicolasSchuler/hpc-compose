@@ -127,13 +127,7 @@ fn lint_implicit_dependency_condition(plan: &Plan, findings: &mut Vec<LintFindin
             if !dependency.implicit {
                 continue;
             }
-            let condition = match dependency.condition {
-                DependencyCondition::ServiceStarted => "service_started",
-                DependencyCondition::ServiceHealthy => "service_healthy",
-                DependencyCondition::ServiceCompletedSuccessfully => {
-                    "service_completed_successfully"
-                }
-            };
+            let condition = dependency.condition.as_str();
             findings.push(LintFinding::warning_with_fix(
                 "HPC006",
                 format!(

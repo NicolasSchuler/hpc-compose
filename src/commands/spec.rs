@@ -19,7 +19,7 @@ use hpc_compose::spec::{missing_defaulted_variables, referenced_variables};
 use hpc_compose::term;
 
 use crate::commands::load::{self, load_discovered_cluster_profile};
-pub(crate) use crate::output::spec::{
+use crate::output::spec::{
     ContextOutput, ContextRuntimePaths, ExplainEntry, ExplainOutput, LintOutput, PlanHint,
     PlanOutput,
 };
@@ -980,17 +980,12 @@ pub(crate) fn inspect(
                     .context("failed to write tree output")?;
             } else if verbose {
                 let cluster_profile = load_discovered_cluster_profile(&context)?;
-                if cluster_profile.is_some() {
-                    output_spec::print_plan_inspect_verbose_with_profile(
-                        &plan,
-                        &redacted_runtime_plan,
-                        cluster_profile.as_ref(),
-                    )
-                    .context("failed to write inspect output")?;
-                } else {
-                    output_spec::print_plan_inspect_verbose(&plan, &redacted_runtime_plan)
-                        .context("failed to write inspect output")?;
-                }
+                output_spec::print_plan_inspect_verbose_with_profile(
+                    &plan,
+                    &redacted_runtime_plan,
+                    cluster_profile.as_ref(),
+                )
+                .context("failed to write inspect output")?;
             } else {
                 output_spec::print_plan_inspect(&redacted_runtime_plan)
                     .context("failed to write inspect output")?;

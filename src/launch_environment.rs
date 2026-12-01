@@ -1,4 +1,4 @@
-//! Literal launch environment shared by rendering and static analysis.
+//! Literal launch environment shared by rendering and static resource lint.
 //!
 //! This only resolves values explicitly injected by hpc-compose. Modules,
 //! image entrypoints, login shells, and application startup can change them.
@@ -12,7 +12,7 @@ use crate::spec::{SlurmConfig, SoftwareEnvConfig};
 
 /// Launchers that start their own worker processes on each node and set the
 /// workers' thread counts themselves.
-pub(crate) const FRAMEWORK_LAUNCHERS: &[&str] = &[
+const FRAMEWORK_LAUNCHERS: &[&str] = &[
     "torchrun",
     "torch.distributed.run",
     "torch.distributed.launch",
@@ -22,7 +22,7 @@ pub(crate) const FRAMEWORK_LAUNCHERS: &[&str] = &[
 ];
 
 /// The framework launcher a command text uses, if any.
-pub(crate) fn framework_launcher(text: &str) -> Option<&'static str> {
+fn framework_launcher(text: &str) -> Option<&'static str> {
     FRAMEWORK_LAUNCHERS
         .iter()
         .find(|launcher| text.contains(*launcher))
@@ -30,11 +30,11 @@ pub(crate) fn framework_launcher(text: &str) -> Option<&'static str> {
 }
 
 /// Defaults hpc-compose adds first to every service's launch environment, so
-/// three job-script anti-patterns cannot occur: threaded code that ignores
-/// its CPU count (AP-D28), block-buffered Python output (AP-J23) and temporary
-/// files on the node's shared `/tmp` (AP-I04). A value the spec or the
-/// cluster profile's distributed environment sets for the same name wins,
-/// and the default is then not emitted.
+/// common job-script pitfalls are avoided by default: threaded code ignoring
+/// its CPU count, block-buffered Python output, and temporary files spilling
+/// onto node-local `/tmp`. A value the spec or the cluster profile's
+/// distributed environment sets for the same name wins, and the default is then
+/// not emitted.
 pub(crate) struct LaunchDefaults {
     /// `OMP_NUM_THREADS` for steps with more than one CPU per task, except
     /// framework launchers, which size their workers' threads.
@@ -113,7 +113,7 @@ pub(crate) fn distributed_profile_env_for_service(
         .collect()
 }
 
-pub(crate) fn effective_software_env(
+fn effective_software_env(
     global: &SoftwareEnvConfig,
     service: &SoftwareEnvConfig,
 ) -> BTreeMap<String, String> {

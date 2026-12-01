@@ -1,11 +1,22 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::metadata_io::read_json_optional;
 use super::model::{SubmissionBackend, SubmissionRecord};
 use super::record::state_path_for_record;
+
+/// Best-effort first service failure observed by the runtime supervisor.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct FirstFailure {
+    pub service: String,
+    pub exit_code: i32,
+    pub at_unix: Option<u64>,
+    pub node: Option<String>,
+    pub rank: Option<String>,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct ServiceRuntimeStateFile {
@@ -136,4 +147,23 @@ pub(super) fn runtime_state_by_service(
         by_service.insert(service.service_name.clone(), service.clone());
     }
     by_service
+}
+
+pub(super) fn first_failure_from_runtime_state(
+    state: &ServiceRuntimeStateFile,
+) -> Option<FirstFailure> {
+    state
+        .services
+        .iter()
+        .filter_map(|service| {
+            let exit_code = service.first_failure_exit_code?;
+            Some(FirstFailure {
+                service: service.service_name.clone(),
+                exit_code,
+                at_unix: service.first_failure_at,
+                node: service.first_failure_node.clone(),
+                rank: service.first_failure_rank.clone(),
+            })
+        })
+        .min_by_key(|failure| failure.at_unix.unwrap_or(u64::MAX))
 }

@@ -66,18 +66,6 @@ impl RenderedScript {
         &self.body
     }
 
-    /// Returns the recorded provenance spans mapped against the full `sbatch` layout.
-    #[must_use]
-    pub fn spans(&self) -> &[ProvenanceSpan] {
-        &self.spans
-    }
-
-    /// Consumes the rendered script and returns its provenance spans.
-    #[must_use]
-    pub fn into_spans(self) -> Vec<ProvenanceSpan> {
-        self.spans
-    }
-
     /// Materializes a complete script for the requested [`RenderTarget`].
     #[must_use]
     pub fn to_target_script(&self, target: RenderTarget) -> String {
@@ -117,8 +105,7 @@ impl RenderedScript {
 ///
 /// # Errors
 ///
-/// Returns an error when header fields contain line breaks or rendezvous
-/// discovery names collide after environment-token normalization.
+/// Returns an error when header fields contain line breaks.
 pub fn render_script(plan: &RuntimePlan) -> Result<String> {
     render_script_with_options(plan, &RenderOptions::default())
 }
@@ -128,8 +115,7 @@ pub fn render_script(plan: &RuntimePlan) -> Result<String> {
 ///
 /// # Errors
 ///
-/// Returns an error when header fields contain line breaks or rendezvous
-/// discovery names collide after environment-token normalization.
+/// Returns an error when header fields contain line breaks.
 pub fn render_script_with_options(plan: &RuntimePlan, options: &RenderOptions) -> Result<String> {
     render_script_for_target(plan, options, RenderTarget::Sbatch)
 }
@@ -138,8 +124,7 @@ pub fn render_script_with_options(plan: &RuntimePlan, options: &RenderOptions) -
 ///
 /// # Errors
 ///
-/// Returns an error when header fields contain line breaks or rendezvous
-/// discovery names collide after environment-token normalization.
+/// Returns an error when header fields contain line breaks.
 pub fn render_script_for_target(
     plan: &RuntimePlan,
     options: &RenderOptions,
@@ -159,8 +144,7 @@ pub fn render_script_for_target(
 ///
 /// # Errors
 ///
-/// Returns an error when header fields contain line breaks or rendezvous
-/// discovery names collide after environment-token normalization.
+/// Returns an error when header fields contain line breaks.
 pub fn render_script_annotated(
     plan: &RuntimePlan,
     options: &RenderOptions,
@@ -173,8 +157,7 @@ pub fn render_script_annotated(
 ///
 /// # Errors
 ///
-/// Returns an error when header fields contain line breaks or rendezvous
-/// discovery names collide after environment-token normalization.
+/// Returns an error when header fields contain line breaks.
 pub fn render_structured_script(
     plan: &RuntimePlan,
     options: &RenderOptions,

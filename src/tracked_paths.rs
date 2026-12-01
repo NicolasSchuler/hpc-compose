@@ -59,6 +59,9 @@ pub(crate) const DATASET_CONTAINER_DIR: &str = "/hpc-compose/dataset";
 /// paths must resolve under the job container directory.
 pub(crate) const OUTPUT_CONTAINER_DIR: &str = "/hpc-compose/job/output";
 
+/// In-container mount destination for the shared `x-slurm.resume.dir` tree.
+pub(crate) const RESUME_CONTAINER_DIR: &str = "/hpc-compose/resume";
+
 /// Returns `true` if `path` equals [`JOB_CONTAINER_DIR`] or is nested beneath it.
 ///
 /// Used by spec validation to gate artifact and assertion paths: users may
@@ -157,13 +160,11 @@ pub(crate) fn enroot_runtime_job_dir(cache_dir: &Path, job_id: &str) -> PathBuf 
     cache_dir.join(ENROOT_RUNTIME_DIR_NAME).join(job_id)
 }
 
-#[allow(dead_code)]
 #[must_use]
 pub(crate) fn attempts_dir(job_root: &Path) -> PathBuf {
     job_root.join(ATTEMPTS_DIR_NAME)
 }
 
-#[allow(dead_code)]
 #[must_use]
 pub(crate) fn attempt_root(job_root: &Path, attempt: u32) -> PathBuf {
     attempts_dir(job_root).join(attempt.to_string())
@@ -189,25 +190,6 @@ pub(crate) fn latest_state_path(job_root: &Path) -> PathBuf {
     job_root.join(STATE_FILE_NAME)
 }
 
-#[allow(dead_code)]
-#[must_use]
-pub(crate) fn attempt_logs_dir(attempt_root: &Path) -> PathBuf {
-    attempt_root.join(LOGS_DIR_NAME)
-}
-
-#[allow(dead_code)]
-#[must_use]
-pub(crate) fn attempt_metrics_dir(attempt_root: &Path) -> PathBuf {
-    attempt_root.join(METRICS_DIR_NAME)
-}
-
-#[allow(dead_code)]
-#[must_use]
-pub(crate) fn attempt_artifacts_dir(attempt_root: &Path) -> PathBuf {
-    attempt_root.join(ARTIFACTS_DIR_NAME)
-}
-
-#[allow(dead_code)]
 #[must_use]
 pub(crate) fn attempt_state_path(attempt_root: &Path) -> PathBuf {
     attempt_root.join(STATE_FILE_NAME)
@@ -314,18 +296,6 @@ mod tests {
             Path::new("/submit/.hpc-compose/12345/state.json")
         );
 
-        assert_eq!(
-            attempt_logs_dir(&attempt_root),
-            Path::new("/submit/.hpc-compose/12345/attempts/2/logs")
-        );
-        assert_eq!(
-            attempt_metrics_dir(&attempt_root),
-            Path::new("/submit/.hpc-compose/12345/attempts/2/metrics")
-        );
-        assert_eq!(
-            attempt_artifacts_dir(&attempt_root),
-            Path::new("/submit/.hpc-compose/12345/attempts/2/artifacts")
-        );
         assert_eq!(
             attempt_state_path(&attempt_root),
             Path::new("/submit/.hpc-compose/12345/attempts/2/state.json")

@@ -5,6 +5,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::*;
+use crate::domain::service_step_name;
 use hpc_compose::cli::StatsOutputFormat;
 use hpc_compose::context::{ResolvedBinaries, ResolvedValue, ValueSource};
 use hpc_compose::planner::ServicePlacementMode;
@@ -556,7 +557,6 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
     stats(
         context.clone(),
         Some("12345".into()),
-        false,
         Some(StatsOutputFormat::Json),
         false,
     )
@@ -1155,7 +1155,6 @@ fn runtime_wrappers_cover_success_paths_with_local_tracking() {
     stats(
         context.clone(),
         Some(record.job_id.clone()),
-        false,
         Some(StatsOutputFormat::Json),
         false,
     )

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::ssh_hint::{OTP_MULTIPLEX_NOTE, ssh_forward_command};
-pub(crate) use crate::output::runtime::NotebookConnectionOutput;
+use crate::output::runtime::NotebookConnectionOutput;
 
 /// Which interactive server preset to launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

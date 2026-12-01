@@ -78,7 +78,7 @@ services:
 #[test]
 fn prepare_rejects_removed_force_alias() {
     // `--force` was a deprecated alias for `prepare --force-rebuild`; it has
-    // been removed so `--force` only ever means "overwrite file" (new/evolve).
+    // been removed so `--force` only ever means "overwrite file" (`new`).
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let output = run_cli(tmpdir.path(), &["prepare", "--force"]);
     assert_failure(&output);

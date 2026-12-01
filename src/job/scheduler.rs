@@ -437,17 +437,6 @@ pub(super) fn build_log_status(path: &Path, now: u64) -> BatchLogStatus {
     }
 }
 
-#[allow(dead_code)]
-pub(super) fn probe_squeue_queue_diagnostics(
-    job_id: &str,
-    binary: &str,
-) -> Option<QueueDiagnosticsProbe> {
-    match probe_squeue_queue_diagnostics_result(job_id, binary) {
-        QueueProbeResult::Probe(probe) => probe,
-        QueueProbeResult::Unavailable(_) => None,
-    }
-}
-
 fn probe_squeue_queue_diagnostics_result(job_id: &str, binary: &str) -> QueueProbeResult {
     let mut command = Command::new(binary);
     command.args(["-h", "-j", job_id, "-o", "%T|%r|%S"]);
@@ -475,17 +464,6 @@ fn probe_squeue_queue_diagnostics_result(job_id: &str, binary: &str) -> QueuePro
         start_time,
         ..QueueDiagnosticsProbe::default()
     }))
-}
-
-#[allow(dead_code)]
-pub(super) fn probe_sacct_queue_diagnostics(
-    job_id: &str,
-    binary: &str,
-) -> Option<QueueDiagnosticsProbe> {
-    match probe_sacct_queue_diagnostics_result(job_id, binary) {
-        QueueProbeResult::Probe(probe) => probe,
-        QueueProbeResult::Unavailable(_) => None,
-    }
 }
 
 enum QueueProbeResult {
@@ -615,7 +593,7 @@ pub fn build_array_status_snapshot(
 
 /// Task indices that ended without completing (failed, timed out, out of
 /// memory, cancelled, node failure), compressed into an `--array` range list
-/// such as `3,7-9` (AP-G42).
+/// such as `3,7-9`.
 fn failed_array_indices(tasks: &[ArrayTaskStatus]) -> Option<String> {
     let mut indices = tasks
         .iter()
@@ -1482,7 +1460,7 @@ mod tests {
 
     #[test]
     fn failed_array_tasks_compress_into_a_rerun_range() {
-        // AP-G42: only the tasks that did not complete need to run again.
+        // Only the tasks that did not complete need to run again.
         let task = |id: u32, state: &str| ArrayTaskStatus {
             task_id: Some(id),
             job_id_raw: format!("100_{id}"),
@@ -1775,9 +1753,11 @@ done
             "PENDING|2026-04-10T11:55:00|2026-04-10T12:05:00|Priority",
         );
 
-        let squeue_probe =
-            probe_squeue_queue_diagnostics("12345", squeue.to_str().expect("squeue path"))
-                .expect("squeue probe");
+        let QueueProbeResult::Probe(Some(squeue_probe)) =
+            probe_squeue_queue_diagnostics_result("12345", squeue.to_str().expect("squeue path"))
+        else {
+            panic!("expected squeue probe");
+        };
         assert_eq!(squeue_probe.state.as_deref(), Some("PENDING"));
         assert_eq!(squeue_probe.pending_reason.as_deref(), Some("Resources"));
         assert_eq!(
@@ -1785,9 +1765,11 @@ done
             Some("2026-04-10T12:00:00")
         );
 
-        let sacct_probe =
-            probe_sacct_queue_diagnostics("12345", sacct.to_str().expect("sacct path"))
-                .expect("sacct probe");
+        let QueueProbeResult::Probe(Some(sacct_probe)) =
+            probe_sacct_queue_diagnostics_result("12345", sacct.to_str().expect("sacct path"))
+        else {
+            panic!("expected sacct probe");
+        };
         assert_eq!(sacct_probe.state.as_deref(), Some("PENDING"));
         assert_eq!(sacct_probe.pending_reason.as_deref(), Some("Priority"));
         assert_eq!(

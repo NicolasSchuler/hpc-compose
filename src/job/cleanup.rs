@@ -19,7 +19,7 @@ use super::record::{
     JobInventoryEntry, PRUNED_SCAN_DIR_NAMES, build_inventory_entries_for_metadata_root,
     checked_record_path_for_job_id, compare_records, lock_submission_record, metadata_root_for,
     normalized, read_latest_pointer_job_id, removable_paths_from_paths, remove_path_if_present,
-    repair_latest_records, runtime_job_root_for_record, scan_job_inventory_from_root,
+    repair_latest_records, runtime_job_root_for_record, scan_job_inventory_from_root, size_of_path,
     validate_direct_job_child, validate_job_id_component, validate_managed_record_directories,
     validate_owned_removal_parents, validate_submission_record_for_metadata_root,
 };
@@ -88,20 +88,6 @@ pub struct OrphanRuntimeDirReport {
     pub bytes_reclaimed: Option<u64>,
 }
 
-/// Removes tracked job metadata older than the given age in days.
-pub fn clean_by_age(spec_path: &Path, age_days: u64) -> Result<CleanupReport> {
-    let report = build_cleanup_report(spec_path, CleanupMode::Age { age_days }, false, false)?;
-    run_cleanup_report(&report)?;
-    Ok(report)
-}
-
-/// Removes all tracked job metadata except the latest record.
-pub fn clean_all_except_latest(spec_path: &Path) -> Result<CleanupReport> {
-    let report = build_cleanup_report(spec_path, CleanupMode::AllExceptLatest, false, false)?;
-    run_cleanup_report(&report)?;
-    Ok(report)
-}
-
 /// Builds the tracked-job cleanup report for a compose context.
 pub fn build_cleanup_report(
     spec_path: &Path,
@@ -121,7 +107,9 @@ pub fn build_cleanup_report(
         .find(|entry| entry.kind == SubmissionKind::Main && entry.is_latest)
         .map(|entry| entry.job_id.clone());
     let cutoff = match mode {
-        CleanupMode::Age { age_days } => Some(now.saturating_sub(age_days * SECONDS_PER_DAY)),
+        CleanupMode::Age { age_days } => {
+            Some(now.saturating_sub(age_days.saturating_mul(SECONDS_PER_DAY)))
+        }
         CleanupMode::AllExceptLatest => None,
     };
 
@@ -303,6 +291,11 @@ pub fn build_deep_cleanup_report(
 /// Missing paths are tolerated so a report remains safe to execute after a
 /// dry-run inspection or a concurrent teardown.
 pub fn run_deep_cleanup_report(report: &CleanupReport) -> Result<()> {
+    // Validate orphan runtime targets before deleting any tracked jobs or cache
+    // residue so tampered in-memory reports cannot escape `<cache_dir>/runtime`.
+    if let Some(deep) = &report.deep {
+        validate_deep_cleanup_targets(deep)?;
+    }
     run_cleanup_report(report)?;
     if let Some(deep) = &report.deep {
         for entry in deep
@@ -311,6 +304,47 @@ pub fn run_deep_cleanup_report(report: &CleanupReport) -> Result<()> {
             .filter(|entry| entry.selected)
         {
             remove_path_if_present(&entry.path)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_deep_cleanup_targets(deep: &DeepCleanupDetails) -> Result<()> {
+    let selected = deep
+        .orphan_runtime_dirs
+        .iter()
+        .filter(|entry| entry.selected)
+        .collect::<Vec<_>>();
+    if selected.is_empty() {
+        return Ok(());
+    }
+    let runtime_root = deep.cache_dir.join(tracked_paths::ENROOT_RUNTIME_DIR_NAME);
+    match fs::symlink_metadata(&runtime_root) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            bail!(
+                "unsafe deep cleanup plan: runtime root {} must not be a symlink",
+                runtime_root.display()
+            );
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err)
+                .with_context(|| format!("failed to inspect {}", runtime_root.display()));
+        }
+    }
+    let normalized_root = normalized(&runtime_root);
+    for entry in selected {
+        validate_job_id_component(&entry.job_id, &entry.path)?;
+        let expected = normalized(&normalized_root.join(&entry.job_id));
+        let candidate = normalized(&entry.path);
+        if candidate != expected {
+            bail!(
+                "unsafe deep cleanup plan for orphan {:?}: path {} must match {}",
+                entry.job_id,
+                candidate.display(),
+                expected.display()
+            );
         }
     }
     Ok(())
@@ -497,7 +531,7 @@ fn build_orphan_runtime_dir_report(
             "unreferenced per-job enroot runtime dir newer than age cutoff".to_string()
         };
         let bytes_reclaimed = if selected && include_disk_usage {
-            Some(size_of_orphan_path(&path)?)
+            Some(size_of_path(&path)?)
         } else {
             None
         };
@@ -592,29 +626,6 @@ fn modified_unix_seconds(path: &Path) -> Option<u64> {
         .and_then(|metadata| metadata.modified().ok())
         .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
         .map(|duration| duration.as_secs())
-}
-
-fn size_of_orphan_path(path: &Path) -> Result<u64> {
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
-        Err(err) => {
-            return Err(err).with_context(|| format!("failed to stat {}", path.display()));
-        }
-    };
-    if metadata.is_file() {
-        return Ok(metadata.len());
-    }
-    if !metadata.is_dir() {
-        return Ok(0);
-    }
-
-    let mut total = 0_u64;
-    for entry in fs::read_dir(path).with_context(|| format!("failed to read {}", path.display()))? {
-        let entry = entry?;
-        total = total.saturating_add(size_of_orphan_path(&entry.path())?);
-    }
-    Ok(total)
 }
 
 #[cfg(test)]
@@ -983,5 +994,84 @@ mod tests {
         .expect("deep report");
         run_deep_cleanup_report(&report).expect("run deep cleanup");
         assert!(!orphan.exists());
+    }
+
+    #[test]
+    fn run_deep_cleanup_rejects_out_of_bounds_or_symlinked_targets() {
+        let root = tempdir().expect("root");
+        let cache = tempdir().expect("cache");
+        let outside = tempdir().expect("outside");
+        let compose = write_compose(root.path(), cache.path());
+        let orphan = tracked_paths::enroot_runtime_job_dir(cache.path(), "99999");
+        fs::create_dir_all(&orphan).expect("orphan runtime");
+
+        let mut tampered = build_deep_cleanup_report(
+            &compose,
+            cache.path(),
+            CleanupMode::AllExceptLatest,
+            false,
+            false,
+        )
+        .expect("deep report");
+        tampered.deep.as_mut().expect("deep").orphan_runtime_dirs[0].path =
+            outside.path().to_path_buf();
+        let err = run_deep_cleanup_report(&tampered).expect_err("must reject outside path");
+        assert!(
+            err.to_string().contains("unsafe deep cleanup plan"),
+            "unexpected error: {err:#}"
+        );
+        assert!(outside.path().exists());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let symlink_cache = tempdir().expect("symlink cache");
+            let real_target = tempdir().expect("real target");
+            fs::create_dir_all(real_target.path().join("88888")).expect("target job dir");
+            symlink(
+                real_target.path(),
+                symlink_cache
+                    .path()
+                    .join(tracked_paths::ENROOT_RUNTIME_DIR_NAME),
+            )
+            .expect("symlink runtime root");
+            let mut symlink_report = build_deep_cleanup_report(
+                &compose,
+                symlink_cache.path(),
+                CleanupMode::AllExceptLatest,
+                false,
+                false,
+            )
+            .expect("report");
+            symlink_report.deep = Some(DeepCleanupDetails {
+                cache_dir: symlink_cache.path().to_path_buf(),
+                orphan_runtime_dirs: vec![OrphanRuntimeDirReport {
+                    job_id: "88888".into(),
+                    path: tracked_paths::enroot_runtime_job_dir(symlink_cache.path(), "88888"),
+                    selected: true,
+                    reason: "orphan".into(),
+                    modified_at: None,
+                    bytes_reclaimed: None,
+                }],
+            });
+            let err = run_deep_cleanup_report(&symlink_report)
+                .expect_err("must reject symlinked runtime root");
+            assert!(
+                err.to_string().contains("symlink"),
+                "unexpected error: {err:#}"
+            );
+            assert!(real_target.path().join("88888").exists());
+
+            // Symlink inside orphan directory must not inflate size by following targets outside.
+            let payload_dir = tempdir().expect("payload");
+            fs::write(payload_dir.path().join("big.bin"), vec![b'x'; 4096]).expect("big file");
+            let orphan_with_link = tempdir().expect("orphan with link");
+            symlink(payload_dir.path(), orphan_with_link.path().join("escape")).expect("symlink");
+            assert!(
+                crate::job::record::size_of_path(orphan_with_link.path()).expect("size") < 4096,
+                "size_of_path must not follow symlinks"
+            );
+        }
     }
 }

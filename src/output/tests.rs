@@ -45,33 +45,18 @@ fn common_output_format_resolution_preserves_defaults_and_json_precedence() {
         OutputFormat::Json
     );
 
+    assert_eq!(resolve_stats_output_format(None), StatsOutputFormat::Text);
     assert_eq!(
-        resolve_stats_output_format(None, false),
+        resolve_stats_output_format(Some(StatsOutputFormat::Text)),
         StatsOutputFormat::Text
     );
     assert_eq!(
-        resolve_stats_output_format(Some(StatsOutputFormat::Text), false),
-        StatsOutputFormat::Text
-    );
-    assert_eq!(
-        resolve_stats_output_format(Some(StatsOutputFormat::Json), false),
+        resolve_stats_output_format(Some(StatsOutputFormat::Json)),
         StatsOutputFormat::Json
     );
     assert_eq!(
-        resolve_stats_output_format(Some(StatsOutputFormat::Csv), false),
+        resolve_stats_output_format(Some(StatsOutputFormat::Csv)),
         StatsOutputFormat::Csv
-    );
-    assert_eq!(
-        resolve_stats_output_format(None, true),
-        StatsOutputFormat::Json
-    );
-    assert_eq!(
-        resolve_stats_output_format(Some(StatsOutputFormat::Text), true),
-        StatsOutputFormat::Json
-    );
-    assert_eq!(
-        resolve_stats_output_format(Some(StatsOutputFormat::Csv), true),
-        StatsOutputFormat::Json
     );
 }
 
@@ -374,13 +359,7 @@ fn sample_service_status(path: PathBuf) -> ServiceLogStatus {
 }
 
 #[test]
-fn action_and_label_helpers_cover_all_variants() {
-    assert_eq!(action_label(ArtifactAction::Present), "OK");
-    assert_eq!(action_label(ArtifactAction::Reused), "REUSE");
-    assert_eq!(action_label(ArtifactAction::Built), "BUILD");
-    assert_eq!(artifact_role_label("base"), "cache artifact");
-    assert_eq!(artifact_role_label("runtime"), "artifact");
-    assert_eq!(artifact_role_label("other"), "artifact");
+fn yes_no_helper_covers_both_variants() {
     assert_eq!(yes_no(true), "yes");
     assert_eq!(yes_no(false), "no");
 }
@@ -618,7 +597,10 @@ fn service_names_collect_in_order() {
 
 #[test]
 fn render_from_path_reports_the_missing_compose_file() {
-    let err = render_from_path(Path::new("/definitely/missing/compose.yaml")).expect_err("missing");
+    let path = Path::new("/definitely/missing/compose.yaml");
+    let err = crate::commands::load::load_runtime_plan_from_path(path)
+        .and_then(|runtime| hpc_compose::render::render_script(&runtime))
+        .expect_err("missing");
     assert!(err.to_string().contains("/definitely/missing/compose.yaml"));
 }
 
@@ -712,8 +694,8 @@ fn print_helpers_cover_manifest_and_summary_paths() {
     print_report(&Report::default(), false);
     print_report(
         &Report {
-            items: vec![hpc_compose::preflight::Item {
-                level: hpc_compose::preflight::Level::Warn,
+            items: vec![hpc_compose::diagnostics::Item {
+                level: hpc_compose::diagnostics::Level::Warn,
                 message: "warn".into(),
                 remediation: None,
             }],
@@ -1600,23 +1582,20 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
     assert!(cleanup_text.contains("total bytes reclaimed: 2.0 KiB\n"));
     assert!(cleanup_text.contains(" size=2.0 KiB\n"));
 
+    assert_eq!(resolve_stats_output_format(None), StatsOutputFormat::Text);
     assert_eq!(
-        resolve_stats_output_format(None, false),
-        StatsOutputFormat::Text
-    );
-    assert_eq!(
-        resolve_stats_output_format(Some(StatsOutputFormat::Csv), false),
+        resolve_stats_output_format(Some(StatsOutputFormat::Csv)),
         StatsOutputFormat::Csv
     );
     assert_eq!(
-        resolve_stats_output_format(Some(StatsOutputFormat::Text), true),
+        resolve_stats_output_format(Some(StatsOutputFormat::Json)),
         StatsOutputFormat::Json
     );
 
     print_status_snapshot(&status).expect("print status snapshot");
     print_stats_snapshot(&stats).expect("print stats snapshot");
     print_artifact_export_report(&artifact_report).expect("print artifact export report");
-    print_plan_inspect_verbose(&plan, &runtime).expect("print verbose inspect");
+    print_plan_inspect_verbose_with_profile(&plan, &runtime, None).expect("print verbose inspect");
     print_job_inventory_scan(&scan, true).expect("print job inventory");
     print_cleanup_report(&cleanup, true).expect("print cleanup report");
 }
@@ -2448,4 +2427,113 @@ fn command_argument_quoting_preserves_its_allowlist_and_empty_contract() {
     assert_eq!(shell_quote_arg("key=value,next"), "key=value,next");
     assert_eq!(shell_quote_arg("two words"), "'two words'");
     assert_eq!(shell_quote_arg("it's"), "'it'\\''s'");
+}
+
+#[test]
+fn smoke_test_and_mpi_smoke_output_render_text_and_json_branches() {
+    use super::doctor::{MpiSmokeSubmitResult, SmokeCheckRecord, SmokeCheckStatus};
+    use super::runtime::{
+        PreemptionTestSummary, SmokePhase, SmokeServiceResult, SmokeTestMode, SmokeTestOutput,
+        print_smoke_output, render_smoke_text,
+    };
+
+    let passing = SmokeTestOutput {
+        schema_version: OUTPUT_SCHEMA_VERSION,
+        mode: SmokeTestMode::Smoke,
+        ok: true,
+        backend: SubmissionBackend::Slurm,
+        compose_file: PathBuf::from("compose.yaml"),
+        job_id: "12345".into(),
+        script_path: PathBuf::from("demo.sbatch"),
+        timeout_seconds: 60,
+        preemption: None,
+        phases: vec![SmokePhase {
+            name: "launch",
+            status: "ok",
+        }],
+        services: vec![SmokeServiceResult {
+            service_name: "app".into(),
+            appeared: true,
+            launched: true,
+            readiness_configured: false,
+            ready: true,
+            completed_successfully: true,
+            last_exit_code: Some(0),
+            status: Some("completed".into()),
+            failures: Vec::new(),
+        }],
+        failure_reason: None,
+    };
+    let pass_text = render_smoke_text(&passing);
+    assert!(pass_text.contains("smoke test passed: 12345"));
+    assert!(pass_text.contains("script: demo.sbatch"));
+    assert!(pass_text.contains("service app: ok"));
+    print_smoke_output(OutputFormat::Text, &passing).expect("text print");
+    print_smoke_output(OutputFormat::Json, &passing).expect("json print");
+
+    let failing_preemption = SmokeTestOutput {
+        mode: SmokeTestMode::Preemption,
+        ok: false,
+        preemption: Some(PreemptionTestSummary {
+            signal: "USR1".into(),
+            signal_target: "batch",
+            grace_seconds: 10,
+            observed_attempt: Some(2),
+            observed_is_resume: Some(true),
+        }),
+        services: vec![SmokeServiceResult {
+            service_name: "trainer".into(),
+            appeared: true,
+            launched: true,
+            readiness_configured: true,
+            ready: false,
+            completed_successfully: false,
+            last_exit_code: Some(1),
+            status: Some("failed".into()),
+            failures: vec!["assertion failed".into(), "exited 1".into()],
+        }],
+        failure_reason: Some("trainer failed".into()),
+        ..passing
+    };
+    let fail_text = render_smoke_text(&failing_preemption);
+    assert!(fail_text.contains("preemption test failed: 12345"));
+    assert!(fail_text.contains("reason: trainer failed"));
+    assert!(fail_text.contains(
+        "preemption: signal=USR1 target=batch grace=10s observed_attempt=2 is_resume=true"
+    ));
+    assert!(fail_text.contains("service trainer: assertion failed; exited 1"));
+
+    let mpi_result = MpiSmokeSubmitResult {
+        success: false,
+        status: Some(2),
+        stdout: "hello".into(),
+        stderr: "warn".into(),
+        service_log: Some("rank 0 failed".into()),
+        checks: vec![
+            SmokeCheckRecord {
+                name: "mpi_ranks".into(),
+                status: SmokeCheckStatus::Passed,
+                reason: "ok".into(),
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+            SmokeCheckRecord {
+                name: "fabric".into(),
+                status: SmokeCheckStatus::Skipped,
+                reason: "not enabled".into(),
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+        ],
+        timed_out: true,
+    };
+    let rendered = mpi_result.render_text();
+    assert!(rendered.contains("submit: failed"));
+    assert!(rendered.contains("timeout: yes"));
+    assert!(rendered.contains("exit status: 2"));
+    assert!(rendered.contains("stdout:\nhello\n"));
+    assert!(rendered.contains("stderr:\nwarn\n"));
+    assert!(rendered.contains("service log:\nrank 0 failed\n"));
+    assert!(rendered.contains("  mpi_ranks: passed (ok)\n"));
+    assert!(rendered.contains("  fabric: skipped (not enabled)\n"));
 }

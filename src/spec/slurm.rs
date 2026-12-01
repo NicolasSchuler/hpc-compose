@@ -19,7 +19,7 @@ use super::storage::{
     ScratchConfig, ServiceScratchConfig, StageInConfig, StageOutConfig,
 };
 use super::validation::{
-    parse_slurm_time_limit, validate_gpu_gres, validate_gpus_gres_conflict,
+    gres_requests_gpu, parse_slurm_time_limit, validate_gpu_gres, validate_gpus_gres_conflict,
     validate_gpus_per_node_gres, validate_hint_cpu_bind, validate_positive_u32,
     validate_sbatch_safe_string, validate_sbatch_safe_strings, validate_shell_hook_script,
     validate_slurm_array_spec, validate_slurm_job_id, validate_slurm_log_pattern,
@@ -847,6 +847,17 @@ impl SlurmConfig {
             .is_some_and(|watchdog| watchdog.enabled.unwrap_or(true))
     }
 
+    /// Returns whether this allocation requests any GPU resources.
+    #[must_use]
+    pub fn requests_gpu(&self) -> bool {
+        self.gpus.unwrap_or(0) > 0
+            || self.gpus_per_node.unwrap_or(0) > 0
+            || self.gpus_per_task.unwrap_or(0) > 0
+            || self.cpus_per_gpu.unwrap_or(0) > 0
+            || self.mem_per_gpu.is_some()
+            || self.gres.as_deref().is_some_and(gres_requests_gpu)
+    }
+
     /// Returns whether teardown artifact collection is enabled.
     #[must_use]
     pub fn artifacts_enabled(&self) -> bool {
@@ -979,7 +990,7 @@ impl SlurmConfig {
         if self.mem.is_some() && self.mem_per_gpu.is_some() {
             bail!("x-slurm.mem cannot be combined with x-slurm.mem_per_gpu");
         }
-        validate_sbatch_safe_string(self.job_name.as_deref(), "x-slurm.job-name")?;
+        validate_sbatch_safe_string(self.job_name.as_deref(), "x-slurm.job_name")?;
         validate_sbatch_safe_string(self.partition.as_deref(), "x-slurm.partition")?;
         validate_sbatch_safe_string(self.account.as_deref(), "x-slurm.account")?;
         validate_sbatch_safe_string(self.qos.as_deref(), "x-slurm.qos")?;
@@ -1122,6 +1133,17 @@ impl SlurmConfig {
 }
 
 impl ServiceSlurmConfig {
+    /// Returns whether this service step requests any GPU resources.
+    #[must_use]
+    pub fn requests_gpu(&self) -> bool {
+        self.gpus.unwrap_or(0) > 0
+            || self.gpus_per_node.unwrap_or(0) > 0
+            || self.gpus_per_task.unwrap_or(0) > 0
+            || self.cpus_per_gpu.unwrap_or(0) > 0
+            || self.mem_per_gpu.is_some()
+            || self.gres.as_deref().is_some_and(gres_requests_gpu)
+    }
+
     /// Validates semantic rules on service-level Slurm options.
     ///
     /// # Errors
@@ -1371,12 +1393,6 @@ impl ServiceHookSpec {
     #[must_use]
     pub fn is_container(&self) -> bool {
         self.context == ServiceHookContext::Container
-    }
-
-    /// Returns true when this hook runs in the batch-script supervisor.
-    #[must_use]
-    pub fn is_host(&self) -> bool {
-        self.context == ServiceHookContext::Host
     }
 }
 

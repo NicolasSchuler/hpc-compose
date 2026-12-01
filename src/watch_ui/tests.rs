@@ -1201,40 +1201,6 @@ fn watch_key_navigation_clamps_to_bounds() {
 }
 
 #[test]
-fn parse_keys_recognizes_navigation_sequences() {
-    let mut raw = vec![
-        b'j', b'k', b'g', b'G', b'\t', 0x1b, b'[', b'A', 0x1b, b'[', b'B', b'q', b'?', b'/',
-    ];
-    assert_eq!(
-        parse_keys(&mut raw),
-        vec![
-            WatchKey::Down,
-            WatchKey::Up,
-            WatchKey::First,
-            WatchKey::Last,
-            WatchKey::Tab,
-            WatchKey::Up,
-            WatchKey::Down,
-            WatchKey::Quit,
-            WatchKey::Help,
-            WatchKey::Search,
-        ]
-    );
-    assert!(raw.is_empty());
-}
-
-#[test]
-fn parse_keys_preserves_partial_escape_sequences() {
-    let mut raw = vec![0x1b, b'['];
-    assert!(parse_keys(&mut raw).is_empty());
-    assert_eq!(raw, vec![0x1b, b'[']);
-
-    raw.push(b'A');
-    assert_eq!(parse_keys(&mut raw), vec![WatchKey::Up]);
-    assert!(raw.is_empty());
-}
-
-#[test]
 fn render_watch_frame_includes_table_and_log_pane() {
     let frame = render_watch_frame(
         &WatchModel {
@@ -1562,11 +1528,6 @@ fn selection_and_formatting_helpers_cover_remaining_paths() {
     );
     let err = initial_selected_index(&snapshot, Some("missing")).expect_err("missing service");
     assert!(err.to_string().contains("does not exist"));
-
-    let mut empty = snapshot.clone();
-    empty.services.clear();
-    assert_eq!(clamp_selected_index(&empty, 5), 0);
-    assert_eq!(clamp_selected_index(&snapshot, 7), 1);
 
     assert_eq!(log_capacity(2), 4);
     assert_eq!(log_capacity(12), 6);
@@ -2383,25 +2344,6 @@ fn tail_lines_preserves_shared_edge_matrix() {
         tail_lines(&log, 3).expect("trailing newline"),
         vec!["alpha", "βeta", "終"]
     );
-}
-
-#[test]
-fn search_keys_parse_correctly() {
-    let mut buf = vec![b'a', b'b', 0x7f, b'\n'];
-    let keys = parse_search_keys(&mut buf);
-    assert_eq!(
-        keys,
-        vec![
-            SearchKey::Char('a'),
-            SearchKey::Char('b'),
-            SearchKey::Backspace,
-            SearchKey::Submit,
-        ]
-    );
-
-    let mut cancel_buf = vec![0x1b];
-    let keys = parse_search_keys(&mut cancel_buf);
-    assert_eq!(keys, vec![SearchKey::Cancel]);
 }
 
 fn snapshot_with_job(job_id: &str) -> Box<PsSnapshot> {

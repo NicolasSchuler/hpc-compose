@@ -324,7 +324,7 @@ pub(in crate::cache) fn read_manifest_file_if_exists(
 /// # Errors
 ///
 /// Returns an error when the manifest file cannot be read or parsed as JSON.
-pub fn read_manifest(artifact_path: &Path) -> Result<CacheEntryManifest> {
+pub(crate) fn read_manifest(artifact_path: &Path) -> Result<CacheEntryManifest> {
     let manifest_path = manifest_path_for(artifact_path);
     let raw = fs::read_to_string(&manifest_path)
         .context(format!("failed to read {}", manifest_path.display()))?;

@@ -29,7 +29,10 @@ use hpc_compose::spec::{MpiProfile, ServiceFailurePolicy, SlurmConfig};
 use crate::commands::load::{self, load_discovered_cluster_profile};
 use crate::mpi_util::{advertised_mpi_types, preferred_mpi_type_description, resolved_rank_count};
 use crate::output;
-pub(crate) use crate::output::{ClusterReportJsonOutput, ReadinessDoctorOutput};
+use crate::output::doctor::{
+    ClusterReportJsonOutput, FabricSmokeJsonOutput, MpiSmokeJsonOutput, MpiSmokeSubmitResult,
+    ReadinessDoctorOutput, SmokeCheckRecord, SmokeCheckStatus,
+};
 use crate::tracked_paths::log_file_name_for_service;
 
 static SMOKE_SCRIPT_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -71,7 +74,7 @@ pub(crate) fn doctor_mpi_smoke(
     quiet: bool,
 ) -> Result<()> {
     if submit && timeout_seconds == 0 {
-        bail!("doctor --mpi-smoke --timeout must be at least 1s when --submit is used");
+        bail!("doctor mpi-smoke --timeout must be at least 1s when --submit is used");
     }
     let output_format = output::resolve_output_format(format);
     let plan = load::load_plan(load::LoadRequest::from_context(&context))?;
@@ -265,7 +268,7 @@ pub(crate) fn doctor_fabric_smoke(
         quiet,
     } = options;
     if submit && timeout_seconds == 0 {
-        bail!("doctor --fabric-smoke --timeout must be at least 1s when --submit is used");
+        bail!("doctor fabric-smoke --timeout must be at least 1s when --submit is used");
     }
     let selected_checks = FabricCheckSelection::parse(checks.as_deref())?;
     let output_format = output::resolve_output_format(format);
@@ -710,144 +713,13 @@ fn mpi_profile_warnings(
     warnings
 }
 
-#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
-struct MpiSmokeSubmitResult {
-    success: bool,
-    status: Option<i32>,
-    stdout: String,
-    stderr: String,
-    service_log: Option<String>,
-    checks: Vec<SmokeCheckRecord>,
-    timed_out: bool,
-}
-
-impl MpiSmokeSubmitResult {
-    fn render_text(&self) -> String {
-        let mut output = String::new();
-        output.push_str(&format!(
-            "submit: {}\n",
-            if self.success { "passed" } else { "failed" }
-        ));
-        if self.timed_out {
-            output.push_str("timeout: yes\n");
-        }
-        if let Some(status) = self.status {
-            output.push_str(&format!("exit status: {status}\n"));
-        }
-        if !self.stdout.trim().is_empty() {
-            output.push_str("stdout:\n");
-            output.push_str(&self.stdout);
-            if !self.stdout.ends_with('\n') {
-                output.push('\n');
-            }
-        }
-        if !self.stderr.trim().is_empty() {
-            output.push_str("stderr:\n");
-            output.push_str(&self.stderr);
-            if !self.stderr.ends_with('\n') {
-                output.push('\n');
-            }
-        }
-        if let Some(log) = self.service_log.as_ref()
-            && !log.trim().is_empty()
-        {
-            output.push_str("service log:\n");
-            output.push_str(log);
-            if !log.ends_with('\n') {
-                output.push('\n');
-            }
-        }
-        if !self.checks.is_empty() {
-            output.push_str("checks:\n");
-            for check in &self.checks {
-                output.push_str(&format!(
-                    "  {}: {} ({})\n",
-                    check.name,
-                    check.status.as_str(),
-                    check.reason
-                ));
-            }
-        }
-        output
+fn parse_smoke_check_status(value: &str) -> Option<SmokeCheckStatus> {
+    match value {
+        "passed" => Some(SmokeCheckStatus::Passed),
+        "failed" => Some(SmokeCheckStatus::Failed),
+        "skipped" => Some(SmokeCheckStatus::Skipped),
+        _ => None,
     }
-}
-
-#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq, schemars::JsonSchema)]
-struct SmokeCheckRecord {
-    name: String,
-    status: SmokeCheckStatus,
-    reason: String,
-    stdout: String,
-    stderr: String,
-}
-
-#[derive(Debug, Clone, Copy, serde::Serialize, PartialEq, Eq, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum SmokeCheckStatus {
-    Passed,
-    Failed,
-    Skipped,
-}
-
-impl SmokeCheckStatus {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Passed => "passed",
-            Self::Failed => "failed",
-            Self::Skipped => "skipped",
-        }
-    }
-
-    fn from_marker(value: &str) -> Option<Self> {
-        match value {
-            "passed" => Some(Self::Passed),
-            "failed" => Some(Self::Failed),
-            "skipped" => Some(Self::Skipped),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
-pub(crate) struct MpiSmokeJsonOutput {
-    pub(crate) schema_version: u32,
-    service: String,
-    requested_mpi_type: String,
-    selected_mpi_profile: Option<String>,
-    selected_implementation: Option<String>,
-    advertised_mpi_types: Vec<String>,
-    discovered_mpi_installations: Vec<MpiInstallationProfile>,
-    profile_warnings: Vec<String>,
-    expected_ranks: u32,
-    host_mpi_bind_paths: Vec<String>,
-    host_mpi_env: Vec<(String, String)>,
-    rendered_srun: String,
-    submitted: bool,
-    script_path: Option<PathBuf>,
-    script: Option<String>,
-    result: Option<MpiSmokeSubmitResult>,
-}
-
-#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
-pub(crate) struct FabricSmokeJsonOutput {
-    pub(crate) schema_version: u32,
-    service: String,
-    requested_mpi_type: String,
-    selected_mpi_profile: Option<String>,
-    selected_implementation: Option<String>,
-    advertised_mpi_types: Vec<String>,
-    discovered_mpi_installations: Vec<MpiInstallationProfile>,
-    profile_warnings: Vec<String>,
-    expected_ranks: u32,
-    host_mpi_bind_paths: Vec<String>,
-    host_mpi_env: Vec<(String, String)>,
-    rendered_srun: String,
-    selected_checks: String,
-    checks: Vec<SmokeCheckRecord>,
-    submitted: bool,
-    script_path: Option<PathBuf>,
-    script: Option<String>,
-    result: Option<MpiSmokeSubmitResult>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1039,9 +911,9 @@ fn select_mpi_service<'a>(
         .collect::<Vec<_>>();
     match services.as_slice() {
         [service] => Ok(*service),
-        [] => bail!("doctor --mpi-smoke requires at least one service with x-slurm.mpi"),
+        [] => bail!("doctor mpi-smoke requires at least one service with x-slurm.mpi"),
         _ => bail!(
-            "doctor --mpi-smoke found multiple MPI services; pass --service with one of: {}",
+            "doctor mpi-smoke found multiple MPI services; pass --service with one of: {}",
             services
                 .iter()
                 .map(|service| service.name.as_str())
@@ -1426,7 +1298,7 @@ fn parse_smoke_check_records(log: &str) -> Vec<SmokeCheckRecord> {
             let rest = line.strip_prefix("HPC_COMPOSE_SMOKE_CHECK\t")?;
             let mut parts = rest.splitn(3, '\t');
             let name = parts.next()?.to_string();
-            let status = SmokeCheckStatus::from_marker(parts.next()?)?;
+            let status = parse_smoke_check_status(parts.next()?)?;
             let reason = parts.next().unwrap_or_default().to_string();
             Some(SmokeCheckRecord {
                 name,

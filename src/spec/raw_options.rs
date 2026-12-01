@@ -545,7 +545,7 @@ pub(super) fn validate_extra_srun_arg_conflicts(
     .into_iter()
     .filter_map(|(name, set)| set.then_some(name))
     .collect::<Vec<_>>();
-    inspect_options(&tokens, &field, true, |index, flag, _| {
+    inspect_options(&tokens, &field, true, |index, flag, value| {
         if let Some(typed_field) = typed_raw_conflict(flag, &set_fields) {
             return Err(raw_error(
                 &field,
@@ -579,14 +579,7 @@ pub(super) fn validate_extra_srun_arg_conflicts(
                 format!("Use services.{service_name}.x-slurm.mpi instead."),
             ));
         }
-        if flag == "--mpi"
-            && (ctx.extra_srun_args[index] == "--mpi=list"
-                || (ctx.extra_srun_args[index] == "--mpi"
-                    && ctx
-                        .extra_srun_args
-                        .get(index + 1)
-                        .is_some_and(|value| value == "list")))
-        {
+        if flag == "--mpi" && value == Some("list") {
             return Err(raw_error(
                 &field,
                 index,
@@ -1013,7 +1006,6 @@ fn option_value(flag: &str, is_srun: bool) -> OptionValue {
                 | "--network"
                 | "--clusters"
                 | "-M"
-                | "--wckey"
                 | "--mem-per-cpu"
                 | "--cpu-freq"
                 | "--gpu-freq"

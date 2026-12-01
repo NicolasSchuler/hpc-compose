@@ -416,13 +416,12 @@ fn assert_no_edges(graph: &BTreeMap<String, BTreeSet<String>>, source: &str, for
 }
 
 #[test]
-fn top_level_modules_only_retain_commands_output_cycle() {
+fn top_level_modules_form_strict_acyclic_dag() {
     let (_modules, graph) = build_module_graph();
     let sccs = tarjan_sccs(&graph);
-    assert_eq!(
-        sccs,
-        vec![vec!["commands".to_string(), "output".to_string()]],
-        "unexpected top-level module dependency cycles: {sccs:?}"
+    assert!(
+        sccs.is_empty(),
+        "top-level modules must form an acyclic DAG, found cycles: {sccs:?}"
     );
 }
 
@@ -898,8 +897,118 @@ fn job_submodules_form_strict_acyclic_dag() {
     assert_no_edges(&graph, "status", &["stats", "verify"]);
     assert_no_edges(&graph, "stats", &["status", "verify"]);
 
-    let top_level_consumers = ["cleanup", "diff", "history", "logs", "verify"];
+    let top_level_consumers = ["cleanup", "diff", "history", "logs", "stats", "verify"];
     for source in graph.keys() {
         assert_no_edges(&graph, source, &top_level_consumers);
+    }
+}
+
+#[test]
+fn planner_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("planner");
+    assert!(
+        facade_super_refs.is_empty(),
+        "planner submodules must import directly from sibling submodules rather than through the planner.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "planner submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    let model_deps = &graph["model"];
+    assert!(
+        model_deps.is_empty(),
+        "layer-0 planner leaf `model` must have zero sibling dependencies, found {model_deps:?}"
+    );
+
+    for layer1 in ["deps", "normalize", "placement"] {
+        let deps = &graph[layer1];
+        assert!(
+            deps.iter().all(|dep| dep == "model"),
+            "layer-1 planner module `{layer1}` may depend only on `model`, found {deps:?}"
+        );
+    }
+}
+
+#[test]
+fn preflight_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("preflight");
+    assert!(
+        facade_super_refs.is_empty(),
+        "preflight submodules must import directly from sibling submodules rather than through the preflight.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "preflight submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    for leaf in ["mpi", "policy", "registry", "shared_fs_probe"] {
+        let deps = &graph[leaf];
+        assert!(
+            deps.is_empty(),
+            "layer-0 preflight leaf `{leaf}` must have zero sibling dependencies, found {deps:?}"
+        );
+    }
+
+    let options_deps = &graph["options"];
+    assert!(
+        options_deps.iter().all(|dep| dep == "shared_fs_probe"),
+        "`preflight::options` may depend only on `shared_fs_probe`, found {options_deps:?}"
+    );
+
+    let tools_deps = &graph["tools"];
+    assert!(
+        tools_deps.iter().all(|dep| dep == "options"),
+        "`preflight::tools` may depend only on `options`, found {tools_deps:?}"
+    );
+
+    let storage_deps = &graph["storage"];
+    assert!(
+        storage_deps
+            .iter()
+            .all(|dep| matches!(dep.as_str(), "options" | "shared_fs_probe" | "tools")),
+        "`preflight::storage` may depend only on `options`, `shared_fs_probe`, and `tools`, found {storage_deps:?}"
+    );
+}
+
+#[test]
+fn cluster_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("cluster");
+    assert!(
+        facade_super_refs.is_empty(),
+        "cluster submodules must import directly from sibling submodules rather than through the mod.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "cluster submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    let model_deps = &graph["model"];
+    assert!(
+        model_deps.is_empty(),
+        "layer-0 cluster leaf `model` must have zero sibling dependencies, found {model_deps:?}"
+    );
+
+    for layer1 in ["compat", "io", "probe"] {
+        let deps = &graph[layer1];
+        assert!(
+            deps.iter().all(|dep| dep == "model"),
+            "layer-1 cluster module `{layer1}` may depend only on `model`, found {deps:?}"
+        );
     }
 }

@@ -43,7 +43,10 @@ pub(super) fn render_runtime_variables(
         "RESUME_HOST_PATH={}\n",
         shell_quote(resume_host_path)
     ));
-    out.push_str("RESUME_CONTAINER_PATH='/hpc-compose/resume'\n");
+    out.push_str(&format!(
+        "RESUME_CONTAINER_PATH={}\n",
+        shell_quote(tracked_paths::RESUME_CONTAINER_DIR)
+    ));
     out.push_str(&format!(
         "RESUME_COMPOSE_NAME={}\n",
         shell_quote(&plan.name)

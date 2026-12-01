@@ -411,7 +411,6 @@ pub(super) const JOBS_HELP: &str = "\
 Examples:
   hpc-compose jobs list
   hpc-compose jobs list --disk-usage
-  hpc-compose jobs list --tag baseline --tag lr-bug
   hpc-compose jobs list --format json";
 
 pub(super) const CLEAN_HELP: &str = "\
@@ -439,7 +438,6 @@ Examples:
 
 const TOP_LEVEL_EXAMPLES: &[&str] = &[
     "hpc-compose up -f compose.yaml",
-    "hpc-compose when -f compose.yaml --partition gpu8 --free-nodes 4",
     "hpc-compose plan -f compose.yaml",
     "hpc-compose debug -f compose.yaml --preflight",
     "hpc-compose validate -f compose.yaml",
@@ -738,10 +736,8 @@ mod tests {
         seen
     }
 
-    /// Phase 1 drift guard: every non-hidden command is in exactly one group, and
-    /// every grouped name is a real command. This is the test that would have
-    /// caught `pull`/`checkpoints`/`experiment`/`reach` going missing from the
-    /// hand-maintained help block.
+    /// Drift guard: every non-hidden command is in exactly one group, and
+    /// every grouped name is a real command.
     #[test]
     fn workflow_groups_match_every_command_exactly_once() {
         let real = real_top_level_commands();
@@ -760,27 +756,11 @@ mod tests {
         );
     }
 
-    /// Phase 3 scope budget. Each top-level command is a discovery cost, so adding
-    /// one is a deliberate UX decision. Prefer a subcommand or a *deprecating
-    /// alias* over growing this number — the only safe merge candidate today is
-    /// `lint` -> `validate --strict`, and only as a deprecating alias (each
-    /// command otherwise has distinct UX). Raising the budget is allowed but must
-    /// be a conscious edit in the same change that adds the command.
+    /// Scope budget: each top-level command is a discovery cost, so adding one
+    /// is a deliberate UX decision. Prefer a subcommand over growing this cap;
+    /// bump the budget intentionally in the same change that adds a command.
     #[test]
     fn top_level_command_count_stays_within_budget() {
-        // Bumped 48 -> 49 for `explain` (spec-field <-> script-line provenance
-        // queries): a static-safe inspection query over the rendered preview,
-        // peer to `render`/`inspect`, that fits no existing command as a
-        // subcommand (`plan --explain` already means planning hints).
-        // Bumped 49 -> 50 for the `workspace` lifecycle group
-        // (status/allocate/extend/release as subcommands, not new top-levels).
-        // Bumped 50 -> 51 for `docs`, the roadmap's offline manual search
-        // command. It is intentionally top-level because it is a global
-        // discovery entrypoint, not tied to examples, specs, or tracked runs.
-        // Bumped 51 -> 52 for `feedback`, an explicit no-telemetry community
-        // signal surface with issue-template links.
-        // Bumped 52 -> 53 for `lsp`, a diagnostics-only editor/agent authoring
-        // surface that must be launched as a long-lived stdio server.
         const MAX_TOP_LEVEL_COMMANDS: usize = 36;
         let count = real_top_level_commands().len();
         assert!(

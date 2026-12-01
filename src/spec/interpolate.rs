@@ -283,16 +283,38 @@ fn collect_referenced_from_braced_expr(
 pub(super) fn track_missing_default_usage(
     interpolate: impl FnOnce() -> Result<()>,
 ) -> Result<BTreeSet<String>> {
-    DEFAULT_USAGE_TRACKER.with(|tracker| {
-        let previous = tracker.replace(Some(DefaultUsageTracker::default()));
-        debug_assert!(previous.is_none(), "default-usage tracking must not nest");
+    struct ResetGuard {
+        previous: Option<DefaultUsageTracker>,
+        active: bool,
+    }
 
-        let result = interpolate();
-        let tracked = tracker
-            .replace(previous)
-            .expect("default-usage tracker was installed");
-        result.map(|()| tracked.missing)
-    })
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            if self.active {
+                let previous = self.previous.take();
+                DEFAULT_USAGE_TRACKER.with(|tracker| {
+                    let _ = tracker.replace(previous);
+                });
+            }
+        }
+    }
+
+    let previous =
+        DEFAULT_USAGE_TRACKER.with(|tracker| tracker.replace(Some(DefaultUsageTracker::default())));
+    debug_assert!(previous.is_none(), "default-usage tracking must not nest");
+    let mut guard = ResetGuard {
+        previous,
+        active: true,
+    };
+
+    let result = interpolate();
+    guard.active = false;
+    let tracked = DEFAULT_USAGE_TRACKER.with(|tracker| {
+        tracker
+            .replace(guard.previous.take())
+            .expect("default-usage tracker was installed")
+    });
+    result.map(|()| tracked.missing)
 }
 
 fn record_missing_default(name: &str) {

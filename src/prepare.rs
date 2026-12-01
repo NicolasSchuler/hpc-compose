@@ -22,16 +22,17 @@ mod transaction;
 use backend::{ContainerPrepareBackend, LocalImageMatch, PyxisBackend, SifBackend};
 use transaction::{run_base_artifact_transaction, run_prepared_artifact_transaction};
 
+use options::NoopPrepareReporter;
 pub use options::{
-    ArtifactAction, ArtifactStatus, ENROOT_TEMP_DIR_ENV, NoopPrepareReporter, PREPARE_GPU_ENV,
-    PREPARE_VERBOSE_ENV, PrepareOptions, PrepareReporter, PrepareSummary, ServicePrepareResult,
-    ensure_binary_available, prepare_verbose_enabled, resolve_enroot_temp_dir,
+    ArtifactAction, ArtifactStatus, ENROOT_TEMP_DIR_ENV, PREPARE_VERBOSE_ENV, PrepareOptions,
+    PrepareReporter, PrepareSummary, ServicePrepareResult, prepare_verbose_enabled,
+    resolve_enroot_temp_dir,
 };
 
 /// Imports and prepares any missing runtime artifacts for the given plan.
 ///
-/// Equivalent to [`prepare_runtime_plan_with_reporter`] with a
-/// [`NoopPrepareReporter`]; kept for callers that do not render sub-progress.
+/// Equivalent to [`prepare_runtime_plan_with_reporter`] with a no-op reporter;
+/// kept for callers that do not render sub-progress.
 pub fn prepare_runtime_plan(
     plan: &RuntimePlan,
     options: &PrepareOptions,
@@ -171,8 +172,8 @@ fn prepare_host_runtime_plan(plan: &RuntimePlan) -> Result<PrepareSummary> {
 use backend::{import_base_image_with_verbose, temporary_rootfs_name};
 #[cfg(test)]
 use options::{
-    enroot_data_dir, enroot_env, gpu_flag_enabled, prepare_gpu_enabled, sif_cache_defaults,
-    sif_sandbox_root_dir,
+    PREPARE_GPU_ENV, enroot_data_dir, enroot_env, ensure_binary_available, gpu_flag_enabled,
+    prepare_gpu_enabled, sif_cache_defaults, sif_sandbox_root_dir,
 };
 #[cfg(test)]
 use std::path::Path;

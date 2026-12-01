@@ -5,7 +5,6 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use hpc_compose::cache::CacheEntryKind;
 use hpc_compose::cli::CsvOutputFormat;
 use hpc_compose::cluster::ClusterProfile;
 use hpc_compose::diagnostics::Report;
@@ -38,13 +37,15 @@ use crate::tracked_paths::log_file_name_for_service;
 pub(crate) mod cache;
 pub(crate) mod common;
 pub(crate) mod contract;
-mod doctor;
+pub(crate) mod doctor;
 pub(crate) mod runtime;
 pub(crate) mod spec;
 mod workspace;
 
+#[cfg(test)]
+use cache::{CacheArtifactInspect, CacheInspectService, print_cache_inspect, print_prune_result};
+pub(crate) use cache::{CacheInspectReport, CachePruneReport, source_image_display};
 pub(crate) use common::{resolve_output_format, resolve_stats_output_format};
-pub(crate) use doctor::{ClusterReportJsonOutput, ReadinessDoctorOutput};
 pub(crate) use workspace::{
     WorkspaceAllocateOutput, WorkspaceExtendOutput, WorkspaceReleaseOutput, WorkspaceStatusOutput,
 };
@@ -79,41 +80,6 @@ pub(crate) struct RenderOutput {
     pub(crate) compose_file: PathBuf,
     pub(crate) output_path: Option<PathBuf>,
     pub(crate) script: String,
-}
-
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-pub(crate) struct CacheArtifactInspect {
-    pub(crate) path: PathBuf,
-    pub(crate) artifact_present: bool,
-    pub(crate) manifest_path: PathBuf,
-    pub(crate) manifest: Option<hpc_compose::cache::CacheEntryManifest>,
-}
-
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-pub(crate) struct CacheInspectService {
-    pub(crate) service_name: String,
-    pub(crate) source_image: String,
-    pub(crate) base_registry: Option<String>,
-    pub(crate) base_artifact: Option<CacheArtifactInspect>,
-    pub(crate) runtime_artifact: CacheArtifactInspect,
-    pub(crate) current_reuse_expectation: String,
-    pub(crate) note: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-pub(crate) struct CacheInspectReport {
-    pub(crate) schema_version: u32,
-    pub(crate) cache_dir: PathBuf,
-    pub(crate) services: Vec<CacheInspectService>,
-}
-
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-pub(crate) struct CachePruneReport {
-    pub(crate) schema_version: u32,
-    pub(crate) cache_dir: PathBuf,
-    pub(crate) mode: String,
-    pub(crate) removed_count: usize,
-    pub(crate) removed_paths: Vec<PathBuf>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -351,12 +317,6 @@ pub(crate) struct CancelOutput {
     pub(crate) purged_cache_paths: Vec<PathBuf>,
 }
 
-#[cfg(test)]
-pub(crate) fn render_from_path(path: &Path) -> Result<String> {
-    let runtime = crate::commands::load::load_runtime_plan_from_path(path)?;
-    hpc_compose::render::render_script(&runtime)
-}
-
 /// Resolves the N-way `diff` matrix output format, defaulting to text.
 pub(crate) fn resolve_diff_matrix_format(format: Option<CsvOutputFormat>) -> CsvOutputFormat {
     format.unwrap_or(CsvOutputFormat::Text)
@@ -425,24 +385,6 @@ fn styled_action_label(action: ArtifactAction) -> String {
     }
 }
 
-#[cfg(test)]
-fn action_label(action: ArtifactAction) -> &'static str {
-    match action {
-        ArtifactAction::Present => "OK",
-        ArtifactAction::Reused => "REUSE",
-        ArtifactAction::Built => "BUILD",
-    }
-}
-
-#[cfg(test)]
-fn artifact_role_label(name: &str) -> &'static str {
-    match name {
-        "base" => "cache artifact",
-        "runtime" => "artifact",
-        _ => "artifact",
-    }
-}
-
 pub(crate) fn print_status_snapshot(snapshot: &StatusSnapshot) -> io::Result<()> {
     write_status_snapshot(&mut io::stdout(), snapshot)
 }
@@ -459,13 +401,6 @@ pub(crate) fn print_artifact_export_report(report: &ArtifactExportReport) -> io:
     write_artifact_export_report(&mut io::stdout(), report)
 }
 
-pub(crate) fn print_plan_inspect_verbose(
-    plan: &Plan,
-    runtime_plan: &RuntimePlan,
-) -> io::Result<()> {
-    write_plan_inspect_verbose(&mut io::stdout(), plan, runtime_plan, None)
-}
-
 pub(crate) fn print_plan_inspect_verbose_with_profile(
     plan: &Plan,
     runtime_plan: &RuntimePlan,
@@ -476,10 +411,6 @@ pub(crate) fn print_plan_inspect_verbose_with_profile(
 
 pub(crate) fn print_plan_inspect(plan: &RuntimePlan) -> io::Result<()> {
     write_plan_inspect(&mut io::stdout(), plan)
-}
-
-pub(crate) fn print_cache_inspect(report: &CacheInspectReport) -> Result<()> {
-    write_cache_inspect(&mut io::stdout(), report)
 }
 
 pub(crate) fn print_job_inventory_scan(
@@ -2152,17 +2083,10 @@ fn write_tree_node(
         .depends_on
         .iter()
         .map(|d| {
-            let cond = match d.condition {
-                DependencyCondition::ServiceStarted => "service_started",
-                DependencyCondition::ServiceHealthy => "service_healthy",
-                DependencyCondition::ServiceCompletedSuccessfully => {
-                    "service_completed_successfully"
-                }
-            };
             format!(
                 "{} [{}]",
                 term::styled_dim(d.name.as_str()),
-                term::styled_dim(cond)
+                term::styled_dim(d.condition.as_str())
             )
         })
         .collect();
@@ -2380,11 +2304,7 @@ fn write_dependency_graph_dot(
 }
 
 fn dependency_condition_label(condition: DependencyCondition) -> &'static str {
-    match condition {
-        DependencyCondition::ServiceStarted => "service_started",
-        DependencyCondition::ServiceHealthy => "service_healthy",
-        DependencyCondition::ServiceCompletedSuccessfully => "service_completed_successfully",
-    }
+    condition.as_str()
 }
 
 fn readiness_type(readiness: &hpc_compose::spec::ReadinessSpec) -> &'static str {
@@ -2791,108 +2711,7 @@ fn write_plan_inspect(writer: &mut impl Write, plan: &RuntimePlan) -> io::Result
     Ok(())
 }
 
-fn write_cache_inspect(writer: &mut impl Write, report: &CacheInspectReport) -> Result<()> {
-    for service in &report.services {
-        writeln!(writer, "service: {}", service.service_name)?;
-        writeln!(writer, "source image: {}", service.source_image)?;
-
-        if let Some(base_artifact) = &service.base_artifact {
-            writeln!(writer, "base artifact: {}", base_artifact.path.display())?;
-            if let Some(base_registry) = &service.base_registry {
-                writeln!(writer, "base registry: {base_registry}")?;
-            }
-            write_cache_artifact_block(writer, base_artifact)?;
-        }
-
-        writeln!(
-            writer,
-            "runtime artifact: {}",
-            service.runtime_artifact.path.display()
-        )?;
-        write_cache_artifact_block(writer, &service.runtime_artifact)?;
-        writeln!(
-            writer,
-            "current reuse expectation: {}",
-            service.current_reuse_expectation
-        )?;
-        if let Some(note) = &service.note {
-            writeln!(writer, "note: {note}")?;
-        }
-        writeln!(writer)?;
-    }
-    Ok(())
-}
-
-fn write_cache_artifact_block(
-    writer: &mut impl Write,
-    artifact: &CacheArtifactInspect,
-) -> Result<()> {
-    writeln!(
-        writer,
-        "artifact present: {}",
-        yes_no(artifact.artifact_present)
-    )?;
-    writeln!(
-        writer,
-        "manifest path: {}",
-        artifact.manifest_path.display()
-    )?;
-    if let Some(manifest) = &artifact.manifest {
-        let kind = match manifest.kind {
-            CacheEntryKind::Base => "base",
-            CacheEntryKind::Prepared => "prepared",
-            CacheEntryKind::Dataset => "dataset",
-            CacheEntryKind::Model => "model",
-            CacheEntryKind::Source => "source",
-            CacheEntryKind::Unknown => "unknown",
-        };
-        writeln!(writer, "manifest kind: {kind}")?;
-        writeln!(writer, "manifest cache key: {}", manifest.cache_key)?;
-        writeln!(writer, "manifest source: {}", manifest.source_image)?;
-        writeln!(
-            writer,
-            "manifest services: {}",
-            manifest.service_names.join(",")
-        )?;
-        writeln!(writer, "manifest created_at: {}", manifest.created_at)?;
-        writeln!(writer, "manifest last_used_at: {}", manifest.last_used_at)?;
-        if manifest.kind == CacheEntryKind::Prepared {
-            writeln!(
-                writer,
-                "prepare root: {}",
-                manifest.prepare_root.unwrap_or(true)
-            )?;
-            writeln!(
-                writer,
-                "prepare commands: {}",
-                if manifest.prepare_commands.is_empty() {
-                    "0".to_string()
-                } else {
-                    manifest.prepare_commands.join(" | ")
-                }
-            )?;
-            writeln!(
-                writer,
-                "force rebuild due to mounts: {}",
-                yes_no(manifest.force_rebuild_due_to_mounts)
-            )?;
-        }
-    } else {
-        writeln!(writer, "manifest present: no")?;
-    }
-    Ok(())
-}
-
-pub(crate) fn source_image_display(source: &ImageSource) -> String {
-    match source {
-        ImageSource::LocalSqsh(path) => path.display().to_string(),
-        ImageSource::LocalSif(path) => path.display().to_string(),
-        ImageSource::Remote(remote) => remote.clone(),
-        ImageSource::Host => "host".to_string(),
-    }
-}
-
-fn yes_no(value: bool) -> &'static str {
+pub(super) fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 
@@ -3045,28 +2864,6 @@ pub(crate) fn print_interpolation_vars(
         ]);
     }
     println!("{table}");
-}
-
-pub(crate) fn print_prune_result(cache_dir: &Path, removed: &[PathBuf]) {
-    println!(
-        "{}",
-        term::styled_label("cache dir", &cache_dir.display().to_string())
-    );
-    if removed.is_empty() {
-        println!("removed: 0");
-        return;
-    }
-    println!(
-        "{}",
-        term::styled_label("removed", &removed.len().to_string())
-    );
-    for path in removed {
-        println!(
-            "{}: {}",
-            term::styled_warning("pruned"),
-            term::styled_dim(&path.display().to_string())
-        );
-    }
 }
 
 pub(crate) fn finish_watch(
@@ -3224,12 +3021,11 @@ fn readiness_description(readiness: Option<&hpc_compose::spec::ReadinessSpec>) -
 fn format_dependencies(dependencies: &[ServiceDependency]) -> String {
     let mut formatted = Vec::with_capacity(dependencies.len());
     for dependency in dependencies {
-        let condition = match dependency.condition {
-            DependencyCondition::ServiceStarted => "service_started",
-            DependencyCondition::ServiceHealthy => "service_healthy",
-            DependencyCondition::ServiceCompletedSuccessfully => "service_completed_successfully",
-        };
-        formatted.push(format!("{}({condition})", dependency.name));
+        formatted.push(format!(
+            "{}({})",
+            dependency.name,
+            dependency.condition.as_str()
+        ));
     }
     formatted.join(",")
 }

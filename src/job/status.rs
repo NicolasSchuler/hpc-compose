@@ -78,7 +78,7 @@ pub fn build_status_snapshot(
     job_id: Option<&str>,
     options: &SchedulerOptions,
 ) -> Result<StatusSnapshot> {
-    build_status_snapshot_core(spec_path, job_id, options, false, None)
+    build_status_snapshot_core(spec_path, job_id, options, false, None, true)
 }
 
 /// Builds the tracked status snapshot, optionally including Slurm array rows.
@@ -88,7 +88,7 @@ pub fn build_status_snapshot_with_array(
     options: &SchedulerOptions,
     include_array: bool,
 ) -> Result<StatusSnapshot> {
-    build_status_snapshot_core(spec_path, job_id, options, include_array, None)
+    build_status_snapshot_core(spec_path, job_id, options, include_array, None, true)
 }
 
 /// Builds the tracked status snapshot reusing an already-probed raw Slurm
@@ -104,7 +104,17 @@ pub fn build_status_snapshot_with_status(
     options: &SchedulerOptions,
     prefetched: Option<(SchedulerStatus, Option<QueueDiagnostics>)>,
 ) -> Result<StatusSnapshot> {
-    build_status_snapshot_core(spec_path, job_id, options, false, prefetched)
+    build_status_snapshot_core(spec_path, job_id, options, false, prefetched, true)
+}
+
+/// Lightweight tracked status assembly for `ps`: skips batch-log stat,
+/// watchdog sampler scans, and collector coverage I/O that `ps` discards.
+pub(super) fn build_ps_status_snapshot(
+    spec_path: &Path,
+    job_id: Option<&str>,
+    options: &SchedulerOptions,
+) -> Result<StatusSnapshot> {
+    build_status_snapshot_core(spec_path, job_id, options, false, None, false)
 }
 
 fn build_status_snapshot_core(
@@ -113,6 +123,7 @@ fn build_status_snapshot_core(
     options: &SchedulerOptions,
     include_array: bool,
     prefetched: Option<(SchedulerStatus, Option<QueueDiagnostics>)>,
+    include_telemetry: bool,
 ) -> Result<StatusSnapshot> {
     let record = load_submission_record(spec_path, job_id)?;
     let now = unix_timestamp_now();
@@ -128,7 +139,16 @@ fn build_status_snapshot_core(
         }
         SubmissionBackend::Local => (build_local_scheduler_status(runtime_state.as_ref()), None),
     };
-    let batch_log = build_batch_log_status(&record.batch_log, now);
+    let batch_log = if include_telemetry {
+        build_batch_log_status(&record.batch_log, now)
+    } else {
+        BatchLogStatus {
+            path: record.batch_log.clone(),
+            present: false,
+            updated_age_seconds: None,
+            updated_at: None,
+        }
+    };
     let runtime_state_by_service = runtime_state.as_ref().map(runtime_state_by_service);
     let mut services = Vec::with_capacity(record.service_logs.len());
     for (service_name, path) in &record.service_logs {
@@ -193,14 +213,20 @@ fn build_status_snapshot_core(
     } else {
         None
     };
-    let watchdog_started_at = queue_diagnostics
-        .as_ref()
-        .and_then(|queue| queue.start_time.as_deref())
-        .and_then(parse_scheduler_timestamp);
-    let watchdog =
-        build_watchdog_snapshot(spec_path, &record, &scheduler, watchdog_started_at, now).snapshot;
-    let expected_nodes = expected_nodes_for_record(spec_path, &record);
-    let telemetry_coverage = load_collector_coverage_summaries(&record, expected_nodes);
+    let (watchdog, telemetry_coverage) = if include_telemetry {
+        let watchdog_started_at = queue_diagnostics
+            .as_ref()
+            .and_then(|queue| queue.start_time.as_deref())
+            .and_then(parse_scheduler_timestamp);
+        let watchdog =
+            build_watchdog_snapshot(spec_path, &record, &scheduler, watchdog_started_at, now)
+                .snapshot;
+        let expected_nodes = expected_nodes_for_record(spec_path, &record);
+        let telemetry_coverage = load_collector_coverage_summaries(&record, expected_nodes);
+        (watchdog, telemetry_coverage)
+    } else {
+        (None, Vec::new())
+    };
 
     Ok(StatusSnapshot {
         log_dir: log_dir_for_record(&record),

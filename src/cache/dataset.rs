@@ -7,10 +7,9 @@
 //!
 //! It performs **zero network I/O**: materialization is an injected closure, so
 //! the actual fetch (e.g. an `hf://` download) lives entirely in the caller.
-//! Tracking metadata is recorded through the private sidecar implementation;
-//! the stable [`crate::cache::upsert_dataset_manifest`] wrapper exposes the same
-//! layout to callers, and `cache list`/`cache prune` transparently see staged
-//! inputs alongside image artifacts.
+//! Tracking metadata is recorded through the private sidecar implementation so
+//! `cache list`/`cache prune` transparently see staged inputs alongside image
+//! artifacts.
 //!
 //! Atomicity: a fresh build writes its in-directory completion record while
 //! materializing in a temporary sibling, then atomically renames that complete
@@ -29,11 +28,12 @@ use crate::domain::{artifact_cache_key, short_digest_prefix};
 mod manifest;
 mod store;
 
-#[cfg(test)]
-pub(super) use manifest::sidecar_manifest_path_for_suffix;
 pub(super) use manifest::{
     artifact_path_from_sidecar, has_sidecar, is_sidecar_path, sidecar_path_for_cache_kind,
-    touch as touch_manifest, upsert as upsert_manifest,
+};
+#[cfg(test)]
+pub(super) use manifest::{
+    sidecar_manifest_path_for_suffix, touch as touch_manifest, upsert as upsert_manifest,
 };
 pub(super) use store::StagedInputCompletion;
 
@@ -204,7 +204,7 @@ pub fn render_hf_stage_command(reference: &HfArtifactRef, dest: &str, cli_bin: &
     out.push_str("if [ ! -e \"$HF_STAGE_MARKER\" ]; then\n");
     out.push_str("  mkdir -p \"$(dirname \"$HF_STAGE_TARGET\")\"\n");
     // flock-serialized (best effort), double-checked, download into a temp dir
-    // and atomically rename into place — so concurrent array/sweep tasks sharing
+    // and atomically rename into place — so concurrent array tasks sharing
     // the filesystem never corrupt the CAS dir and a partial tree is never
     // observable as complete (the marker is written strictly last).
     out.push_str("  (\n");
@@ -240,8 +240,8 @@ pub enum StagedInputAction {
 }
 
 /// Returned by the injected materialize closure to populate the manifest. Kept
-/// as a struct (not a bare `Option<String>`) so #11 can extend it without
-/// reshaping the closure signature.
+/// as a struct (not a bare `Option<String>`) so future provenance fields can be
+/// added without reshaping the closure signature.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StagedInputProof {
     /// A content digest the materializer computed, when available.

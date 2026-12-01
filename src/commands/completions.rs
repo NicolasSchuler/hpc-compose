@@ -77,7 +77,7 @@ __hpc_compose_dynamic_command() {
         fi
         case "$word" in
             --) break ;;
-            -f|--file|--profile|--settings-file|--color|--format|--output|--into|--timeout|--log-file|--queue-warn-after|--poll-interval|--wait-until|--at|--env|--set)
+            -f|--file|--profile|--settings-file|--color|--format|--output|--into|--timeout|--log-file|--queue-warn-after|--env)
                 skip_next=1
                 continue
                 ;;
@@ -93,10 +93,9 @@ __hpc_compose_dynamic_kind() {
     local flag="$2"
     case "$flag" in
         --partition) printf '%s\n' partition ;;
-        --qos) printf '%s\n' qos ;;
         --resources) printf '%s\n' resources ;;
         --service) printf '%s\n' service ;;
-        --job-id|--after-job) printf '%s\n' job-id ;;
+        --job-id) printf '%s\n' job-id ;;
         --bundle)
             case "$command_path" in
                 artifacts|artifacts\ *) printf '%s\n' bundle ;;
@@ -181,7 +180,7 @@ __hpc_compose_dynamic_command() {
         fi
         case "$word" in
             --) break ;;
-            -f|--file|--profile|--settings-file|--color|--format|--output|--into|--timeout|--log-file|--queue-warn-after|--poll-interval|--wait-until|--at|--env|--set)
+            -f|--file|--profile|--settings-file|--color|--format|--output|--into|--timeout|--log-file|--queue-warn-after|--env)
                 skip_next=1
                 continue
                 ;;
@@ -197,10 +196,9 @@ __hpc_compose_dynamic_kind() {
     local flag="$2"
     case "$flag" in
         --partition) print -r -- partition ;;
-        --qos) print -r -- qos ;;
         --resources) print -r -- resources ;;
         --service) print -r -- service ;;
-        --job-id|--after-job) print -r -- job-id ;;
+        --job-id) print -r -- job-id ;;
         --bundle)
             case "$command_path" in
                 artifacts|artifacts\ *) print -r -- bundle ;;
@@ -330,10 +328,8 @@ function __hpc_compose_complete_values
     command hpc-compose $globals $args 2>/dev/null
 end
 
-complete -c hpc-compose -l partition -f -n "__hpc_compose_dynamic_contains_command up" -a "(__hpc_compose_complete_values partition)"
-complete -c hpc-compose -l qos -f -n "__hpc_compose_dynamic_contains_command up" -a "(__hpc_compose_complete_values qos)"
-complete -c hpc-compose -l resources -f -n "__hpc_compose_dynamic_contains_command up" -a "(__hpc_compose_complete_values resources)"
-complete -c hpc-compose -l after-job -f -n "__hpc_compose_dynamic_contains_command up" -a "(__hpc_compose_complete_values job-id)"
+complete -c hpc-compose -l partition -f -n "__hpc_compose_dynamic_contains_command run; or __hpc_compose_dynamic_contains_command shell; or __hpc_compose_dynamic_contains_command notebook" -a "(__hpc_compose_complete_values partition)"
+complete -c hpc-compose -l resources -f -n "__hpc_compose_dynamic_contains_command run; or __hpc_compose_dynamic_contains_command shell; or __hpc_compose_dynamic_contains_command notebook" -a "(__hpc_compose_complete_values resources)"
 complete -c hpc-compose -l bundle -f -n "__hpc_compose_dynamic_contains_command artifacts" -a "(__hpc_compose_complete_values bundle)"
 "#;
 

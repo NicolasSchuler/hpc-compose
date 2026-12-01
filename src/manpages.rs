@@ -83,7 +83,7 @@ const EXIT_STATUS_SECTION: &[(&str, &str)] = &[
     ),
     (
         "child status",
-        "For direct-execution commands (run, alloc, shell, notebook, reach, exec) the executed child process's exit status is propagated verbatim, so scripts and CI can distinguish, for example, a test runner's exit code 2 from 5. A propagated status may coincide with a reserved code above.",
+        "For direct-execution commands (run, alloc, shell, notebook, reach) the executed child process's exit status is propagated verbatim, so scripts and CI can distinguish, for example, a test runner's exit code 2 from 5. A propagated status may coincide with a reserved code above.",
     ),
 ];
 
@@ -798,7 +798,7 @@ mod tests {
     #[test]
     fn render_page_derives_examples_from_after_help_block() {
         // Commands that ship examples only in their clap after-help (e.g. diff,
-        // test, weather) must still document them in the man page rather than
+        // test) must still document them in the man page rather than
         // rendering "No examples are documented".
         let command = Command::new("widget")
             .after_help("Examples:\n  hpc-compose widget --foo\n  hpc-compose widget --bar");

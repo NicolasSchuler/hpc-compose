@@ -7,10 +7,10 @@ use serde_json::Value;
 
 use super::model::{SubmissionBackend, SubmissionKind, SubmissionRecord};
 use super::provenance::JobProvenance;
+use super::runtime_state::FirstFailure;
 use super::scheduler::{
     PsServiceRow, QueueDiagnostics, SchedulerOptions, SchedulerStatus, probe_scheduler_status_many,
 };
-use super::stats::FirstFailure;
 use super::status::{StatusSnapshot, build_status_snapshot_with_status};
 
 /// Compact comparison between two tracked job submissions.
@@ -527,6 +527,15 @@ fn matrix_provenance_rows(records: &[SubmissionRecord], rows: &mut Vec<JobMatrix
             })
             .collect(),
     );
+    push_matrix_row_if_different(
+        rows,
+        "provenance",
+        "provenance.source_content_hash".to_string(),
+        provenances
+            .iter()
+            .map(|prov| prov.and_then(|prov| prov.source_content_hash.clone()))
+            .collect(),
+    );
     let services = provenances
         .iter()
         .flatten()
@@ -580,24 +589,61 @@ fn matrix_resource_rows(configs: &[Option<Value>], rows: &mut Vec<JobMatrixRow>)
 /// pair of records (reusing [`diff_json_values`] for path derivation, matching
 /// the pairwise config-change keying), then project each path across all runs.
 fn matrix_config_rows(configs: &[Option<Value>], rows: &mut Vec<JobMatrixRow>) {
-    let mut candidate_paths: BTreeSet<String> = BTreeSet::new();
+    let mut candidate_paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for index in 0..configs.len() {
         for other in (index + 1)..configs.len() {
             if let (Some(left), Some(right)) = (configs[index].as_ref(), configs[other].as_ref()) {
-                let mut changes = Vec::new();
-                diff_json_values("", left, right, &mut changes);
-                candidate_paths.extend(changes.into_iter().map(|change| change.path));
+                let mut current = Vec::new();
+                collect_diff_json_paths(left, right, &mut current, &mut candidate_paths);
             }
         }
     }
-    for path in candidate_paths {
-        let segments: Vec<&str> = path.split('.').collect();
+    for (path, segments) in candidate_paths {
+        let segment_refs: Vec<&str> = segments.iter().map(String::as_str).collect();
         push_matrix_row_if_different(
             rows,
             "config",
-            path.clone(),
-            project_path_across(configs, &segments),
+            path,
+            project_path_across(configs, &segment_refs),
         );
+    }
+}
+
+fn collect_diff_json_paths(
+    left: &Value,
+    right: &Value,
+    prefix: &mut Vec<String>,
+    out: &mut BTreeMap<String, Vec<String>>,
+) {
+    if left == right {
+        return;
+    }
+    match (left, right) {
+        (Value::Object(left_map), Value::Object(right_map)) => {
+            let keys = left_map
+                .keys()
+                .chain(right_map.keys())
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            for key in keys {
+                prefix.push(key.clone());
+                match (left_map.get(&key), right_map.get(&key)) {
+                    (Some(left_child), Some(right_child)) => {
+                        collect_diff_json_paths(left_child, right_child, prefix, out);
+                    }
+                    (Some(_), None) | (None, Some(_)) => {
+                        out.entry(prefix.join("."))
+                            .or_insert_with(|| prefix.clone());
+                    }
+                    (None, None) => {}
+                }
+                prefix.pop();
+            }
+        }
+        _ => {
+            out.entry(prefix.join("."))
+                .or_insert_with(|| prefix.clone());
+        }
     }
 }
 
@@ -1511,6 +1557,56 @@ mod tests {
                 .notes
                 .iter()
                 .any(|note| note.contains("secret values are redacted on both sides"))
+        );
+    }
+
+    #[test]
+    fn matrix_preserves_dotted_service_names_and_source_content_hash() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let mut left = local_diff_record(
+            tmpdir.path(),
+            "101",
+            "services:\n  api.worker-1:\n    image: app:1\n",
+        );
+        left.provenance = Some(crate::job::JobProvenance {
+            tool_version: "0.2.4".into(),
+            git: None,
+            image_refs: BTreeMap::new(),
+            source_content_hash: Some("sha256:aaa".into()),
+        });
+        let mut right = local_diff_record(
+            tmpdir.path(),
+            "102",
+            "services:\n  api.worker-1:\n    image: app:2\n",
+        );
+        right.provenance = Some(crate::job::JobProvenance {
+            tool_version: "0.2.4".into(),
+            git: None,
+            image_refs: BTreeMap::new(),
+            source_content_hash: Some("sha256:bbb".into()),
+        });
+
+        let report = build_job_matrix_report(
+            &[left, right],
+            &SchedulerOptions {
+                squeue_bin: "/definitely/not/squeue".into(),
+                sacct_bin: "/definitely/not/sacct".into(),
+            },
+        );
+        let image_row =
+            row_for(&report, "services.api.worker-1.image").expect("dotted service image row");
+        assert_eq!(
+            image_row.values,
+            vec![Some("app:1".to_string()), Some("app:2".to_string())]
+        );
+        let hash_row =
+            row_for(&report, "provenance.source_content_hash").expect("source_content_hash row");
+        assert_eq!(
+            hash_row.values,
+            vec![
+                Some("sha256:aaa".to_string()),
+                Some("sha256:bbb".to_string())
+            ]
         );
     }
 }

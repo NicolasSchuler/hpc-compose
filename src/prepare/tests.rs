@@ -1617,7 +1617,6 @@ fn sif_prepared_action_and_note_contract_covers_reuse_force_and_mounts() {
 fn helper_defaults_and_paths_cover_remaining_prepare_helpers() {
     let defaults = PrepareOptions::default();
     assert_eq!(defaults.enroot_bin, "enroot");
-    assert_eq!(defaults.huggingface_cli_bin, "huggingface-cli");
     assert!(!defaults.keep_failed_prep);
     assert!(!defaults.force_rebuild);
 
@@ -2612,7 +2611,7 @@ fn is_missing_image_error_detects_registry_rejections() {
 
 #[test]
 fn sif_prepare_points_apptainer_caches_at_the_cache_dir() {
-    // AP-I05: without these, Apptainer caches layers in $HOME and builds in /tmp.
+    // Without these env vars, Apptainer caches layers in $HOME and builds in /tmp.
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let log = tmpdir.path().join("sif-runtime.log");
     let fake = write_fake_sif_runtime(tmpdir.path(), &log);

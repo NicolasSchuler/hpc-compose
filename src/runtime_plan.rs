@@ -61,7 +61,7 @@ pub(crate) fn service_allows_configured_scratch(service: &RuntimeService) -> boo
 }
 
 /// Fingerprint sentinel recorded when a prepared local image cannot be opened or read.
-pub const UNAVAILABLE_LOCAL_IMAGE_FINGERPRINT: &str = "sha256:unavailable";
+const UNAVAILABLE_LOCAL_IMAGE_FINGERPRINT: &str = "sha256:unavailable";
 
 /// Converts a normalized [`Plan`] into a runtime plan with cache artifact paths.
 ///
@@ -186,12 +186,6 @@ pub fn base_image_path_for_backend(
     backend: RuntimeBackend,
 ) -> PathBuf {
     base_image_path_from_source_for_backend(cache_dir, &service.source, backend)
-}
-
-/// Returns the cache location for a base image given its source reference.
-#[must_use]
-pub fn base_image_path_from_source(cache_dir: &Path, source: &ImageSource) -> PathBuf {
-    base_image_path_from_source_for_backend(cache_dir, source, RuntimeBackend::Pyxis)
 }
 
 fn base_image_path_from_source_for_backend(
@@ -370,8 +364,14 @@ fn fingerprint_prepare_mount_path(host_path: &Path) -> Option<String> {
         return None;
     }
 
+    enum MountWalkEntryKind {
+        Dir,
+        Symlink,
+        File { len: u64, is_exec: bool },
+    }
+
     hasher.update(b"dir\0");
-    let mut entries: Vec<(String, PathBuf, bool, bool, u64)> = Vec::new();
+    let mut entries: Vec<(String, PathBuf, MountWalkEntryKind)> = Vec::new();
     let mut total_bytes: u64 = 0;
     let mut stack = vec![host_path.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -387,13 +387,13 @@ fn fingerprint_prepare_mount_path(host_path: &Path) -> Option<String> {
                 .to_str()?
                 .replace('\\', "/");
             if entry_type.is_dir() {
-                entries.push((rel, abs.clone(), false, true, 0));
+                entries.push((rel, abs.clone(), MountWalkEntryKind::Dir));
                 if entries.len() > MAX_MOUNT_FINGERPRINT_FILES {
                     return None;
                 }
                 stack.push(abs);
             } else if entry_type.is_symlink() {
-                entries.push((rel, abs, true, false, 0));
+                entries.push((rel, abs, MountWalkEntryKind::Symlink));
                 if entries.len() > MAX_MOUNT_FINGERPRINT_FILES {
                     return None;
                 }
@@ -403,7 +403,8 @@ fn fingerprint_prepare_mount_path(host_path: &Path) -> Option<String> {
                 if total_bytes > MAX_MOUNT_FINGERPRINT_BYTES {
                     return None;
                 }
-                entries.push((rel, abs, false, false, len));
+                let is_exec = mount_entry_is_exec(&entry_meta);
+                entries.push((rel, abs, MountWalkEntryKind::File { len, is_exec }));
                 if entries.len() > MAX_MOUNT_FINGERPRINT_FILES {
                     return None;
                 }
@@ -414,27 +415,26 @@ fn fingerprint_prepare_mount_path(host_path: &Path) -> Option<String> {
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
-    for (rel, abs, is_symlink, is_dir, len) in entries {
+    for (rel, abs, kind) in entries {
         hasher.update(rel.as_bytes());
         hasher.update([0]);
-        if is_dir {
-            hasher.update(b"d\0");
-        } else if is_symlink {
-            let target = fs::read_link(&abs).ok()?;
-            hasher.update(b"l\0");
-            hasher.update(target.to_string_lossy().as_bytes());
-            hasher.update([0]);
-        } else {
-            let file_meta = fs::symlink_metadata(&abs).ok()?;
-            hasher.update(if mount_entry_is_exec(&file_meta) {
-                b"x\0"
-            } else {
-                b"f\0"
-            });
-            hasher.update(len.to_le_bytes());
-            let streamed = stream_file_into_hasher(&abs, &mut hasher, len)?;
-            if streamed != len {
-                return None;
+        match kind {
+            MountWalkEntryKind::Dir => {
+                hasher.update(b"d\0");
+            }
+            MountWalkEntryKind::Symlink => {
+                let target = fs::read_link(&abs).ok()?;
+                hasher.update(b"l\0");
+                hasher.update(target.to_string_lossy().as_bytes());
+                hasher.update([0]);
+            }
+            MountWalkEntryKind::File { len, is_exec } => {
+                hasher.update(if is_exec { b"x\0" } else { b"f\0" });
+                hasher.update(len.to_le_bytes());
+                let streamed = stream_file_into_hasher(&abs, &mut hasher, len)?;
+                if streamed != len {
+                    return None;
+                }
             }
         }
     }
@@ -501,7 +501,7 @@ fn local_image_fingerprint_for_source(source: &ImageSource) -> Option<String> {
 /// [`UNAVAILABLE_LOCAL_IMAGE_FINGERPRINT`] and prepare later reports the actionable
 /// filesystem error.
 #[must_use]
-pub fn fingerprint_local_image(path: &Path) -> String {
+fn fingerprint_local_image(path: &Path) -> String {
     let Ok(mut file) = File::open(path) else {
         return UNAVAILABLE_LOCAL_IMAGE_FINGERPRINT.to_string();
     };

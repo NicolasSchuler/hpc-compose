@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use crate::commands::confirm;
 use crate::output::{OUTPUT_SCHEMA_VERSION, resolve_output_format};
-pub(crate) use crate::output::{
+use crate::output::{
     WorkspaceAllocateOutput, WorkspaceExtendOutput, WorkspaceReleaseOutput, WorkspaceStatusOutput,
 };
 

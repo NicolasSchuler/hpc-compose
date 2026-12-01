@@ -210,7 +210,7 @@ fn unused_cache_manifests(cache_dir: &Path, plan: &RuntimePlan) -> Result<Vec<Ca
 
 /// Returns the artifact paths referenced by a runtime plan.
 #[must_use]
-pub fn referenced_artifacts(plan: &RuntimePlan) -> HashSet<PathBuf> {
+pub(super) fn referenced_artifacts(plan: &RuntimePlan) -> HashSet<PathBuf> {
     let mut referenced = HashSet::new();
     for service in &plan.ordered_services {
         if !matches!(service.source, ImageSource::Host)

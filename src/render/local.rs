@@ -43,11 +43,6 @@ impl Default for LocalRenderOptions {
     }
 }
 
-/// Renders a local launcher script that reuses the normal runtime orchestration.
-pub fn render_local_script(plan: &RuntimePlan, job_id: &str, enroot_bin: &str) -> Result<String> {
-    render_local_script_with_options(plan, job_id, enroot_bin, &LocalRenderOptions::default())
-}
-
 /// Renders a local launcher script with explicit local-supervisor options.
 pub fn render_local_script_with_options(
     plan: &RuntimePlan,

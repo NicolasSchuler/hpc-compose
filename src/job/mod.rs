@@ -39,6 +39,8 @@ mod watchdog;
 #[cfg(test)]
 use artifacts::{copy_path_recursive, remove_existing_destination, resolve_export_dir};
 #[cfg(test)]
+use checkpoints::audit_attempt_history;
+#[cfg(test)]
 use logs::read_new_lines;
 #[cfg(test)]
 use model::SUBMISSION_SCHEMA_VERSION;
@@ -49,17 +51,13 @@ use stats::{load_sampler_snapshot, parse_sstat_output, probe_step_stats};
 
 pub use accounting::{AccountingRow, AccountingSnapshot, AccountingSummary};
 pub use artifacts::{
-    ArtifactBundleManifest, ArtifactBundleProvenance, ArtifactEntryMetadata, ArtifactExportOptions,
-    ArtifactExportReport, ArtifactManifest, BundleExportReport, artifact_manifest_path_for_record,
+    ArtifactBundleManifest, ArtifactEntryMetadata, ArtifactExportOptions, ArtifactExportReport,
+    ArtifactManifest, BundleExportReport, artifact_manifest_path_for_record,
     artifact_payload_dir_for_record, artifacts_dir_for_record, export_artifacts,
-};
-pub use checkpoints::{
-    CheckpointAttempt, CheckpointAttemptService, CheckpointHistory, collect_checkpoint_history,
 };
 pub use cleanup::{
     CleanupJobReport, CleanupMode, CleanupReport, DeepCleanupDetails, OrphanRuntimeDirReport,
-    build_cleanup_report, build_deep_cleanup_report, clean_all_except_latest, clean_by_age,
-    run_cleanup_report, run_deep_cleanup_report,
+    build_cleanup_report, build_deep_cleanup_report, run_cleanup_report, run_deep_cleanup_report,
 };
 pub(crate) use config_snapshot::effective_config_snapshot_yaml;
 pub use diff::{
@@ -72,7 +70,9 @@ pub use logs::{
     LogPrintOptions, WatchOutcome, parse_log_since_duration, parse_queue_warn_after_duration,
     print_logs, selected_service_logs, wait_for_job_start, watch_submission,
 };
-pub(crate) use logs::{poll_interval as logs_poll_interval, tail_lines};
+pub(crate) use logs::{
+    parse_compact_duration_for_flag, poll_interval as logs_poll_interval, tail_lines,
+};
 pub use metrics_probe::{
     MetricsProbeOptions, MetricsProbeReport, build_metrics_probe_report,
     serialize_metrics_probe_report, validate_metrics_probe_options,
@@ -81,7 +81,7 @@ pub use model::{
     RequestedWalltime, SchedulerSource, SubmissionBackend, SubmissionKind, SubmissionRecord,
     SubmissionRecordBuildOptions,
 };
-pub use provenance::{GitProvenance, JobProvenance, collect_provenance, read_git_provenance};
+pub use provenance::{GitProvenance, JobProvenance, collect_provenance};
 pub use ps::{PsSnapshot, build_ps_snapshot};
 pub use record::{
     JobInventoryEntry, JobInventoryScan, build_submission_record,
@@ -92,6 +92,7 @@ pub use record::{
     persist_submission_record, remove_submission_record, runtime_job_root_for_record,
     scan_job_inventory, scan_job_records, state_path_for_record, write_submission_record,
 };
+pub use runtime_state::FirstFailure;
 pub use sampler_protocol::load_collector_coverage_summaries;
 pub(crate) use scheduler::cancel_job;
 pub(crate) use scheduler::pid_is_running;
@@ -104,9 +105,9 @@ pub use scheduler::{
     walltime_progress_percent,
 };
 pub use stats::{
-    CpuNodeSample, CpuSnapshot, CpuSummary, FirstFailure, GpuDeviceSample, GpuNodeSummary,
-    GpuProcessSample, GpuSnapshot, SamplerSnapshot, SlurmSamplerSnapshot, StatsOptions,
-    StatsSnapshot, build_stats_snapshot, build_stats_snapshot_with_status,
+    CpuNodeSample, CpuSnapshot, CpuSummary, GpuDeviceSample, GpuNodeSummary, GpuProcessSample,
+    GpuSnapshot, SamplerSnapshot, SlurmSamplerSnapshot, StatsOptions, StatsSnapshot,
+    build_stats_snapshot, build_stats_snapshot_with_status,
 };
 pub use status::{
     StatusSnapshot, StatusVerificationCheck, StatusVerificationReport, build_status_snapshot,

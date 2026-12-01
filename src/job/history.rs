@@ -9,16 +9,16 @@ use super::scheduler::JobState;
 use crate::runtime_plan::RuntimePlan;
 use crate::spec::gres_gpu_count;
 
-/// Allocations at or above this many nodes count as large (AP-J01).
+/// Allocations at or above this many nodes count as large.
 const LARGE_NODES: u32 = 4;
-/// Allocations at or above this many GPUs count as large (AP-J01).
+/// Allocations at or above this many GPUs count as large.
 const LARGE_GPUS: u32 = 8;
 
 /// Advice for a submission of `plan`, whose effective configuration is
 /// `config_yaml`, from the spec's tracked Slurm history:
 ///
-/// - AP-J01: a large allocation whose exact configuration has never completed;
-/// - AP-B34: the last run of the unchanged configuration failed, so the
+/// - warns on a large allocation whose exact configuration has never completed;
+/// - warns when the last run of the unchanged configuration failed, so the
 ///   resubmission is likely to fail the same way.
 #[must_use]
 pub fn submission_history_advice(
@@ -124,13 +124,13 @@ mod tests {
         fs::write(&spec, "services: {}\n").expect("spec");
         let config = "x-slurm:\n  nodes: 8\n";
 
-        // AP-J01: eight nodes, nothing has run yet.
+        // Eight nodes, nothing has run yet.
         let advice = submission_history_advice(&spec, &plan(8), config);
         assert_eq!(advice.len(), 1, "{advice:?}");
         assert!(advice[0].contains("no completed run yet"));
         assert!(submission_history_advice(&spec, &plan(1), config).is_empty());
 
-        // AP-B34: the previous run of the same configuration failed.
+        // The previous run of the same configuration failed.
         let mut record = build_submission_record(
             &spec,
             tmpdir.path(),

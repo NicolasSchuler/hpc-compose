@@ -4334,7 +4334,7 @@ fn slurm_config_rejects_newlines_in_sbatch_fields() {
         ..SlurmConfig::default()
     };
     let err = config.validate().expect_err("newline in job_name");
-    assert!(err.to_string().contains("x-slurm.job-name"));
+    assert!(err.to_string().contains("x-slurm.job_name"));
 
     let config = SlurmConfig {
         partition: Some("bad\0partition".to_string()),
@@ -4656,6 +4656,16 @@ fn slurm_time_limit_accepts_valid_forms() {
     assert_eq!(
         parse_slurm_time_limit("1-12").expect("D-HH"),
         86_400 + 12 * 3_600
+    );
+    // Explicit 0-day prefix still uses D-HH / D-HH:MM (hours, not minutes).
+    assert_eq!(parse_slurm_time_limit("0-12").expect("0-HH"), 12 * 3_600);
+    assert_eq!(
+        parse_slurm_time_limit("0-12:30").expect("0-HH:MM"),
+        12 * 3_600 + 30 * 60
+    );
+    assert_eq!(
+        parse_slurm_time_limit("0-12:30:15").expect("0-HH:MM:SS"),
+        12 * 3_600 + 30 * 60 + 15
     );
     // Leading field is unbounded: large minutes (MM) and large hours (HH:MM:SS).
     assert_eq!(parse_slurm_time_limit("90").expect("MM > 59"), 90 * 60);

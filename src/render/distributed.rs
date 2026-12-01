@@ -176,71 +176,55 @@ pub(super) fn render_mpi_hostfile_helper(out: &mut String) {
     out.push_str("}\n\n");
 }
 
+const DIST_NODE_RANK_SHELL_HELPERS: &str = r#"hpc_compose_current_node() {
+  if [ -n "${SLURMD_NODENAME:-}" ]; then
+    printf '%s' "$SLURMD_NODENAME"
+  elif [ -n "${HOSTNAME:-}" ]; then
+    printf '%s' "$HOSTNAME"
+  else
+    hostname
+  fi
+}
+hpc_compose_dist_node_rank() {
+  current_node="$(hpc_compose_current_node)"
+  rank=0
+  for node in ${HPC_COMPOSE_SERVICE_NODELIST:-}; do
+    if [ "$node" = "$current_node" ]; then
+      printf '%s' "$rank"
+      return 0
+    fi
+    rank=$((rank + 1))
+  done
+  printf '%s' "${SLURM_NODEID:-0}"
+}"#;
+
 pub(super) fn distributed_env_wrapper_body() -> String {
-    r#"#!/bin/sh
+    format!(
+        r#"#!/bin/sh
 set -u
 if [ "$#" -eq 0 ]; then
   echo "distributed environment wrapper has no command to run" >&2
   exit 127
 fi
-hpc_compose_current_node() {
-  if [ -n "${SLURMD_NODENAME:-}" ]; then
-    printf '%s' "$SLURMD_NODENAME"
-  elif [ -n "${HOSTNAME:-}" ]; then
-    printf '%s' "$HOSTNAME"
-  else
-    hostname
-  fi
-}
-hpc_compose_dist_node_rank() {
-  current_node="$(hpc_compose_current_node)"
-  rank=0
-  for node in ${HPC_COMPOSE_SERVICE_NODELIST:-}; do
-    if [ "$node" = "$current_node" ]; then
-      printf '%s' "$rank"
-      return 0
-    fi
-    rank=$((rank + 1))
-  done
-  printf '%s' "${SLURM_NODEID:-0}"
-}
-export HPC_COMPOSE_DIST_NODE_RANK="${HPC_COMPOSE_DIST_NODE_RANK:-$(hpc_compose_dist_node_rank)}"
-export HPC_COMPOSE_DIST_LOCAL_RANK="${HPC_COMPOSE_DIST_LOCAL_RANK:-${SLURM_LOCALID:-0}}"
-export HPC_COMPOSE_DIST_GLOBAL_RANK="${HPC_COMPOSE_DIST_GLOBAL_RANK:-${SLURM_PROCID:-0}}"
+{DIST_NODE_RANK_SHELL_HELPERS}
+export HPC_COMPOSE_DIST_NODE_RANK="${{HPC_COMPOSE_DIST_NODE_RANK:-$(hpc_compose_dist_node_rank)}}"
+export HPC_COMPOSE_DIST_LOCAL_RANK="${{HPC_COMPOSE_DIST_LOCAL_RANK:-${{SLURM_LOCALID:-0}}}}"
+export HPC_COMPOSE_DIST_GLOBAL_RANK="${{HPC_COMPOSE_DIST_GLOBAL_RANK:-${{SLURM_PROCID:-0}}}}"
 exec "$@"
 "#
-    .to_string()
+    )
 }
 
 pub(super) fn distributed_rank_task_prolog_body() -> String {
-    r#"#!/bin/sh
+    format!(
+        r#"#!/bin/sh
 set -u
-hpc_compose_current_node() {
-  if [ -n "${SLURMD_NODENAME:-}" ]; then
-    printf '%s' "$SLURMD_NODENAME"
-  elif [ -n "${HOSTNAME:-}" ]; then
-    printf '%s' "$HOSTNAME"
-  else
-    hostname
-  fi
-}
-hpc_compose_dist_node_rank() {
-  current_node="$(hpc_compose_current_node)"
-  rank=0
-  for node in ${HPC_COMPOSE_SERVICE_NODELIST:-}; do
-    if [ "$node" = "$current_node" ]; then
-      printf '%s' "$rank"
-      return 0
-    fi
-    rank=$((rank + 1))
-  done
-  printf '%s' "${SLURM_NODEID:-0}"
-}
-printf 'export HPC_COMPOSE_DIST_NODE_RANK=%s\n' "${HPC_COMPOSE_DIST_NODE_RANK:-$(hpc_compose_dist_node_rank)}"
-printf 'export HPC_COMPOSE_DIST_LOCAL_RANK=%s\n' "${HPC_COMPOSE_DIST_LOCAL_RANK:-${SLURM_LOCALID:-0}}"
-printf 'export HPC_COMPOSE_DIST_GLOBAL_RANK=%s\n' "${HPC_COMPOSE_DIST_GLOBAL_RANK:-${SLURM_PROCID:-0}}"
+{DIST_NODE_RANK_SHELL_HELPERS}
+printf 'export HPC_COMPOSE_DIST_NODE_RANK=%s\n' "${{HPC_COMPOSE_DIST_NODE_RANK:-$(hpc_compose_dist_node_rank)}}"
+printf 'export HPC_COMPOSE_DIST_LOCAL_RANK=%s\n' "${{HPC_COMPOSE_DIST_LOCAL_RANK:-${{SLURM_LOCALID:-0}}}}"
+printf 'export HPC_COMPOSE_DIST_GLOBAL_RANK=%s\n' "${{HPC_COMPOSE_DIST_GLOBAL_RANK:-${{SLURM_PROCID:-0}}}}"
 "#
-    .to_string()
+    )
 }
 
 pub(super) fn mpi_hostfile_slots(service: &RuntimeService) -> Option<u32> {

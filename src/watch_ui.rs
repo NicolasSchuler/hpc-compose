@@ -98,14 +98,15 @@ fn env_bool(name: &str) -> Option<bool> {
     std::env::var_os(name).map(|value| value != OsStr::new("0"))
 }
 
-/// Resolved watch/replay display preferences threaded into the loops.
-#[derive(Debug, Clone, Copy)]
+/// Resolved watch display preferences threaded into the loop.
+#[derive(Debug, Clone)]
 pub(crate) struct WatchPrefs {
     pub(crate) sort: ServiceSort,
     pub(crate) wrap: bool,
     pub(crate) data_refresh: Duration,
     pub(crate) metrics_refresh: Duration,
     pub(crate) mouse: bool,
+    pub(crate) sstat_bin: String,
 }
 
 impl Default for WatchPrefs {
@@ -116,6 +117,7 @@ impl Default for WatchPrefs {
             data_refresh: DATA_REFRESH_INTERVAL,
             metrics_refresh: METRICS_REFRESH_INTERVAL,
             mouse: false,
+            sstat_bin: "sstat".to_string(),
         }
     }
 }
@@ -146,7 +148,16 @@ impl WatchPrefs {
             mouse: env_bool(WATCH_MOUSE_ENV)
                 .or(settings.mouse)
                 .unwrap_or(false),
+            sstat_bin: "sstat".to_string(),
         }
+    }
+
+    /// Resolves prefs from a full [`ResolvedContext`](hpc_compose::context::ResolvedContext),
+    /// threading its configured `sstat` binary override into the background metrics probe.
+    pub(crate) fn from_context(context: &hpc_compose::context::ResolvedContext) -> Self {
+        let mut prefs = Self::resolve(&context.watch);
+        prefs.sstat_bin = context.binaries.sstat.value.clone();
+        prefs
     }
 }
 
@@ -734,18 +745,13 @@ impl Drop for WatchWorker {
 /// so keystrokes and redraw never wait on a scheduler probe.
 fn run_watch_worker(
     record: SubmissionRecord,
-    options: SchedulerOptions,
+    stats_options: StatsOptions,
     data_refresh: Duration,
     metrics_refresh: Duration,
     initial_scheduler: SchedulerStatus,
     tx: mpsc::Sender<WatchWorkerMsg>,
     shutdown: Arc<AtomicBool>,
 ) {
-    let stats_options = StatsOptions {
-        scheduler: options.clone(),
-        sstat_bin: "sstat".to_string(),
-        accounting: false,
-    };
     // The UI thread already fetched an initial snapshot synchronously, so start
     // the data timer now. Seed the metrics timer in the past so the first metrics
     // line is produced immediately, mirroring the old inline cadence.
@@ -759,7 +765,11 @@ fn run_watch_worker(
     let mut last_scheduler = initial_scheduler;
     while !shutdown.load(Ordering::Relaxed) {
         if last_data.elapsed() >= data_refresh {
-            let snapshot = build_ps_snapshot(&record.compose_file, Some(&record.job_id), &options);
+            let snapshot = build_ps_snapshot(
+                &record.compose_file,
+                Some(&record.job_id),
+                &stats_options.scheduler,
+            );
             if let Ok(snapshot) = &snapshot {
                 last_scheduler = snapshot.scheduler.clone();
             }
@@ -843,14 +853,18 @@ fn run_watch_ui_loop(
         shutdown: Arc::clone(&worker_shutdown),
         handle: Some({
             let record = record.clone();
-            let options = options.clone();
+            let stats_options = StatsOptions {
+                scheduler: options.clone(),
+                sstat_bin: prefs.sstat_bin.clone(),
+                accounting: false,
+            };
             let initial_scheduler = snapshot.scheduler.clone();
             std::thread::Builder::new()
                 .name("hpc-watch-probe".to_string())
                 .spawn(move || {
                     run_watch_worker(
                         record,
-                        options,
+                        stats_options,
                         data_refresh,
                         metrics_refresh,
                         initial_scheduler,
@@ -1309,12 +1323,11 @@ enum WatchInput {
     Search(SearchKey),
 }
 
-/// Source of user input for the watch and replay loops.
+/// Source of user input for the watch loop.
 ///
 /// Production code polls the real terminal through crossterm. Tests inject a
-/// scripted source so the loops' state transitions (navigation, search,
-/// scrolling, replay playback) can be exercised deterministically without a
-/// TTY.
+/// scripted source so the loop's state transitions (navigation, search,
+/// scrolling) can be exercised deterministically without a TTY.
 trait WatchEventSource {
     /// Returns the next input event, waiting up to `timeout` for one.
     ///
@@ -1345,7 +1358,7 @@ fn read_watch_event(timeout: Duration, mode: InputMode) -> Result<Option<WatchIn
 
 /// Maps a mouse event to a watch action. Only the scroll wheel is wired (to the
 /// log pane); other mouse events are ignored. Mouse events only arrive when
-/// capture is opted in (see [`watch_mouse_enabled`]).
+/// capture is opted in (via `WatchPrefs::mouse` / `HPC_COMPOSE_WATCH_MOUSE`).
 fn map_mouse_event(kind: MouseEventKind) -> Option<WatchInput> {
     match kind {
         MouseEventKind::ScrollUp => Some(WatchInput::Normal(WatchKey::PageUp)),
@@ -2579,7 +2592,7 @@ fn pane_separator() -> &'static str {
 
 /// Incremental terminal renderer.
 ///
-/// The watch and replay loops repaint on every input-poll tick (~10 Hz), but
+/// The watch loop repaints on every input-poll tick (~10 Hz), but
 /// the rendered frame is usually identical between ticks. A naive
 /// `Clear(All)` + full repaint each tick causes visible flicker and, over SSH
 /// (the common HPC case), streams a full screen of bytes continuously for a
@@ -2673,15 +2686,6 @@ fn initial_selected_index(snapshot: &PsSnapshot, initial_service: Option<&str>) 
     }
 }
 
-#[cfg(test)]
-fn clamp_selected_index(snapshot: &PsSnapshot, selected_index: usize) -> usize {
-    if snapshot.services.is_empty() {
-        0
-    } else {
-        selected_index.min(snapshot.services.len() - 1)
-    }
-}
-
 fn clamp_selected_index_raw(services: &[&PsServiceRow], selected_index: usize) -> usize {
     if services.is_empty() {
         0
@@ -2710,47 +2714,6 @@ enum SearchKey {
     Clear,
     Submit,
     Cancel,
-}
-
-#[cfg(test)]
-fn parse_search_keys(buffer: &mut Vec<u8>) -> Vec<SearchKey> {
-    let mut keys = Vec::new();
-    let mut index = 0;
-    while index < buffer.len() {
-        match buffer[index] {
-            0x7f | 0x08 => {
-                keys.push(SearchKey::Backspace);
-                index += 1;
-            }
-            b'\n' | b'\r' => {
-                keys.push(SearchKey::Submit);
-                index += 1;
-            }
-            0x15 => {
-                keys.push(SearchKey::Clear);
-                index += 1;
-            }
-            0x1b => {
-                keys.push(SearchKey::Cancel);
-                let mut consume = 1;
-                if buffer.len() > index + 1 && buffer[index + 1] == b'[' {
-                    consume = 3.min(buffer.len() - index);
-                }
-                index += consume;
-            }
-            byte if (0x20..0x7f).contains(&byte) => {
-                keys.push(SearchKey::Char(byte as char));
-                index += 1;
-            }
-            _ => {
-                index += 1;
-            }
-        }
-    }
-    if index > 0 {
-        buffer.drain(0..index);
-    }
-    keys
 }
 
 fn log_capacity(height: usize) -> usize {
@@ -2913,121 +2876,6 @@ fn parse_terminal_env_size(value: Option<&str>, default: usize) -> usize {
     value
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(default)
-}
-
-#[cfg(test)]
-fn parse_keys(buffer: &mut Vec<u8>) -> Vec<WatchKey> {
-    let mut keys = Vec::new();
-    let mut index = 0;
-    while index < buffer.len() {
-        match buffer[index] {
-            b'q' => {
-                keys.push(WatchKey::Quit);
-                index += 1;
-            }
-            b'j' => {
-                keys.push(WatchKey::Down);
-                index += 1;
-            }
-            b'k' => {
-                keys.push(WatchKey::Up);
-                index += 1;
-            }
-            b'g' => {
-                keys.push(WatchKey::First);
-                index += 1;
-            }
-            b'G' => {
-                keys.push(WatchKey::Last);
-                index += 1;
-            }
-            b'\t' => {
-                keys.push(WatchKey::Tab);
-                index += 1;
-            }
-            b' ' => {
-                keys.push(WatchKey::TogglePause);
-                index += 1;
-            }
-            b'a' => {
-                keys.push(WatchKey::ToggleAllLogs);
-                index += 1;
-            }
-            b'd' => {
-                keys.push(WatchKey::DebugHint);
-                index += 1;
-            }
-            b'l' => {
-                keys.push(WatchKey::LogsHint);
-                index += 1;
-            }
-            b's' => {
-                keys.push(WatchKey::StatsHint);
-                index += 1;
-            }
-            b'?' => {
-                keys.push(WatchKey::Help);
-                index += 1;
-            }
-            b'/' => {
-                keys.push(WatchKey::Search);
-                index += 1;
-            }
-            0x1b if buffer.len().saturating_sub(index) < 3 => break,
-            0x1b if buffer.len().saturating_sub(index) >= 3
-                && buffer[index + 1] == b'['
-                && buffer[index + 2] == b'A' =>
-            {
-                keys.push(WatchKey::Up);
-                index += 3;
-            }
-            0x1b if buffer.len().saturating_sub(index) >= 3
-                && buffer[index + 1] == b'['
-                && buffer[index + 2] == b'B' =>
-            {
-                keys.push(WatchKey::Down);
-                index += 3;
-            }
-            0x1b if buffer.len().saturating_sub(index) >= 4
-                && buffer[index + 1] == b'['
-                && buffer[index + 2] == b'5'
-                && buffer[index + 3] == b'~' =>
-            {
-                keys.push(WatchKey::PageUp);
-                index += 4;
-            }
-            0x1b if buffer.len().saturating_sub(index) >= 4
-                && buffer[index + 1] == b'['
-                && buffer[index + 2] == b'6'
-                && buffer[index + 3] == b'~' =>
-            {
-                keys.push(WatchKey::PageDown);
-                index += 4;
-            }
-            0x1b if buffer.len().saturating_sub(index) >= 4
-                && buffer[index + 1] == b'['
-                && buffer[index + 2] == b'F'
-                && buffer[index + 3] == b'~' =>
-            {
-                keys.push(WatchKey::End);
-                index += 4;
-            }
-            0x1b if buffer.len().saturating_sub(index) >= 3
-                && buffer[index + 1] == b'['
-                && buffer[index + 2] == b'F' =>
-            {
-                keys.push(WatchKey::End);
-                index += 3;
-            }
-            _ => {
-                index += 1;
-            }
-        }
-    }
-    if index > 0 {
-        buffer.drain(0..index);
-    }
-    keys
 }
 
 fn read_new_lines(path: &Path, offset: &mut u64, pending: &mut String) -> Result<Vec<String>> {

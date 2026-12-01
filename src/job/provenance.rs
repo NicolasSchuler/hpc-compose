@@ -38,18 +38,6 @@ pub struct JobProvenance {
     pub source_content_hash: Option<String>,
 }
 
-impl JobProvenance {
-    /// Returns this provenance with the working-tree source snapshot's content
-    /// hash attached (the CAS key from [`crate::cache::source::stage_source`]).
-    /// Used by the approval-gated submit path; provenance *collection* itself
-    /// stays static-safe and never stages.
-    #[must_use]
-    pub fn with_source_content_hash(mut self, hash: Option<String>) -> Self {
-        self.source_content_hash = hash;
-        self
-    }
-}
-
 /// Collects provenance for a submission: the tool version, the git state of
 /// `repo_root` (when it is a working tree), and the per-service image refs.
 #[must_use]
@@ -70,7 +58,7 @@ pub fn collect_provenance(
 /// `None` on ANY failure (not a git repo, git missing, no commit, command
 /// error) so a fabricated SHA is never written.
 #[must_use]
-pub fn read_git_provenance(repo_root: &Path) -> Option<GitProvenance> {
+fn read_git_provenance(repo_root: &Path) -> Option<GitProvenance> {
     let sha = git_output(repo_root, &["rev-parse", "HEAD"])?;
     if sha.trim().is_empty() {
         return None;
@@ -157,8 +145,9 @@ mod tests {
             "None source hash must be omitted: {json}"
         );
 
-        // The builder attaches it, and it round-trips.
-        let pinned = prov.with_source_content_hash(Some("abc123".into()));
+        // Setting source_content_hash serializes it and round-trips cleanly.
+        let mut pinned = prov;
+        pinned.source_content_hash = Some("abc123".into());
         assert_eq!(pinned.source_content_hash.as_deref(), Some("abc123"));
         let json = serde_json::to_string(&pinned).expect("serialize some");
         assert!(json.contains("source_content_hash"));

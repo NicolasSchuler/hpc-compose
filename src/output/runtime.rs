@@ -1,17 +1,9 @@
-#![allow(unused_imports)]
-
 use std::path::PathBuf;
 
+use anyhow::{Context, Result};
+use hpc_compose::cli::OutputFormat;
+use hpc_compose::job::SubmissionBackend;
 use serde::Serialize;
-
-use crate::output;
-
-pub(crate) use super::{
-    CancelOutput, SubmitOutput, finish_watch, print_artifact_export_report, print_cleanup_report,
-    print_job_diff_report, print_job_inventory_scan, print_ps_snapshot, print_stats_snapshot,
-    print_status_snapshot, print_submit_details, write_stats_snapshot_csv,
-    write_stats_snapshot_jsonl,
-};
 
 /// Machine-readable output for `pull --format json`.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -113,4 +105,114 @@ pub(crate) struct DebugReport {
     pub(crate) notes: Vec<String>,
     pub(crate) recommendation: String,
     pub(crate) preflight: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub(crate) struct SmokePhase {
+    pub(crate) name: &'static str,
+    pub(crate) status: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, schemars::JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SmokeTestMode {
+    Smoke,
+    Preemption,
+}
+
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub(crate) struct SmokeServiceResult {
+    pub(crate) service_name: String,
+    pub(crate) appeared: bool,
+    pub(crate) launched: bool,
+    pub(crate) readiness_configured: bool,
+    pub(crate) ready: bool,
+    pub(crate) completed_successfully: bool,
+    pub(crate) last_exit_code: Option<i32>,
+    pub(crate) status: Option<String>,
+    pub(crate) failures: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub(crate) struct PreemptionTestSummary {
+    pub(crate) signal: String,
+    pub(crate) signal_target: &'static str,
+    pub(crate) grace_seconds: u64,
+    pub(crate) observed_attempt: Option<u32>,
+    pub(crate) observed_is_resume: Option<bool>,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub(crate) struct SmokeTestOutput {
+    pub(crate) schema_version: u32,
+    pub(crate) mode: SmokeTestMode,
+    pub(crate) ok: bool,
+    pub(crate) backend: SubmissionBackend,
+    pub(crate) compose_file: PathBuf,
+    pub(crate) job_id: String,
+    pub(crate) script_path: PathBuf,
+    pub(crate) timeout_seconds: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) preemption: Option<PreemptionTestSummary>,
+    pub(crate) phases: Vec<SmokePhase>,
+    pub(crate) services: Vec<SmokeServiceResult>,
+    pub(crate) failure_reason: Option<String>,
+}
+
+pub(crate) fn render_smoke_text(report: &SmokeTestOutput) -> String {
+    let mut lines = Vec::new();
+    let label = match report.mode {
+        SmokeTestMode::Smoke => "smoke test",
+        SmokeTestMode::Preemption => "preemption test",
+    };
+    if report.ok {
+        lines.push(format!("{label} passed: {}", report.job_id));
+    } else {
+        lines.push(format!("{label} failed: {}", report.job_id));
+        if let Some(reason) = &report.failure_reason {
+            lines.push(format!("reason: {reason}"));
+        }
+    }
+    lines.push(format!("script: {}", report.script_path.display()));
+    if let Some(preemption) = &report.preemption {
+        lines.push(format!(
+            "preemption: signal={} target={} grace={}s observed_attempt={} is_resume={}",
+            preemption.signal,
+            preemption.signal_target,
+            preemption.grace_seconds,
+            preemption
+                .observed_attempt
+                .map_or_else(|| "unknown".to_string(), |attempt| attempt.to_string()),
+            preemption
+                .observed_is_resume
+                .map_or_else(|| "unknown".to_string(), |is_resume| is_resume.to_string())
+        ));
+    }
+    for service in &report.services {
+        let state = if service.failures.is_empty() {
+            "ok".to_string()
+        } else {
+            service.failures.join("; ")
+        };
+        lines.push(format!("service {}: {state}", service.service_name));
+    }
+    lines.join("\n")
+}
+
+pub(crate) fn print_smoke_output(
+    output_format: OutputFormat,
+    report: &SmokeTestOutput,
+) -> Result<()> {
+    match output_format {
+        OutputFormat::Text => {
+            println!("{}", render_smoke_text(report));
+        }
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                super::to_pretty_json(report).context("failed to serialize smoke test output")?
+            );
+        }
+    }
+    Ok(())
 }

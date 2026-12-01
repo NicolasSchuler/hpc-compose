@@ -621,8 +621,8 @@ fn job_root_is_baked_literal_when_runtime_root_is_provided() {
 #[test]
 fn allocation_cpus_per_task_reaches_steps_on_every_slurm_version() {
     // Regression: Slurm 22.05-23.02 no longer passes the allocation's
-    // --cpus-per-task to srun, so steps without their own value ran on the
-    // default single CPU while rightsize assumed the allocation value.
+    // --cpus-per-task to srun, so steps without their own value would
+    // silently run on the default single CPU instead of the allocation value.
     let mut plan = RuntimePlan {
         name: "demo".into(),
         cache_dir: PathBuf::from("/shared/cache"),
@@ -4312,8 +4312,8 @@ fn spans_include_the_comment_line_when_comments_are_enabled() {
 
 #[test]
 fn render_adds_launch_defaults_that_the_spec_can_override() {
-    // AP-D28, AP-J23, AP-I04: OMP_NUM_THREADS follows cpus_per_task, Python
-    // output is unbuffered and TMPDIR follows the job scratch directory.
+    // OMP_NUM_THREADS follows cpus_per_task, Python output is unbuffered, and
+    // TMPDIR follows the job scratch directory.
     let mut plan = signal_plan(SlurmConfig {
         cpus_per_task: Some(8),
         scratch: Some(ScratchConfig {
@@ -4382,7 +4382,7 @@ fn render_adds_launch_defaults_that_the_spec_can_override() {
 
 #[test]
 fn render_restores_step_export_after_restrictive_raw_export() {
-    // AP-A33: sbatch hands --export=NONE to every srun through SLURM_EXPORT_ENV.
+    // sbatch hands --export=NONE to every srun through SLURM_EXPORT_ENV.
     for (arg, reset) in [
         ("--export=NONE", true),
         ("--export=PATH,HOME", true),
@@ -4403,8 +4403,8 @@ fn render_restores_step_export_after_restrictive_raw_export() {
 
 #[test]
 fn render_reports_allocation_context_and_service_times() {
-    // AP-J26 and AP-J27: the batch output names the allocation at the start
-    // and each service's wall time at the end.
+    // The batch output names the allocation at the start and each service's
+    // wall time at the end.
     let script = render_script(&signal_plan(SlurmConfig::default())).expect("script");
     assert!(script.contains("echo \"[hpc-compose] job ${SLURM_JOB_ID:-local}: "));
     assert!(script.contains("report_service_times() {\n"));

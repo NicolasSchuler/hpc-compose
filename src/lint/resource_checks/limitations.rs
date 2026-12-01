@@ -4,10 +4,12 @@ use std::collections::BTreeSet;
 
 use crate::findings::{AnalysisLimitation, LimitationScope};
 
-use super::{
-    ARITHMETIC_OVERFLOW, INCOMPLETE_PLACEMENT, INCOMPLETE_RESOURCES, OPAQUE_OPTIONS,
-    UNKNOWN_OPENMP, UNKNOWN_OPENMP_OVERRIDES,
-};
+const INCOMPLETE_RESOURCES: &str = "Resource request analysis: some CPU/GPU comparisons are unavailable because explicit resource bounds or task counts are missing, inherited, or ambiguous; omitted requests are not treated as zero.";
+const INCOMPLETE_PLACEMENT: &str = "Per-node request analysis: some comparisons are unavailable because node selection or tasks per node are not explicit; total requests are not divided equally across nodes.";
+const OPAQUE_OPTIONS: &str = "Resource request analysis: opaque raw Slurm options make the affected resource comparisons unknown.";
+const ARITHMETIC_OVERFLOW: &str = "Resource request analysis: arithmetic exceeding the u64 range makes the affected comparison unknown.";
+const UNKNOWN_OPENMP: &str = "OpenMP thread analysis: a supplied OMP_NUM_THREADS value is not a positive scalar integer (for example a nested list or unresolved expression); its thread count is unknown.";
+const UNKNOWN_OPENMP_OVERRIDES: &str = "OpenMP thread analysis: raw Slurm options or CPUs-per-GPU settings leave environment forwarding or CPU semantics unresolved.";
 
 #[derive(Default)]
 pub(super) struct Limitations {

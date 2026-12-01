@@ -949,7 +949,7 @@ pub(super) fn validate_mount_syntax(value: &str, field: &str) -> Result<()> {
     }
 }
 
-pub(super) fn validate_stage_path(value: &str, field: &str) -> Result<()> {
+fn validate_non_empty_no_null(value: &str, field: &str) -> Result<()> {
     if value.trim().is_empty() {
         bail!("{field} must not be empty");
     }
@@ -959,14 +959,12 @@ pub(super) fn validate_stage_path(value: &str, field: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn validate_stage_path(value: &str, field: &str) -> Result<()> {
+    validate_non_empty_no_null(value, field)
+}
+
 pub(super) fn validate_service_script(value: &str, field: &str) -> Result<()> {
-    if value.trim().is_empty() {
-        bail!("{field} must not be empty");
-    }
-    if value.contains('\0') {
-        bail!("{field} must not contain null bytes");
-    }
-    Ok(())
+    validate_non_empty_no_null(value, field)
 }
 
 /// Validates a Slurm `--time` walltime value against Slurm's documented
@@ -1044,7 +1042,7 @@ pub fn parse_slurm_time_limit(input: &str) -> Result<u64> {
         _ => bail!("unsupported Slurm time limit format '{input}'"),
     };
 
-    if days == 0 {
+    if !has_days {
         return Ok(seconds);
     }
     match parts.len() {

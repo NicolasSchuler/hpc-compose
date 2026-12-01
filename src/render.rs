@@ -28,7 +28,7 @@ pub use command::{
 pub use distributed::{
     distributed_environment_names_for_service, parallelism_environment_names_for_service,
 };
-pub use local::{LocalRenderOptions, render_local_script, render_local_script_with_options};
+pub use local::{LocalRenderOptions, render_local_script_with_options};
 pub use options::{RenderOptions, RenderTarget};
 pub use script::{
     RenderedScript, render_script, render_script_annotated, render_script_for_target,

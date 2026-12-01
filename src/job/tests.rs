@@ -2,9 +2,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use super::batch_log::{
-    batch_log_glob_for_backend, batch_log_path_for, expand_slurm_filename_pattern,
-};
+use super::batch_log::{batch_log_path_for, expand_slurm_filename_pattern};
 use super::logs::LogCursor;
 use super::metadata_io::{read_json, write_json};
 use super::runtime_state::{ServiceRuntimeStateFile, load_runtime_state};
@@ -783,26 +781,15 @@ fn batch_log_path_uses_default_and_slurm_output() {
     assert_eq!(custom, tmpdir.path().join("logs/custom-name-77.out"));
 
     assert_eq!(
-        expand_slurm_filename_pattern(
-            "logs/%u-%4j-%%-%x.out",
-            "77",
-            "custom-name",
-            Some("alice"),
-            false
-        ),
+        expand_slurm_filename_pattern("logs/%u-%4j-%%-%x.out", "77", "custom-name", Some("alice"),),
         "logs/alice-0077-%-custom-name.out"
     );
     assert_eq!(
-        expand_slurm_filename_pattern("logs/%u-%j.out", "77", "custom-name", None, false),
+        expand_slurm_filename_pattern("logs/%u-%j.out", "77", "custom-name", None),
         "logs/%u-77.out"
     );
-    // Glob mode collapses per-task/node specifiers for read-back matching.
     assert_eq!(
-        expand_slurm_filename_pattern("logs/%x-%j-%t-%N.out", "77", "demo", None, true),
-        "logs/demo-77-*-*.out"
-    );
-    assert_eq!(
-        expand_slurm_filename_pattern("logs/%x-%j-%t-%N.out", "77", "demo", None, false),
+        expand_slurm_filename_pattern("logs/%x-%j-%t-%N.out", "77", "demo", None),
         "logs/demo-77-%t-%N.out"
     );
 }
@@ -810,15 +797,11 @@ fn batch_log_path_uses_default_and_slurm_output() {
 #[test]
 fn batch_log_pattern_expansion_preserves_slurm_literals_and_width_rules() {
     assert_eq!(
-        expand_slurm_filename_pattern("logs/%A-%12j-%q-%2q-%4", "77", "demo", Some("alice"), false,),
+        expand_slurm_filename_pattern("logs/%A-%12j-%q-%2q-%4", "77", "demo", Some("alice")),
         "logs/77-0000000077-%q-%2q-%4"
     );
     assert_eq!(
-        expand_slurm_filename_pattern("logs/%t-%N-%n-%s-%a.out", "77", "demo", None, true,),
-        "logs/*-*-*-*-*.out"
-    );
-    assert_eq!(
-        expand_slurm_filename_pattern("logs/%t-%N-%n-%s-%a.out", "77", "demo", None, false,),
+        expand_slurm_filename_pattern("logs/%t-%N-%n-%s-%a.out", "77", "demo", None),
         "logs/%t-%N-%n-%s-%a.out"
     );
 
@@ -846,24 +829,6 @@ fn batch_log_default_honors_runtime_root_override_and_glob() {
     assert_eq!(
         batch_log_path_for(&plan, tmpdir.path(), "77"),
         PathBuf::from("/shared/rt/logs/hpc-compose-77.out")
-    );
-
-    // The glob form collapses per-task/node specifiers for read-back matching.
-    let mut globbed = runtime_plan(tmpdir.path());
-    globbed.slurm.output = Some("logs/%x-%j-%N.out".into());
-    assert_eq!(
-        batch_log_glob_for_backend(&globbed, tmpdir.path(), "77", SubmissionBackend::Slurm),
-        tmpdir.path().join("logs/demo-77-*.out")
-    );
-    // The default pattern has no per-task specifier, so the glob == the path.
-    assert_eq!(
-        batch_log_glob_for_backend(
-            &runtime_plan(tmpdir.path()),
-            tmpdir.path(),
-            "77",
-            SubmissionBackend::Slurm
-        ),
-        tmpdir.path().join(".hpc-compose/logs/hpc-compose-77.out")
     );
 }
 
@@ -2057,7 +2022,9 @@ fn clean_all_except_latest_preserves_latest() {
     write_submission_record(&record2).expect("write");
 
     // latest.json should point to record2 (the last written)
-    let result = clean_all_except_latest(&compose_path).expect("clean");
+    let result = build_cleanup_report(&compose_path, CleanupMode::AllExceptLatest, false, false)
+        .expect("plan clean");
+    run_cleanup_report(&result).expect("run clean");
     assert_eq!(result.removed_job_ids, vec!["100"]);
 
     let remaining = scan_job_records(&compose_path).expect("scan");
@@ -2094,7 +2061,14 @@ fn clean_by_age_removes_old_jobs() {
     .expect("record");
     write_submission_record(&recent).expect("write");
 
-    let result = clean_by_age(&compose_path, 7).expect("clean");
+    let result = build_cleanup_report(
+        &compose_path,
+        CleanupMode::Age { age_days: 7 },
+        false,
+        false,
+    )
+    .expect("plan clean");
+    run_cleanup_report(&result).expect("run clean");
     assert_eq!(result.removed_job_ids, vec!["300"]);
 
     let remaining = scan_job_records(&compose_path).expect("scan");
@@ -2125,7 +2099,9 @@ fn clean_removes_job_log_directories() {
     fs::write(job_dir.join("logs/test.log"), "log content").expect("write log");
     assert!(job_dir.exists());
 
-    let result = clean_all_except_latest(&compose_path).expect("clean");
+    let result = build_cleanup_report(&compose_path, CleanupMode::AllExceptLatest, false, false)
+        .expect("plan clean");
+    run_cleanup_report(&result).expect("run clean");
     // 500 is latest, so it should NOT be removed
     assert!(result.removed_job_ids.is_empty());
 
@@ -2140,7 +2116,9 @@ fn clean_removes_job_log_directories() {
     .expect("record");
     write_submission_record(&record2).expect("write");
 
-    let result = clean_all_except_latest(&compose_path).expect("clean");
+    let result = build_cleanup_report(&compose_path, CleanupMode::AllExceptLatest, false, false)
+        .expect("plan clean");
+    run_cleanup_report(&result).expect("run clean");
     assert_eq!(result.removed_job_ids, vec!["500"]);
     assert!(!job_dir.exists());
 }
@@ -2473,21 +2451,9 @@ fn checkpoint_history_enumerates_attempt_directories_in_order() {
         .expect("attempt state");
     }
 
-    let history = collect_checkpoint_history(&record);
-    assert_eq!(history.attempts, 3);
-    assert_eq!(history.requeues, 2);
-    assert_eq!(history.current_attempt, Some(2));
-    assert!(history.resume_configured);
-    assert_eq!(history.is_resume, Some(true));
-    assert_eq!(history.entries.len(), 3);
-    assert_eq!(history.entries[0].attempt, 0);
-    assert_eq!(history.entries[0].started_at, Some(100));
-    assert_eq!(history.entries[0].finished_at, Some(110));
-    assert_eq!(history.entries[0].duration_seconds, Some(10));
-    assert_eq!(history.entries[2].attempt, 2);
-    assert_eq!(history.entries[2].job_exit_code, Some(0));
-    assert_eq!(history.entries[2].duration_seconds, Some(30));
-    assert!(history.degraded.is_empty());
+    let audit = audit_attempt_history(&record);
+    assert_eq!(audit.entry_count, 3);
+    assert!(audit.issues.is_empty());
 }
 
 #[test]
@@ -2502,15 +2468,9 @@ fn checkpoint_history_falls_back_to_single_state_for_non_resume_job() {
     )
     .expect("state");
 
-    let history = collect_checkpoint_history(&record);
-    assert_eq!(history.attempts, 1);
-    assert_eq!(history.requeues, 0);
-    assert_eq!(history.current_attempt, None);
-    assert!(!history.resume_configured);
-    assert_eq!(history.entries.len(), 1);
-    assert_eq!(history.entries[0].attempt, 0);
-    assert_eq!(history.entries[0].duration_seconds, Some(50));
-    assert!(history.degraded.is_empty());
+    let audit = audit_attempt_history(&record);
+    assert_eq!(audit.entry_count, 1);
+    assert!(audit.issues.is_empty());
 }
 
 #[test]
@@ -2529,18 +2489,19 @@ fn checkpoint_history_skips_unreadable_attempt_state_into_degraded() {
     fs::create_dir_all(&bad).expect("attempt 1");
     fs::write(tracked_paths::attempt_state_path(&bad), "{ not json").expect("attempt 1 state");
 
-    let history = collect_checkpoint_history(&record);
-    // attempt 1 is unreadable; the directory still bumps the attempt count via
-    // the surviving index, but its content is skipped and noted.
-    assert_eq!(history.current_attempt, Some(1));
-    assert_eq!(history.attempts, 2);
-    assert_eq!(history.entries.len(), 1);
-    assert_eq!(history.entries[0].attempt, 0);
+    let audit = audit_attempt_history(&record);
+    assert_eq!(audit.entry_count, 1);
     assert!(
-        history
-            .degraded
+        audit
+            .issues
             .iter()
-            .any(|note| note.contains("could not read attempt state"))
+            .any(|issue| issue.message().contains("could not read attempt state"))
+    );
+    assert!(
+        audit
+            .issues
+            .iter()
+            .any(|issue| issue.message().contains("attempt index disagreement"))
     );
 }
 
@@ -2549,15 +2510,9 @@ fn checkpoint_history_reports_nothing_for_missing_state() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let record = checkpoint_record(tmpdir.path());
 
-    let history = collect_checkpoint_history(&record);
-    assert_eq!(history.attempts, 0);
-    assert_eq!(history.requeues, 0);
-    assert_eq!(history.current_attempt, None);
-    assert!(history.entries.is_empty());
-    assert!(
-        history
-            .degraded
-            .iter()
-            .any(|note| note.contains("could not read state"))
-    );
+    let audit = audit_attempt_history(&record);
+    assert_eq!(audit.entry_count, 0);
+    assert_eq!(audit.issues.len(), 1);
+    assert!(audit.issues[0].is_missing_fallback_state());
+    assert!(audit.issues[0].message().contains("could not read state"));
 }

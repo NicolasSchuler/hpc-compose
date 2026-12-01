@@ -248,7 +248,7 @@ pub struct SettingsProfile {
     pub login_user: Option<String>,
 }
 
-/// Watch/replay TUI display preferences in settings.
+/// Watch TUI display preferences in settings.
 ///
 /// Values are stored as primitives (parsed by the watch UI) so this lib type
 /// stays decoupled from the binary's TUI enums. Environment variables and CLI
@@ -292,7 +292,7 @@ pub struct Settings {
     /// Named Slurm resource profiles referenced from `x-slurm.resources`.
     #[serde(default)]
     pub resource_profiles: BTreeMap<String, ResourceProfile>,
-    /// Default watch/replay TUI preferences.
+    /// Default watch TUI preferences.
     #[serde(default)]
     pub watch: WatchSettings,
 }
@@ -433,7 +433,7 @@ pub struct ResolvedContext {
     pub interpolation_vars: BTreeMap<String, String>,
     /// Provenance source for each resolved interpolation variable.
     pub interpolation_var_sources: BTreeMap<String, ValueSource>,
-    /// Watch/replay TUI display defaults from settings.
+    /// Watch TUI display defaults from settings.
     #[serde(default)]
     pub watch: WatchSettings,
 }
@@ -466,8 +466,7 @@ pub struct ResolveRequest {
 }
 
 /// Built-in default for the `huggingface-cli` used by `hf://` stage-in.
-#[must_use]
-pub fn default_huggingface_cli_bin() -> String {
+fn default_huggingface_cli_bin() -> String {
     DEFAULT_HUGGINGFACE_CLI_BIN.to_string()
 }
 
@@ -577,25 +576,7 @@ pub fn write_settings(path: &Path, settings: &Settings) -> Result<()> {
 /// Returns an error when settings parsing fails, a requested profile is
 /// missing, or a referenced env file cannot be read.
 pub fn resolve(request: &ResolveRequest) -> Result<ResolvedContext> {
-    resolve_inner(request, None)
-}
-
-/// Resolves command context while reading the root compose document from an
-/// in-memory overlay for secret interpolation.
-///
-/// This is intended for static authoring tools. Settings, `.env`, `env_file`,
-/// `extends`, and secret files remain disk-backed.
-///
-/// # Errors
-///
-/// Returns an error when settings parsing fails, a requested profile is
-/// missing, a referenced env file cannot be read, or a top-level secret source
-/// in `compose_text` cannot be resolved.
-pub fn resolve_with_compose_text(
-    request: &ResolveRequest,
-    compose_text: &str,
-) -> Result<ResolvedContext> {
-    resolve_inner(request, Some(compose_text))
+    resolve_inner(request)
 }
 
 struct SelectedSettings {
@@ -626,10 +607,11 @@ impl SelectedSettings {
 
 fn select_settings(request: &ResolveRequest) -> Result<SelectedSettings> {
     let path = if let Some(path) = request.settings_file.as_ref() {
-        if !path.exists() {
+        let resolved = crate::path_util::absolute_path(path, &request.cwd);
+        if !resolved.exists() {
             bail!("settings file does not exist: {}", path.display());
         }
-        Some(crate::path_util::absolute_path(path, &request.cwd))
+        Some(resolved)
     } else {
         discover_settings_path(&request.cwd)
     };
@@ -668,10 +650,7 @@ fn select_settings(request: &ResolveRequest) -> Result<SelectedSettings> {
     })
 }
 
-fn resolve_inner(
-    request: &ResolveRequest,
-    compose_text_override: Option<&str>,
-) -> Result<ResolvedContext> {
+fn resolve_inner(request: &ResolveRequest) -> Result<ResolvedContext> {
     let selected = select_settings(request)?;
     let profile_cfg = selected.profile();
     let defaults_cfg = selected.defaults();
@@ -700,18 +679,18 @@ fn resolve_inner(
         defaults_cfg.and_then(|defaults| defaults.cache.dir.as_deref()),
         &settings_base,
     );
-    let login_host = resolve_login_host(
+    let login_host = resolve_optional_setting(
         profile_cfg.and_then(|profile| profile.login_host.as_deref()),
         defaults_cfg.and_then(|defaults| defaults.login_host.as_deref()),
     );
-    let login_user = resolve_login_user(
+    let login_user = resolve_optional_setting(
         profile_cfg.and_then(|profile| profile.login_user.as_deref()),
         defaults_cfg.and_then(|defaults| defaults.login_user.as_deref()),
     );
-    let enroot_temp_dir = profile_cfg
-        .and_then(|profile| profile.cache.enroot_temp_dir.as_deref())
-        .or_else(|| defaults_cfg.and_then(|defaults| defaults.cache.enroot_temp_dir.as_deref()))
-        .map(str::to_string);
+    let enroot_temp_dir = resolve_optional_setting(
+        profile_cfg.and_then(|profile| profile.cache.enroot_temp_dir.as_deref()),
+        defaults_cfg.and_then(|defaults| defaults.cache.enroot_temp_dir.as_deref()),
+    );
     let workspace = resolve_workspace_settings(
         profile_cfg.and_then(|profile| profile.workspace.as_ref()),
         defaults_cfg.and_then(|defaults| defaults.workspace.as_ref()),
@@ -758,12 +737,7 @@ fn resolve_inner(
         interpolation_var_sources.insert(key.clone(), ValueSource::ProcessEnv);
         interpolation_vars.insert(key, value);
     }
-    let resolved_secrets = match compose_text_override {
-        Some(raw) => {
-            resolve_compose_secrets_from_str(&compose_file.value, raw, &interpolation_vars)?
-        }
-        None => resolve_compose_secrets(&compose_file.value, &interpolation_vars)?,
-    };
+    let resolved_secrets = resolve_compose_secrets(&compose_file.value, &interpolation_vars)?;
     for (name, value) in resolved_secrets {
         interpolation_var_sources.insert(name.clone(), ValueSource::Secret);
         interpolation_vars.insert(name, value);
@@ -997,15 +971,12 @@ fn resolve_cache_dir_default(
     }
 }
 
-/// Resolves the login/jump host shown in connection hints: profile value wins
-/// over the shared default; `None` when neither is set. Descriptive only.
-fn resolve_login_host(profile_value: Option<&str>, defaults_value: Option<&str>) -> Option<String> {
-    profile_value.or(defaults_value).map(str::to_string)
-}
-
-/// Resolves the SSH login username applied to a bare `up --remote` host: profile
-/// value wins over the shared default; `None` when neither is set.
-fn resolve_login_user(profile_value: Option<&str>, defaults_value: Option<&str>) -> Option<String> {
+/// Resolves an optional scalar setting: profile value wins over the shared
+/// default, or `None` when neither layer sets it.
+fn resolve_optional_setting(
+    profile_value: Option<&str>,
+    defaults_value: Option<&str>,
+) -> Option<String> {
     profile_value.or(defaults_value).map(str::to_string)
 }
 
@@ -1104,21 +1075,7 @@ fn resolve_compose_secrets(
     // Tolerate spec parse failures here: a broken spec is reported by the
     // normal load path, and secrets cannot be resolved without a parseable
     // file. Only secret-specific errors (missing file/env) propagate.
-    let Ok(secrets) = hpc_compose::spec::ComposeSpec::load_secrets(compose_file) else {
-        return Ok(BTreeMap::new());
-    };
-    resolve_secret_specs(compose_file, &secrets, lookup_vars)
-}
-
-fn resolve_compose_secrets_from_str(
-    compose_file: &Path,
-    raw: &str,
-    lookup_vars: &BTreeMap<String, String>,
-) -> Result<BTreeMap<String, String>> {
-    // Mirror the disk-backed path: if the open buffer is not parseable yet,
-    // leave the normal spec loader to report that error and skip secrets here.
-    let Ok(secrets) = hpc_compose::spec::ComposeSpec::load_secrets_from_str(compose_file, raw)
-    else {
+    let Ok(secrets) = crate::spec::ComposeSpec::load_secrets(compose_file) else {
         return Ok(BTreeMap::new());
     };
     resolve_secret_specs(compose_file, &secrets, lookup_vars)
@@ -1126,7 +1083,7 @@ fn resolve_compose_secrets_from_str(
 
 fn resolve_secret_specs(
     compose_file: &Path,
-    secrets: &BTreeMap<String, hpc_compose::spec::SecretSpec>,
+    secrets: &BTreeMap<String, crate::spec::SecretSpec>,
     lookup_vars: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>> {
     let compose_dir = compose_file
@@ -1296,14 +1253,20 @@ mod tests {
     }
 
     #[test]
-    fn resolve_login_host_prefers_profile_then_defaults() {
+    fn resolve_optional_setting_prefers_profile_then_defaults() {
         assert_eq!(
-            resolve_login_host(Some("p"), Some("d")).as_deref(),
+            resolve_optional_setting(Some("p"), Some("d")).as_deref(),
             Some("p")
         );
-        assert_eq!(resolve_login_host(None, Some("d")).as_deref(), Some("d"));
-        assert_eq!(resolve_login_host(Some("p"), None).as_deref(), Some("p"));
-        assert_eq!(resolve_login_host(None, None), None);
+        assert_eq!(
+            resolve_optional_setting(None, Some("d")).as_deref(),
+            Some("d")
+        );
+        assert_eq!(
+            resolve_optional_setting(Some("p"), None).as_deref(),
+            Some("p")
+        );
+        assert_eq!(resolve_optional_setting(None, None), None);
     }
 
     #[test]
@@ -1600,17 +1563,17 @@ mod tests {
     fn resolve_login_user_prefers_profile_then_default() {
         // Profile wins over the shared default.
         assert_eq!(
-            resolve_login_user(Some("vy3326"), Some("fallback")).as_deref(),
+            resolve_optional_setting(Some("vy3326"), Some("fallback")).as_deref(),
             Some("vy3326")
         );
         // Default applies when the profile is silent.
         assert_eq!(
-            resolve_login_user(None, Some("fallback")).as_deref(),
+            resolve_optional_setting(None, Some("fallback")).as_deref(),
             Some("fallback")
         );
         // Neither set: no login user, so the bare host (or user@host) is used as-is
         // — not the local laptop username (the original bug this guards).
-        assert_eq!(resolve_login_user(None, None), None);
+        assert_eq!(resolve_optional_setting(None, None), None);
     }
 
     #[test]
@@ -2038,5 +2001,33 @@ mod tests {
                 .to_string()
                 .contains("settings env file does not exist")
         );
+    }
+
+    #[test]
+    fn resolve_reads_relative_settings_file_against_request_cwd() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let workdir = tmp.path().join("project");
+        let config_dir = workdir.join("configs");
+        fs::create_dir_all(&config_dir).expect("config dir");
+        fs::write(
+            workdir.join("compose.yaml"),
+            "services:\n  app:\n    image: redis:7\n",
+        )
+        .expect("compose");
+        let mut settings = Settings::default();
+        settings.defaults.login_host = Some("login.example.edu".into());
+        write_settings(&config_dir.join("cluster.toml"), &settings).expect("write settings");
+
+        let resolved = resolve(&ResolveRequest {
+            cwd: workdir.clone(),
+            settings_file: Some(PathBuf::from("configs/cluster.toml")),
+            ..ResolveRequest::default()
+        })
+        .expect("resolve relative settings against request.cwd");
+        assert_eq!(
+            resolved.settings_path,
+            Some(config_dir.join("cluster.toml"))
+        );
+        assert_eq!(resolved.login_host.as_deref(), Some("login.example.edu"));
     }
 }

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::model::SubmissionRecord;
 use super::scheduler::{PsServiceRow, QueueDiagnostics, SchedulerOptions, SchedulerStatus};
-use super::status::build_status_snapshot;
+use super::status::build_ps_status_snapshot;
 
 /// Compose-style per-service snapshot returned by `ps`.
 #[allow(missing_docs)]
@@ -28,7 +28,7 @@ pub fn build_ps_snapshot(
     job_id: Option<&str>,
     options: &SchedulerOptions,
 ) -> Result<PsSnapshot> {
-    let status = build_status_snapshot(spec_path, job_id, options)?;
+    let status = build_ps_status_snapshot(spec_path, job_id, options)?;
     Ok(PsSnapshot {
         record: status.record,
         scheduler: status.scheduler,

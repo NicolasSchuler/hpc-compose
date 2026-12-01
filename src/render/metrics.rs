@@ -406,10 +406,13 @@ fn render_gpu_metrics_collectors(out: &mut String) {
     out.push_str("    fi\n");
     out.push_str("    return \"$fallback_status\"\n");
     out.push_str("  fi\n");
+    out.push_str("  local shopt_state\n");
+    out.push_str("  shopt_state=$(shopt -p nullglob || true)\n");
     out.push_str("  shopt -s nullglob\n");
     out.push_str("  local gpu_files=(\"$sample_root\"/*/gpu.jsonl)\n");
     out.push_str("  local proc_files=(\"$sample_root\"/*/gpu_processes.jsonl)\n");
     out.push_str("  local status_files=(\"$sample_root\"/*/status.txt)\n");
+    out.push_str("  eval \"$shopt_state\"\n");
     out.push_str("  if (( ${#gpu_files[@]} == 0 )); then\n");
     out.push_str("    mark_gpu_collector_unavailable \"nvidia-smi produced no GPU samples on allocation nodes\"\n");
     out.push_str("    return 0\n");
@@ -586,9 +589,12 @@ fn render_cpu_metrics_collectors(out: &mut String) {
     out.push_str("    fi\n");
     out.push_str("    return \"$fallback_status\"\n");
     out.push_str("  fi\n");
+    out.push_str("  local shopt_state\n");
+    out.push_str("  shopt_state=$(shopt -p nullglob || true)\n");
     out.push_str("  shopt -s nullglob\n");
     out.push_str("  local cpu_files=(\"$sample_root\"/*/cpu.jsonl)\n");
     out.push_str("  local status_files=(\"$sample_root\"/*/status.txt)\n");
+    out.push_str("  eval \"$shopt_state\"\n");
     out.push_str("  if (( ${#cpu_files[@]} == 0 )); then\n");
     out.push_str("    mark_cpu_collector_unavailable \"/proc/stat produced no CPU samples on allocation nodes\"\n");
     out.push_str("    return 0\n");

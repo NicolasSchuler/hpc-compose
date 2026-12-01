@@ -388,12 +388,6 @@ pub(super) fn run_streamed_command_with_verbose(
             captured
         })
     });
-    // If a pipe was unexpectedly absent, make sure the sender side is dropped so
-    // the channel can close (the moved `tx`/`tx_out` are otherwise owned by the
-    // threads). Both pipes are piped above, so in practice both threads run.
-    if stdout_handle.is_none() && stderr_handle.is_none() {
-        // Nothing streams; fall through and just wait.
-    }
 
     let forward = |line: &str, stream: &StreamCtx<'_>| {
         let trimmed = line.trim_end();

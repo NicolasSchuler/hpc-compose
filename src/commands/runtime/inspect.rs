@@ -93,7 +93,6 @@ pub(crate) fn status(
 pub(crate) fn stats(
     context: ResolvedContext,
     job_id: Option<String>,
-    json: bool,
     format: Option<StatsOutputFormat>,
     accounting: bool,
 ) -> Result<()> {
@@ -117,7 +116,7 @@ pub(crate) fn stats(
             accounting,
         },
     )?;
-    match output::resolve_stats_output_format(format, json) {
+    match output::resolve_stats_output_format(format) {
         StatsOutputFormat::Text => {
             output::print_stats_snapshot(&snapshot).context("failed to write stats output")?;
         }
@@ -351,7 +350,7 @@ pub(crate) fn logs(
         .with_context(|| tracked_job_hint(job_id.as_deref()))?;
     if let Some(tmux_opts) = tmux {
         let tmux_bin = tmux_opts.tmux_bin.as_deref().unwrap_or("tmux");
-        let session_name = super::dev::open_tmux_dashboard(
+        let session_name = super::tmux::open_tmux_dashboard(
             &record,
             service.as_deref(),
             tmux_bin,
@@ -426,6 +425,7 @@ pub(crate) fn watch(
 ) -> Result<()> {
     let record = resolve_tracked_record(&context, job_id.as_deref())?
         .with_context(|| tracked_job_hint(job_id.as_deref()))?;
+    let watch_prefs = watch_ui::WatchPrefs::from_context(&context);
     output::finish_watch(
         &record,
         watch_with_fallback(
@@ -438,7 +438,7 @@ pub(crate) fn watch(
             lines,
             watch_mode,
             hold_on_exit,
-            watch_ui::WatchPrefs::resolve(&context.watch),
+            watch_prefs,
         )?,
     )
 }

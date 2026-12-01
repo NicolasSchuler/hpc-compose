@@ -10,11 +10,13 @@ use serde::{Deserialize, Serialize};
 use crate::time_util::unix_timestamp_now;
 
 use super::accounting::{AccountingSnapshot, build_accounting_snapshot};
-use super::analytics::{find_tres_value, parse_tres_map};
+use super::analytics::{find_tres_value, parse_f64, parse_tres_map, parse_u64};
 use super::metadata_io::read_json;
 use super::model::{SubmissionBackend, SubmissionRecord};
 use super::record::{load_submission_record, load_submission_record_optional};
-use super::runtime_state::{ServiceRuntimeStateFile, load_runtime_state};
+use super::runtime_state::{
+    FirstFailure, ServiceRuntimeStateFile, first_failure_from_runtime_state, load_runtime_state,
+};
 use super::sampler_protocol::{
     CpuSampleRow, GpuDeviceSampleRow, GpuProcessSampleRow, SamplerMetaFile, SlurmSampleRow,
     step_from_slurm_sample_row,
@@ -55,17 +57,6 @@ pub struct StatsSnapshot {
     pub attempt: Option<u32>,
     pub is_resume: Option<bool>,
     pub resume_dir: Option<PathBuf>,
-}
-
-/// Best-effort first service failure observed by the runtime supervisor.
-#[allow(missing_docs)]
-#[derive(Debug, Clone, Serialize, PartialEq, Eq, schemars::JsonSchema)]
-pub struct FirstFailure {
-    pub service: String,
-    pub exit_code: i32,
-    pub at_unix: Option<u64>,
-    pub node: Option<String>,
-    pub rank: Option<String>,
 }
 
 /// Snapshot of the job-local metrics sampler outputs.
@@ -1060,7 +1051,7 @@ fn summarize_gpu_nodes(devices: &[GpuDeviceSample]) -> Vec<GpuNodeSummary> {
             let gpu_count = devices.len();
             let util_values = devices
                 .iter()
-                .filter_map(|device| parse_u64_stats(device.utilization_gpu.as_deref()))
+                .filter_map(|device| parse_u64(device.utilization_gpu.as_deref()))
                 .collect::<Vec<_>>();
             let avg_utilization_gpu = (!util_values.is_empty())
                 .then(|| util_values.iter().sum::<u64>() as f64 / util_values.len() as f64);
@@ -1120,21 +1111,13 @@ fn observed_gpu_device_count(gpu: &GpuSnapshot) -> Option<usize> {
     (total > 0).then_some(total)
 }
 
-fn parse_u64_stats(value: Option<&str>) -> Option<u64> {
-    value?.trim().parse::<u64>().ok()
-}
-
 fn sum_optional_stats<'a>(values: impl Iterator<Item = Option<&'a str>>) -> Option<u64> {
-    let parsed = values.filter_map(parse_u64_stats).collect::<Vec<_>>();
+    let parsed = values.filter_map(parse_u64).collect::<Vec<_>>();
     (!parsed.is_empty()).then(|| parsed.iter().sum())
 }
 
-fn parse_f64_stats(value: Option<&str>) -> Option<f64> {
-    value?.trim().parse::<f64>().ok()
-}
-
 fn sum_optional_f64_stats<'a>(values: impl Iterator<Item = Option<&'a str>>) -> Option<f64> {
-    let parsed = values.filter_map(parse_f64_stats).collect::<Vec<_>>();
+    let parsed = values.filter_map(parse_f64).collect::<Vec<_>>();
     (!parsed.is_empty()).then(|| parsed.iter().sum())
 }
 
@@ -1307,25 +1290,6 @@ fn is_numbered_step(job_id: &str, step_id: &str) -> bool {
         return false;
     };
     !suffix.is_empty() && suffix.chars().all(|ch| ch.is_ascii_digit())
-}
-
-fn first_failure_from_runtime_state(
-    state: &super::runtime_state::ServiceRuntimeStateFile,
-) -> Option<FirstFailure> {
-    state
-        .services
-        .iter()
-        .filter_map(|service| {
-            let exit_code = service.first_failure_exit_code?;
-            Some(FirstFailure {
-                service: service.service_name.clone(),
-                exit_code,
-                at_unix: service.first_failure_at,
-                node: service.first_failure_node.clone(),
-                rank: service.first_failure_rank.clone(),
-            })
-        })
-        .min_by_key(|failure| failure.at_unix.unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]

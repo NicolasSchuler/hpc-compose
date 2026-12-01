@@ -623,59 +623,32 @@ pub(crate) fn tail_lines(path: &Path, lines: usize) -> Result<Vec<String>> {
     Ok(collected)
 }
 
+/// Parses a compact positive duration string (`30s`, `15m`, `1h30m`, or bare
+/// seconds) while naming `flag_name` in validation errors.
+pub(crate) fn parse_compact_duration_for_flag(raw: &str, flag_name: &str) -> Result<u64> {
+    parse_compact_duration(raw, flag_name, false)?
+        .ok_or_else(|| anyhow::anyhow!("{flag_name} must be greater than zero"))
+}
+
 /// Parses a compact duration string accepted by `logs --since`.
 pub fn parse_log_since_duration(raw: &str) -> Result<u64> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        bail!("--since must not be empty");
-    }
-    if let Ok(seconds) = trimmed.parse::<u64>() {
-        if seconds == 0 {
-            bail!("--since must be greater than zero");
-        }
-        return Ok(seconds);
-    }
-
-    let mut total = 0_u64;
-    let mut digits = String::new();
-    let mut consumed_unit = false;
-    for ch in trimmed.chars() {
-        if ch.is_ascii_digit() {
-            digits.push(ch);
-            continue;
-        }
-        let value = digits
-            .parse::<u64>()
-            .with_context(|| format!("unsupported --since duration '{trimmed}'"))?;
-        if value == 0 {
-            bail!("--since duration segments must be greater than zero");
-        }
-        let multiplier = match ch {
-            's' => 1,
-            'm' => 60,
-            'h' => 3_600,
-            'd' => 86_400,
-            _ => {
-                bail!("unsupported --since duration unit '{ch}' in '{trimmed}'; use s, m, h, or d")
-            }
-        };
-        total = total.saturating_add(value.saturating_mul(multiplier));
-        digits.clear();
-        consumed_unit = true;
-    }
-    if !digits.is_empty() || !consumed_unit || total == 0 {
-        bail!("unsupported --since duration '{trimmed}'; use values like 30s, 15m, or 1h30m");
-    }
-    Ok(total)
+    parse_compact_duration_for_flag(raw, "--since")
 }
 
 /// Parses the compact duration accepted by `up --queue-warn-after`.
 pub fn parse_queue_warn_after_duration(raw: &str) -> Result<Option<u64>> {
+    parse_compact_duration(raw, "--queue-warn-after", true)
+}
+
+fn parse_compact_duration(raw: &str, flag_name: &str, allow_zero: bool) -> Result<Option<u64>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        bail!("--queue-warn-after must not be empty");
+        bail!("{flag_name} must not be empty");
     }
     if let Ok(seconds) = trimmed.parse::<u64>() {
+        if !allow_zero && seconds == 0 {
+            bail!("{flag_name} must be greater than zero");
+        }
         return Ok((seconds > 0).then_some(seconds));
     }
 
@@ -688,11 +661,14 @@ pub fn parse_queue_warn_after_duration(raw: &str) -> Result<Option<u64>> {
             continue;
         }
         if digits.is_empty() {
-            bail!("unsupported --queue-warn-after duration '{trimmed}'");
+            bail!("unsupported {flag_name} duration '{trimmed}'");
         }
         let value = digits
             .parse::<u64>()
-            .with_context(|| format!("unsupported --queue-warn-after duration '{trimmed}'"))?;
+            .with_context(|| format!("unsupported {flag_name} duration '{trimmed}'"))?;
+        if !allow_zero && value == 0 {
+            bail!("{flag_name} duration segments must be greater than zero");
+        }
         let multiplier = match ch {
             's' => 1,
             'm' => 60,
@@ -700,7 +676,7 @@ pub fn parse_queue_warn_after_duration(raw: &str) -> Result<Option<u64>> {
             'd' => 86_400,
             _ => {
                 bail!(
-                    "unsupported --queue-warn-after duration unit '{ch}' in '{trimmed}'; use s, m, h, or d"
+                    "unsupported {flag_name} duration unit '{ch}' in '{trimmed}'; use s, m, h, or d"
                 )
             }
         };
@@ -708,10 +684,13 @@ pub fn parse_queue_warn_after_duration(raw: &str) -> Result<Option<u64>> {
         digits.clear();
         consumed_unit = true;
     }
-    if !digits.is_empty() || !consumed_unit {
-        bail!(
-            "unsupported --queue-warn-after duration '{trimmed}'; use values like 30s, 15m, 1h30m, or 0"
-        );
+    if !digits.is_empty() || !consumed_unit || (!allow_zero && total == 0) {
+        let examples = if allow_zero {
+            "30s, 15m, 1h30m, or 0"
+        } else {
+            "30s, 15m, or 1h30m"
+        };
+        bail!("unsupported {flag_name} duration '{trimmed}'; use values like {examples}");
     }
     Ok((total > 0).then_some(total))
 }

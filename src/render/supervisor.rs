@@ -139,8 +139,8 @@ pub(super) fn render_process_teardown_helpers(out: &mut String, features: &Scrip
 }
 
 pub(super) fn render_cleanup_and_traps(out: &mut String, features: &ScriptFeatures) {
-    // AP-J27: per-service wall time in the batch output, next to the
-    // accounting that `hpc-compose stats` reads.
+    // Emit per-service wall time in the batch output alongside the accounting
+    // that `hpc-compose stats` reads.
     out.push_str("report_service_times() {\n");
     out.push_str("  local now i started finished\n");
     out.push_str("  now=$(date +%s)\n");
@@ -218,7 +218,7 @@ pub(super) fn render_cleanup_and_traps(out: &mut String, features: &ScriptFeatur
             "trap 'forward_configured_signal {target}' {target}\n"
         ));
     }
-    // AP-J26: the allocation this run actually got, at the top of the output.
+    // Record the allocation this run actually received at the top of the output.
     out.push_str("echo \"[hpc-compose] job ${SLURM_JOB_ID:-local}: ${SLURM_JOB_NUM_NODES:-1} node(s) ${SLURM_JOB_NODELIST:-$(hostname)}, ${SLURM_CPUS_ON_NODE:-?} CPU(s) on the first node, GPUs ${SLURM_JOB_GPUS:-none}, started $(date -u '+%Y-%m-%dT%H:%M:%SZ')\"\n");
     out.push('\n');
 }

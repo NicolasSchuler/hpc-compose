@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ClusterReportJsonOutput",
-  "description": "`doctor --cluster-report --format json` output. Hoisted from a\nfunction-local struct so it is a published-schema-ready named DTO.",
+  "description": "`doctor cluster-report --format json` output. Hoisted from a\nfunction-local struct so it is a published-schema-ready named DTO.",
   "type": "object",
   "properties": {
     "diagnostics": {

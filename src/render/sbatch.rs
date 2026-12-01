@@ -226,8 +226,8 @@ pub(super) fn render_slurm_inheritance_preamble(
     }
     if submit_args_restrict_export(&plan.slurm.submit_args) {
         // sbatch passes a raw --export to every srun step via SLURM_EXPORT_ENV,
-        // which would strip the environment this script builds for its steps
-        // (AP-A33); the job's own environment still follows --export.
+        // which would strip the environment this script builds for its steps;
+        // the job's own environment still follows --export.
         ann.field(out, "x-slurm.submit_args", |out| {
             out.push_str("export SLURM_EXPORT_ENV=ALL\n");
         });

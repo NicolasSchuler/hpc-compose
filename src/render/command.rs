@@ -121,14 +121,8 @@ pub(super) fn build_srun_command_for_backend_with_extra_container_env(
             "PMIX_SERVER_URI",
             "PMIX_SERVER_URI2",
             "PMIX_SYSTEM_TMPDIR",
-            "SLURM_LOCALID",
-            "SLURM_NODEID",
-            "SLURM_NTASKS",
-            "SLURM_PROCID",
-            "SLURM_STEP_NUM_TASKS",
-            "SLURM_STEP_TASKS_PER_NODE",
-            "SLURM_TASKS_PER_NODE",
         ]);
+        env_names.extend(DIST_SLURM_RANK_ENV_NAMES.iter().copied());
     }
     if distributed_helpers_enabled(service) {
         env_names.extend(DIST_ENV_NAMES.iter().copied());

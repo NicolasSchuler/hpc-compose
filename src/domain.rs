@@ -290,7 +290,7 @@ pub(crate) fn registry_host_for_remote(remote: &str) -> String {
     }
 
     let first = without_scheme.split('/').next().unwrap_or(without_scheme);
-    if first == "localhost" || first.contains('.') || (first.contains(':') && has_path_component) {
+    if first == "localhost" || first.contains('.') || first.contains(':') {
         first.to_string()
     } else {
         "registry-1.docker.io".to_string()

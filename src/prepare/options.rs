@@ -16,10 +16,6 @@ pub struct PrepareOptions {
     pub apptainer_bin: String,
     /// Path or binary name for `singularity`.
     pub singularity_bin: String,
-    /// `huggingface-cli` used by `hf://` stage-in. Prepare does not download hf
-    /// artifacts (that is a cluster-side render step); the name only flows on to
-    /// render and doctor advisories.
-    pub huggingface_cli_bin: String,
     /// Keep failed temporary prepare containers/artifacts for debugging instead of cleaning up.
     pub keep_failed_prep: bool,
     /// Rebuild base and prepared artifacts even when matching cache entries already exist.
@@ -33,7 +29,7 @@ pub struct PrepareOptions {
     /// reading [`PREPARE_VERBOSE_ENV`]. `None` reads the environment.
     pub verbose: Option<bool>,
     /// Explicit override for enabling Enroot's NVIDIA GPU hook during prepare
-    /// instead of reading [`PREPARE_GPU_ENV`]. `None` reads the environment.
+    /// instead of reading `HPC_COMPOSE_PREPARE_GPU`. `None` reads the environment.
     pub gpu_hook: Option<bool>,
 }
 
@@ -43,7 +39,6 @@ impl Default for PrepareOptions {
             enroot_bin: "enroot".to_string(),
             apptainer_bin: "apptainer".to_string(),
             singularity_bin: "singularity".to_string(),
-            huggingface_cli_bin: "huggingface-cli".to_string(),
             keep_failed_prep: false,
             force_rebuild: false,
             enroot_temp_dir: None,
@@ -76,7 +71,7 @@ pub const ENROOT_TEMP_DIR_ENV: &str = "HPC_COMPOSE_ENROOT_TEMP_DIR";
 /// `NVIDIA_VISIBLE_DEVICES=all` would otherwise make the hook fail. GPUs are
 /// injected at Slurm/Pyxis runtime instead. Set to `1`/`true`/`yes` to keep the
 /// hook enabled during prepare (rarely needed).
-pub const PREPARE_GPU_ENV: &str = "HPC_COMPOSE_PREPARE_GPU";
+pub(super) const PREPARE_GPU_ENV: &str = "HPC_COMPOSE_PREPARE_GPU";
 
 /// The value forced into `NVIDIA_VISIBLE_DEVICES` to make the enroot NVIDIA hook
 /// a no-op (CPU-only prepare on the login node).
@@ -138,7 +133,7 @@ pub trait PrepareReporter {
 /// A [`PrepareReporter`] that ignores every event. Use for non-interactive
 /// callers (smoke tests, `--format json`, CI).
 #[derive(Debug, Clone, Copy, Default)]
-pub struct NoopPrepareReporter;
+pub(super) struct NoopPrepareReporter;
 
 impl PrepareReporter for NoopPrepareReporter {}
 
@@ -303,7 +298,7 @@ pub(super) fn enroot_env(
 }
 
 /// Apptainer and Singularity keep their image cache in `$HOME` and build in
-/// `/tmp` by default (AP-I05). Point both at the plan's cache and temporary
+/// `/tmp` by default. Point both at the plan's cache and temporary
 /// directories unless the submitting environment already chose them.
 pub(super) fn sif_cache_env(plan: &RuntimePlan, options: &PrepareOptions) -> Vec<(String, String)> {
     let cache = plan.cache_dir.join("apptainer-cache").display().to_string();
@@ -339,7 +334,7 @@ pub(super) fn sif_cache_defaults(
 /// Returns an [`crate::exit::EnvironmentError`] (mapped to
 /// [`crate::exit::ExitCode::Environment`]) when the provided binary path does
 /// not exist or the named binary cannot be found on the current `PATH`.
-pub fn ensure_binary_available(binary: &str, message: &str) -> Result<()> {
+pub(super) fn ensure_binary_available(binary: &str, message: &str) -> Result<()> {
     crate::process_probe::resolve_executable(binary)
         .map(|_| ())
         .map_err(|_| crate::exit::EnvironmentError::new(message).into())

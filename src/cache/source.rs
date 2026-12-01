@@ -42,7 +42,7 @@ use crate::cache::dataset::{
 /// the uri is a constant: two trees with identical content share one CAS entry
 /// regardless of where they were snapshotted, so a laptop and a login node
 /// dedup to the same key.
-pub const SOURCE_SNAPSHOT_URI: &str = "source-tree";
+const SOURCE_SNAPSHOT_URI: &str = "source-tree";
 
 /// Domain/version tag mixed into every source hash so the hashing scheme can
 /// evolve later without silently colliding with snapshots from an older layout.

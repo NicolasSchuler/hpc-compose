@@ -58,6 +58,7 @@ pub(in crate::cache) fn upsert(
     })
 }
 
+#[cfg(test)]
 pub(in crate::cache) fn touch(staged_dir: &Path, kind: CacheEntryKind) -> Result<()> {
     let manifest_path = tracking_sidecar_path(staged_dir, &kind);
     manifest::with_manifest_lock(staged_dir, || {

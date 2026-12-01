@@ -44,7 +44,7 @@ use super::{
 use crate::commands::load;
 use crate::domain::extract_human_sbatch_job_id;
 use crate::output;
-pub(crate) use crate::output::runtime::NotebookDryRunOutput;
+use crate::output::runtime::NotebookDryRunOutput;
 use crate::progress::{PrepareProgress, ProgressReporter};
 use crate::{term, watch_ui};
 use hpc_compose::cli::OutputFormat;
@@ -402,7 +402,7 @@ pub(crate) fn run_service(
             100,
             WatchMode::Auto,
             HoldOnExit::Failure,
-            watch_ui::WatchPrefs::resolve(&context.watch),
+            watch_ui::WatchPrefs::from_context(&context),
         )?,
     )
 }
@@ -635,7 +635,7 @@ pub(crate) fn run_ephemeral(
                 100,
                 WatchMode::Auto,
                 HoldOnExit::Failure,
-                watch_ui::WatchPrefs::resolve(&context.watch),
+                watch_ui::WatchPrefs::from_context(&context),
             )?,
         );
     }
@@ -694,7 +694,7 @@ pub(crate) fn run_ephemeral(
             100,
             WatchMode::Auto,
             HoldOnExit::Failure,
-            watch_ui::WatchPrefs::resolve(&context.watch),
+            watch_ui::WatchPrefs::from_context(&context),
         )?,
     )
 }
@@ -924,7 +924,7 @@ pub(crate) fn notebook(
     }
 
     if !dry_run && !skip_prepare {
-        let prepare_progress = PrepareProgress::new(&runtime_plan, !quiet);
+        let prepare_progress = PrepareProgress::new(&runtime_plan, !quiet && !json_mode);
         let summary = prepare_progress.run("Preparing runtime artifacts", || {
             prepare_runtime_plan_with_reporter(
                 &runtime_plan,
@@ -1168,7 +1168,7 @@ pub(crate) fn notebook(
                 100,
                 WatchMode::Auto,
                 HoldOnExit::Failure,
-                watch_ui::WatchPrefs::resolve(&context.watch),
+                watch_ui::WatchPrefs::from_context(&context),
             )?,
         );
     }

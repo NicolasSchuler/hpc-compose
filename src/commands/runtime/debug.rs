@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -10,7 +9,7 @@ use hpc_compose::preflight::Options as PreflightOptions;
 use super::{load_discovered_cluster_profile, resolve_tracked_record};
 use crate::commands::load;
 use crate::output;
-pub(crate) use crate::output::runtime::{DebugLogTail, DebugReport, DebugSummary};
+use crate::output::runtime::{DebugLogTail, DebugReport, DebugSummary};
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn debug(
@@ -350,14 +349,10 @@ fn print_debug_log_tail(label: &str, log: &DebugLogTail) {
 }
 
 fn tail_file_lines(path: &Path, lines: usize) -> Result<Vec<String>> {
-    let Ok(raw) = fs::read_to_string(path) else {
+    if !path.exists() {
         return Ok(Vec::new());
-    };
-    let mut collected = raw.lines().map(ToString::to_string).collect::<Vec<_>>();
-    if collected.len() > lines {
-        collected.drain(0..(collected.len() - lines));
     }
-    Ok(collected)
+    Ok(hpc_compose::job::tail_lines(path, lines).unwrap_or_default())
 }
 
 fn debug_guidance(

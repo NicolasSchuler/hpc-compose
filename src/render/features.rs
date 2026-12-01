@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::launch_environment::distributed_helpers_enabled;
 use crate::runtime_plan::RuntimePlan;
-use crate::spec::{SignalConfig, SlurmConfig, gres_requests_gpu};
+use crate::spec::{SignalConfig, SlurmConfig};
 
 pub(super) struct ScriptFeatures {
     pub(super) metrics_enabled: bool,
@@ -114,10 +114,5 @@ impl ScriptFeatures {
 }
 
 pub(super) fn allocation_requests_gpu(slurm: &SlurmConfig) -> bool {
-    slurm.gpus.unwrap_or(0) > 0
-        || slurm.gpus_per_node.unwrap_or(0) > 0
-        || slurm.gpus_per_task.unwrap_or(0) > 0
-        || slurm.cpus_per_gpu.unwrap_or(0) > 0
-        || slurm.mem_per_gpu.is_some()
-        || slurm.gres.as_deref().is_some_and(gres_requests_gpu)
+    slurm.requests_gpu()
 }

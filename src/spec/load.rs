@@ -25,30 +25,6 @@ pub fn missing_defaulted_variables(
     track_missing_default_usage(|| spec.interpolate_with_vars(vars))
 }
 
-/// Returns variables that consumed `${VAR:-default}` or `${VAR-default}`
-/// defaults in an already-read compose document because `VAR` was missing from
-/// `vars`.
-///
-/// # Errors
-///
-/// Returns an error when the YAML or interpolation syntax is malformed.
-pub fn missing_defaulted_variables_from_str(
-    raw: &str,
-    vars: &BTreeMap<String, String>,
-) -> Result<BTreeSet<String>> {
-    missing_defaulted_variables_from_str_at_path(Path::new("compose.yaml"), raw, vars)
-}
-
-/// Path-aware in-memory variant so `extends` files resolve as during real load.
-fn missing_defaulted_variables_from_str_at_path(
-    path: &Path,
-    raw: &str,
-    vars: &BTreeMap<String, String>,
-) -> Result<BTreeSet<String>> {
-    let mut spec = load_raw_spec_from_str(path, raw)?;
-    track_missing_default_usage(|| spec.interpolate_with_vars(vars))
-}
-
 /// Returns interpolation variable names referenced by YAML scalar values in a
 /// compose spec.
 ///
@@ -78,27 +54,6 @@ impl ComposeSpec {
     pub fn load_secrets(path: &Path) -> Result<BTreeMap<String, SecretSpec>> {
         (|| {
             let spec = load_raw_spec(path)?;
-            for (name, secret) in &spec.secrets {
-                secret.validate(name)?;
-            }
-            Ok(spec.secrets)
-        })()
-        .map_err(mark_spec_validation_error)
-    }
-
-    /// Loads only the top-level `secrets:` block from an in-memory root compose
-    /// document, without applying interpolation.
-    ///
-    /// `extends` targets still resolve relative to `path` and are read from
-    /// disk; only the root document is overlaid by `raw`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the document cannot be parsed or a secret declares
-    /// both or neither of `file`/`env`.
-    pub fn load_secrets_from_str(path: &Path, raw: &str) -> Result<BTreeMap<String, SecretSpec>> {
-        (|| {
-            let spec = load_raw_spec_from_str(path, raw)?;
             for (name, secret) in &spec.secrets {
                 secret.validate(name)?;
             }

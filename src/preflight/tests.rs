@@ -1,0 +1,1362 @@
+use std::env;
+use std::path::{Path, PathBuf};
+
+use super::mpi::profile_mpi_type_remediation;
+use super::policy::{
+    check_cluster_profile, check_distributed_profile_context, check_site_policy, execution_text,
+    service_env_value, service_has_any_env_prefix,
+};
+use super::registry::{
+    check_registry_credentials, credential_entries, credential_path_display,
+    enroot_credentials_path,
+};
+use super::storage::{
+    available_bytes, check_cache_dir_access, check_cache_path_policy, check_disk_space,
+    check_local_and_mount_paths, check_resume_path, check_shared_fs_probes,
+    check_skip_prepare_readiness, host_path_from_mount,
+};
+use super::tools::{
+    check_binary, check_haicore_mount_helpers_with_paths, check_metrics_collectors,
+    check_pyxis_support, check_software_environment, find_binary,
+};
+use crate::cluster::ClusterProfile;
+use crate::diagnostics::{Item, Level, Report};
+use crate::domain::registry_host_for_remote;
+use crate::runtime_plan::RuntimePlan;
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+
+use super::*;
+use crate::diagnostics::{GroupedReport, ReportSummary};
+use crate::test_support::env_lock;
+
+#[cfg(unix)]
+#[test]
+fn disk_space_reports_available_and_stays_quiet_when_ample() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let avail = available_bytes(dir.path()).expect("statvfs available bytes");
+    assert!(avail > 0, "expected a positive available-bytes reading");
+    let missing_cache = dir.path().join("cache").join("future");
+    assert!(
+        available_bytes(&missing_cache).is_some_and(|bytes| bytes > 0),
+        "missing cache dirs should probe the nearest existing ancestor"
+    );
+    // A normal test filesystem has far more than the low-space threshold,
+    // so the check must add no item (it warns only when space is low).
+    let mut report = Report::default();
+    check_disk_space(&mut report, dir.path());
+    assert!(
+        report.items.is_empty(),
+        "ample-space check should be silent, got: {:?}",
+        report.items
+    );
+}
+use crate::cluster::{MpiInstallationProfile, RuntimeAvailability};
+use crate::planner::{
+    ExecutionSpec, ImageSource, PreparedImageSpec, ServicePlacement, ServicePlacementMode,
+};
+use crate::runtime_plan::RuntimeService;
+use crate::spec::{
+    MetricsCollector, MetricsConfig, MpiConfig, MpiProfile, MpiType, ReadinessSpec,
+    ServiceFailurePolicy, ServiceSlurmConfig, SlurmConfig,
+};
+
+fn runtime_plan(tmpdir: &Path) -> RuntimePlan {
+    RuntimePlan {
+        name: "demo".into(),
+        cache_dir: tmpdir.join("cache"),
+        runtime: crate::spec::RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![RuntimeService {
+            name: "app".into(),
+            runtime_image: tmpdir.join("cache/base/app.sqsh"),
+            execution: ExecutionSpec::Shell("echo hi".into()),
+            environment: Vec::new(),
+            volumes: vec![tmpdir.join("src").display().to_string() + ":/src"],
+            working_dir: None,
+            depends_on: Vec::new(),
+            readiness: None,
+            assertions: None,
+            failure_policy: ServiceFailurePolicy::default(),
+            placement: ServicePlacement::default(),
+            slurm: ServiceSlurmConfig::default(),
+            prepare: Some(PreparedImageSpec {
+                commands: vec!["echo prep".into()],
+                mounts: vec![tmpdir.join("deps").display().to_string() + ":/deps"],
+                env: Vec::new(),
+                root: true,
+                force_rebuild: true,
+            }),
+            source: ImageSource::Remote("docker://registry.scc.kit.edu#proj/app:latest".into()),
+        }],
+    }
+}
+
+fn write_fake_binary(path: &Path, body: &str) {
+    fs::write(path, body).expect("write fake binary");
+    let mut perms = fs::metadata(path).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(path, perms).expect("chmod");
+}
+
+#[test]
+fn shared_fs_probe_failure_becomes_preflight_error() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache_dir = tmpdir.path().join("cache");
+    let sbatch = tmpdir.path().join("sbatch-fail");
+    let scancel = tmpdir.path().join("scancel");
+    write_fake_binary(
+        &sbatch,
+        "#!/bin/bash\necho scheduler rejected probe >&2\nexit 7\n",
+    );
+    write_fake_binary(&scancel, "#!/bin/bash\nexit 0\n");
+    let mut plan = runtime_plan(tmpdir.path());
+    plan.cache_dir = cache_dir;
+
+    let mut report = Report::default();
+    check_shared_fs_probes(
+        &mut report,
+        &plan,
+        &Options {
+            sbatch_bin: sbatch.display().to_string(),
+            scancel_bin: scancel.display().to_string(),
+            fs_probes: true,
+            ..Options::default()
+        },
+    );
+
+    assert!(report.items.iter().any(|item| {
+        item.level == Level::Error
+            && item
+                .message
+                .contains("shared filesystem probe failed for cache directory")
+            && item.message.contains("scheduler rejected probe")
+    }));
+}
+
+#[test]
+fn preflight_report_reexports_preserve_grouped_policy() {
+    let report = Report {
+        items: vec![Item {
+            level: Level::Warn,
+            message: "metrics collector remains contextual".into(),
+            remediation: None,
+        }],
+        ..Report::default()
+    };
+    let grouped: GroupedReport = report.grouped();
+    let summary: &ReportSummary = &grouped.summary;
+    assert_eq!(summary.contextual_warnings, 1);
+    assert_eq!(
+        grouped.contextual_warnings[0].message,
+        report.items[0].message
+    );
+}
+
+#[test]
+fn service_env_helpers_read_environment_pairs() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let mut plan = runtime_plan(tmpdir.path());
+    plan.ordered_services[0].environment = vec![
+        ("OMPI_MCA_btl".into(), "self".into()),
+        ("CUDA_VISIBLE_DEVICES".into(), "0".into()),
+    ];
+    let service = &plan.ordered_services[0];
+
+    assert_eq!(
+        service_env_value(service, "CUDA_VISIBLE_DEVICES"),
+        Some("0")
+    );
+    assert_eq!(service_env_value(service, "OMPI_MCA_btl"), Some("self"));
+    assert_eq!(service_env_value(service, "MISSING"), None);
+    // The env name is uppercased before matching, so a lowercase env name
+    // still matches an uppercase prefix.
+    plan.ordered_services[0].environment = vec![("ompi_mca_btl".into(), "self".into())];
+    let service = &plan.ordered_services[0];
+    assert!(service_has_any_env_prefix(service, &["OMPI_"]));
+    assert!(!service_has_any_env_prefix(service, &["NCCL_"]));
+}
+
+#[test]
+fn profile_mpi_type_remediation_is_specific_per_profile() {
+    assert!(profile_mpi_type_remediation(MpiProfile::Openmpi).contains("pmix"));
+    assert!(profile_mpi_type_remediation(MpiProfile::Mpich).contains("pmi2"));
+    assert!(profile_mpi_type_remediation(MpiProfile::IntelMpi).contains("I_MPI_PMI_LIBRARY"));
+}
+
+#[test]
+fn execution_text_renders_each_execution_shape() {
+    assert_eq!(execution_text(&ExecutionSpec::ImageDefault), "");
+    assert_eq!(
+        execution_text(&ExecutionSpec::Shell("echo hi".into())),
+        "echo hi"
+    );
+    assert_eq!(
+        execution_text(&ExecutionSpec::Exec(vec![
+            "python".into(),
+            "-m".into(),
+            "train".into()
+        ])),
+        "python -m train"
+    );
+}
+
+#[test]
+fn mount_host_path_preserves_legacy_shape_handling() {
+    for (mount, expected) in [
+        ("/host/bare", "/host/bare"),
+        ("/host/readonly:/container:ro", "/host/readonly"),
+        ("/host/readwrite:/container:rw", "/host/readwrite"),
+        ("/host/unsupported:/container:rx", "/host/unsupported"),
+        ("/host/extra:/container:ro:extra", "/host/extra"),
+    ] {
+        assert_eq!(host_path_from_mount(mount), expected, "mount {mount:?}");
+    }
+}
+
+#[test]
+fn preflight_reports_missing_mounts() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let plan = runtime_plan(tmpdir.path());
+    let report = run(
+        &plan,
+        &Options {
+            require_submit_tools: false,
+            ..Options::default()
+        },
+    );
+    assert!(report.has_errors());
+    assert!(report.render().contains("runtime volume"));
+}
+
+#[test]
+fn preflight_detects_pyxis_missing() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let srun = tmpdir.path().join("srun");
+    write_fake_binary(&srun, "#!/bin/bash\necho no-pyxis\n");
+
+    let mut report = Report::default();
+    check_pyxis_support(&mut report, srun.to_str().expect("path"));
+    assert!(
+        report.items.iter().any(|item| item.level == Level::Error
+            && item.message.contains("Pyxis support appears unavailable")),
+        "expected missing Pyxis support finding, got {:#?}",
+        report.items
+    );
+}
+
+#[test]
+fn preflight_checks_requested_mpi_types() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    fs::create_dir_all(tmpdir.path().join("src")).expect("src");
+    fs::create_dir_all(tmpdir.path().join("deps")).expect("deps");
+    let srun = tmpdir.path().join("srun");
+    let sbatch = tmpdir.path().join("sbatch");
+    let enroot = tmpdir.path().join("enroot");
+    write_fake_binary(
+        &srun,
+        "#!/bin/bash\nif [[ \"${1:-}\" == \"--help\" ]]; then echo 'usage: srun --container-image=IMAGE'; exit 0; fi\nif [[ \"${1:-}\" == \"--mpi=list\" ]]; then echo 'MPI plugin types are...'; echo 'pmix pmi2 openmpi'; exit 0; fi\nexit 0\n",
+    );
+    write_fake_binary(&sbatch, "#!/bin/bash\nexit 0\n");
+    write_fake_binary(&enroot, "#!/bin/bash\nexit 0\n");
+    let mut plan = runtime_plan(tmpdir.path());
+    plan.ordered_services[0].slurm.mpi = Some(MpiConfig {
+        mpi_type: MpiType::new("pmix").expect("mpi type"),
+        profile: None,
+        implementation: None,
+        launcher: Default::default(),
+        expected_ranks: None,
+        host_mpi: None,
+    });
+    let report = run(
+        &plan,
+        &Options {
+            enroot_bin: enroot.display().to_string(),
+            sbatch_bin: sbatch.display().to_string(),
+            srun_bin: srun.display().to_string(),
+            scontrol_bin: "scontrol".into(),
+            require_submit_tools: true,
+            skip_prepare: false,
+            ..Options::default()
+        },
+    );
+    assert!(
+        report
+            .items
+            .iter()
+            .any(|item| { item.level == Level::Ok && item.message.contains("MPI type 'pmix'") })
+    );
+
+    plan.ordered_services[0].slurm.mpi = Some(MpiConfig {
+        mpi_type: MpiType::new("pmi1").expect("mpi type"),
+        profile: None,
+        implementation: None,
+        launcher: Default::default(),
+        expected_ranks: None,
+        host_mpi: None,
+    });
+    let report = run(
+        &plan,
+        &Options {
+            enroot_bin: enroot.display().to_string(),
+            sbatch_bin: sbatch.display().to_string(),
+            srun_bin: srun.display().to_string(),
+            scontrol_bin: "scontrol".into(),
+            require_submit_tools: true,
+            skip_prepare: false,
+            ..Options::default()
+        },
+    );
+    assert!(
+        report.items.iter().any(|item| {
+            item.level == Level::Warn && item.message.contains("did not advertise")
+        })
+    );
+}
+
+#[test]
+fn preflight_checks_mpi_profiles_and_reports_host_mpi_snippet() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    fs::create_dir_all(tmpdir.path().join("src")).expect("src");
+    fs::create_dir_all(tmpdir.path().join("deps")).expect("deps");
+    let srun = tmpdir.path().join("srun");
+    let sbatch = tmpdir.path().join("sbatch");
+    let enroot = tmpdir.path().join("enroot");
+    write_fake_binary(
+        &srun,
+        "#!/bin/bash\nif [[ \"${1:-}\" == \"--help\" ]]; then echo 'usage: srun --container-image=IMAGE'; exit 0; fi\nif [[ \"${1:-}\" == \"--mpi=list\" ]]; then echo 'MPI plugin types are...'; echo 'pmix pmi2'; exit 0; fi\nexit 0\n",
+    );
+    write_fake_binary(&sbatch, "#!/bin/bash\nexit 0\n");
+    write_fake_binary(&enroot, "#!/bin/bash\nexit 0\n");
+    let mut plan = runtime_plan(tmpdir.path());
+    plan.ordered_services[0].slurm.mpi = Some(MpiConfig {
+        mpi_type: MpiType::new("pmi1").expect("mpi type"),
+        profile: Some(MpiProfile::Openmpi),
+        implementation: None,
+        launcher: Default::default(),
+        expected_ranks: None,
+        host_mpi: None,
+    });
+    let cluster_profile = ClusterProfile {
+        schema_version: 1,
+        generated_at_unix: None,
+        slurm_version: None,
+        mpi_types: vec!["pmix".into(), "pmi2".into()],
+        mpi_installations: vec![MpiInstallationProfile {
+            name: "openmpi:site".into(),
+            implementation: crate::spec::MpiImplementation::Openmpi,
+            version: Some("Open MPI 5".into()),
+            mpi_types: vec!["pmix".into()],
+            bin_dir: Some("/opt/openmpi/bin".into()),
+            lib_dir: Some("/opt/openmpi/lib".into()),
+            bind_paths: vec!["/opt/openmpi:/opt/openmpi:ro".into()],
+            env: BTreeMap::from([("MPI_HOME".into(), "/opt/openmpi".into())]),
+            pmi_library: None,
+        }],
+        partitions: Vec::new(),
+        qos: Vec::new(),
+        gpu_models: Vec::new(),
+        runtimes: RuntimeAvailability {
+            pyxis: true,
+            enroot: true,
+            apptainer: false,
+            singularity: false,
+            host: true,
+        },
+        shared_cache_paths: Vec::new(),
+        distributed: crate::cluster::DistributedProfile::default(),
+        ..ClusterProfile::default()
+    };
+
+    let report = run(
+        &plan,
+        &Options {
+            enroot_bin: enroot.display().to_string(),
+            sbatch_bin: sbatch.display().to_string(),
+            srun_bin: srun.display().to_string(),
+            scontrol_bin: "scontrol".into(),
+            require_submit_tools: true,
+            skip_prepare: false,
+            cluster_profile: Some(cluster_profile),
+            ..Options::default()
+        },
+    );
+    let rendered = report.render();
+    assert!(rendered.contains("profile 'openmpi' usually expects"));
+    assert!(rendered.contains("/opt/openmpi:/opt/openmpi:ro"));
+}
+
+#[test]
+fn preflight_warns_when_mpi_list_query_fails() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    fs::create_dir_all(tmpdir.path().join("src")).expect("src");
+    fs::create_dir_all(tmpdir.path().join("deps")).expect("deps");
+    let srun = tmpdir.path().join("srun");
+    let sbatch = tmpdir.path().join("sbatch");
+    let enroot = tmpdir.path().join("enroot");
+    write_fake_binary(
+        &srun,
+        "#!/bin/bash\nif [[ \"${1:-}\" == \"--help\" ]]; then echo 'usage: srun --container-image=IMAGE'; exit 0; fi\nif [[ \"${1:-}\" == \"--mpi=list\" ]]; then exit 2; fi\nexit 0\n",
+    );
+    write_fake_binary(&sbatch, "#!/bin/bash\nexit 0\n");
+    write_fake_binary(&enroot, "#!/bin/bash\nexit 0\n");
+    let mut plan = runtime_plan(tmpdir.path());
+    plan.ordered_services[0].slurm.mpi = Some(MpiConfig {
+        mpi_type: MpiType::new("pmix").expect("mpi type"),
+        profile: None,
+        implementation: None,
+        launcher: Default::default(),
+        expected_ranks: None,
+        host_mpi: None,
+    });
+
+    let report = run(
+        &plan,
+        &Options {
+            enroot_bin: enroot.display().to_string(),
+            sbatch_bin: sbatch.display().to_string(),
+            srun_bin: srun.display().to_string(),
+            scontrol_bin: "scontrol".into(),
+            require_submit_tools: true,
+            skip_prepare: false,
+            ..Options::default()
+        },
+    );
+    assert!(report.items.iter().any(|item| {
+        item.level == Level::Warn && item.message.contains("exited without listing")
+    }));
+}
+
+#[test]
+fn preflight_skip_prepare_requires_runtime_image() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    fs::create_dir_all(tmpdir.path().join("src")).expect("src");
+    fs::create_dir_all(tmpdir.path().join("deps")).expect("deps");
+    let plan = runtime_plan(tmpdir.path());
+    let report = run(
+        &plan,
+        &Options {
+            require_submit_tools: false,
+            skip_prepare: true,
+            ..Options::default()
+        },
+    );
+    assert!(report.render().contains("skip-prepare requested"));
+}
+
+#[test]
+fn report_helpers_cover_empty_and_error_rendering() {
+    let empty = Report::default();
+    assert!(!empty.has_errors());
+    assert!(!empty.has_warnings());
+    assert_eq!(empty.render(), "");
+
+    let report = Report {
+        items: vec![
+            Item {
+                level: Level::Ok,
+                message: "fine".into(),
+                remediation: None,
+            },
+            Item {
+                level: Level::Warn,
+                message: "warn".into(),
+                remediation: Some("fix".into()),
+            },
+            Item {
+                level: Level::Warn,
+                message: "metrics collector 'gpu' requires nvidia-smi".into(),
+                remediation: Some("Install nvidia-smi on compute nodes".into()),
+            },
+            Item {
+                level: Level::Error,
+                message: "boom".into(),
+                remediation: Some("repair".into()),
+            },
+        ],
+        ..Report::default()
+    };
+    assert!(report.has_errors());
+    assert!(report.has_warnings());
+    let rendered = report.render();
+    let grouped = report.grouped();
+    let summary = grouped.summary;
+    assert_eq!(summary.blockers, 1);
+    assert_eq!(summary.actionable_warnings, 1);
+    assert_eq!(summary.contextual_warnings, 1);
+    assert_eq!(summary.passed_checks, 1);
+    assert_eq!(
+        summary.blockers
+            + summary.actionable_warnings
+            + summary.contextual_warnings
+            + summary.passed_checks,
+        report.items.len()
+    );
+    assert_eq!(grouped.blockers[0].message, "boom");
+    assert_eq!(grouped.actionable_warnings[0].message, "warn");
+    assert_eq!(
+        grouped.contextual_warnings[0].message,
+        "metrics collector 'gpu' requires nvidia-smi"
+    );
+    assert_eq!(grouped.passed_checks[0].message, "fine");
+    assert!(rendered.contains("Summary:"));
+    let verbose = report.render_verbose();
+    assert!(verbose.contains("fine"));
+}
+
+#[test]
+fn cluster_profile_checks_are_added_to_preflight_report() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let mut plan = runtime_plan(tmpdir.path());
+    plan.cache_dir = tmpdir.path().join("cache");
+
+    let compatible = ClusterProfile {
+        schema_version: 1,
+        generated_at_unix: None,
+        slurm_version: None,
+        mpi_types: Vec::new(),
+        mpi_installations: Vec::new(),
+        partitions: Vec::new(),
+        qos: Vec::new(),
+        gpu_models: Vec::new(),
+        runtimes: RuntimeAvailability {
+            pyxis: true,
+            enroot: true,
+            apptainer: false,
+            singularity: false,
+            host: true,
+        },
+        shared_cache_paths: vec![tmpdir.path().display().to_string()],
+        distributed: crate::cluster::DistributedProfile::default(),
+        ..ClusterProfile::default()
+    };
+    let mut report = Report::default();
+    check_cluster_profile(&mut report, &plan, &compatible);
+    assert!(report.items.iter().any(|item| {
+        item.level == Level::Ok && item.message.contains("cluster profile is compatible")
+    }));
+
+    let mut distributed_plan = plan.clone();
+    distributed_plan.slurm.nodes = Some(2);
+    distributed_plan.ordered_services[0].placement.nodes = 2;
+    distributed_plan.ordered_services[0].placement.mode =
+        crate::planner::ServicePlacementMode::Distributed;
+    let distributed_profile = ClusterProfile {
+        distributed: crate::cluster::DistributedProfile {
+            rdzv_port: Some(31_337),
+            rdzv_port_base: None,
+            rdzv_port_span: None,
+            env: BTreeMap::from([("UCX_TLS".into(), "rc,cuda_copy,cuda_ipc".into())]),
+        },
+        ..compatible.clone()
+    };
+    let mut report = Report::default();
+    check_cluster_profile(&mut report, &distributed_plan, &distributed_profile);
+    assert!(report.items.iter().any(|item| {
+        item.level == Level::Ok
+            && item.message.contains("distributed env applies")
+            && item.message.contains("UCX_TLS")
+    }));
+    assert!(report.items.iter().any(|item| {
+        item.level == Level::Ok && item.message.contains("rendezvous port is fixed")
+    }));
+
+    let incompatible = ClusterProfile {
+        runtimes: RuntimeAvailability {
+            pyxis: false,
+            enroot: true,
+            apptainer: false,
+            singularity: false,
+            host: true,
+        },
+        shared_cache_paths: vec!["/shared".into()],
+        ..compatible
+    };
+    let mut report = Report::default();
+    check_cluster_profile(&mut report, &plan, &incompatible);
+    assert!(report.items.iter().any(|item| {
+        item.level == Level::Warn && item.message.contains("runtime.backend=pyxis")
+    }));
+    assert!(
+        report
+            .items
+            .iter()
+            .any(|item| { item.level == Level::Warn && item.message.contains("cache_dir") })
+    );
+}
+
+#[test]
+fn distributed_profile_context_preserves_effective_rendezvous_diagnostics() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let mut plan = runtime_plan(tmpdir.path());
+    plan.slurm.nodes = Some(2);
+    plan.ordered_services[0].placement.nodes = 2;
+    plan.ordered_services[0].placement.mode = ServicePlacementMode::Distributed;
+
+    let cases = [
+        (crate::cluster::DistributedProfile::default(), None),
+        (
+            crate::cluster::DistributedProfile {
+                rdzv_port: Some(31_337),
+                ..Default::default()
+            },
+            Some("cluster profile distributed rendezvous port is fixed at 31337"),
+        ),
+        (
+            crate::cluster::DistributedProfile {
+                rdzv_port_base: Some(31_000),
+                ..Default::default()
+            },
+            Some("cluster profile distributed rendezvous ports derive from range 31000..=31999"),
+        ),
+        (
+            crate::cluster::DistributedProfile {
+                rdzv_port_span: Some(17),
+                ..Default::default()
+            },
+            Some("cluster profile distributed rendezvous ports derive from range 29500..=29516"),
+        ),
+        (
+            crate::cluster::DistributedProfile {
+                rdzv_port_base: Some(32_000),
+                rdzv_port_span: Some(23),
+                ..Default::default()
+            },
+            Some("cluster profile distributed rendezvous ports derive from range 32000..=32022"),
+        ),
+    ];
+
+    for (distributed, expected) in cases {
+        let profile = ClusterProfile {
+            distributed,
+            ..ClusterProfile::default()
+        };
+        let mut report = Report::default();
+        check_distributed_profile_context(&mut report, &plan, &profile);
+        assert_eq!(
+            report
+                .items
+                .iter()
+                .map(|item| item.message.as_str())
+                .collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn structured_software_env_preflight_warns_for_host_side_setup() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let mut plan = runtime_plan(tmpdir.path());
+    plan.slurm.software_env = crate::spec::SoftwareEnvConfig {
+        modules: crate::spec::ModuleEnvSpec {
+            purge: false,
+            load: vec!["cuda/12.4".into()],
+        },
+        spack: Some(crate::spec::SpackEnvSpec {
+            view: tmpdir.path().join("missing-view").display().to_string(),
+        }),
+        env: BTreeMap::new(),
+    };
+
+    let mut report = Report::default();
+    check_software_environment(&mut report, &plan);
+    let text = report.render();
+    assert!(text.contains("x-env.modules is host-side"));
+    assert!(text.contains("Spack view is missing"));
+}
+
+#[test]
+fn site_policy_profile_warns_without_mutating_specs() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let plan = runtime_plan(tmpdir.path());
+    let profile = ClusterProfile {
+        containers: crate::cluster::ContainerPolicyProfile {
+            approved_backends: vec!["host".into()],
+            ..Default::default()
+        },
+        slurm: crate::cluster::SlurmPolicyProfile {
+            defaults: BTreeMap::from([("account".into(), "proj".into())]),
+            required: BTreeMap::from([("partition".into(), "gpu".into())]),
+        },
+        ..ClusterProfile::default()
+    };
+
+    let mut report = Report::default();
+    check_site_policy(&mut report, &plan, &profile);
+    let text = report.render();
+    assert!(text.contains("runtime.backend=pyxis is not listed"));
+    assert!(text.contains("recommends x-slurm.account=proj"));
+    assert!(text.contains("requires x-slurm.partition=gpu"));
+}
+
+#[test]
+fn check_binary_and_find_binary_cover_success_and_failure() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let fake = tmpdir.path().join("tool");
+    write_fake_binary(&fake, "#!/bin/bash\nexit 0\n");
+
+    let mut report = Report::default();
+    assert!(check_binary(
+        &mut report,
+        fake.to_str().expect("path"),
+        "tool is available",
+        "fix it"
+    ));
+    assert!(report.render_verbose().contains("tool is available"));
+    assert_eq!(
+        find_binary(fake.to_str().expect("path")),
+        Some(fake.clone())
+    );
+
+    let missing = tmpdir.path().join("missing-tool");
+    assert!(!check_binary(
+        &mut report,
+        missing.to_str().expect("path"),
+        "never",
+        "install it"
+    ));
+    assert!(report.render().contains("required binary"));
+}
+
+#[test]
+fn check_pyxis_support_error_branch_is_reported() {
+    let mut report = Report::default();
+    check_pyxis_support(&mut report, "/path/does/not/exist");
+    assert!(report.render().contains("failed to execute"));
+}
+
+#[test]
+fn cache_path_policy_and_home_warning_are_reported() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let home = std::env::var("HOME").expect("home");
+    let plan = RuntimePlan {
+        name: "demo".into(),
+        cache_dir: PathBuf::from(home).join(".cache/hpc-compose"),
+        runtime: crate::spec::RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: runtime_plan(tmpdir.path()).ordered_services,
+    };
+    let mut report = Report::default();
+    check_cache_path_policy(&mut report, &plan);
+    let text = report.render_verbose();
+    assert!(text.contains("passes shared-path policy"));
+    assert!(text.contains("defaults under HOME"));
+    assert!(text.contains("Prepare runs on the login node"));
+
+    let explicit_home = RuntimePlan {
+        slurm: SlurmConfig {
+            cache_dir: Some("~/shared-cache".into()),
+            ..SlurmConfig::default()
+        },
+        ..plan.clone()
+    };
+    let mut report = Report::default();
+    check_cache_path_policy(&mut report, &explicit_home);
+    let text = report.render_verbose();
+    assert!(text.contains("resolves under HOME"));
+    assert!(text.contains("compute nodes must reuse the same cache"));
+
+    let tmp_cache = RuntimePlan {
+        cache_dir: PathBuf::from("/tmp/hpc-compose"),
+        ..plan
+    };
+    let mut report = Report::default();
+    check_cache_path_policy(&mut report, &tmp_cache);
+    assert!(report.render().contains("not shared"));
+}
+
+#[test]
+fn cache_dir_access_reports_creation_failure() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let parent_file = tmpdir.path().join("not-a-dir");
+    fs::write(&parent_file, "x").expect("file");
+    let target = parent_file.join("cache");
+    let mut report = Report::default();
+    check_cache_dir_access(&mut report, &target);
+    assert!(report.render().contains("not creatable"));
+}
+
+#[test]
+fn local_sqsh_presence_and_mount_presence_are_reported() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    fs::create_dir_all(tmpdir.path().join("src")).expect("src");
+    fs::create_dir_all(tmpdir.path().join("deps")).expect("deps");
+    let local_image = tmpdir.path().join("image.sqsh");
+    fs::write(&local_image, "image").expect("image");
+
+    let plan = RuntimePlan {
+        name: "demo".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: crate::spec::RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![RuntimeService {
+            name: "local".into(),
+            runtime_image: local_image.clone(),
+            execution: ExecutionSpec::Shell("echo hi".into()),
+            environment: Vec::new(),
+            volumes: vec![tmpdir.path().join("src").display().to_string() + ":/src"],
+            working_dir: None,
+            depends_on: Vec::new(),
+            readiness: None,
+            assertions: None,
+            failure_policy: ServiceFailurePolicy::default(),
+            placement: ServicePlacement::default(),
+            slurm: ServiceSlurmConfig::default(),
+            prepare: Some(PreparedImageSpec {
+                commands: vec!["echo prep".into()],
+                mounts: vec![tmpdir.path().join("deps").display().to_string() + ":/deps"],
+                env: Vec::new(),
+                root: true,
+                force_rebuild: true,
+            }),
+            source: ImageSource::LocalSqsh(local_image),
+        }],
+    };
+    let mut report = Report::default();
+    check_local_and_mount_paths(&mut report, &plan);
+    let text = report.render_verbose();
+    assert!(text.contains("local image for service 'local' is present"));
+    assert!(text.contains("runtime volume for service 'local' is present"));
+    assert!(text.contains("prepare mount for service 'local' is present"));
+}
+
+#[test]
+fn resume_path_reports_ok_and_temp_root_warning() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let mut plan = runtime_plan(tmpdir.path());
+    plan.slurm.resume = Some(crate::spec::ResumeConfig {
+        path: "/shared/runs/demo".into(),
+    });
+
+    let mut report = Report::default();
+    check_resume_path(&mut report, &plan);
+    assert!(
+        report
+            .render_verbose()
+            .contains("resume directory is configured on host storage")
+    );
+
+    plan.slurm.resume = Some(crate::spec::ResumeConfig {
+        path: "/tmp/demo".into(),
+    });
+    let mut report = Report::default();
+    check_resume_path(&mut report, &plan);
+    let text = report.render();
+    assert!(text.contains("node-local temporary root"));
+    assert!(text.contains("x-slurm.resume.path"));
+}
+
+#[test]
+fn skip_prepare_skips_local_services_without_prepare() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let local = tmpdir.path().join("local.sqsh");
+    fs::write(&local, "x").expect("local");
+    let plan = RuntimePlan {
+        name: "demo".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: crate::spec::RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![RuntimeService {
+            name: "local".into(),
+            runtime_image: local.clone(),
+            execution: ExecutionSpec::Shell("echo hi".into()),
+            environment: Vec::new(),
+            volumes: Vec::new(),
+            working_dir: None,
+            depends_on: Vec::new(),
+            readiness: None,
+            assertions: None,
+            failure_policy: ServiceFailurePolicy::default(),
+            placement: ServicePlacement::default(),
+            slurm: ServiceSlurmConfig::default(),
+            prepare: None,
+            source: ImageSource::LocalSqsh(local),
+        }],
+    };
+    let mut report = Report::default();
+    check_skip_prepare_readiness(&mut report, &plan);
+    assert!(report.items.is_empty());
+}
+
+#[test]
+fn haicore_helper_positive_branch_is_coverable() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let task_prolog = tmpdir.path().join("task_prolog.hk");
+    let helper_a = tmpdir.path().join("scratch");
+    let helper_b = tmpdir.path().join("libslurmfull.so");
+    let helper_c = tmpdir.path().join("libhwloc.so.15");
+    fs::write(&task_prolog, "").expect("task prolog");
+    fs::create_dir_all(&helper_a).expect("helper_a");
+    fs::write(&helper_b, "").expect("helper_b");
+    fs::write(&helper_c, "").expect("helper_c");
+
+    let mut report = Report::default();
+    check_haicore_mount_helpers_with_paths(
+        &mut report,
+        &task_prolog,
+        &tmpdir.path().join("fallback"),
+        &[&helper_a, &helper_b, &helper_c],
+    );
+    assert_eq!(report.items.len(), 4);
+    assert_eq!(report.items[0].level, Level::Ok);
+    assert_eq!(
+        report.items[0].message,
+        "found a Slurm task_prolog helper mount used by Pyxis sites"
+    );
+    assert_eq!(report.items[0].remediation, None);
+    for (item, path) in report.items[1..]
+        .iter()
+        .zip([&helper_a, &helper_b, &helper_c])
+    {
+        assert_eq!(item.level, Level::Ok);
+        assert_eq!(
+            item.message,
+            format!("site Pyxis helper path is present: {}", path.display())
+        );
+        assert_eq!(item.remediation, None);
+    }
+}
+
+#[test]
+fn haicore_missing_helpers_preserve_exact_order_messages_and_remediations() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let helper_a = tmpdir.path().join("scratch");
+    let helper_b = tmpdir.path().join("libslurmfull.so");
+    let helper_c = tmpdir.path().join("libhwloc.so.15");
+    let mut report = Report::default();
+
+    check_haicore_mount_helpers_with_paths(
+        &mut report,
+        &tmpdir.path().join("task_prolog.hk"),
+        &tmpdir.path().join("task_prolog"),
+        &[&helper_a, &helper_b, &helper_c],
+    );
+
+    assert_eq!(report.items.len(), 4);
+    assert_eq!(report.items[0].level, Level::Warn);
+    assert_eq!(
+        report.items[0].message,
+        "neither /etc/slurm/task_prolog.hk nor /etc/slurm/task_prolog exists on this node"
+    );
+    assert_eq!(
+        report.items[0].remediation.as_deref(),
+        Some(
+            "This is expected on non-cluster machines; on sites whose Pyxis setup relies on a task_prolog helper mount, verify the required path."
+        )
+    );
+    for (item, path) in report.items[1..]
+        .iter()
+        .zip([&helper_a, &helper_b, &helper_c])
+    {
+        assert_eq!(item.level, Level::Warn);
+        assert_eq!(
+            item.message,
+            format!(
+                "site Pyxis helper path is absent on this node: {}",
+                path.display()
+            )
+        );
+        assert_eq!(
+            item.remediation.as_deref(),
+            Some(
+                "This is only a problem on the actual cluster if Pyxis requires this helper mount."
+            )
+        );
+    }
+    let grouped = report.grouped();
+    assert_eq!(grouped.contextual_warnings.len(), 4);
+    assert!(grouped.actionable_warnings.is_empty());
+}
+
+#[test]
+fn metrics_collectors_are_reported_as_contextual_warnings() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let _guard = env_lock().lock().expect("lock");
+    let old_path = env::var_os("PATH");
+    unsafe {
+        env::set_var("PATH", tmpdir.path());
+    }
+    let mut plan = runtime_plan(tmpdir.path());
+    plan.slurm.metrics = Some(MetricsConfig {
+        enabled: Some(true),
+        interval_seconds: Some(5),
+        collectors: vec![MetricsCollector::Gpu, MetricsCollector::Slurm],
+    });
+
+    let mut report = Report::default();
+    check_metrics_collectors(&mut report, &plan);
+    let grouped = report.grouped();
+    assert_eq!(report.items.len(), 2);
+    assert_eq!(grouped.contextual_warnings.len(), 2);
+    assert!(grouped.actionable_warnings.is_empty());
+    assert_eq!(report.items[0].level, Level::Warn);
+    assert_eq!(
+        report.items[0].message,
+        "metrics collector 'gpu' requested but 'nvidia-smi' was not found on this node"
+    );
+    assert_eq!(
+        report.items[0].remediation.as_deref(),
+        Some(
+            "GPU metrics are best-effort. This is expected on some login nodes; verify that compute nodes providing GPUs also provide nvidia-smi if you want runtime GPU telemetry."
+        )
+    );
+    assert_eq!(report.items[1].level, Level::Warn);
+    assert_eq!(
+        report.items[1].message,
+        "metrics collector 'slurm' requested but 'sstat' was not found on this node"
+    );
+    assert_eq!(
+        report.items[1].remediation.as_deref(),
+        Some(
+            "Step-level CPU and memory telemetry is best-effort. This is expected on some login nodes; verify that compute nodes provide sstat and that Slurm accounting is enabled if you want runtime stats."
+        )
+    );
+
+    match old_path {
+        Some(path) => unsafe { env::set_var("PATH", path) },
+        None => unsafe { env::remove_var("PATH") },
+    }
+}
+
+#[test]
+fn available_metrics_collectors_preserve_exact_order_and_messages() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let _guard = env_lock().lock().expect("lock");
+    let nvidia_smi = tmpdir.path().join("nvidia-smi");
+    let sstat = tmpdir.path().join("sstat");
+    write_fake_binary(&nvidia_smi, "#!/bin/bash\nexit 0\n");
+    write_fake_binary(&sstat, "#!/bin/bash\nexit 0\n");
+    let old_path = env::var_os("PATH");
+    unsafe {
+        env::set_var("PATH", tmpdir.path());
+    }
+    let mut plan = runtime_plan(tmpdir.path());
+    plan.slurm.metrics = Some(MetricsConfig {
+        enabled: Some(true),
+        interval_seconds: Some(5),
+        collectors: vec![MetricsCollector::Gpu, MetricsCollector::Slurm],
+    });
+
+    let mut report = Report::default();
+    check_metrics_collectors(&mut report, &plan);
+
+    assert_eq!(report.items.len(), 2);
+    assert_eq!(report.items[0].level, Level::Ok);
+    assert_eq!(
+        report.items[0].message,
+        format!(
+            "metrics collector 'gpu' can query nvidia-smi: {}",
+            nvidia_smi.display()
+        )
+    );
+    assert_eq!(report.items[0].remediation, None);
+    assert_eq!(report.items[1].level, Level::Ok);
+    assert_eq!(
+        report.items[1].message,
+        format!(
+            "metrics collector 'slurm' can query sstat: {}",
+            sstat.display()
+        )
+    );
+    assert_eq!(report.items[1].remediation, None);
+
+    match old_path {
+        Some(path) => unsafe { env::set_var("PATH", path) },
+        None => unsafe { env::remove_var("PATH") },
+    }
+}
+
+#[test]
+fn http_readiness_requires_curl_on_host() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let _guard = env_lock().lock().expect("lock");
+    let old_path = env::var_os("PATH");
+    unsafe {
+        env::set_var("PATH", tmpdir.path());
+    }
+    let mut plan = runtime_plan(tmpdir.path());
+    plan.ordered_services[0].readiness = Some(ReadinessSpec::Http {
+        url: "http://127.0.0.1:8080/health".into(),
+        status_code: 200,
+        timeout_seconds: Some(30),
+    });
+
+    let report = run(&plan, &Options::default());
+    assert!(report.items.iter().any(|item| {
+        item.message
+            .contains("HTTP readiness checks require 'curl' on the host")
+    }));
+
+    match old_path {
+        Some(path) => unsafe { env::set_var("PATH", path) },
+        None => unsafe { env::remove_var("PATH") },
+    }
+}
+
+#[test]
+fn multi_node_preflight_requires_scontrol_and_rejects_localhost_distributed_readiness() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    fs::create_dir_all(tmpdir.path().join("src")).expect("src");
+    fs::create_dir_all(tmpdir.path().join("deps")).expect("deps");
+    let srun = tmpdir.path().join("srun");
+    let sbatch = tmpdir.path().join("sbatch");
+    let enroot = tmpdir.path().join("enroot");
+    write_fake_binary(
+        &srun,
+        "#!/bin/bash\nif [[ \"${1:-}\" == \"--help\" ]]; then echo 'usage: srun --container-image=IMAGE'; fi\n",
+    );
+    write_fake_binary(&sbatch, "#!/bin/bash\nexit 0\n");
+    write_fake_binary(&enroot, "#!/bin/bash\nexit 0\n");
+
+    let mut plan = runtime_plan(tmpdir.path());
+    plan.slurm.nodes = Some(2);
+    plan.ordered_services[0].placement = ServicePlacement {
+        mode: ServicePlacementMode::Distributed,
+        nodes: 2,
+        ntasks: None,
+        ntasks_per_node: Some(1),
+        pin_to_primary_node: false,
+        node_indices: None,
+        exclude_indices: Vec::new(),
+        allow_overlap: false,
+    };
+    plan.ordered_services[0].readiness = Some(ReadinessSpec::Tcp {
+        host: None,
+        port: 29500,
+        timeout_seconds: None,
+    });
+
+    let report = run(
+        &plan,
+        &Options {
+            enroot_bin: enroot.display().to_string(),
+            sbatch_bin: sbatch.display().to_string(),
+            srun_bin: srun.display().to_string(),
+            scontrol_bin: tmpdir.path().join("missing-scontrol").display().to_string(),
+            require_submit_tools: true,
+            skip_prepare: false,
+            ..Options::default()
+        },
+    );
+    let text = report.render();
+    assert!(text.contains("required binary"));
+    assert!(text.contains("multi-node service 'app' uses readiness"));
+}
+
+#[test]
+fn registry_helpers_cover_multiple_paths_and_parsing() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let creds = tmpdir.path().join(".credentials");
+    fs::write(
+        &creds,
+        "\n# comment\nmachine registry-1.docker.io login foo password bar\nmachine nvcr.io login x password y\nmachine authn.nvidia.com login a password b\nmachine registry.scc.kit.edu login c password d\nmachine ghcr.io login e password f\nignored line\n",
+    )
+    .expect("creds");
+
+    let entries = credential_entries(Some(&creds)).expect("entries");
+    assert!(entries.contains("registry-1.docker.io"));
+    assert!(entries.contains("nvcr.io"));
+    assert!(entries.contains("authn.nvidia.com"));
+    assert!(entries.contains("registry.scc.kit.edu"));
+    assert!(entries.contains("ghcr.io"));
+    assert_eq!(
+        registry_host_for_remote("docker://redis:7"),
+        "registry-1.docker.io"
+    );
+    assert_eq!(host_path_from_mount("/tmp/a:/b"), "/tmp/a");
+    assert_eq!(host_path_from_mount("/tmp/a"), "/tmp/a");
+    assert_eq!(
+        credential_path_display(None),
+        "ENROOT_CONFIG_PATH/.credentials"
+    );
+    assert_eq!(
+        credential_path_display(Some(&creds)),
+        creds.display().to_string()
+    );
+}
+
+#[test]
+fn registry_credentials_cover_ok_and_warn_variants() {
+    let _guard = env_lock().lock().expect("lock");
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let config_dir = tmpdir.path().join("enroot-config");
+    fs::create_dir_all(&config_dir).expect("config_dir");
+    let creds = config_dir.join(".credentials");
+    fs::write(
+        &creds,
+        "machine registry-1.docker.io login foo password bar\nmachine nvcr.io login x password y\nmachine authn.nvidia.com login a password b\nmachine registry.scc.kit.edu login c password d\nmachine ghcr.io login e password f\n",
+    )
+    .expect("creds");
+    let old_enroot = env::var_os("ENROOT_CONFIG_PATH");
+    let old_xdg = env::var_os("XDG_CONFIG_HOME");
+    unsafe {
+        env::set_var("ENROOT_CONFIG_PATH", &config_dir);
+        env::remove_var("XDG_CONFIG_HOME");
+    }
+
+    let plan = RuntimePlan {
+        name: "demo".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: crate::spec::RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![
+            RuntimeService {
+                name: "hub".into(),
+                runtime_image: tmpdir.path().join("hub.sqsh"),
+                execution: ExecutionSpec::Shell("echo hi".into()),
+                environment: Vec::new(),
+                volumes: Vec::new(),
+                working_dir: None,
+                depends_on: Vec::new(),
+                readiness: None,
+                assertions: None,
+                failure_policy: ServiceFailurePolicy::default(),
+                placement: ServicePlacement::default(),
+                slurm: ServiceSlurmConfig::default(),
+                prepare: None,
+                source: ImageSource::Remote("docker://redis:7".into()),
+            },
+            RuntimeService {
+                name: "ngc".into(),
+                runtime_image: tmpdir.path().join("ngc.sqsh"),
+                execution: ExecutionSpec::Shell("echo hi".into()),
+                environment: Vec::new(),
+                volumes: Vec::new(),
+                working_dir: None,
+                depends_on: Vec::new(),
+                readiness: None,
+                assertions: None,
+                failure_policy: ServiceFailurePolicy::default(),
+                placement: ServicePlacement::default(),
+                slurm: ServiceSlurmConfig::default(),
+                prepare: None,
+                source: ImageSource::Remote("docker://nvcr.io/nvidia/pytorch:24.01-py3".into()),
+            },
+            RuntimeService {
+                name: "kit".into(),
+                runtime_image: tmpdir.path().join("kit.sqsh"),
+                execution: ExecutionSpec::Shell("echo hi".into()),
+                environment: Vec::new(),
+                volumes: Vec::new(),
+                working_dir: None,
+                depends_on: Vec::new(),
+                readiness: None,
+                assertions: None,
+                failure_policy: ServiceFailurePolicy::default(),
+                placement: ServicePlacement::default(),
+                slurm: ServiceSlurmConfig::default(),
+                prepare: None,
+                source: ImageSource::Remote("docker://registry.scc.kit.edu#proj/app:latest".into()),
+            },
+            RuntimeService {
+                name: "ghcr".into(),
+                runtime_image: tmpdir.path().join("ghcr.sqsh"),
+                execution: ExecutionSpec::Shell("echo hi".into()),
+                environment: Vec::new(),
+                volumes: Vec::new(),
+                working_dir: None,
+                depends_on: Vec::new(),
+                readiness: None,
+                assertions: None,
+                failure_policy: ServiceFailurePolicy::default(),
+                placement: ServicePlacement::default(),
+                slurm: ServiceSlurmConfig::default(),
+                prepare: None,
+                source: ImageSource::Remote("docker://ghcr.io/example/private:latest".into()),
+            },
+            RuntimeService {
+                name: "local".into(),
+                runtime_image: tmpdir.path().join("local.sqsh"),
+                execution: ExecutionSpec::Shell("echo hi".into()),
+                environment: Vec::new(),
+                volumes: Vec::new(),
+                working_dir: None,
+                depends_on: Vec::new(),
+                readiness: None,
+                assertions: None,
+                failure_policy: ServiceFailurePolicy::default(),
+                placement: ServicePlacement::default(),
+                slurm: ServiceSlurmConfig::default(),
+                prepare: None,
+                source: ImageSource::LocalSqsh(tmpdir.path().join("local.sqsh")),
+            },
+        ],
+    };
+
+    let mut report = Report::default();
+    check_registry_credentials(&mut report, &plan);
+    let text = report.render_verbose();
+    assert!(text.contains("Docker Hub credentials detected"));
+    assert!(text.contains("NGC credentials detected"));
+    assert!(text.contains("KIT registry credentials detected"));
+    assert!(text.contains("registry credentials detected for 'ghcr.io'"));
+    assert!(!text.contains("service 'local'"));
+
+    fs::write(&creds, "machine nvcr.io login x password y\n").expect("partial creds");
+    let mut report = Report::default();
+    check_registry_credentials(&mut report, &plan);
+    let text = report.render();
+    assert!(text.contains("Docker Hub credentials not found"));
+    assert!(text.contains("NGC credentials look incomplete"));
+    assert!(text.contains("credentials for registry 'registry.scc.kit.edu' were not found"));
+    assert!(text.contains("credentials for registry 'ghcr.io' were not found"));
+
+    unsafe {
+        match old_enroot {
+            Some(v) => env::set_var("ENROOT_CONFIG_PATH", v),
+            None => env::remove_var("ENROOT_CONFIG_PATH"),
+        }
+        match old_xdg {
+            Some(v) => env::set_var("XDG_CONFIG_HOME", v),
+            None => env::remove_var("XDG_CONFIG_HOME"),
+        }
+    }
+}
+
+#[test]
+fn enroot_credentials_path_and_entries_cover_env_and_error_cases() {
+    let _guard = env_lock().lock().expect("lock");
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let old_enroot = env::var_os("ENROOT_CONFIG_PATH");
+    let old_xdg = env::var_os("XDG_CONFIG_HOME");
+
+    let cfg = tmpdir.path().join("cfg");
+    let xdg = tmpdir.path().join("xdg");
+    unsafe {
+        env::set_var("ENROOT_CONFIG_PATH", &cfg);
+        env::remove_var("XDG_CONFIG_HOME");
+    }
+    assert_eq!(enroot_credentials_path(), Some(cfg.join(".credentials")));
+
+    unsafe {
+        env::remove_var("ENROOT_CONFIG_PATH");
+        env::set_var("XDG_CONFIG_HOME", &xdg);
+    }
+    assert_eq!(
+        enroot_credentials_path(),
+        Some(xdg.join("enroot/.credentials"))
+    );
+
+    let missing = tmpdir.path().join("missing.credentials");
+    assert!(
+        credential_entries(Some(&missing))
+            .expect("missing")
+            .is_empty()
+    );
+    let dir_err = credential_entries(Some(tmpdir.path())).expect_err("dir should fail");
+    assert!(dir_err.to_string().contains("failed to read"));
+    assert!(find_binary("definitely-not-on-path").is_none());
+
+    unsafe {
+        match old_enroot {
+            Some(v) => env::set_var("ENROOT_CONFIG_PATH", v),
+            None => env::remove_var("ENROOT_CONFIG_PATH"),
+        }
+        match old_xdg {
+            Some(v) => env::set_var("XDG_CONFIG_HOME", v),
+            None => env::remove_var("XDG_CONFIG_HOME"),
+        }
+    }
+}

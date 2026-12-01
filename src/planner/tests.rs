@@ -1,14 +1,22 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use proptest::prelude::*;
 
+use super::deps::topo_sort;
+use super::normalize::{
+    build_execution, build_prepare_plan, normalize_existing_path, normalize_image, normalize_mount,
+    resolve_cache_dir, resolve_path,
+};
+use super::placement::{parse_node_index_expr, resolved_rank_count};
 use super::*;
 use crate::spec::{
-    ComposeSpec, DependsOnConditionSpec, DependsOnSpec, EnvironmentSpec, HostMpiConfig, MpiConfig,
-    MpiLauncher, MpiType, ReadinessSpec, RuntimeConfig, ServiceDependency, ServiceEnrootConfig,
+    CommandSpec, ComposeSpec, DependencyCondition, DependsOnConditionSpec, DependsOnSpec,
+    EnvironmentSpec, HostMpiConfig, MpiConfig, MpiLauncher, MpiType, PrepareSpec, ReadinessSpec,
+    ResourceProfile, RuntimeBackend, RuntimeConfig, ServiceDependency, ServiceEnrootConfig,
     ServiceFailureMode, ServiceFailurePolicy, ServiceFailurePolicySpec, ServiceHookContext,
     ServiceHookSpec, ServicePlacementSpec, ServiceRuntimeConfig, ServiceSlurmConfig, ServiceSpec,
+    SlurmConfig,
 };
 
 fn service(image: &str) -> ServiceSpec {

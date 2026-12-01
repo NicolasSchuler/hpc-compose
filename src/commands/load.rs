@@ -55,7 +55,6 @@ pub(crate) fn prepare_options(
         enroot_bin: context.binaries.enroot.value.clone(),
         apptainer_bin: context.binaries.apptainer.value.clone(),
         singularity_bin: context.binaries.singularity.value.clone(),
-        huggingface_cli_bin: context.huggingface_cli_bin.clone(),
         keep_failed_prep,
         force_rebuild,
         enroot_temp_dir: context.enroot_temp_dir.clone(),

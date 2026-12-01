@@ -285,26 +285,33 @@ pub fn write_submission_record(record: &SubmissionRecord) -> Result<()> {
     }
 
     {
-        let _latest_lock = latest_pointer_path_for_kind(&record.compose_file, record.kind)
-            .as_deref()
-            .map(lock_latest_pointer)
-            .transpose()?;
+        let latest_path = latest_pointer_path_for_kind(&record.compose_file, record.kind);
+        let _latest_lock = lock_latest_pointer(&latest_path)?;
         write_json(&record_path, record)?;
-        if let Some(latest_path) = latest_pointer_path_for_kind(&record.compose_file, record.kind) {
-            write_json(&latest_path, record)?;
-        }
+        write_json(&latest_path, record)?;
     }
     Ok(())
 }
 
 const SUBMISSION_RECORD_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Returns the per-kind latest pointer file for a compose file.
-fn latest_pointer_path_for_kind(compose_file: &Path, kind: SubmissionKind) -> Option<PathBuf> {
+/// Returns the per-kind latest pointer file under `metadata_root`.
+fn latest_pointer_path_in_metadata_root(metadata_root: &Path, kind: SubmissionKind) -> PathBuf {
     match kind {
-        SubmissionKind::Main => Some(latest_record_path_for(compose_file)),
-        SubmissionKind::Run => Some(latest_run_record_path_for(compose_file)),
-        SubmissionKind::Notebook => Some(latest_notebook_record_path_for(compose_file)),
+        SubmissionKind::Main => metadata_root.join(tracked_paths::LATEST_RECORD_FILE_NAME),
+        SubmissionKind::Run => metadata_root.join(tracked_paths::RUN_LATEST_RECORD_FILE_NAME),
+        SubmissionKind::Notebook => {
+            metadata_root.join(tracked_paths::NOTEBOOK_LATEST_RECORD_FILE_NAME)
+        }
+    }
+}
+
+/// Returns the per-kind latest pointer file for a compose file.
+fn latest_pointer_path_for_kind(compose_file: &Path, kind: SubmissionKind) -> PathBuf {
+    match kind {
+        SubmissionKind::Main => latest_record_path_for(compose_file),
+        SubmissionKind::Run => latest_run_record_path_for(compose_file),
+        SubmissionKind::Notebook => latest_notebook_record_path_for(compose_file),
     }
 }
 
@@ -346,18 +353,10 @@ pub fn remove_submission_record(record: &SubmissionRecord) -> Result<()> {
     // The canonical record is the retry authority for every owned path above.
     // Commit its deletion, and the matching pointer repair, only after those
     // removals succeed.
-    if let Some(latest_path) = latest_pointer_path_for_kind(&canonical.compose_file, canonical.kind)
-    {
-        let _latest_lock = lock_latest_pointer(&latest_path)?;
-        remove_path_if_present(&record_path)?;
-        repair_latest_record_for_kind_locked(
-            &canonical.compose_file,
-            canonical.kind,
-            &latest_path,
-        )?;
-    } else {
-        remove_path_if_present(&record_path)?;
-    }
+    let latest_path = latest_pointer_path_for_kind(&canonical.compose_file, canonical.kind);
+    let _latest_lock = lock_latest_pointer(&latest_path)?;
+    remove_path_if_present(&record_path)?;
+    repair_latest_record_for_kind_locked(&canonical.compose_file, canonical.kind, &latest_path)?;
     Ok(())
 }
 
@@ -1051,13 +1050,7 @@ pub(super) fn read_latest_pointer_job_id(
     metadata_root: &Path,
     kind: SubmissionKind,
 ) -> Result<Option<String>> {
-    let latest_path = match kind {
-        SubmissionKind::Main => metadata_root.join(tracked_paths::LATEST_RECORD_FILE_NAME),
-        SubmissionKind::Run => metadata_root.join(tracked_paths::RUN_LATEST_RECORD_FILE_NAME),
-        SubmissionKind::Notebook => {
-            metadata_root.join(tracked_paths::NOTEBOOK_LATEST_RECORD_FILE_NAME)
-        }
-    };
+    let latest_path = latest_pointer_path_in_metadata_root(metadata_root, kind);
     if !path_is_regular_file(&latest_path)? {
         return Ok(None);
     }
@@ -1082,13 +1075,7 @@ fn resolved_latest_job_id(
     let newest = filtered
         .iter()
         .max_by(|(_, left), (_, right)| compare_submission_records(left, right))?;
-    let latest_path = match kind {
-        SubmissionKind::Main => metadata_root.join(tracked_paths::LATEST_RECORD_FILE_NAME),
-        SubmissionKind::Run => metadata_root.join(tracked_paths::RUN_LATEST_RECORD_FILE_NAME),
-        SubmissionKind::Notebook => {
-            metadata_root.join(tracked_paths::NOTEBOOK_LATEST_RECORD_FILE_NAME)
-        }
-    };
+    let latest_path = latest_pointer_path_in_metadata_root(metadata_root, kind);
     if latest_path.exists()
         && let Ok(latest) = read_json::<SubmissionRecord>(&latest_path)
         && let Some((_, pointed_record)) = filtered
@@ -1147,7 +1134,7 @@ fn size_of_paths(paths: &[PathBuf]) -> Result<u64> {
     })
 }
 
-fn size_of_path(path: &Path) -> Result<u64> {
+pub(super) fn size_of_path(path: &Path) -> Result<u64> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -1210,9 +1197,7 @@ pub(super) fn repair_latest_records(compose_file: &Path) -> Result<()> {
 }
 
 fn repair_latest_record_for_kind(compose_file: &Path, kind: SubmissionKind) -> Result<()> {
-    let Some(latest_path) = latest_pointer_path_for_kind(compose_file, kind) else {
-        return Ok(());
-    };
+    let latest_path = latest_pointer_path_for_kind(compose_file, kind);
     let _latest_lock = lock_latest_pointer(&latest_path)?;
     repair_latest_record_for_kind_locked(compose_file, kind, &latest_path)
 }

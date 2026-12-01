@@ -1,0 +1,555 @@
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use anyhow::{Context, Result, bail};
+use hpc_compose::cli::OutputFormat;
+use hpc_compose::context::ResolvedContext;
+use hpc_compose::job::{
+    SubmissionBackend, SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
+    build_submission_record_with_backend_and_options, remove_submission_record,
+    runtime_job_root_for_record, state_path_for_record, write_submission_record,
+};
+use hpc_compose::planner::ServicePlacementMode;
+use hpc_compose::preflight::Options as PreflightOptions;
+use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
+use hpc_compose::render::{LocalRenderOptions, render_local_script_with_options};
+use hpc_compose::runtime_plan::RuntimePlan;
+
+use super::{
+    PrepareFlags, collect_submit_provenance, ensure_batch_submission_supported, latest_record_path,
+    requested_walltime, tracked_cached_artifacts,
+};
+use crate::commands::load;
+use crate::domain::service_step_name;
+use crate::output;
+use crate::progress::{PrepareProgress, ProgressReporter};
+use crate::tracked_paths::log_file_name_for_service;
+
+pub(super) fn generate_local_job_id() -> String {
+    let timestamp = crate::time_util::unix_timestamp_now();
+    format!("local-{timestamp}-{}", std::process::id())
+}
+
+pub(super) fn ensure_local_submit_supported(plan: &RuntimePlan) -> Result<()> {
+    ensure_batch_submission_supported(plan, false, true)?;
+    ensure_local_host_supported()?;
+    ensure_local_plan_supported(plan)
+}
+
+pub(super) fn ensure_local_host_supported() -> Result<()> {
+    if env::consts::OS == "linux" {
+        Ok(())
+    } else {
+        bail!("--local is only supported on Linux hosts");
+    }
+}
+
+pub(super) fn ensure_local_plan_supported(plan: &RuntimePlan) -> Result<()> {
+    if !matches!(
+        plan.runtime.backend,
+        hpc_compose::spec::RuntimeBackend::Pyxis | hpc_compose::spec::RuntimeBackend::Apptainer
+    ) {
+        bail!(
+            "--local currently supports only runtime.backend=pyxis or runtime.backend=apptainer; got runtime.backend={}",
+            plan.runtime.backend.as_str()
+        );
+    }
+    for service in &plan.ordered_services {
+        if service.placement.mode != ServicePlacementMode::PrimaryNode {
+            bail!(
+                "--local does not support distributed or partitioned placement; service '{}' uses {} placement",
+                service.name,
+                service.placement.mode.label()
+            );
+        }
+        if !service.slurm.extra_srun_args.is_empty() {
+            bail!(
+                "--local does not support services.<name>.x-slurm.extra_srun_args; service '{}' sets: {}",
+                service.name,
+                service.slurm.extra_srun_args.join(" ")
+            );
+        }
+        if service.slurm.mpi.is_some() {
+            bail!(
+                "--local does not support x-slurm.mpi; service '{}' requests MPI launch integration",
+                service.name
+            );
+        }
+    }
+    if plan.slurm.allocation_nodes() > 1 {
+        bail!(
+            "--local currently supports only single-host specs; x-slurm.nodes resolved to {}",
+            plan.slurm.allocation_nodes()
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn warn_local_ignored_scheduler_settings(plan: &RuntimePlan) {
+    if plan
+        .slurm
+        .submit_args
+        .iter()
+        .any(|arg| arg.contains("reservation"))
+    {
+        hpc_compose::diagnostics::warn("--local ignores reservation-related x-slurm.submit_args");
+    }
+    if plan.slurm.reservation.is_some() {
+        hpc_compose::diagnostics::warn("--local ignores x-slurm.reservation");
+    }
+    if plan.slurm.licenses.is_some() {
+        hpc_compose::diagnostics::warn("--local ignores x-slurm.licenses");
+    }
+    if plan.slurm.error.is_some() {
+        hpc_compose::diagnostics::warn(
+            "--local ignores x-slurm.error and writes batch stderr into the local batch log",
+        );
+    }
+}
+
+pub(super) fn local_render_options(
+    context: &ResolvedContext,
+    runtime_plan: &RuntimePlan,
+    dev_reload: bool,
+) -> LocalRenderOptions {
+    LocalRenderOptions {
+        dev_reload,
+        apptainer_bin: context.binaries.apptainer.value.clone(),
+        singularity_bin: context.binaries.singularity.value.clone(),
+        huggingface_cli_bin: context.huggingface_cli_bin.clone(),
+        runtime_root: Some(crate::tracked_paths::resolve_runtime_root(
+            &context.cwd,
+            runtime_plan.slurm.runtime_root.as_deref(),
+        )),
+    }
+}
+
+pub(super) fn write_local_runtime_state_stub(
+    record: &SubmissionRecord,
+    plan: &RuntimePlan,
+    supervisor_pid: u32,
+) -> Result<()> {
+    let job_root = runtime_job_root_for_record(record);
+    let log_dir = crate::tracked_paths::latest_logs_dir(&job_root);
+    fs::create_dir_all(&log_dir)
+        .with_context(|| format!("failed to create {}", log_dir.display()))?;
+    let state_path = state_path_for_record(record);
+    if let Some(parent) = state_path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    if state_path.exists() {
+        return Ok(());
+    }
+
+    let services = plan
+        .ordered_services
+        .iter()
+        .enumerate()
+        .map(|(index, service)| {
+            serde_json::json!({
+                "service_name": service.name,
+                "step_name": service_step_name(&service.name),
+                "log_path": record
+                    .service_logs
+                    .get(&service.name)
+                    .cloned()
+                    .unwrap_or_else(|| log_dir.join(log_file_name_for_service(&service.name))),
+                "launch_index": index,
+                "launcher_pid": serde_json::Value::Null,
+                "healthy": false,
+                "completed_successfully": false,
+                "readiness_configured": service.readiness.is_some(),
+                "failure_policy_mode": service.failure_policy.mode.label(),
+                "restart_count": 0,
+                "max_restarts": service.failure_policy.max_restarts,
+                "window_seconds": service.failure_policy.window_seconds,
+                "max_restarts_in_window": service.failure_policy.max_restarts_in_window,
+                "last_exit_code": serde_json::Value::Null,
+                "placement_mode": service.placement.mode.label(),
+                "nodes": service.placement.nodes,
+                "ntasks": service.placement.ntasks,
+                "ntasks_per_node": service.placement.ntasks_per_node,
+                "nodelist": "127.0.0.1",
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let state = serde_json::json!({
+        "backend": SubmissionBackend::Local,
+        "job_status": "RUNNING",
+        "job_exit_code": serde_json::Value::Null,
+        "supervisor_pid": supervisor_pid,
+        "attempt": serde_json::Value::Null,
+        "is_resume": serde_json::Value::Null,
+        "resume_dir": serde_json::Value::Null,
+        "services": services,
+    });
+    let serialized =
+        serde_json::to_vec_pretty(&state).context("failed to serialize local runtime state")?;
+    crate::secure_io::write_atomic(&state_path, &serialized, true)
+        .with_context(|| format!("failed to write {}", state_path.display()))
+}
+
+pub(super) fn kill_pid(pid: u32) -> Result<()> {
+    if kill_pid_if_running(pid)? {
+        Ok(())
+    } else {
+        bail!("failed to signal pid {pid}: No such process")
+    }
+}
+
+pub(super) fn kill_pid_if_running(pid: u32) -> Result<bool> {
+    #[cfg(unix)]
+    {
+        if pid == 0 || pid > i32::MAX as u32 {
+            bail!("failed to signal pid {pid}");
+        }
+
+        // Use libc directly so invalid test PIDs cannot be reinterpreted by `/bin/kill`.
+        let status = unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        if status == 0 {
+            return Ok(true);
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(false);
+        }
+
+        let detail = err.to_string();
+        if detail.is_empty() {
+            bail!("failed to signal pid {pid}");
+        }
+        bail!("failed to signal pid {pid}: {detail}");
+    }
+
+    #[cfg(not(unix))]
+    {
+        let output = Command::new("kill")
+            .arg("-TERM")
+            .arg(pid.to_string())
+            .output()
+            .context("failed to execute 'kill'")?;
+        if output.status.success() {
+            return Ok(true);
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        if detail.contains("No such process") {
+            return Ok(false);
+        }
+        if detail.is_empty() {
+            bail!("failed to signal pid {pid}");
+        }
+        bail!("failed to signal pid {pid}: {detail}");
+    }
+}
+
+pub(super) fn rollback_local_tracking(record: &SubmissionRecord, supervisor_pid: Option<u32>) {
+    if let Some(pid) = supervisor_pid
+        && let Err(err) = kill_pid(pid)
+    {
+        hpc_compose::diagnostics::warn(format!(
+            "failed to stop local supervisor {pid} during rollback: {err}"
+        ));
+    }
+    if let Err(err) = remove_submission_record(record) {
+        hpc_compose::diagnostics::warn(format!(
+            "failed to roll back tracked metadata for local job {}: {err}",
+            record.job_id
+        ));
+    }
+}
+
+pub(super) fn spawn_local_supervisor(
+    submit_dir: &Path,
+    script_path: &Path,
+    batch_log: &Path,
+) -> Result<u32> {
+    if let Some(parent) = batch_log.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    let batch_log_file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(batch_log)
+        .with_context(|| format!("failed to open {}", batch_log.display()))?;
+    let stderr_file = batch_log_file
+        .try_clone()
+        .with_context(|| format!("failed to clone {}", batch_log.display()))?;
+    let child = Command::new("bash")
+        .arg(script_path)
+        .current_dir(submit_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(batch_log_file))
+        .stderr(Stdio::from(stderr_file))
+        .spawn()
+        .with_context(|| {
+            format!(
+                "failed to launch local supervisor '{}'",
+                script_path.display()
+            )
+        })?;
+    Ok(child.id())
+}
+
+pub(super) fn print_local_launch_details(
+    record: &SubmissionRecord,
+    plan: &RuntimePlan,
+    script_path: &Path,
+) {
+    println!("launched local job: {}", record.job_id);
+    println!("rendered script: {}", script_path.display());
+    println!("cache dir: {}", plan.cache_dir.display());
+    println!("batch log: {}", record.batch_log.display());
+    for service in &plan.ordered_services {
+        if let Some(path) = record.service_logs.get(&service.name) {
+            println!("log  service '{}': {}", service.name, path.display());
+        }
+    }
+}
+
+pub(super) fn read_local_supervisor_pid(record: &SubmissionRecord) -> Result<Option<u32>> {
+    let state_path = state_path_for_record(record);
+    let Ok(raw) = fs::read_to_string(&state_path) else {
+        return Ok(None);
+    };
+    let value: serde_json::Value = serde_json::from_str(&raw)
+        .with_context(|| format!("failed to parse {}", state_path.display()))?;
+    Ok(value
+        .get("supervisor_pid")
+        .and_then(|value| value.as_u64())
+        .and_then(|value| u32::try_from(value).ok()))
+}
+
+pub(super) struct PreparedLocalLaunch {
+    pub(super) file: PathBuf,
+    pub(super) submit_dir: PathBuf,
+    pub(super) script_path: PathBuf,
+    pub(super) runtime_plan: RuntimePlan,
+    pub(super) record_options: SubmissionRecordBuildOptions,
+    pub(super) output_format: OutputFormat,
+    pub(super) local_job_id: String,
+}
+
+pub(super) struct LocalLaunchOutcome {
+    pub(super) record: SubmissionRecord,
+    pub(super) submit_output: output::SubmitOutput,
+}
+
+pub(super) fn prepare_local_launch<F>(
+    context: &ResolvedContext,
+    script_out: Option<PathBuf>,
+    flags: PrepareFlags,
+    output_format: OutputFormat,
+    quiet: bool,
+    dev_reload: bool,
+    precheck: F,
+) -> Result<PreparedLocalLaunch>
+where
+    F: FnOnce(&RuntimePlan) -> Result<()>,
+{
+    let PrepareFlags {
+        keep_failed_prep,
+        skip_prepare,
+        force_rebuild,
+        no_preflight,
+    } = flags;
+    let file = context.compose_file.value.clone();
+    let load::LoadedSubmission {
+        effective_config,
+        runtime_plan,
+    } = load::load_submission_inputs(load::LoadRequest::from_context(context).with_path(&file))?;
+    let effective_config_yaml =
+        crate::job::effective_config_snapshot_yaml(&effective_config, &context.secret_values())?;
+    precheck(&runtime_plan)?;
+    let submit_dir = env::current_dir().context("failed to determine submit working directory")?;
+    let progress = ProgressReporter::new(!quiet && output_format == OutputFormat::Text);
+    ensure_local_submit_supported(&runtime_plan)?;
+    warn_local_ignored_scheduler_settings(&runtime_plan);
+    let record_options = SubmissionRecordBuildOptions {
+        kind: SubmissionKind::Main,
+        service_name: None,
+        command_override: None,
+        requested_walltime: requested_walltime(&runtime_plan),
+        slurm_array: runtime_plan.slurm.array.clone(),
+        config_snapshot_yaml: Some(effective_config_yaml),
+        cached_artifacts: tracked_cached_artifacts(&runtime_plan),
+        provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
+    };
+
+    if !no_preflight {
+        let report = progress.run_checked_result(
+            "Running preflight checks",
+            || {
+                Ok::<_, anyhow::Error>(load::run_preflight_checks(
+                    &runtime_plan,
+                    &PreflightOptions {
+                        enroot_bin: context.binaries.enroot.value.clone(),
+                        apptainer_bin: context.binaries.apptainer.value.clone(),
+                        singularity_bin: context.binaries.singularity.value.clone(),
+                        sbatch_bin: context.binaries.sbatch.value.clone(),
+                        scancel_bin: context.binaries.scancel.value.clone(),
+                        srun_bin: context.binaries.srun.value.clone(),
+                        scontrol_bin: context.binaries.scontrol.value.clone(),
+                        require_submit_tools: false,
+                        skip_prepare,
+                        fs_probes: false,
+                        fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
+                        cluster_profile: None,
+                    },
+                ))
+            },
+            |report| report.has_errors(),
+        )?;
+        if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
+            output::print_report(&report, false);
+        } else {
+            crate::diagnostics::emit_report_notices(&report, !quiet);
+        }
+        if report.has_errors() {
+            return Err(crate::exit::EnvironmentError::new(
+                "preflight failed; fix the reported errors before local launch",
+            )
+            .into());
+        }
+    } else {
+        crate::diagnostics::emit_report_notices(
+            &load::run_static_preflight(&runtime_plan, None, false),
+            !quiet,
+        );
+    }
+
+    if !skip_prepare {
+        let prepare_progress =
+            PrepareProgress::new(&runtime_plan, !quiet && output_format == OutputFormat::Text);
+        let summary = prepare_progress.run("Preparing runtime artifacts", || {
+            prepare_runtime_plan_with_reporter(
+                &runtime_plan,
+                &load::prepare_options(context, keep_failed_prep, force_rebuild),
+                &prepare_progress,
+            )
+        })?;
+        prepare_progress.finish_from_summary(&summary);
+        if !quiet && output_format == OutputFormat::Text {
+            output::print_prepare_summary(&summary);
+        }
+    }
+
+    let local_job_id = generate_local_job_id();
+    let script = progress.run_result("Rendering local launcher script", || {
+        render_local_script_with_options(
+            &runtime_plan,
+            &local_job_id,
+            &context.binaries.enroot.value,
+            &local_render_options(context, &runtime_plan, dev_reload),
+        )
+    })?;
+    let script_path =
+        script_out.unwrap_or_else(|| crate::path_util::default_local_script_path(&file));
+    crate::secure_io::write(&script_path, script, true).with_context(|| {
+        format!(
+            "failed to write rendered script to {}",
+            script_path.display()
+        )
+    })?;
+
+    Ok(PreparedLocalLaunch {
+        file,
+        submit_dir,
+        script_path,
+        runtime_plan,
+        record_options,
+        output_format,
+        local_job_id,
+    })
+}
+
+pub(super) fn start_prepared_local_launch(
+    prepared: &PreparedLocalLaunch,
+) -> Result<LocalLaunchOutcome> {
+    let record = build_submission_record_with_backend_and_options(
+        &prepared.file,
+        &prepared.submit_dir,
+        &prepared.script_path,
+        &prepared.runtime_plan,
+        &prepared.local_job_id,
+        SubmissionBackend::Local,
+        &prepared.record_options,
+    )?;
+    write_submission_record(&record)
+        .context("failed to persist tracking metadata for local launch")?;
+    let supervisor_pid = match spawn_local_supervisor(
+        &prepared.submit_dir,
+        &prepared.script_path,
+        &record.batch_log,
+    ) {
+        Ok(pid) => pid,
+        Err(err) => {
+            rollback_local_tracking(&record, None);
+            return Err(err);
+        }
+    };
+    if let Err(err) =
+        write_local_runtime_state_stub(&record, &prepared.runtime_plan, supervisor_pid)
+    {
+        rollback_local_tracking(&record, Some(supervisor_pid));
+        return Err(err);
+    }
+
+    let submit_output = output::SubmitOutput {
+        schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
+        backend: SubmissionBackend::Local,
+        compose_file: prepared.file.clone(),
+        script_path: prepared.script_path.clone(),
+        cache_dir: prepared.runtime_plan.cache_dir.clone(),
+        dry_run: false,
+        launched: true,
+        submitted: false,
+        sbatch_stdout: None,
+        job_id: Some(record.job_id.clone()),
+        tracking_persisted: true,
+        tracked_metadata_path: Some(latest_record_path(&record)),
+        endpoints: Vec::new(),
+        next_commands: Vec::new(),
+    };
+    Ok(LocalLaunchOutcome {
+        record,
+        submit_output,
+    })
+}
+
+pub(super) fn print_local_launch_outcome(
+    context: &ResolvedContext,
+    prepared: &PreparedLocalLaunch,
+    outcome: &LocalLaunchOutcome,
+) -> Result<()> {
+    match prepared.output_format {
+        OutputFormat::Text => {
+            print_local_launch_details(
+                &outcome.record,
+                &prepared.runtime_plan,
+                &prepared.script_path,
+            );
+            output::print_submit_summary_box(
+                &prepared.runtime_plan,
+                &outcome.record.job_id,
+                &prepared.script_path,
+                Some(&latest_record_path(&outcome.record)),
+                &output::command_context_args(context, &outcome.record.compose_file),
+            );
+        }
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                crate::output::to_pretty_json(&outcome.submit_output)
+                    .context("failed to serialize local launch output")?
+            );
+        }
+    }
+    Ok(())
+}

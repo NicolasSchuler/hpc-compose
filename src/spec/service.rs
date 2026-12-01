@@ -208,6 +208,18 @@ pub enum DependencyCondition {
     ServiceCompletedSuccessfully,
 }
 
+impl DependencyCondition {
+    /// Returns the canonical Compose YAML token for this condition.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ServiceStarted => "service_started",
+            Self::ServiceHealthy => "service_healthy",
+            Self::ServiceCompletedSuccessfully => "service_completed_successfully",
+        }
+    }
+}
+
 /// A normalized service dependency edge.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -347,7 +359,7 @@ impl CommandSpec {
 
 impl ServiceSpec {
     /// Rejects job-time variables in fields that are interpolated on the
-    /// submission host and then passed literally (AP-D18): the value would be
+    /// submission host and then passed literally: the value would be
     /// frozen at load time, or the load fails on a variable that only the job
     /// sets. An escaped `$$VAR` is no remedy, because exec-form arguments and
     /// environment values are never expanded at job time.

@@ -18,7 +18,7 @@ pub struct RenderOptions {
     /// will contain `<job_id>/`). When set, the rendered `JOB_ROOT` becomes a
     /// literal absolute path, so the running job no longer depends on
     /// `$SLURM_SUBMIT_DIR` being set and shared-visible. When `None` (e.g.
-    /// dry-run previews via `inspect`/`spec render`), `JOB_ROOT` keeps the
+    /// dry-run previews via `inspect`/`render`), `JOB_ROOT` keeps the
     /// portable `${SLURM_SUBMIT_DIR:-$PWD}/.hpc-compose` form.
     pub runtime_root: Option<PathBuf>,
     /// Interleave provenance comments (`# <- x-slurm.mem` field markers and

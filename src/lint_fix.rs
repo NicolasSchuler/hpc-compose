@@ -6,7 +6,7 @@
 //! is written, so a botched rewrite never reaches disk.
 //!
 //! Only `depends_on` edges are auto-fixable today. Path-related findings are
-//! advisory (see `src/lint.rs`).
+//! advisory (see `src/lint/mod.rs`).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::lint::{LintFinding, SuggestedFix};
 use crate::planner::Plan;
-use crate::spec::{ComposeSpec, DependencyCondition, DependsOnSpec};
+use crate::spec::{ComposeSpec, DependsOnSpec};
 
 enum SourceFixability {
     Local,
@@ -264,7 +264,7 @@ fn locate_depends_on(lines: &[&str], service: &str) -> Result<DependsOnBlock> {
         .with_context(|| format!("could not locate service '{service}'"))?;
     let service_indent = indent_of(lines[service_idx]);
 
-    let depends_on_idx = find_child_key_entry(lines, service_idx, service_indent, "depends_on")
+    let depends_on_idx = find_child_mapping_entry(lines, service_idx, service_indent, "depends_on")
         .with_context(|| format!("service '{service}' has no depends_on block to rewrite"))?;
     let depends_on_indent = indent_of(lines[depends_on_idx]);
 
@@ -327,7 +327,7 @@ fn rewrite_inline(
         return Ok(None);
     }
     let new_value = rebuild_as_explicit_mapping(&parsed, dependency, condition);
-    let new_text = emit_inline_replacement(lines, block, &new_value)?;
+    let new_text = emit_inline_replacement(lines, block, &new_value);
     Ok(Some(RewriteOutcome { new_text }))
 }
 
@@ -356,7 +356,7 @@ fn rewrite_block(
             return Ok(None);
         }
         let rebuilt = render_mapping_block(&parsed, dependency, condition, child_indent);
-        let new_text = splice(lines, block.depends_on_idx + 1, block_end, &rebuilt)?;
+        let new_text = splice(lines, block.depends_on_idx + 1, block_end, &rebuilt);
         return Ok(Some(RewriteOutcome { new_text }));
     }
 
@@ -398,20 +398,20 @@ fn rewrite_block_mapping(
     let (entry_key, _) = mapping_key_parts(entry_line).context("missing dependency key")?;
     let inline = inline_value_after_key(entry_line, dependency);
     if let Some(value) = inline {
-        let parsed = parse_depends_on_value(&format!("{{{value}}}"))
+        let parsed = parse_depends_on_value(&format!("{{{entry_key}: {value}}}"))
             .or_else(|_| parse_depends_on_value(&value))
             .context("failed to parse inline depends_on entry")?;
         if edge_already_explicit(&parsed, dependency, condition) {
             return Ok(None);
         }
         let new_entry = render_single_entry(entry_key, condition, entry_indent);
-        let new_text = splice(lines, entry_idx, entry_idx + 1, &new_entry)?;
+        let new_text = splice(lines, entry_idx, entry_idx + 1, &new_entry);
         return Ok(Some(RewriteOutcome { new_text }));
     }
 
     let indent_str = " ".repeat(entry_indent + 2);
     let new_child_line = format!("{indent_str}condition: {condition}\n");
-    let new_text = insert_lines(lines, entry_idx + 1, &new_child_line);
+    let new_text = splice(lines, entry_idx + 1, entry_idx + 1, &new_child_line);
     Ok(Some(RewriteOutcome { new_text }))
 }
 
@@ -451,16 +451,7 @@ fn edge_already_explicit(parsed: &DependsOnSpec, dependency: &str, condition: &s
         return false;
     };
     entries.iter().any(|edge| {
-        edge.name == dependency && !edge.implicit && {
-            let want = match edge.condition {
-                DependencyCondition::ServiceStarted => "service_started",
-                DependencyCondition::ServiceHealthy => "service_healthy",
-                DependencyCondition::ServiceCompletedSuccessfully => {
-                    "service_completed_successfully"
-                }
-            };
-            want == condition
-        }
+        edge.name == dependency && !edge.implicit && edge.condition.as_str() == condition
     })
 }
 
@@ -484,7 +475,7 @@ fn rebuild_as_explicit_mapping(
         let condition = if edge.name == target {
             target_condition.to_string()
         } else {
-            condition_label(edge.condition).to_string()
+            edge.condition.as_str().to_string()
         };
         out.push_str(&format!(
             "{}: {{condition: {condition}}}",
@@ -509,7 +500,7 @@ fn render_mapping_block(
         let condition = if edge.name == target {
             target_condition.to_string()
         } else {
-            condition_label(edge.condition).to_string()
+            edge.condition.as_str().to_string()
         };
         out.push_str(&format!("{indent}{}:\n", render_yaml_key(&edge.name)));
         out.push_str(&format!("{inner}condition: {condition}\n"));
@@ -539,17 +530,9 @@ fn render_yaml_key(name: &str) -> String {
     }
 }
 
-fn condition_label(condition: DependencyCondition) -> &'static str {
-    match condition {
-        DependencyCondition::ServiceStarted => "service_started",
-        DependencyCondition::ServiceHealthy => "service_healthy",
-        DependencyCondition::ServiceCompletedSuccessfully => "service_completed_successfully",
-    }
-}
-
 /// Replace `lines[start..end)` with the given replacement text (which may span
 /// multiple lines), preserving the rest of the buffer byte-for-byte.
-fn splice(lines: &[&str], start: usize, end: usize, replacement: &str) -> Result<String> {
+fn splice(lines: &[&str], start: usize, end: usize, replacement: &str) -> String {
     let mut out = String::new();
     for line in &lines[..start] {
         out.push_str(line);
@@ -558,26 +541,10 @@ fn splice(lines: &[&str], start: usize, end: usize, replacement: &str) -> Result
     for line in &lines[end..] {
         out.push_str(line);
     }
-    Ok(out)
-}
-
-fn insert_lines(lines: &[&str], at: usize, new_line: &str) -> String {
-    let mut out = String::new();
-    for line in &lines[..at] {
-        out.push_str(line);
-    }
-    out.push_str(new_line);
-    for line in &lines[at..] {
-        out.push_str(line);
-    }
     out
 }
 
-fn emit_inline_replacement(
-    lines: &[&str],
-    block: &DependsOnBlock,
-    new_value: &str,
-) -> Result<String> {
+fn emit_inline_replacement(lines: &[&str], block: &DependsOnBlock, new_value: &str) -> String {
     let indent = " ".repeat(block.depends_on_indent);
     let new_line = format!("{indent}depends_on: {new_value}\n");
     splice(
@@ -642,17 +609,6 @@ fn find_child_mapping_entry(
         }
     }
     None
-}
-
-/// Same as [`find_child_mapping_entry`] but returns the index of the key line.
-/// (Kept as a separate name for readability at call sites.)
-fn find_child_key_entry(
-    lines: &[&str],
-    parent_idx: usize,
-    parent_indent: usize,
-    key: &str,
-) -> Option<usize> {
-    find_child_mapping_entry(lines, parent_idx, parent_indent, key)
 }
 
 fn is_key_line(line: &str, key: &str) -> bool {
@@ -869,5 +825,17 @@ mod tests {
         assert_eq!(strip_trailing_comment("[a, b]  # note"), "[a, b]");
         assert_eq!(strip_trailing_comment("[a, b]"), "[a, b]");
         assert_eq!(strip_trailing_comment("value # not yaml"), "value");
+    }
+
+    #[test]
+    fn inline_mapping_entry_with_condition_is_already_explicit_noop() {
+        let input =
+            "services:\n  app:\n    depends_on:\n      redis: {condition: service_started}\n";
+        let outcome =
+            rewrite_depends_on_condition(input, "app", "redis", "service_started").expect("ok");
+        assert!(
+            outcome.is_none(),
+            "inline flow mapping with explicit condition must be treated as already fixed"
+        );
     }
 }

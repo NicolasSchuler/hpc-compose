@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::artifacts::artifact_manifest_path_for_record;
-use super::checkpoints::collect_checkpoint_history;
+use super::checkpoints::{AttemptHistoryAudit, audit_attempt_history};
 use super::model::SubmissionRecord;
 use super::record::state_path_for_record;
 use super::runtime_state::ServiceRuntimeStateFile;
@@ -28,15 +28,11 @@ pub fn build_status_verification_report(
     snapshot: &StatusSnapshot,
 ) -> StatusVerificationReport {
     let runtime_state = read_latest_runtime_state(record);
-    let checkpoint_history = collect_checkpoint_history(record);
+    let attempt_audit = audit_attempt_history(record);
     let checks = vec![
         scheduler_vs_runtime_check(snapshot, &runtime_state),
         state_json_health_check(snapshot, &runtime_state),
-        checkpoint_history_check(
-            snapshot,
-            &checkpoint_history.degraded,
-            checkpoint_history.entries.len(),
-        ),
+        checkpoint_history_check(snapshot, &attempt_audit),
         log_presence_check(snapshot),
         artifacts_manifest_check(record, snapshot),
     ];
@@ -256,16 +252,15 @@ fn state_json_health_check(
 
 fn checkpoint_history_check(
     snapshot: &StatusSnapshot,
-    degraded: &[String],
-    entry_count: usize,
+    audit: &AttemptHistoryAudit,
 ) -> StatusVerificationCheck {
-    if degraded.is_empty() {
-        let status = if entry_count == 0 {
+    if audit.issues.is_empty() {
+        let status = if audit.entry_count == 0 {
             STATUS_SKIPPED
         } else {
             STATUS_PASSED
         };
-        let summary = if entry_count == 0 {
+        let summary = if audit.entry_count == 0 {
             "no checkpoint history entries were available"
         } else {
             "checkpoint history has no degraded entries"
@@ -280,17 +275,25 @@ fn checkpoint_history_check(
         );
     }
 
+    let detail = audit
+        .issues
+        .iter()
+        .map(|issue| issue.message())
+        .collect::<Vec<_>>()
+        .join("; ");
+
     if is_pre_runtime_scheduler_state(&snapshot.scheduler)
-        && degraded
+        && audit
+            .issues
             .iter()
-            .all(|entry| entry.contains("could not read state at "))
+            .all(|issue| issue.is_missing_fallback_state())
     {
         return check(
             "checkpoint-history",
             SEVERITY_INFO,
             STATUS_SKIPPED,
             "checkpoint history is not expected before runtime starts",
-            Some(degraded.join("; ")),
+            Some(detail),
             None,
         );
     }
@@ -300,7 +303,7 @@ fn checkpoint_history_check(
         SEVERITY_WARNING,
         STATUS_WARNING,
         "checkpoint history is degraded",
-        Some(degraded.join("; ")),
+        Some(detail),
         Some("Inspect the per-attempt state.json files under the tracked job root."),
     )
 }

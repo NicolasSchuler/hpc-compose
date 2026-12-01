@@ -33,7 +33,7 @@ const RESOURCE_VARIABLES: &[(&str, &str)] = &[
     ("SBATCH_USE_MIN_NODES", "use-min-nodes"),
     ("SBATCH_SPREAD_JOB", "spread-job"),
     // Regression: a SBATCH_ACCOUNT exported in ~/.bashrc silently replaced
-    // x-slurm.account, the catalog's own example (AP-A11).
+    // x-slurm.account.
     ("SBATCH_ACCOUNT", "account"),
     ("SBATCH_PARTITION", "partition"),
     ("SBATCH_QOS", "qos"),
@@ -41,7 +41,7 @@ const RESOURCE_VARIABLES: &[(&str, &str)] = &[
     ("SBATCH_RESERVATION", "reservation"),
 ];
 
-/// Reads only the allowlisted submission inputs. Static lint and LSP never call this.
+/// Reads only the allowlisted submission inputs. Offline static lint never calls this.
 pub(crate) fn current_findings(slurm: &SlurmConfig) -> Vec<LintFinding> {
     findings(slurm, |name| {
         std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())

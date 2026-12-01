@@ -84,7 +84,7 @@ pub(crate) fn default_local_script_path(spec_path: &Path) -> PathBuf {
 ///
 /// `lint` (authoring-time) and `preflight`/`planner` (submission-time) share
 /// this single list so their advice never drifts apart.
-pub(crate) const NODE_LOCAL_ROOTS: &[&str] = &["/tmp", "/var/tmp", "/private/tmp", "/dev/shm"];
+const NODE_LOCAL_ROOTS: &[&str] = &["/tmp", "/var/tmp", "/private/tmp", "/dev/shm"];
 
 /// Returns `true` when *path* lives under one of the [`NODE_LOCAL_ROOTS`].
 pub(crate) fn is_node_local_path(path: &str) -> bool {
