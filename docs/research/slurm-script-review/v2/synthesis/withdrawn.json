@@ -1,9 +1,0 @@
-[
- {
-  "id": "AP-J19",
-  "stage1_keys": [
-   "J-afs-without-pag"
-  ],
-  "reason": "no member instances after exclusions"
- }
-]

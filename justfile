@@ -87,21 +87,10 @@ test:
 
 check: workflow-check lint test
 
-# Run the bounded offline workflow pilot. JSON goes to stdout; no jobs are submitted.
-static-analysis-pilot: (_require-tools "python3")
-    cargo build --locked --bin hpc-compose
-    python3 scripts/static_analysis_pilot.py --binary target/debug/hpc-compose
-
-# Collect or report a bounded public-repository sample; stdout stays machine-readable.
-[positional-arguments]
-repository-mining +args: (_require-tools "python3")
-    @python3 scripts/repository_mining.py "$@"
-
 docs-check: (_require-tools "mdbook" "lychee" "pa11y-ci" "typos" "markdownlint-cli2" "curl" "python3")
     python3 scripts/generate_site_guides.py --check
     python3 scripts/generate_agent_assets.py --check
     python3 scripts/package_skill.py --check
-    python3 scripts/generate_rule_catalog.py --check
     python3 -m unittest discover -s scripts/tests -v
     python3 -m unittest discover -s skills/hpc-compose/tests -v
     mdbook build docs

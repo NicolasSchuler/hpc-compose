@@ -96,10 +96,7 @@ Clap path, tests, manpage, and user docs must agree.
 
 ## Review Rules
 
-- Use `docs/plans/icpe-2027-open-improvement-ledger.md` for verbose manuscript,
-  literature, evaluation, and artifact work. Promote only genuine public product
-  candidates here, and keep their implementation status independent from paper
-  planning.
+- Keep product backlog entries self-contained and independent of any separate paper or research planning.
 - Reconcile `shipped` rows against Clap, focused tests, generated manpages, and
   user docs at every release baseline change.
 - Prefer a new stable ID when a proposal's authorization boundary or core

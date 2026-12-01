@@ -25,5 +25,3 @@ mod cli_sweep;
 mod cli_workspace;
 #[path = "../install_script.rs"]
 mod install_script;
-#[path = "../static_analysis_pilot.rs"]
-mod static_analysis_pilot;
