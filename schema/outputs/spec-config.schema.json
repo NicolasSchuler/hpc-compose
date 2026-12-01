@@ -19,16 +19,6 @@
         "$ref": "#/$defs/EffectiveServiceConfig"
       }
     },
-    "sweep": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/SweepConfig"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
     "x-env": {
       "$ref": "#/$defs/SoftwareEnvConfig"
     },
@@ -1426,21 +1416,6 @@
         }
       ]
     },
-    "ObjectiveDirection": {
-      "description": "Optimization direction for a sweep objective.",
-      "oneOf": [
-        {
-          "description": "Lower objective values are better.",
-          "type": "string",
-          "const": "minimize"
-        },
-        {
-          "description": "Higher objective values are better.",
-          "type": "string",
-          "const": "maximize"
-        }
-      ]
-    },
     "ParallelismConfig": {
       "description": "Descriptive tensor/pipeline parallelism geometry for one Slurm scope.\n\nThis is advisory metadata only. It emits no `#SBATCH`/`srun` flag and does\nnot change allocation or placement; it surfaces as the\n`HPC_COMPOSE_TP_SIZE`/`HPC_COMPOSE_PP_SIZE` launch-environment variables and\nis cross-checked against `gpus_per_node` at validation time.",
       "type": "object",
@@ -2249,139 +2224,6 @@
           "const": "on_failure"
         }
       ]
-    },
-    "SweepConfig": {
-      "description": "Embedded hyperparameter sweep metadata.",
-      "type": "object",
-      "properties": {
-        "matrix": {
-          "$ref": "#/$defs/SweepMatrix"
-        },
-        "objective": {
-          "description": "Optional objective used by `sweep observe` to rank trials and by\n`sweep stop --stop-when` to trigger early termination.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SweepObjective"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "parameters": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "array",
-            "items": {
-              "$ref": "#/$defs/SweepParameterValue"
-            }
-          }
-        },
-        "replicates": {
-          "description": "Number of seeded replicate trials submitted per parameter config.\n\nDefaults to `1` (no fan-out, byte-identical to a non-replicated sweep).\nWhen `> 1`, each parameter combination is expanded into this many\ntrials with a deterministic per-replicate seed, and `sweep\nstatus`/`observe` roll up mean±std(n) per config group.",
-          "type": "integer",
-          "format": "uint32",
-          "default": 1,
-          "minimum": 0
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "parameters",
-        "matrix"
-      ]
-    },
-    "SweepMatrix": {
-      "description": "Sweep matrix expansion strategy.",
-      "oneOf": [
-        {
-          "type": "string",
-          "enum": [
-            "full"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "random": {
-              "type": "object",
-              "properties": {
-                "random": {
-                  "type": "integer",
-                  "format": "uint",
-                  "minimum": 0
-                },
-                "seed": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                }
-              },
-              "required": [
-                "random"
-              ]
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "random"
-          ]
-        }
-      ]
-    },
-    "SweepObjective": {
-      "description": "How a trial's objective value is parsed from its tracked outputs.\n\nExactly one parse source is set: a regex against the trial's service log,\nor a JSON field read from an artifact-collected file.",
-      "type": "object",
-      "properties": {
-        "direction": {
-          "description": "Whether lower or higher objective values are better.",
-          "$ref": "#/$defs/ObjectiveDirection"
-        },
-        "group": {
-          "description": "Capture group index for `log_pattern` (1-based); defaults to 1.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "json_field": {
-          "description": "Field name to read from the JSON file when `json_path` is set.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "json_path": {
-          "description": "Artifact-collected JSON file (relative to the trial job's artifact\ntree) whose `json_field` holds the objective.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "log_pattern": {
-          "description": "Regex matched against the trial's primary service log; the capture\ngroup `group` (default 1) is parsed as `f64`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "scaling_axis": {
-          "description": "Name of a sweep parameter (e.g. `nodes`, `model_size`) to use as the\nx-axis for the post-hoc scaling report printed by `sweep observe\n--scaling`. Must name a key under `sweep.parameters` whose values parse\nas `f64`. Purely a report/CLI knob: it is never consumed during\nsubmission or rendering and the scaling report itself is never persisted.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "direction"
-      ]
-    },
-    "SweepParameterValue": {
-      "description": "One scalar sweep parameter value, stored as the string passed to interpolation.",
-      "type": "string"
     },
     "WatchdogAction": {
       "description": "Advisory idle-resource watchdog action.",

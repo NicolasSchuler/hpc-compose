@@ -17,8 +17,7 @@ const LARGE_GPUS: u32 = 8;
 /// Advice for a submission of `plan`, whose effective configuration is
 /// `config_yaml`, from the spec's tracked Slurm history:
 ///
-/// - AP-J01 and AP-B33: a large allocation whose exact configuration has
-///   never completed and never had a canary;
+/// - AP-J01: a large allocation whose exact configuration has never completed;
 /// - AP-B34: the last run of the unchanged configuration failed, so the
 ///   resubmission is likely to fail the same way.
 #[must_use]
@@ -43,13 +42,12 @@ pub fn submission_history_advice(
     let nodes = plan.slurm.allocation_nodes();
     let gpus = allocation_gpus(plan, nodes);
     let large = nodes >= LARGE_NODES || gpus >= LARGE_GPUS;
-    let proven = same.iter().any(|record| {
-        record.kind == SubmissionKind::Canary
-            || outcome(record).is_some_and(|state| state.is_success())
-    });
+    let proven = same
+        .iter()
+        .any(|record| outcome(record).is_some_and(|state| state.is_success()));
     if large && !proven {
         advice.push(format!(
-            "this configuration requests {nodes} node(s) and {gpus} GPU(s) but has no completed run or canary yet; `hpc-compose germinate` submits a short canary first"
+            "this configuration requests {nodes} node(s) and {gpus} GPU(s) but has no completed run yet; consider testing at smaller scale before submitting"
         ));
     }
 
@@ -61,7 +59,7 @@ pub fn submission_history_advice(
             outcome(last).filter(|state| state.is_terminal() && !state.is_success())
     {
         advice.push(format!(
-            "the last run of this unchanged configuration (job {}) ended {}; check `hpc-compose inspect --rightsize` and the logs before resubmitting it as it is",
+            "the last run of this unchanged configuration (job {}) ended {}; check `hpc-compose stats` and the logs before resubmitting it as it is",
             last.job_id,
             state.as_str()
         ));
@@ -129,7 +127,7 @@ mod tests {
         // AP-J01: eight nodes, nothing has run yet.
         let advice = submission_history_advice(&spec, &plan(8), config);
         assert_eq!(advice.len(), 1, "{advice:?}");
-        assert!(advice[0].contains("no completed run or canary"));
+        assert!(advice[0].contains("no completed run yet"));
         assert!(submission_history_advice(&spec, &plan(1), config).is_empty());
 
         // AP-B34: the previous run of the same configuration failed.

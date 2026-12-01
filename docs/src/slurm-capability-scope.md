@@ -10,7 +10,7 @@ These capabilities are modeled, validated, and intentionally supported by the pl
 | --- | --- |
 | Allocation model | One Slurm allocation per application |
 | Submission flow | `new`, `plan`, `validate`, `config`, `inspect`, `preflight`, `prepare`, `render`, `up`, `when`, `alloc`, `run`, `debug` |
-| Tracked job workflow | `status`, `ps`, `watch`, `stats`, `score`, `logs`, `down`, `cancel`, `artifacts`, `clean`, cache inspection/pruning |
+| Tracked job workflow | `status`, `ps`, `watch`, `stats`, `logs`, `down`, `cancel`, `artifacts`, `clean`, cache inspection/pruning |
 | Top-level Slurm fields | `job_name`, `partition`, `account`, `qos`, `reservation`, `licenses`, `time`, `nodes`, `ntasks`, `ntasks_per_node`, `cpus_per_task`, `mem`, `gres`, `gpus`, GPU/CPU binding fields, `constraint`, `output`, `error`, `chdir` |
 | Service step fields | `nodes`, `placement`, `ntasks`, `ntasks_per_node`, `cpus_per_task`, `gres`, `gpus`, GPU/CPU binding fields, `mpi` |
 | Multi-node model | Single-node jobs, full-allocation distributed steps, and explicit node-index partitioning within one allocation |
@@ -21,8 +21,6 @@ These capabilities are modeled, validated, and intentionally supported by the pl
 | Job tracking | Scheduler state via `squeue`/`sacct`, step stats via `sstat`, tracked logs, runtime state, metrics, artifacts, resume metadata |
 | Advisory cluster weather | `weather` summarizes current node and queue conditions from read-only Slurm probes without reserving resources or changing submission behavior |
 | Conditional submission | `when` actively monitors typed conditions, then submits one normal `hpc-compose` allocation |
-| Canary right-sizing | `germinate` submits one short canary, writes `latest-canary.json`, and recommends resource settings without rewriting the spec |
-| Hyperparameter sweeps | `sweep submit` expands one embedded sweep into many independent single-allocation jobs, then `sweep status` aggregates their tracked state |
 | Cross-job rendezvous | Provider/client discovery through shared-cache JSON records under one cluster-visible cache directory |
 
 ## Raw pass-through

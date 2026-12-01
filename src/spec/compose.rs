@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use super::env::SoftwareEnvConfig;
 use super::service::ServiceSpec;
 use super::slurm::SlurmConfig;
-use super::sweep::SweepConfig;
 use super::validation::{
     validate_mount_syntax, validate_safe_env_name, validate_sbatch_safe_string,
 };
@@ -27,9 +26,6 @@ pub struct ComposeSpec {
     /// Top-level `x-slurm` allocation, logging, cache, and lifecycle settings.
     #[serde(rename = "x-slurm", default)]
     pub slurm: SlurmConfig,
-    /// Optional parameter-sweep definition (`sweep:` / `x-sweep:`).
-    #[serde(default)]
-    pub sweep: Option<SweepConfig>,
     /// Named secrets resolved from local files or environment variables.
     /// Each resolved value feeds the interpolation map tagged as a secret, so
     /// `${secret_name}` works in `environment:` and is redacted in
@@ -250,9 +246,6 @@ impl ComposeSpec {
         // `name` is the job-name fallback rendered into the #SBATCH header.
         validate_sbatch_safe_string(self.name.as_deref(), "name")?;
         self.software_env.validate("x-env")?;
-        if let Some(sweep) = &self.sweep {
-            sweep.validate()?;
-        }
         for (name, secret) in &self.secrets {
             secret.validate(name)?;
         }

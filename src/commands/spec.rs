@@ -5,10 +5,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use hpc_compose::cli::{DependencyOutputFormat, OutputFormat, SchemaKind};
 use hpc_compose::context::{ResolvedContext, ResolvedValue, ValueSource};
-use hpc_compose::job::{
-    SchedulerOptions, StatsOptions, build_rightsize_report, jobs_dir_for, load_submission_record,
-    metadata_root_for,
-};
+use hpc_compose::job::{jobs_dir_for, metadata_root_for};
 use hpc_compose::lint::{LintFinding, LintLevel};
 use hpc_compose::lint_fix::{self, AppliedFix};
 use hpc_compose::planner::ImageSource;
@@ -936,59 +933,16 @@ pub(crate) fn preflight(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn inspect(
     context: ResolvedContext,
     verbose: bool,
     tree: bool,
-    rightsize: bool,
     dependencies: bool,
     dependencies_format: DependencyOutputFormat,
-    job_id: Option<String>,
     format: Option<OutputFormat>,
 ) -> Result<()> {
     let (plan, runtime_plan) =
         load::load_plan_and_runtime(load::LoadRequest::from_context(&context))?;
-    if rightsize {
-        let record = load_submission_record(&context.compose_file.value, job_id.as_deref())
-            .with_context(|| {
-                if let Some(job_id) = job_id.as_deref() {
-                    format!(
-                        "inspect --rightsize requires tracked submission metadata for job {job_id}; run hpc-compose up --detach -f {} first",
-                        context.compose_file.value.display()
-                    )
-                } else {
-                    format!(
-                        "inspect --rightsize requires tracked submission metadata; run hpc-compose up --detach -f {} first",
-                        context.compose_file.value.display()
-                    )
-                }
-            })?;
-        let report = build_rightsize_report(
-            &runtime_plan,
-            &record,
-            &StatsOptions {
-                scheduler: SchedulerOptions {
-                    squeue_bin: context.binaries.squeue.value.clone(),
-                    sacct_bin: context.binaries.sacct.value.clone(),
-                },
-                sstat_bin: context.binaries.sstat.value.clone(),
-                accounting: false,
-            },
-        )?;
-        match output_common::resolve_output_format(format) {
-            OutputFormat::Text => output_spec::print_rightsize_report(&report)
-                .context("failed to write rightsize output")?,
-            OutputFormat::Json => {
-                println!(
-                    "{}",
-                    crate::output::to_pretty_json(&output::contract::RightsizeOutput::new(report))
-                        .context("failed to serialize rightsize output")?
-                );
-            }
-        }
-        return Ok(());
-    }
     if dependencies {
         let output_format = output_common::resolve_output_format(format);
         if output_format == OutputFormat::Json && dependencies_format == DependencyOutputFormat::Dot
@@ -2036,9 +1990,7 @@ services:
             false,
             false,
             false,
-            false,
             DependencyOutputFormat::Text,
-            None,
             Some(OutputFormat::Json),
         )
         .expect("inspect json");
@@ -2120,9 +2072,7 @@ services:
             true,
             false,
             false,
-            false,
             DependencyOutputFormat::Text,
-            None,
             None,
         )
         .expect("inspect verbose text");

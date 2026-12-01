@@ -77,7 +77,7 @@ __hpc_compose_dynamic_command() {
         fi
         case "$word" in
             --) break ;;
-            -f|--file|--profile|--settings-file|--color|--format|--output|--into|--timeout|--log-file|--queue-warn-after|--poll-interval|--wait-until|--at|--env|--set|--remove)
+            -f|--file|--profile|--settings-file|--color|--format|--output|--into|--timeout|--log-file|--queue-warn-after|--poll-interval|--wait-until|--at|--env|--set)
                 skip_next=1
                 continue
                 ;;
@@ -97,15 +97,9 @@ __hpc_compose_dynamic_kind() {
         --resources) printf '%s\n' resources ;;
         --service) printf '%s\n' service ;;
         --job-id|--after-job) printf '%s\n' job-id ;;
-        --tag|--remove)
-            case "$command_path" in
-                experiment|experiment\ *) printf '%s\n' tag ;;
-            esac
-            ;;
-        --sweep-id|--sweep|--across) printf '%s\n' sweep-id ;;
         --bundle)
             case "$command_path" in
-                experiment\ bundle*) printf '%s\n' bundle ;;
+                artifacts|artifacts\ *) printf '%s\n' bundle ;;
             esac
             ;;
     esac
@@ -136,30 +130,6 @@ __hpc_compose_dynamic_arg() {
     done
 }
 
-__hpc_compose_experiment_bundle_job_id() {
-    local command_path="$1"
-    [[ "$command_path" == "experiment bundle"* ]] || return
-    local word previous=""
-    for word in "${COMP_WORDS[@]:1:COMP_CWORD-1}"; do
-        if [[ -n "$previous" ]]; then
-            previous=""
-            continue
-        fi
-        case "$word" in
-            experiment|bundle) continue ;;
-            --) break ;;
-            -f|--file|--profile|--settings-file|--color|--format|--output|--into)
-                previous=skip
-                continue
-                ;;
-            --*) continue ;;
-            -*) continue ;;
-        esac
-        printf '%s\n' "$word"
-        return
-    done
-}
-
 __hpc_compose_dynamic_values() {
     local kind="$1"
     local cur="$2"
@@ -172,9 +142,6 @@ __hpc_compose_dynamic_values() {
     profile="$(__hpc_compose_dynamic_arg --profile)"
     settings="$(__hpc_compose_dynamic_arg --settings-file)"
     job_id="$(__hpc_compose_dynamic_arg --job-id)"
-    if [[ -z "$job_id" ]]; then
-        job_id="$(__hpc_compose_experiment_bundle_job_id "$(__hpc_compose_dynamic_command)")"
-    fi
     [[ -n "$profile" ]] && globals+=(--profile "$profile")
     [[ -n "$settings" ]] && globals+=(--settings-file "$settings")
     args=(__complete-values --kind "$kind" --prefix "$cur")
@@ -214,7 +181,7 @@ __hpc_compose_dynamic_command() {
         fi
         case "$word" in
             --) break ;;
-            -f|--file|--profile|--settings-file|--color|--format|--output|--into|--timeout|--log-file|--queue-warn-after|--poll-interval|--wait-until|--at|--env|--set|--remove)
+            -f|--file|--profile|--settings-file|--color|--format|--output|--into|--timeout|--log-file|--queue-warn-after|--poll-interval|--wait-until|--at|--env|--set)
                 skip_next=1
                 continue
                 ;;
@@ -234,15 +201,9 @@ __hpc_compose_dynamic_kind() {
         --resources) print -r -- resources ;;
         --service) print -r -- service ;;
         --job-id|--after-job) print -r -- job-id ;;
-        --tag|--remove)
-            case "$command_path" in
-                experiment|experiment\ *) print -r -- tag ;;
-            esac
-            ;;
-        --sweep-id|--sweep|--across) print -r -- sweep-id ;;
         --bundle)
             case "$command_path" in
-                experiment\ bundle*) print -r -- bundle ;;
+                artifacts|artifacts\ *) print -r -- bundle ;;
             esac
             ;;
     esac
@@ -274,29 +235,6 @@ __hpc_compose_zsh_arg() {
     done
 }
 
-__hpc_compose_experiment_bundle_job_id() {
-    local command_path="$1"
-    [[ "$command_path" == "experiment bundle"* ]] || return
-    local word skip_next
-    for word in "${words[@]:1:CURRENT-2}"; do
-        if [[ -n "$skip_next" ]]; then
-            skip_next=
-            continue
-        fi
-        case "$word" in
-            experiment|bundle) continue ;;
-            --) break ;;
-            -f|--file|--profile|--settings-file|--color|--format|--output|--into)
-                skip_next=1
-                continue
-                ;;
-            --*|-*) continue ;;
-        esac
-        print -r -- "$word"
-        return
-    done
-}
-
 __hpc_compose_zsh_values() {
     local kind="$1"
     local file profile settings job_id
@@ -308,9 +246,6 @@ __hpc_compose_zsh_values() {
     profile="$(__hpc_compose_zsh_arg --profile)"
     settings="$(__hpc_compose_zsh_arg --settings-file)"
     job_id="$(__hpc_compose_zsh_arg --job-id)"
-    if [[ -z "$job_id" ]]; then
-        job_id="$(__hpc_compose_experiment_bundle_job_id "$(__hpc_compose_dynamic_command)")"
-    fi
     [[ -n "$profile" ]] && globals+=(--profile "$profile")
     [[ -n "$settings" ]] && globals+=(--settings-file "$settings")
     args=(__complete-values --kind "$kind" --prefix "$PREFIX")
@@ -368,29 +303,6 @@ function __hpc_compose_dynamic_contains_command --argument-names wanted
     string match -q -- "* $wanted *" " $words "
 end
 
-function __hpc_compose_experiment_bundle_job_id
-    __hpc_compose_dynamic_contains_command "experiment bundle"; or return
-    set -l words (commandline -opc)
-    set -l skip_next 0
-    for word in $words[2..-1]
-        if test "$skip_next" = 1
-            set skip_next 0
-            continue
-        end
-        switch $word
-            case experiment bundle
-                continue
-            case --file -f --profile --settings-file --color --format --output --into
-                set skip_next 1
-                continue
-            case "--*" "-*"
-                continue
-        end
-        printf '%s\n' $word
-        return
-    end
-end
-
 function __hpc_compose_complete_values
     set -l kind $argv[1]
     set -l token (commandline -ct)
@@ -401,9 +313,6 @@ function __hpc_compose_complete_values
     set -l profile (__hpc_compose_dynamic_arg --profile)
     set -l settings (__hpc_compose_dynamic_arg --settings-file)
     set -l job_id (__hpc_compose_dynamic_arg --job-id)
-    if test -z "$job_id"
-        set job_id (__hpc_compose_experiment_bundle_job_id)
-    end
     set -l globals
     set -l args __complete-values --kind $kind --prefix "$token"
     if test -n "$profile"
@@ -424,15 +333,8 @@ end
 complete -c hpc-compose -l partition -f -n "__hpc_compose_dynamic_contains_command up" -a "(__hpc_compose_complete_values partition)"
 complete -c hpc-compose -l qos -f -n "__hpc_compose_dynamic_contains_command up" -a "(__hpc_compose_complete_values qos)"
 complete -c hpc-compose -l resources -f -n "__hpc_compose_dynamic_contains_command up" -a "(__hpc_compose_complete_values resources)"
-complete -c hpc-compose -l service -f -n "__hpc_compose_dynamic_contains_command experiment" -a "(__hpc_compose_complete_values service)"
-complete -c hpc-compose -l job-id -f -n "__hpc_compose_dynamic_contains_command experiment" -a "(__hpc_compose_complete_values job-id)"
 complete -c hpc-compose -l after-job -f -n "__hpc_compose_dynamic_contains_command up" -a "(__hpc_compose_complete_values job-id)"
-complete -c hpc-compose -l tag -f -n "__hpc_compose_dynamic_contains_command experiment" -a "(__hpc_compose_complete_values tag)"
-complete -c hpc-compose -l remove -f -n "__hpc_compose_dynamic_contains_command experiment" -a "(__hpc_compose_complete_values tag)"
-complete -c hpc-compose -l sweep-id -f -n "__hpc_compose_dynamic_contains_command sweep" -a "(__hpc_compose_complete_values sweep-id)"
-complete -c hpc-compose -l sweep -f -n "__hpc_compose_dynamic_contains_command experiment" -a "(__hpc_compose_complete_values sweep-id)"
-complete -c hpc-compose -l across -f -n "__hpc_compose_dynamic_contains_command sweep" -a "(__hpc_compose_complete_values sweep-id)"
-complete -c hpc-compose -l bundle -f -n "__hpc_compose_dynamic_contains_command experiment bundle" -a "(__hpc_compose_complete_values bundle)"
+complete -c hpc-compose -l bundle -f -n "__hpc_compose_dynamic_contains_command artifacts" -a "(__hpc_compose_complete_values bundle)"
 "#;
 
 #[cfg(test)]
@@ -449,7 +351,7 @@ mod tests {
         assert!(bash.contains("__complete-values --kind"));
         assert!(bash.contains("COMPREPLY=()"));
         assert!(!bash.contains("mapfile"));
-        assert!(bash.contains(r#"experiment\ bundle*)"#));
+        assert!(bash.contains("artifacts|artifacts\\ *)"));
         assert!(!bash.contains(" __complete-values completions"));
 
         let mut zsh = Vec::new();
@@ -466,11 +368,8 @@ mod tests {
         assert!(fish.contains("__hpc_compose_complete_values"));
         assert!(fish.contains("__complete-values --kind"));
         assert!(
-            fish.contains(r#"-l tag -f -n "__hpc_compose_dynamic_contains_command experiment""#)
+            fish.contains(r#"-l bundle -f -n "__hpc_compose_dynamic_contains_command artifacts""#)
         );
-        assert!(fish.contains(
-            r#"-l bundle -f -n "__hpc_compose_dynamic_contains_command experiment bundle""#
-        ));
         assert!(!fish.contains(r#"-f -a "__complete-values""#));
     }
 

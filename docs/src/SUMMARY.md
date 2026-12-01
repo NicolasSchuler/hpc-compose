@@ -40,7 +40,6 @@
 # Optimize and Scale
 
 - [Right-Size With Canary Runs](canary-runs.md)
-- [Run Hyperparameter Sweeps](sweeps.md)
 - [Connect Jobs Across Allocations](cross-job-rendezvous.md)
 - [Artifacts and Resume](artifacts-and-resume.md)
 - [Wire Up CI](ci-integration.md)
@@ -71,5 +70,4 @@
 - [Roadmap and Non-Goals](roadmap.md)
 - [Living Product Backlog](backlog.md)
 - [Architecture for Contributors](architecture.md)
-- [Run Evidence Architecture](run-evidence.md)
 - [Brand Assets](brand-assets.md)

@@ -138,12 +138,6 @@
         "legacy_runtime_job_root_present": {
           "type": "boolean"
         },
-        "note_count": {
-          "description": "Number of notes attached to the record (see `experiment note`).",
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
         "record_path": {
           "type": "string"
         },
@@ -171,13 +165,6 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
-        },
-        "tags": {
-          "description": "User-assigned tags copied from the record (see `experiment tag`).",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
         }
       },
       "required": [
@@ -291,16 +278,6 @@
           "description": "A one-off `run` submission scoped to one service.",
           "type": "string",
           "const": "run"
-        },
-        {
-          "description": "A short right-sizing probe submitted by `germinate`.",
-          "type": "string",
-          "const": "canary"
-        },
-        {
-          "description": "One trial submitted by `sweep submit`.",
-          "type": "string",
-          "const": "sweep_trial"
         },
         {
           "description": "A tracked interactive notebook server submitted by `notebook`.",

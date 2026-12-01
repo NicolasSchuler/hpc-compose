@@ -404,8 +404,8 @@ fn serde_deny_unknown_fields<T: DeserializeOwned>() -> BTreeSet<String> {
 /// hand-synced artifact here is the explicit definition->struct mapping below.
 ///
 /// Covered (schema definition -> struct): runtime/RuntimeConfig,
-/// slurm/SlurmConfig, serviceSlurm/ServiceSlurmConfig, sweep/SweepConfig,
-/// sweepObjective/SweepObjective, secretSource/SecretSpec, scratch/ScratchConfig,
+/// slurm/SlurmConfig, serviceSlurm/ServiceSlurmConfig,
+/// secretSource/SecretSpec, scratch/ScratchConfig,
 /// cleanup/CleanupConfig, stageIn/StageInConfig, hfStageSource/HfStageSource,
 /// stageOut/StageOutConfig, burstBuffer/BurstBufferConfig, metrics/MetricsConfig,
 /// watchdog/WatchdogConfig, watchdogResource/WatchdogResourceConfig,
@@ -429,7 +429,7 @@ fn serde_deny_unknown_fields<T: DeserializeOwned>() -> BTreeSet<String> {
 /// - Scalar / array / enum / `oneOf` definitions with no single `properties`
 ///   object: rootExtends, serviceExtends, stringList, nonNegativeInteger,
 ///   positiveInteger, lineSafeString, arraySpec, jobDependency, command,
-///   envFile, environment, duration, secrets, sweepParameterValue, sweepMatrix,
+///   envFile, environment, duration, secrets,
 ///   stageMode, rendezvousName, rendezvousClient, signalName, dependsOn,
 ///   readiness, serviceHook. Their Rust mirrors are custom untagged/tagged
 ///   enums or newtypes with no derived `deny_unknown_fields` field list to
@@ -444,7 +444,7 @@ fn schema_nested_definitions_match_spec_struct_fields() {
         ServiceAssertSpec, ServiceEnrootConfig, ServiceEventHookSpec, ServiceFailurePolicySpec,
         ServicePlacementSpec, ServiceRendezvousConfig, ServiceRuntimeConfig, ServiceScratchConfig,
         ServiceSlurmConfig, SignalConfig, SlurmConfig, SoftwareEnvConfig, StageInConfig,
-        StageOutConfig, SweepConfig, SweepObjective, WatchdogConfig, WatchdogResourceConfig,
+        StageOutConfig, WatchdogConfig, WatchdogResourceConfig,
     };
 
     let schema: JsonValue = serde_json::from_str(
@@ -471,8 +471,6 @@ fn schema_nested_definitions_match_spec_struct_fields() {
     assert_definition_matches_struct!("/definitions/runtime", RuntimeConfig);
     assert_definition_matches_struct!("/definitions/slurm", SlurmConfig);
     assert_definition_matches_struct!("/definitions/serviceSlurm", ServiceSlurmConfig);
-    assert_definition_matches_struct!("/definitions/sweep", SweepConfig);
-    assert_definition_matches_struct!("/definitions/sweepObjective", SweepObjective);
     assert_definition_matches_struct!("/definitions/secretSource", SecretSpec);
     assert_definition_matches_struct!("/definitions/scratch", ScratchConfig);
     assert_definition_matches_struct!("/definitions/cleanup", CleanupConfig);

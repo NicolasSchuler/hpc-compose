@@ -11,15 +11,12 @@ use std::fs;
 
 mod accounting;
 mod analytics;
-mod annotation_policy;
 mod artifacts;
 mod batch_log;
-mod bundle;
 mod checkpoints;
 mod cleanup;
 mod config_snapshot;
 mod diff;
-mod evidence;
 mod file_digest;
 mod history;
 mod logs;
@@ -30,16 +27,12 @@ mod provenance;
 mod ps;
 mod record;
 mod replay;
-mod rightsize;
 mod runtime_state;
 mod sampler_protocol;
 mod scheduler;
 mod scheduler_command;
-mod score;
 mod stats;
-mod stats_rollup;
 mod status;
-mod sweep;
 mod telemetry;
 mod verify;
 mod watchdog;
@@ -60,10 +53,6 @@ pub use artifacts::{
     ArtifactBundleManifest, ArtifactBundleProvenance, ArtifactEntryMetadata, ArtifactExportOptions,
     ArtifactExportReport, ArtifactManifest, BundleExportReport, artifact_manifest_path_for_record,
     artifact_payload_dir_for_record, artifacts_dir_for_record, export_artifacts,
-};
-pub use bundle::{
-    ExperimentBundleFileEntry, ExperimentBundleManifest, ExperimentBundleOptions,
-    write_experiment_bundle,
 };
 pub use checkpoints::{
     CheckpointAttempt, CheckpointAttemptService, CheckpointHistory, collect_checkpoint_history,
@@ -90,29 +79,23 @@ pub use metrics_probe::{
     serialize_metrics_probe_report, validate_metrics_probe_options,
 };
 pub use model::{
-    JobNote, RequestedWalltime, SchedulerSource, SubmissionBackend, SubmissionKind,
-    SubmissionRecord, SubmissionRecordBuildOptions, SweepTrialMetadata,
+    RequestedWalltime, SchedulerSource, SubmissionBackend, SubmissionKind, SubmissionRecord,
+    SubmissionRecordBuildOptions,
 };
 pub use provenance::{GitProvenance, JobProvenance, collect_provenance, read_git_provenance};
 pub use ps::{PsSnapshot, build_ps_snapshot};
 pub use record::{
-    JobInventoryEntry, JobInventoryScan, MAX_NOTE_LEN, MAX_TAG_LEN, MAX_TAGS_PER_RECORD,
-    append_job_note, apply_tag_changes, build_submission_record,
+    JobInventoryEntry, JobInventoryScan, build_submission_record,
     build_submission_record_with_backend, build_submission_record_with_backend_and_options,
     build_submission_record_with_options, find_submission_record_in_repo, jobs_dir_for,
-    latest_canary_record_path_for, latest_notebook_record_path_for, latest_record_path_for,
-    latest_run_record_path_for, load_submission_record, load_submission_record_optional,
-    log_dir_for_record, metadata_root_for, persist_submission_record, remove_submission_record,
-    runtime_job_root_for_record, scan_job_inventory, scan_job_records, state_path_for_record,
-    update_submission_record, validate_note_text, validate_tag, write_submission_record,
+    latest_notebook_record_path_for, latest_record_path_for, latest_run_record_path_for,
+    load_submission_record, load_submission_record_optional, log_dir_for_record, metadata_root_for,
+    persist_submission_record, remove_submission_record, runtime_job_root_for_record,
+    scan_job_inventory, scan_job_records, state_path_for_record, write_submission_record,
 };
 pub use replay::{
     ReplayArtifactPaths, ReplayEvent, ReplayEventKind, ReplayFrame, ReplayReport,
     ReplayServiceFrame, build_replay_report,
-};
-pub use rightsize::{
-    RightsizeConfidence, RightsizeObservation, RightsizeRecommendation, RightsizeReport,
-    build_rightsize_report,
 };
 pub use sampler_protocol::load_collector_coverage_summaries;
 pub(crate) use scheduler::cancel_job;
@@ -125,26 +108,14 @@ pub use scheduler::{
     probe_scheduler_status_with_queue_diagnostics, scheduler_source_label, walltime_progress,
     walltime_progress_percent,
 };
-pub use score::{
-    EfficiencyScoreComponent, EfficiencyScoreConfidence, EfficiencyScoreOptions,
-    EfficiencyScoreReport, build_efficiency_score_report,
-};
 pub use stats::{
     CpuNodeSample, CpuSnapshot, CpuSummary, FirstFailure, GpuDeviceSample, GpuNodeSummary,
     GpuProcessSample, GpuSnapshot, SamplerSnapshot, SlurmSamplerSnapshot, StatsOptions,
     StatsSnapshot, build_stats_snapshot, build_stats_snapshot_with_status,
 };
-pub use stats_rollup::{ReplicateStats, group_by_config, replicate_rollup};
 pub use status::{
     StatusSnapshot, StatusVerificationCheck, StatusVerificationReport, build_status_snapshot,
     build_status_snapshot_with_array, build_status_snapshot_with_status,
-};
-pub use sweep::{
-    SWEEP_MANIFEST_SCHEMA_VERSION, SweepExpansion, SweepExpansionTrial, SweepManifest,
-    SweepManifestTrial, compose_file_sha256, detect_sweep_drift, expand_sweep,
-    expand_sweep_with_limit, generate_sweep_id, interpolation_vars_for_sweep_metadata,
-    interpolation_vars_for_sweep_trial, latest_sweep_manifest_path_for, load_sweep_manifest,
-    resume_trial_positions, scan_sweep_manifests, sweep_manifest_path_for, write_sweep_manifest,
 };
 pub use telemetry::{
     CollectorCoverage, CollectorCoverageScope, CollectorCoverageSummary, CollectorStatus,

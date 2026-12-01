@@ -18,11 +18,11 @@ use hpc_compose::job::{
     RequestedWalltime, SchedulerOptions, SubmissionBackend, SubmissionKind, SubmissionRecord,
     SubmissionRecordBuildOptions, build_status_snapshot,
     build_submission_record_with_backend_and_options, build_submission_record_with_options,
-    find_submission_record_in_repo, jobs_dir_for, latest_canary_record_path_for,
-    latest_notebook_record_path_for, latest_record_path_for, latest_run_record_path_for,
-    load_submission_record, metadata_root_for, parse_log_since_duration, pid_is_running,
-    remove_submission_record, runtime_job_root_for_record, scan_job_records, state_path_for_record,
-    wait_for_job_start, watch_submission, write_submission_record,
+    find_submission_record_in_repo, jobs_dir_for, latest_notebook_record_path_for,
+    latest_record_path_for, latest_run_record_path_for, load_submission_record, metadata_root_for,
+    parse_log_since_duration, pid_is_running, remove_submission_record,
+    runtime_job_root_for_record, scan_job_records, state_path_for_record, wait_for_job_start,
+    watch_submission, write_submission_record,
 };
 use hpc_compose::planner::{ImageSource, ServicePlacementMode};
 use hpc_compose::preflight::Options as PreflightOptions;
@@ -62,9 +62,6 @@ mod checkpoints;
 pub(crate) mod debug;
 mod dev;
 pub(crate) mod exec;
-pub(crate) mod experiment;
-pub(crate) mod experiment_bundle;
-pub(crate) mod germinate;
 mod inspect;
 mod lifecycle;
 pub(crate) mod pull;
@@ -72,24 +69,19 @@ pub(crate) mod reach;
 mod remote;
 pub(crate) mod rendezvous_cmd;
 mod ssh_hint;
-pub(crate) mod sweep;
 
 pub(crate) use checkpoints::*;
 pub(crate) use debug::*;
 pub(crate) use dev::*;
 pub(crate) use exec::*;
-pub(crate) use experiment::*;
-pub(crate) use experiment_bundle::*;
-pub(crate) use germinate::*;
 pub(crate) use inspect::*;
 pub(crate) use lifecycle::*;
 pub(crate) use pull::*;
 pub(crate) use reach::*;
 pub(crate) use remote::*;
-pub(crate) use sweep::*;
 
 /// Bundle of the four preparation-related flags shared across the runtime
-/// launch command family (`up`, `germinate`, `test`, `dev`, `tmux`, `when`,
+/// launch command family (`up`, `test`, `dev`, `tmux`, `when`,
 /// `alloc`, `run`, and the internal `launch`/prepare helpers).
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PrepareFlags {
@@ -226,11 +218,7 @@ fn latest_record_path(record: &SubmissionRecord) -> PathBuf {
     match record.kind {
         SubmissionKind::Main => latest_record_path_for(&record.compose_file),
         SubmissionKind::Run => latest_run_record_path_for(&record.compose_file),
-        SubmissionKind::Canary => latest_canary_record_path_for(&record.compose_file),
         SubmissionKind::Notebook => latest_notebook_record_path_for(&record.compose_file),
-        SubmissionKind::SweepTrial => {
-            jobs_dir_for(&record.compose_file).join(format!("{}.json", record.job_id))
-        }
     }
 }
 
@@ -304,8 +292,8 @@ pub(crate) fn collect_submit_provenance(
 /// Pins the working-tree source snapshot's content hash into `provenance` when it
 /// describes a git working tree (mirroring `provenance.git`: a non-git tree has
 /// no reproducible source identity to pin). Reuses the content-addressed store
-/// ([`hpc_compose::cache::source::stage_source`]); identical source dedups, so a
-/// sweep's trials share one entry. Best-effort: a staging failure is reported and
+/// ([`hpc_compose::cache::source::stage_source`]); identical source dedups across
+/// submissions. Best-effort: a staging failure is reported and
 /// leaves the hash unset rather than failing the submit.
 pub(crate) fn attach_submit_source_snapshot(
     mut provenance: hpc_compose::job::JobProvenance,
@@ -1190,7 +1178,6 @@ where
         command_override: None,
         requested_walltime: requested_walltime(&runtime_plan),
         slurm_array: runtime_plan.slurm.array.clone(),
-        sweep: None,
         config_snapshot_yaml: Some(effective_config_yaml),
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
         provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
@@ -1622,7 +1609,6 @@ where
         command_override: None,
         requested_walltime: requested_walltime(&runtime_plan),
         slurm_array: runtime_plan.slurm.array.clone(),
-        sweep: None,
         config_snapshot_yaml: Some(effective_config_yaml.clone()),
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
         provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
@@ -2095,7 +2081,6 @@ pub(crate) fn launch(
         command_override: None,
         requested_walltime: requested_walltime(&runtime_plan),
         slurm_array: runtime_plan.slurm.array.clone(),
-        sweep: None,
         config_snapshot_yaml: Some(effective_config_yaml.clone()),
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
         provenance: collect_submit_provenance(&context.cwd, &runtime_plan),

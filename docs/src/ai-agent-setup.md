@@ -81,7 +81,7 @@ Stop with the exact next command, its execution location, effects, and tier.
 
 ## Authorization model
 
-The policy orders actions from automatic read-only through scoped local mutation, explicit runtime or external mutation, explicit quota, and explicit destructive action. Flag overrides matter: for example, `preflight --fs-probes`, smoke-probe `--submit`, preemption drills, sweep cancellation paths, local-runtime modes, and workspace lifecycle commands do not share the base command's effects.
+The policy orders actions from automatic read-only through scoped local mutation, explicit runtime or external mutation, explicit quota, and explicit destructive action. Flag overrides matter: for example, `preflight --fs-probes`, smoke-probe `--submit`, preemption drills, local-runtime modes, and workspace lifecycle commands do not share the base command's effects.
 
 Sensitive output is independent of authorization tier. An agent must not echo or ingest unredacted `plan --show-script`, `render`, `plan --verbose`, `--show-values`, logs, or debug output. Prefer:
 

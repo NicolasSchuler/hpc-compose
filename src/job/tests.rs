@@ -118,7 +118,7 @@ fn runtime_root_override_is_persisted_and_resolved() {
 
 #[test]
 fn runtime_root_override_is_honored_by_state_metrics_and_artifact_readers() {
-    // Regression: status/stats/score/artifacts readers used to rebuild the
+    // Regression: status/stats/artifacts readers used to rebuild the
     // default `.hpc-compose/<job_id>` root, silently dropping all runtime
     // state, metrics, and artifacts for jobs that set x-slurm.runtime_root.
     let tmpdir = tempfile::tempdir().expect("tmpdir");
@@ -287,12 +287,9 @@ fn defaults_and_path_helpers_cover_remaining_helpers() {
         command_override: None,
         requested_walltime: None,
         slurm_array: None,
-        sweep: None,
         config_snapshot_yaml: None,
         cached_artifacts: Vec::new(),
         provenance: None,
-        tags: Vec::new(),
-        notes: Vec::new(),
     };
     assert_eq!(
         log_dir_for_record(&fallback_record),
@@ -2325,17 +2322,8 @@ fn cleanup_report_dedupes_paths_and_repairs_latest_pointer() {
         .find(|job| job.inventory.job_id == "500")
         .expect("selected job");
     // record json + per-job runtime root (runtime_job_root == legacy here,
-    // deduped) + per-job enroot runtime cache dir + additive run evidence +
-    // managed default batch log.
-    assert_eq!(selected.removable_paths.len(), 5);
-    assert!(
-        selected
-            .removable_paths
-            .contains(&crate::tracked_paths::run_evidence_dir_for(
-                &compose_path,
-                "500"
-            ))
-    );
+    // deduped) + per-job enroot runtime cache dir + managed default batch log.
+    assert_eq!(selected.removable_paths.len(), 4);
 
     run_cleanup_report(&report).expect("run cleanup");
     let latest = load_submission_record(&compose_path, None).expect("latest after cleanup");

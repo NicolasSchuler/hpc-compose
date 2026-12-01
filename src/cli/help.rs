@@ -10,7 +10,7 @@ pub(super) const WORKFLOW_GROUPS: &[(&str, &str, &[&str])] = &[
     (
         "Plan/Run",
         "inspect statically, then submit or launch",
-        &["plan", "up", "when", "alloc", "run", "shell", "germinate"],
+        &["plan", "up", "when", "alloc", "run", "shell"],
     ),
     (
         "Develop/Test",
@@ -30,14 +30,11 @@ pub(super) const WORKFLOW_GROUPS: &[(&str, &str, &[&str])] = &[
             "logs",
             "ps",
             "stats",
-            "score",
             "diff",
             "artifacts",
-            "sweep",
             "reach",
             "pull",
             "checkpoints",
-            "experiment",
         ],
     ),
     (
@@ -180,8 +177,7 @@ pub(super) const INSPECT_HELP: &str = "\
 Examples:
   hpc-compose inspect -f compose.yaml
   hpc-compose inspect --verbose -f compose.yaml
-  hpc-compose inspect -f compose.yaml --format json
-  hpc-compose inspect --rightsize -f compose.yaml";
+  hpc-compose inspect -f compose.yaml --format json";
 
 pub(super) const CONFIG_HELP: &str = "\
 Examples:
@@ -254,49 +250,6 @@ Examples:
 
 tmux panes tail service logs; the local supervisor still owns process launch and restarts.";
 
-pub(super) const SWEEP_HELP: &str = "\
-Examples:
-  hpc-compose sweep submit -f train.yaml --dry-run
-  hpc-compose sweep submit -f train.yaml
-  hpc-compose sweep status -f train.yaml
-  hpc-compose sweep list -f train.yaml";
-
-pub(super) const SWEEP_SUBMIT_HELP: &str = "\
-Examples:
-  hpc-compose sweep submit -f train.yaml --dry-run
-  hpc-compose sweep submit -f train.yaml --max-trials 200
-  hpc-compose sweep submit -f train.yaml --format json
-  hpc-compose sweep submit -f train.yaml --resume            # resubmit only trials that never got a job
-  hpc-compose sweep submit -f train.yaml --resume --sweep-id sweep-123 --dry-run";
-
-pub(super) const SWEEP_STATUS_HELP: &str = "\
-Examples:
-  hpc-compose sweep status -f train.yaml
-  hpc-compose sweep status -f train.yaml --sweep-id sweep-123
-  hpc-compose sweep status -f train.yaml --format json";
-
-pub(super) const SWEEP_LIST_HELP: &str = "\
-Examples:
-  hpc-compose sweep list -f train.yaml
-  hpc-compose sweep list -f train.yaml --format json";
-
-pub(super) const SWEEP_OBSERVE_HELP: &str = "\
-Examples:
-  hpc-compose sweep observe -f train.yaml
-  hpc-compose sweep observe -f train.yaml --format json
-  hpc-compose sweep observe -f train.yaml --watch --stop-when 'objective < 0.05'";
-
-pub(super) const SWEEP_STOP_HELP: &str = "\
-Examples:
-  hpc-compose sweep stop -f train.yaml
-  hpc-compose sweep stop -f train.yaml --yes --reason 'objective threshold met'";
-
-pub(super) const SWEEP_RESULTS_HELP: &str = "\
-Examples:
-  hpc-compose sweep results -f train.yaml
-  hpc-compose sweep results -f train.yaml --format csv > runs.csv
-  hpc-compose sweep results -f train.yaml --include score,energy --format json";
-
 pub(super) const WHEN_HELP: &str = "\
 Examples:
   hpc-compose when -f compose.yaml --partition gpu8 --free-nodes 4
@@ -327,18 +280,11 @@ Examples:
   hpc-compose stats -f compose.yaml --accounting --format csv
   hpc-compose stats -f compose.yaml --format csv";
 
-pub(super) const SCORE_HELP: &str = "\
-Examples:
-  hpc-compose score 12345
-  hpc-compose score -f compose.yaml
-  hpc-compose score 12345 --pue 1.3 --gpu-tdp-w 350 --format json";
-
 pub(super) const DIFF_HELP: &str = "\
 Examples:
   hpc-compose diff 12345 12346 -f compose.yaml
   hpc-compose diff 12345 12346 --format json
   hpc-compose diff --jobs 12345,12346,12347 --matrix-format json
-  hpc-compose diff --across sweep-1700000000-1234 --matrix-format csv
   hpc-compose diff --against-spec --job-id 12345 -f compose.yaml
   hpc-compose diff --against-spec --fail-on-change && hpc-compose up";
 
@@ -443,48 +389,6 @@ Examples:
 hpc-compose only prints the rsync command (it copies nothing). The ssh transport
 uses ControlMaster, so an OTP/2FA login node prompts only once.";
 
-pub(super) const EXPERIMENT_HELP: &str = "\
-Track one run: `show` aggregates it into one read-only object, `bundle` writes
-a local reproducibility bundle, and `tag`/`note` attach labels and timestamped
-observations to its tracked record.";
-
-pub(super) const EXPERIMENT_TAG_HELP: &str = "\
-Examples:
-  hpc-compose experiment tag baseline
-  hpc-compose experiment tag baseline lr-bug --job-id 12345
-  hpc-compose experiment tag --remove lr-bug --job-id 12345 --format json
-Tags are a sorted set on the tracked record: adding an existing tag or removing
-an absent one is a no-op. Filter with `hpc-compose jobs list --tag <TAG>`.
-Allowed characters: letters, digits, '.', '_', '-' (max 64 chars, 32 tags).";
-
-pub(super) const EXPERIMENT_NOTE_HELP: &str = "\
-Examples:
-  hpc-compose experiment note 'diverged after epoch 3'
-  hpc-compose experiment note 'baseline for v2 sweep' --job-id 12345
-  hpc-compose experiment note 'lr too high' --format json
-Notes are append-only and timestamped; `experiment show` prints them with the
-run. Nothing is sent to the scheduler.";
-
-pub(super) const EXPERIMENT_SHOW_HELP: &str = "\
-Examples:
-  hpc-compose experiment show 12345
-  hpc-compose experiment show -f compose.yaml
-  hpc-compose experiment show 12345 --format json
-Read-only: status + score + artifacts + provenance in one object. The printed
-next_commands carry an ssh ControlMaster hint so an OTP/2FA login node prompts
-only once; nothing is written and no connection is opened.";
-
-pub(super) const EXPERIMENT_BUNDLE_HELP: &str = "\
-Examples:
-  hpc-compose experiment bundle 12345 --into ./bundles
-  hpc-compose experiment bundle --tarball
-  hpc-compose experiment bundle 12345 --include-artifacts --bundle metrics --format json
-Writes hpc-compose-bundle-<job-id>/ with manifest.json, README.md, methods.md,
-run metadata, checkpoint history, provenance when recorded, and artifact
-metadata when present. Artifact payload is copied only with --include-artifacts.
-The current compose file is not copied as submit-time source; use the recorded
-effective config, submitted script, and provenance/source hash when present.";
-
 pub(super) const CACHE_HELP: &str = "\
 Examples:
   hpc-compose cache list
@@ -570,7 +474,7 @@ Examples:
 
 pub(super) const COMPLETIONS_HELP: &str = "\
 Notes:
-  Bash, Zsh, and Fish completions include live values for local project state, such as compose services, resource profiles, cluster partitions/QOS, tracked job ids, sweep ids, tags, and artifact bundles. PowerShell and Elvish use static command/flag completions.
+  Bash, Zsh, and Fish completions include live values for local project state, such as compose services, resource profiles, cluster partitions/QOS, tracked job ids, and artifact bundles. PowerShell and Elvish use static command/flag completions.
 
 Examples:
   hpc-compose completions bash
@@ -661,13 +565,6 @@ const WHEN_EXAMPLES: &[&str] = &[
     "hpc-compose when --detach --format json -f compose.yaml --partition gpu8 --free-nodes 4",
 ];
 
-const SWEEP_EXAMPLES: &[&str] = &[
-    "hpc-compose sweep submit -f train.yaml --dry-run",
-    "hpc-compose sweep submit -f train.yaml",
-    "hpc-compose sweep status -f train.yaml",
-    "hpc-compose sweep list -f train.yaml",
-];
-
 const STATUS_EXAMPLES: &[&str] = &[
     "hpc-compose status -f compose.yaml",
     "hpc-compose status -f compose.yaml --format json",
@@ -677,12 +574,6 @@ const STATS_EXAMPLES: &[&str] = &[
     "hpc-compose stats -f compose.yaml",
     "hpc-compose stats -f compose.yaml --format json",
     "hpc-compose stats -f compose.yaml --format csv",
-];
-
-const SCORE_EXAMPLES: &[&str] = &[
-    "hpc-compose score 12345",
-    "hpc-compose score -f compose.yaml",
-    "hpc-compose score 12345 --pue 1.3 --gpu-tdp-w 350 --format json",
 ];
 
 const ARTIFACTS_EXAMPLES: &[&str] = &[
@@ -840,14 +731,8 @@ pub fn examples_for_path(path: &[&str]) -> &'static [&'static str] {
         ["plan"] => PLAN_EXAMPLES,
         ["up"] => UP_EXAMPLES,
         ["when"] => WHEN_EXAMPLES,
-        ["sweep"] => SWEEP_EXAMPLES,
-        ["sweep", "submit"] => SWEEP_EXAMPLES,
-        ["sweep", "status"] => SWEEP_EXAMPLES,
-        ["sweep", "list"] => SWEEP_EXAMPLES,
-        ["sweep", "results"] => SWEEP_EXAMPLES,
         ["status"] => STATUS_EXAMPLES,
         ["stats"] => STATS_EXAMPLES,
-        ["score"] => SCORE_EXAMPLES,
         ["artifacts"] => ARTIFACTS_EXAMPLES,
         ["logs"] => LOGS_EXAMPLES,
         ["ps"] => PS_EXAMPLES,
@@ -963,7 +848,7 @@ mod tests {
         // signal surface with issue-template links.
         // Bumped 52 -> 53 for `lsp`, a diagnostics-only editor/agent authoring
         // surface that must be launched as a long-lived stdio server.
-        const MAX_TOP_LEVEL_COMMANDS: usize = 46;
+        const MAX_TOP_LEVEL_COMMANDS: usize = 42;
         let count = real_top_level_commands().len();
         assert!(
             count <= MAX_TOP_LEVEL_COMMANDS,

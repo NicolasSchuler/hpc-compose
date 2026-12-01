@@ -42,7 +42,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # the ARG or unpin for this build: `--build-arg SLURM_VERSION=` (empty = no pin).
 ARG SLURM_VERSION=23.11.4-1.2ubuntu5
 # slurm-wlm: slurmctld/slurmd/client commands. slurmdbd + mariadb-server give
-# `sacct` accounting so `up`/`stats`/`score` track jobs to a terminal state.
+# `sacct` accounting so `up`/`stats` track jobs to a terminal state.
 # munge: auth. Extra tools let host-backend example services actually run.
 # openssh-server + rsync make the node an SSH-reachable login-node stand-in for
 # the remote-submit e2e (host -> ssh/rsync -> this node); ssh-keygen -A

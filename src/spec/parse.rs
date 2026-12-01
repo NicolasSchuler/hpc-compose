@@ -24,19 +24,7 @@ pub(super) fn load_resolved_authoring_value(path: &Path) -> Result<Value> {
     load_resolved_value(path, &mut Vec::new(), None)
 }
 
-/// Parses a self-contained persisted config document without consulting the
-/// filesystem for `extends` targets. Historical effective snapshots have
-/// already resolved those inputs and must not acquire new dependencies on the
-/// current checkout.
-pub(super) fn load_standalone_raw_spec_from_str(path: &Path, raw: &str) -> Result<ComposeSpec> {
-    let mut value: Value = serde_norway::from_str(raw)
-        .with_context(|| format!("failed to parse YAML at {}", path.display()))?;
-    validate_root(&value)?;
-    reject_unresolved_extends(&value, "persisted effective config snapshot")?;
-    normalize_raw_spec(&mut value)?;
-    deserialize_spec(path, value)
-}
-
+#[cfg(feature = "fuzzing")]
 fn reject_unresolved_extends(value: &Value, document: &str) -> Result<()> {
     let Some(root) = value.as_mapping() else {
         return Ok(());

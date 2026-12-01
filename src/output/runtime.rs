@@ -1,8 +1,7 @@
 #![allow(unused_imports)]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use hpc_compose::job::{ArtifactManifest, EfficiencyScoreReport, JobNote, JobProvenance};
 use hpc_compose::when::WhenConditionSummary;
 use serde::Serialize;
 
@@ -63,19 +62,6 @@ pub(crate) struct NotebookDryRunOutput {
     pub(crate) kind: String,
     pub(crate) script_path: PathBuf,
     pub(crate) cache_dir: PathBuf,
-}
-
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-pub(crate) struct GerminateOutput<'a> {
-    pub(crate) schema_version: u32,
-    pub(crate) compose_file: &'a Path,
-    pub(crate) script_path: &'a Path,
-    pub(crate) cache_dir: &'a Path,
-    pub(crate) dry_run: bool,
-    pub(crate) job_id: Option<&'a str>,
-    pub(crate) tracked_metadata_path: Option<PathBuf>,
-    pub(crate) yaml_patch: Option<String>,
-    pub(crate) report: Option<&'a hpc_compose::job::RightsizeReport>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -148,58 +134,4 @@ pub(crate) struct DebugReport {
     pub(crate) notes: Vec<String>,
     pub(crate) recommendation: String,
     pub(crate) preflight: Option<serde_json::Value>,
-}
-
-/// One JSON object aggregating the read-only state of a single tracked run.
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-pub(crate) struct ExperimentShowOutput {
-    pub(crate) schema_version: u32,
-    pub(crate) job_id: String,
-    pub(crate) name: String,
-    pub(crate) state: String,
-    pub(crate) services: Vec<ExperimentService>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) provenance: Option<JobProvenance>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) results: Option<ArtifactManifest>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) efficiency: Option<EfficiencyScoreReport>,
-    /// User-assigned labels on the tracked record (see `experiment tag`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) tags: Vec<String>,
-    /// Append-only timestamped observations (see `experiment note`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) notes: Vec<JobNote>,
-    pub(crate) next_commands: Vec<String>,
-}
-
-/// `experiment tag` result (`--format json`): the record's full tag set after
-/// the change.
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-pub(crate) struct ExperimentTagOutput {
-    pub(crate) schema_version: u32,
-    pub(crate) job_id: String,
-    pub(crate) tags: Vec<String>,
-}
-
-/// `experiment note` result (`--format json`): the record's full note list
-/// after the append.
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-pub(crate) struct ExperimentNoteOutput {
-    pub(crate) schema_version: u32,
-    pub(crate) job_id: String,
-    pub(crate) notes: Vec<JobNote>,
-}
-
-/// Per-service slice of the aggregate: tracked placement plus a printable tunnel
-/// hint when the service exposes a TCP/HTTP readiness port.
-#[derive(Debug, Serialize, PartialEq, Eq, schemars::JsonSchema)]
-pub(crate) struct ExperimentService {
-    pub(crate) name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) nodelist: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) status: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) tunnel_hint: Option<String>,
 }

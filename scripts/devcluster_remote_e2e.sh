@@ -254,8 +254,6 @@ if [[ "${DEVCLUSTER_REMOTE_READS:-0}" == "1" ]]; then
     || fail "remote logs did not contain the artifact service output"
   pass "remote logs returned service output"
 
-  run_remote_json score remote-score 10 \
-    "$bin" score "$remote_jobid" --remote=root@localhost -f "$spec" --format json
   run_remote_json pull remote-pull 10 \
     "$bin" pull --remote=root@localhost -f "$spec" --job-id "$remote_jobid" --format json
 

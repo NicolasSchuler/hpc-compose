@@ -8,11 +8,7 @@ use super::interpolate::{
     collect_referenced_variables_from_value, interpolate_optional_string, interpolation_vars,
     track_missing_default_usage,
 };
-use super::parse::{
-    load_raw_spec, load_raw_spec_from_str, load_resolved_authoring_value,
-    load_standalone_raw_spec_from_str,
-};
-use super::sweep::SweepConfig;
+use super::parse::{load_raw_spec, load_raw_spec_from_str, load_resolved_authoring_value};
 use crate::spec_error::mark_spec_validation_error;
 
 /// Returns variables that consumed `${VAR:-default}` or `${VAR-default}`
@@ -71,25 +67,6 @@ pub fn referenced_variables(
 }
 
 impl ComposeSpec {
-    /// Loads only the embedded sweep metadata without applying interpolation to
-    /// the runnable spec. This lets `sweep submit` provide trial variables that
-    /// a normal `plan` invocation may not have in its environment.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the file cannot be read, the YAML cannot be
-    /// parsed, or the sweep block is invalid.
-    pub fn load_sweep(path: &Path) -> Result<Option<SweepConfig>> {
-        (|| {
-            let spec = load_raw_spec(path)?;
-            if let Some(sweep) = &spec.sweep {
-                sweep.validate()?;
-            }
-            Ok(spec.sweep)
-        })()
-        .map_err(mark_spec_validation_error)
-    }
-
     /// Loads only the top-level `secrets:` block from a compose file, without
     /// applying interpolation (secrets feed the interpolation map themselves).
     /// Each declared secret is validated to set exactly one source.
@@ -180,35 +157,6 @@ impl ComposeSpec {
         (|| {
             let spec = load_raw_spec_from_str(path, raw)?;
             Self::finish_load_with_interpolation_vars(path, spec, vars)
-        })()
-        .map_err(mark_spec_validation_error)
-    }
-
-    /// Loads and validates a persisted effective-config snapshot without
-    /// interpolation or filesystem-backed `extends`/`env_file` resolution.
-    ///
-    /// Effective snapshots have already resolved those dynamic inputs at submit
-    /// time. Reapplying them would make historical reads depend on today's
-    /// environment and checkout rather than the persisted document.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the document cannot be parsed, contains unresolved
-    /// external config references, or fails semantic validation.
-    pub(crate) fn load_effective_snapshot_from_str(path: &Path, raw: &str) -> Result<Self> {
-        (|| {
-            let mut spec = load_standalone_raw_spec_from_str(path, raw)?;
-            if let Some((service, _)) = spec
-                .services
-                .iter()
-                .find(|(_, service)| service.env_file.is_some())
-            {
-                anyhow::bail!(
-                    "persisted effective config snapshot service '{service}' must not contain env_file"
-                );
-            }
-            spec.validate()?;
-            Ok(spec)
         })()
         .map_err(mark_spec_validation_error)
     }

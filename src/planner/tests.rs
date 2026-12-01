@@ -60,7 +60,6 @@ fn resource_profile_defaults_preserve_explicit_slurm_values() {
             ..SlurmConfig::default()
         },
         services,
-        sweep: None,
     };
 
     let plan = build_plan_with_options(
@@ -117,7 +116,6 @@ fn resource_profile_defaults_include_new_resource_fields() {
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([("app".into(), service("redis:7"))]),
         },
         PlanOptions {
@@ -181,8 +179,7 @@ proptest! {
             slurm: SlurmConfig::default(),
             software_env: crate::spec::SoftwareEnvConfig::default(),
             services,
-            sweep: None,
-        };
+            };
         let plan = build_plan(Path::new("."), spec).expect("plan");
         let positions = plan
             .ordered_services
@@ -206,7 +203,6 @@ fn bare_images_normalize_to_docker_uri() {
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([("redis".into(), service("redis:7"))]),
     };
     let plan = build_plan(Path::new("."), spec).expect("plan");
@@ -227,7 +223,6 @@ fn host_backend_allows_command_without_image() {
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -253,7 +248,6 @@ fn host_backend_rejects_service_volumes() {
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -281,7 +275,6 @@ fn host_backend_rejects_host_mpi_bind_paths() {
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -354,7 +347,6 @@ fn mount_whitespace_is_normalized_consistently_between_validation_and_planning()
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -473,7 +465,6 @@ fn container_hooks_require_explicit_command_or_entrypoint() {
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([("app".into(), app)]),
     };
 
@@ -504,7 +495,6 @@ fn topo_sort_orders_dependencies() {
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([
             (
                 "app".into(),
@@ -537,7 +527,6 @@ fn build_plan_rejects_reserved_runtime_mount_destination() {
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -624,7 +613,6 @@ fn readiness_is_cloned_into_plan() {
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([("redis".into(), svc)]),
     };
     let tmpdir = tempfile::tempdir().expect("tmpdir");
@@ -651,7 +639,6 @@ fn build_plan_rejects_empty_services_and_accepts_multi_node_single_service() {
             name: None,
             slurm: SlurmConfig::default(),
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::new(),
         },
     )
@@ -670,7 +657,6 @@ fn build_plan_rejects_empty_services_and_accepts_multi_node_single_service() {
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([("app".into(), service("redis:7"))]),
         },
     )
@@ -700,7 +686,6 @@ fn build_plan_rejects_overlapping_full_allocation_services() {
             ..SlurmConfig::default()
         },
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([
             (
                 "a".into(),
@@ -746,7 +731,6 @@ fn build_plan_accepts_disjoint_partitioned_services() {
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([
                 (
                     "a".into(),
@@ -812,7 +796,6 @@ fn plan_resolves_sparse_placement_with_start_index_and_exclude() {
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([(
                 "workers".into(),
                 ServiceSpec {
@@ -856,7 +839,6 @@ fn build_plan_resolves_node_percent_with_start_index_and_exclude() {
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([(
                 "workers".into(),
                 ServiceSpec {
@@ -899,7 +881,6 @@ fn build_plan_rejects_start_index_outside_allocation() {
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([(
                 "app".into(),
                 ServiceSpec {
@@ -940,7 +921,6 @@ fn build_plan_rejects_node_count_when_start_index_leaves_too_few_nodes() {
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([(
                 "app".into(),
                 ServiceSpec {
@@ -980,7 +960,6 @@ fn build_plan_resolves_explicit_full_allocation_range_as_distributed() {
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([(
                 "trainer".into(),
                 ServiceSpec {
@@ -1021,7 +1000,6 @@ fn build_plan_rejects_service_nodes_mismatch_with_explicit_placement() {
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([(
                 "app".into(),
                 ServiceSpec {
@@ -1063,7 +1041,6 @@ fn build_plan_rejects_unknown_share_with_target_with_context() {
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([(
                 "sidecar".into(),
                 ServiceSpec {
@@ -1107,7 +1084,6 @@ fn build_plan_share_with_recomputes_task_geometry_for_sharer() {
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([
                 (
                     "worker".into(),
@@ -1172,7 +1148,6 @@ fn plan_step_task_geometry_respects_service_overrides_before_allocation_defaults
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([
                 (
                     "inherits".into(),
@@ -1267,7 +1242,6 @@ fn single_node_steps_inherit_allocation_task_geometry() {
                 name: Some("single-node".into()),
                 slurm,
                 software_env: crate::spec::SoftwareEnvConfig::default(),
-                sweep: None,
                 services: BTreeMap::from([("app".into(), service("alpine:3.20"))]),
             },
         )
@@ -1295,7 +1269,6 @@ fn service_step_cannot_exceed_explicit_allocation_resources() {
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([(
                 "app".into(),
                 ServiceSpec {
@@ -1326,7 +1299,6 @@ fn service_step_cannot_exceed_explicit_allocation_resources() {
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([(
                 "app".into(),
                 ServiceSpec {
@@ -1365,7 +1337,6 @@ fn multi_node_gres_is_compared_as_an_allocation_wide_gpu_total() {
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([(
                 "app".into(),
                 ServiceSpec {
@@ -1400,7 +1371,6 @@ fn multi_node_service_gres_cannot_exceed_allocation_wide_gpus() {
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([(
                 "app".into(),
                 ServiceSpec {
@@ -1438,7 +1408,6 @@ fn plan_rejects_missing_resource_profile_reference() {
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([("app".into(), service("redis:7"))]),
         },
         PlanOptions::default(),
@@ -1467,7 +1436,6 @@ fn plan_resolves_cache_dir_with_missing_synthetic_spec_path_and_project_override
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([("app".into(), service("redis:7"))]),
         },
         PlanOptions {
@@ -1488,7 +1456,6 @@ fn plan_resolves_cache_dir_with_missing_synthetic_spec_path_and_project_override
             name: Some("demo".into()),
             slurm: SlurmConfig::default(),
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([("app".into(), service("redis:7"))]),
         },
         PlanOptions {
@@ -1517,7 +1484,6 @@ fn plan_rejects_service_nodes_mismatch_and_mpi_expected_rank_mismatch() {
             ..SlurmConfig::default()
         },
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -1545,7 +1511,6 @@ fn plan_rejects_service_nodes_mismatch_and_mpi_expected_rank_mismatch() {
             ..SlurmConfig::default()
         },
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([(
             "trainer".into(),
             ServiceSpec {
@@ -1603,7 +1568,6 @@ fn plan_normalizes_host_mpi_bind_paths_env_and_rejects_backend_prepare_conflicts
             name: Some("demo".into()),
             slurm: SlurmConfig::default(),
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([(
                 "trainer".into(),
                 ServiceSpec {
@@ -1659,7 +1623,6 @@ fn plan_normalizes_host_mpi_bind_paths_env_and_rejects_backend_prepare_conflicts
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -1690,7 +1653,6 @@ fn plan_normalizes_host_mpi_bind_paths_env_and_rejects_backend_prepare_conflicts
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -1728,7 +1690,6 @@ fn build_plan_resolves_percent_with_ceil_minimum_one() {
                 ..SlurmConfig::default()
             },
             software_env: crate::spec::SoftwareEnvConfig::default(),
-            sweep: None,
             services: BTreeMap::from([(
                 "workers".into(),
                 ServiceSpec {
@@ -1766,7 +1727,6 @@ fn build_plan_rejects_accidental_overlap_unless_allowed_or_shared() {
             ..SlurmConfig::default()
         },
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([
             (
                 "a".into(),
@@ -1808,7 +1768,6 @@ fn build_plan_rejects_accidental_overlap_unless_allowed_or_shared() {
             ..SlurmConfig::default()
         },
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([
             (
                 "a".into(),
@@ -1850,7 +1809,6 @@ fn build_plan_rejects_accidental_overlap_unless_allowed_or_shared() {
             ..SlurmConfig::default()
         },
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([
             (
                 "ps".into(),
@@ -1909,7 +1867,6 @@ fn build_plan_rejects_invalid_partitioned_placements() {
             ..SlurmConfig::default()
         },
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([(
             "a".into(),
             ServiceSpec {
@@ -1936,7 +1893,6 @@ fn build_plan_rejects_invalid_partitioned_placements() {
             ..SlurmConfig::default()
         },
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([(
             "a".into(),
             ServiceSpec {
@@ -1964,7 +1920,6 @@ fn build_plan_rejects_invalid_partitioned_placements() {
             ..SlurmConfig::default()
         },
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([
             (
                 "a".into(),
@@ -2014,7 +1969,6 @@ fn build_plan_rejects_distributed_readiness_with_localhost_semantics() {
             ..SlurmConfig::default()
         },
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([(
             "trainer".into(),
             ServiceSpec {
@@ -2047,7 +2001,6 @@ fn distributed_http_readiness_uses_current_authority_classifier() {
             ..SlurmConfig::default()
         },
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -2101,7 +2054,6 @@ fn build_plan_rejects_non_primary_placement_readiness_with_localhost_semantics()
             ..SlurmConfig::default()
         },
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -2134,7 +2086,6 @@ fn build_plan_rejects_non_primary_placement_readiness_with_localhost_semantics()
             ..SlurmConfig::default()
         },
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([
             (
                 "ps".into(),
@@ -2430,7 +2381,6 @@ fn build_plan_rejects_service_healthy_without_readiness() {
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([
             (
                 "app".into(),
@@ -2463,7 +2413,6 @@ fn build_plan_preserves_dependency_conditions() {
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([
             (
                 "app".into(),
@@ -2525,7 +2474,6 @@ fn build_plan_normalizes_failure_policy_defaults_and_overrides() {
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([
             ("default".into(), service("redis:7")),
             (
@@ -2631,7 +2579,6 @@ fn build_plan_applies_partial_restart_window_overrides() {
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([
             (
                 "window-seconds-only".into(),
@@ -2710,7 +2657,6 @@ fn build_plan_rejects_invalid_failure_policy_combinations() {
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -2740,7 +2686,6 @@ fn build_plan_rejects_invalid_failure_policy_combinations() {
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -2767,7 +2712,6 @@ fn build_plan_rejects_invalid_failure_policy_combinations() {
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -2794,7 +2738,6 @@ fn build_plan_rejects_invalid_failure_policy_combinations() {
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -2824,7 +2767,6 @@ fn build_plan_rejects_dependencies_on_ignore_services() {
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
         software_env: crate::spec::SoftwareEnvConfig::default(),
-        sweep: None,
         services: BTreeMap::from([
             (
                 "app".into(),
@@ -3004,7 +2946,6 @@ fn build_plan_with_explicit_home_dir_expands_home_and_cache_purely() {
         software_env: crate::spec::SoftwareEnvConfig::default(),
         slurm: SlurmConfig::default(),
         services,
-        sweep: None,
     };
 
     let plan = build_plan_with_options(

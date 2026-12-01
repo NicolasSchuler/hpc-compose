@@ -55,17 +55,14 @@ Promote a successful notebook into a reproducible batch spec with `notebook
 promote`; promotion itself is static authoring. See [Notebook](notebook.md) and
 [Development Workflow](development-workflow.md).
 
-## 4. Choose One Run, an Array, or a Sweep
+## 4. Choose One Run or an Array
 
 | Multiplicity | Choose | Use when |
 | --- | --- | --- |
 | One tracked allocation | ordinary `up` | One configuration or one distributed run. |
 | Slurm array | top-level `x-slurm.array` | Tasks share one script shape and differ mainly by `SLURM_ARRAY_TASK_ID`. |
-| hpc-compose sweep | top-level `sweep` plus `sweep submit` | Named parameters, replicates, objectives, per-trial records, or resume of partial fanout matter. |
 
-Arrays and sweeps can consume many allocations. Dry-run and inspect the trial
-count first; authorization for one job does not imply authorization for a
-fanout. See [Sweeps](sweeps.md).
+Arrays can consume many allocations. Dry-run and check the task range first; authorization for one job does not imply authorization for an array fanout.
 
 ## 5. Choose Where the Command Runs
 

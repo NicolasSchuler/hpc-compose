@@ -96,8 +96,8 @@ pub fn build_status_snapshot_with_array(
 ///
 /// The prefetched pair is used only for Slurm-backed records; local records
 /// derive their status from runtime state as usual. Callers that batch probes
-/// over many jobs (sweep status, `diff --across`) thread the batched result
-/// through here so each snapshot avoids a per-job squeue/sacct spawn.
+/// over many jobs (e.g. `diff --jobs`) thread the batched result through here so
+/// each snapshot avoids a per-job squeue/sacct spawn.
 pub fn build_status_snapshot_with_status(
     spec_path: &Path,
     job_id: Option<&str>,

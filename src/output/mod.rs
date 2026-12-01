@@ -10,11 +10,10 @@ use hpc_compose::cli::CsvOutputFormat;
 use hpc_compose::cluster::ClusterProfile;
 use hpc_compose::diagnostics::Report;
 use hpc_compose::job::{
-    ArtifactExportReport, CleanupReport, EfficiencyScoreReport, JobDiffChange, JobDiffReport,
-    JobInventoryScan, JobMatrixReport, JobMatrixRow, PsSnapshot, RightsizeConfidence,
-    RightsizeReport, SpecDiffReport, StatsSnapshot, StatusSnapshot, StatusVerificationReport,
-    SubmissionBackend, WatchOutcome, WatchdogSnapshot, collector_coverage_summaries,
-    scheduler_source_label, telemetry_coverage_warnings,
+    ArtifactExportReport, CleanupReport, JobDiffChange, JobDiffReport, JobInventoryScan,
+    JobMatrixReport, JobMatrixRow, PsSnapshot, SpecDiffReport, StatsSnapshot, StatusSnapshot,
+    StatusVerificationReport, SubmissionBackend, WatchOutcome, WatchdogSnapshot,
+    collector_coverage_summaries, scheduler_source_label, telemetry_coverage_warnings,
 };
 use hpc_compose::planner::{ExecutionSpec, ImageSource, Plan, ServicePlacementMode};
 use hpc_compose::prepare::{ArtifactAction, PrepareSummary};
@@ -42,14 +41,10 @@ pub(crate) mod contract;
 mod doctor;
 pub(crate) mod runtime;
 pub(crate) mod spec;
-mod sweep;
 mod workspace;
 
 pub(crate) use common::{resolve_output_format, resolve_stats_output_format};
 pub(crate) use doctor::{ClusterReportJsonOutput, ReadinessDoctorOutput};
-pub(crate) use sweep::{
-    SweepListOutput, SweepStatsOutput, SweepStatsTrial, SweepStopOutput, SweepSubmitOutput,
-};
 pub(crate) use workspace::{
     WorkspaceAllocateOutput, WorkspaceExtendOutput, WorkspaceReleaseOutput, WorkspaceStatusOutput,
 };
@@ -362,11 +357,6 @@ pub(crate) fn render_from_path(path: &Path) -> Result<String> {
     hpc_compose::render::render_script(&runtime)
 }
 
-/// Resolves the `sweep results` output format, defaulting to text.
-pub(crate) fn resolve_sweep_results_format(format: Option<CsvOutputFormat>) -> CsvOutputFormat {
-    format.unwrap_or(CsvOutputFormat::Text)
-}
-
 /// Resolves the N-way `diff` matrix output format, defaulting to text.
 pub(crate) fn resolve_diff_matrix_format(format: Option<CsvOutputFormat>) -> CsvOutputFormat {
     format.unwrap_or(CsvOutputFormat::Text)
@@ -465,14 +455,6 @@ pub(crate) fn print_stats_snapshot(snapshot: &StatsSnapshot) -> io::Result<()> {
     write_stats_snapshot(&mut io::stdout(), snapshot)
 }
 
-pub(crate) fn print_rightsize_report(report: &RightsizeReport) -> io::Result<()> {
-    write_rightsize_report(&mut io::stdout(), report)
-}
-
-pub(crate) fn print_efficiency_score_report(report: &EfficiencyScoreReport) -> io::Result<()> {
-    write_efficiency_score_report(&mut io::stdout(), report)
-}
-
 pub(crate) fn print_artifact_export_report(report: &ArtifactExportReport) -> io::Result<()> {
     write_artifact_export_report(&mut io::stdout(), report)
 }
@@ -552,8 +534,6 @@ fn write_job_inventory_scan(
             match job.kind {
                 hpc_compose::job::SubmissionKind::Main => "main",
                 hpc_compose::job::SubmissionKind::Run => "run",
-                hpc_compose::job::SubmissionKind::Canary => "canary",
-                hpc_compose::job::SubmissionKind::SweepTrial => "sweep_trial",
                 hpc_compose::job::SubmissionKind::Notebook => "notebook",
             },
             term::styled_dim(&job.compose_file.display().to_string()),
@@ -567,14 +547,6 @@ fn write_job_inventory_scan(
                 job.legacy_runtime_job_root_present,
             )
         )?;
-        if !job.tags.is_empty() {
-            write!(
-                writer,
-                " {}={}",
-                term::styled_bold("tags"),
-                job.tags.join(",")
-            )?;
-        }
         if disk_usage {
             write!(
                 writer,
@@ -1734,250 +1706,6 @@ fn write_stats_snapshot(writer: &mut impl Write, snapshot: &StatsSnapshot) -> io
         }
     }
     Ok(())
-}
-
-fn write_rightsize_report(writer: &mut impl Write, report: &RightsizeReport) -> io::Result<()> {
-    writeln!(writer, "{}", term::styled_label("job id", &report.job_id))?;
-    writeln!(
-        writer,
-        "{}: {} ({})",
-        term::styled_bold("scheduler state"),
-        term::styled_scheduler_state(&report.scheduler_state),
-        report.scheduler_source
-    )?;
-    writeln!(
-        writer,
-        "{}: {}",
-        term::styled_bold("rightsize status"),
-        if report.complete {
-            "complete"
-        } else {
-            "provisional"
-        }
-    )?;
-    if !report.sources.is_empty() {
-        writeln!(writer, "sources: {}", report.sources.join(", "))?;
-    }
-    for note in &report.notes {
-        writeln!(writer, "note: {note}")?;
-    }
-    for note in &report.confidence_notes {
-        writeln!(writer, "confidence note: {note}")?;
-    }
-
-    if !report.observations.is_empty() {
-        writeln!(writer)?;
-        writeln!(writer, "{}", term::styled_bold("observations"))?;
-        for observation in &report.observations {
-            let requested = observation.requested.as_deref().unwrap_or("-");
-            let observed = observation.observed.as_deref().unwrap_or("-");
-            let utilization = observation
-                .utilization
-                .map(|value| format!(" ({:.1}%)", value * 100.0))
-                .unwrap_or_default();
-            writeln!(
-                writer,
-                "- {} [{}]: observed {} of {}{} via {} ({})",
-                observation.resource,
-                observation.scope,
-                observed,
-                requested,
-                utilization,
-                observation.source,
-                confidence_label(observation.confidence),
-            )?;
-            if let Some(note) = &observation.note {
-                writeln!(writer, "  note: {note}")?;
-            }
-        }
-    }
-
-    writeln!(writer)?;
-    writeln!(writer, "{}", term::styled_bold("recommendations"))?;
-    if report.recommendations.is_empty() {
-        writeln!(
-            writer,
-            "No concrete right-sizing changes suggested from the available evidence."
-        )?;
-        return Ok(());
-    }
-    for recommendation in &report.recommendations {
-        writeln!(
-            writer,
-            "- {}: consider {}: {} (was {}, observed {}; confidence: {})",
-            recommendation.scope,
-            recommendation.target_path,
-            recommendation.suggested,
-            recommendation.current,
-            recommendation.observed,
-            confidence_label(recommendation.confidence),
-        )?;
-        writeln!(writer, "  reason: {}", recommendation.reason)?;
-    }
-    Ok(())
-}
-
-fn write_efficiency_score_report(
-    writer: &mut impl Write,
-    report: &EfficiencyScoreReport,
-) -> io::Result<()> {
-    const INNER_WIDTH: usize = 46;
-    writeln!(writer, "+{}+", "-".repeat(INNER_WIDTH + 2))?;
-    write_score_card_line(
-        writer,
-        INNER_WIDTH,
-        &format!("EFFICIENCY SCORE: {}/100 ({})", report.score, report.grade),
-    )?;
-    write_score_card_line(writer, INNER_WIDTH, "")?;
-    write_score_metric_line(writer, INNER_WIDTH, report, "gpu_utilization", "GPU Util")?;
-    write_score_metric_line(writer, INNER_WIDTH, report, "memory_utilization", "Memory")?;
-    write_score_metric_line(
-        writer,
-        INNER_WIDTH,
-        report,
-        "compute_time_utilization",
-        "Walltime",
-    )?;
-    let energy = report
-        .energy_kwh
-        .map(|value| format!("~{value:.2} kWh"))
-        .unwrap_or_else(|| "n/a".to_string());
-    write_score_card_line(writer, INNER_WIDTH, &format!("Energy:     {energy}"))?;
-    write_score_card_line(writer, INNER_WIDTH, "")?;
-    let tip = report
-        .tips
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "No concrete right-sizing tip from available evidence.".to_string());
-    for line in wrap_score_card_text(&format!("Tip: {tip}"), INNER_WIDTH) {
-        write_score_card_line(writer, INNER_WIDTH, &line)?;
-    }
-    writeln!(writer, "+{}+", "-".repeat(INNER_WIDTH + 2))?;
-    writeln!(
-        writer,
-        "{}: {} ({})",
-        term::styled_bold("scheduler state"),
-        term::styled_scheduler_state(&report.scheduler_state),
-        report.scheduler_source
-    )?;
-    writeln!(
-        writer,
-        "{}: {}",
-        term::styled_bold("score status"),
-        if report.complete {
-            "complete"
-        } else {
-            "provisional"
-        }
-    )?;
-    writeln!(
-        writer,
-        "confidence: {}",
-        score_confidence_label(report.confidence)
-    )?;
-    if !report.sources.is_empty() {
-        writeln!(writer, "sources: {}", report.sources.join(", "))?;
-    }
-    for note in &report.notes {
-        writeln!(writer, "note: {note}")?;
-    }
-    for note in &report.confidence_notes {
-        writeln!(writer, "confidence note: {note}")?;
-    }
-    Ok(())
-}
-
-fn write_score_metric_line(
-    writer: &mut impl Write,
-    width: usize,
-    report: &EfficiencyScoreReport,
-    name: &str,
-    label: &str,
-) -> io::Result<()> {
-    let component = report
-        .components
-        .iter()
-        .find(|component| component.name == name);
-    let value = component
-        .and_then(|component| component.utilization)
-        .map(|utilization| format!("{:>3.0}%", (utilization * 100.0).clamp(0.0, 999.0)))
-        .unwrap_or_else(|| "n/a".to_string());
-    let bar = component
-        .and_then(|component| component.utilization)
-        .map(score_bar)
-        .unwrap_or_else(|| "..........".to_string());
-    write_score_card_line(writer, width, &format!("{label:<11} {value:>5} {bar}"))
-}
-
-fn write_score_card_line(writer: &mut impl Write, width: usize, content: &str) -> io::Result<()> {
-    let clipped = clip_ascii(content, width);
-    writeln!(writer, "| {clipped:<width$} |")
-}
-
-fn score_bar(utilization: f64) -> String {
-    let filled = ((utilization.clamp(0.0, 1.0) * 10.0).round() as usize).min(10);
-    format!("{}{}", "#".repeat(filled), ".".repeat(10 - filled))
-}
-
-fn wrap_score_card_text(text: &str, width: usize) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut current = String::new();
-    for word in text.split_whitespace() {
-        let next_len = if current.is_empty() {
-            word.len()
-        } else {
-            current.len() + 1 + word.len()
-        };
-        if next_len > width && !current.is_empty() {
-            lines.push(current);
-            current = word.to_string();
-        } else if current.is_empty() {
-            current = word.to_string();
-        } else {
-            current.push(' ');
-            current.push_str(word);
-        }
-    }
-    if !current.is_empty() {
-        lines.push(current);
-    }
-    if lines.is_empty() {
-        lines.push(String::new());
-    }
-    lines
-}
-
-fn clip_ascii(value: &str, width: usize) -> String {
-    if value.len() <= width {
-        return value.to_string();
-    }
-    if width <= 3 {
-        return ".".repeat(width);
-    }
-    // `width - 3` is a byte budget that may land inside a multi-byte character
-    // (service names and tips can be non-ASCII); walk back to a char boundary so
-    // the slice never panics.
-    let mut end = width - 3;
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}...", &value[..end])
-}
-
-fn score_confidence_label(confidence: hpc_compose::job::EfficiencyScoreConfidence) -> &'static str {
-    match confidence {
-        hpc_compose::job::EfficiencyScoreConfidence::High => "high",
-        hpc_compose::job::EfficiencyScoreConfidence::Medium => "medium",
-        hpc_compose::job::EfficiencyScoreConfidence::Low => "low",
-    }
-}
-
-fn confidence_label(confidence: RightsizeConfidence) -> &'static str {
-    match confidence {
-        RightsizeConfidence::High => "high",
-        RightsizeConfidence::Medium => "medium",
-        RightsizeConfidence::Low => "low",
-    }
 }
 
 pub(crate) fn write_stats_snapshot_csv(

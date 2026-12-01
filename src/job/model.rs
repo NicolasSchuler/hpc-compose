@@ -45,8 +45,6 @@ pub struct SubmissionRecord {
     pub requested_walltime: Option<RequestedWalltime>,
     #[serde(default)]
     pub slurm_array: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sweep: Option<SweepTrialMetadata>,
     #[serde(default)]
     pub config_snapshot_yaml: Option<String>,
     #[serde(default)]
@@ -56,25 +54,6 @@ pub struct SubmissionRecord {
     /// `None`. Descriptive only — capturing it contacts no scheduler.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<JobProvenance>,
-    /// Short user-assigned labels attached after submission via
-    /// `experiment tag` (e.g. "baseline", "lr-bug"). Set semantics: kept
-    /// sorted and deduplicated. Additive; legacy records load with an empty
-    /// list.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tags: Vec<String>,
-    /// Append-only timestamped observations attached after submission via
-    /// `experiment note`. Additive; legacy records load with an empty list.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub notes: Vec<JobNote>,
-}
-
-/// One append-only observation attached to a tracked job record via
-/// `experiment note`.
-#[allow(missing_docs)]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
-pub struct JobNote {
-    pub text: String,
-    pub created_at: u64,
 }
 
 /// Backend used to execute a tracked submission.
@@ -101,22 +80,8 @@ pub enum SubmissionKind {
     Main,
     /// A one-off `run` submission scoped to one service.
     Run,
-    /// A short right-sizing probe submitted by `germinate`.
-    Canary,
-    /// One trial submitted by `sweep submit`.
-    SweepTrial,
     /// A tracked interactive notebook server submitted by `notebook`.
     Notebook,
-}
-
-/// Sweep metadata attached to a trial submission record.
-#[allow(missing_docs)]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
-pub struct SweepTrialMetadata {
-    pub sweep_id: String,
-    pub trial_id: String,
-    pub trial_index: usize,
-    pub variables: BTreeMap<String, String>,
 }
 
 /// Parsed requested allocation walltime persisted with a tracked record.
@@ -130,7 +95,7 @@ pub struct RequestedWalltime {
 /// Optional metadata attached when building a tracked submission record.
 #[derive(Debug, Clone, Default)]
 pub struct SubmissionRecordBuildOptions {
-    /// Flow kind that created the submission (main, run, canary, sweep trial, or notebook).
+    /// Flow kind that created the submission (main, run, or notebook).
     pub kind: SubmissionKind,
     /// Target service name for single-service `run` submissions.
     pub service_name: Option<String>,
@@ -140,8 +105,6 @@ pub struct SubmissionRecordBuildOptions {
     pub requested_walltime: Option<RequestedWalltime>,
     /// Slurm `--array` specification, if submitted as a job array.
     pub slurm_array: Option<String>,
-    /// Sweep trial coordinates attached when `kind` is [`SubmissionKind::SweepTrial`].
-    pub sweep: Option<SweepTrialMetadata>,
     /// Redacted effective Compose YAML snapshot persisted for `diff` and resume checks.
     pub config_snapshot_yaml: Option<String>,
     /// Cache artifact paths recorded during `prepare` for garbage-collection protection.

@@ -12,15 +12,7 @@ x-slurm:
     paths:
       - /hpc-compose/job/results/**
 
-# Sweep stub: benchmark a served model across models/tasks. The base spec stays
-# runnable without sweep variables because the service env carries
-# ${...:-default} fallbacks; `hpc-compose sweep submit` overrides model/tasks.
-sweep:
-  parameters:
-    model: [facebook/opt-125m]
-    tasks: [hellaswag]
-  matrix: full
-
+# Benchmark a served model (pass MODEL_NAME/env overrides as needed).
 services:
   vllm:
     image: vllm/vllm-openai:latest

@@ -13,7 +13,7 @@ evidence.
 | What values will the spec use? | `config` / `config --variables` | Effective YAML / referenced interpolation variables and their sources | That referenced host paths exist |
 | Which settings and paths were selected? | `context` | Settings file, profile, resolved paths, and value sources | That the submission environment is ready |
 | What execution would be planned? | `plan` | Service order, allocation shape, runtime plan, optional safe hints | That runtime tools or paths exist |
-| What are the normalized topology and mounts? | `inspect` | Normalized services, placement, mounts, argv, and dependency views | Post-run utilization unless `--rightsize` is requested |
+| What are the normalized topology and mounts? | `inspect` | Normalized services, placement, mounts, argv, and dependency views | Post-run utilization or scheduler status |
 | Where did this generated script line come from? | `render --annotate` / `explain` | Script preview and field-to-line provenance | That the script was submitted or succeeded |
 | Is the environment ready? | `preflight` / `doctor` | Backend, Slurm, storage, profile, readiness, MPI, or fabric evidence | Application correctness; active probes may need an allocation |
 | Does the finite workflow work end to end? | `test --local` / `test --submit` | Service start, readiness, completion, and assertion result | Long-run performance or convergence |
@@ -77,22 +77,11 @@ After submission, use the least expensive evidence first:
 2. `logs --lines <N>` for a bounded tail.
 3. `status --verify` for contradictions across tracked evidence.
 4. `debug` for a joined failure report and next command.
-5. `stats`, `score`, and artifacts only when those records are relevant.
+5. `stats` and `artifacts` only when those records are relevant.
 
 `cancel`, `down`, `clean`, cache pruning, rendezvous pruning, and workspace
 release mutate or delete state. Their read-only previews or list commands are
 separate decisions from executing the mutation.
-
-## Two Meanings of `inspect`
-
-| Form | Evidence source | When to use it |
-| --- | --- | --- |
-| `inspect -f compose.yaml` | Current static spec and normalized plan | Before a run, to understand topology, placement, mounts, commands, and dependencies |
-| `inspect --rightsize -f compose.yaml` | A completed tracked run's accounting and sampler evidence | After a run, to consider conservative manual request changes |
-
-Ordinary `inspect` is static. `inspect --rightsize` is post-run analysis and can
-only be as complete as its telemetry coverage. Unknown or partial multi-node
-evidence must not be interpreted as allocation-wide idleness.
 
 ## Related Docs
 

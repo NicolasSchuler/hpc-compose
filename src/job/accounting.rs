@@ -135,23 +135,6 @@ pub(super) fn build_accounting_snapshot(
     })
 }
 
-pub(super) fn observed_elapsed_seconds(accounting: &AccountingSnapshot) -> Option<u64> {
-    let allocation_rows = accounting
-        .rows
-        .iter()
-        .filter(|row| !row.job_id_raw.contains('.') && !row.job_id_raw.contains('_'))
-        .filter_map(|row| row.elapsed_raw_seconds)
-        .collect::<Vec<_>>();
-    if !allocation_rows.is_empty() {
-        return allocation_rows.into_iter().max();
-    }
-    accounting
-        .rows
-        .iter()
-        .filter_map(|row| row.elapsed_raw_seconds)
-        .max()
-}
-
 pub(super) fn parse_sacct_accounting_output(stdout: &str) -> Result<Vec<AccountingRow>> {
     let mut rows = Vec::new();
     for (index, raw_line) in stdout.lines().enumerate() {
@@ -327,42 +310,6 @@ fn optional_string(raw: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn accounting_row(job_id_raw: &str, elapsed_raw_seconds: Option<u64>) -> AccountingRow {
-        AccountingRow {
-            job_id_raw: job_id_raw.into(),
-            job_name: String::new(),
-            state: "COMPLETED".into(),
-            exit_code: "0:0".into(),
-            elapsed_raw_seconds,
-            alloc_cpus: None,
-            cpu_time_raw_seconds: None,
-            total_cpu_seconds: None,
-            alloc_tres: String::new(),
-            req_tres: String::new(),
-            alloc_tres_map: BTreeMap::new(),
-            req_tres_map: BTreeMap::new(),
-            max_rss_bytes: None,
-            tres_usage_in_tot: String::new(),
-            tres_usage_in_tot_map: BTreeMap::new(),
-            nnodes: None,
-            account: None,
-            qos: None,
-            partition: None,
-            start: None,
-            end: None,
-        }
-    }
-
-    fn accounting_snapshot(rows: Vec<AccountingRow>) -> AccountingSnapshot {
-        AccountingSnapshot {
-            available: false,
-            reason: Some("caller must gate availability".into()),
-            source: "sacct".into(),
-            summary: None,
-            rows,
-        }
-    }
-
     #[test]
     fn accounting_duration_parser_accepts_forms_without_range_rules() {
         assert_eq!(parse_slurm_accounting_duration("90"), Some(90));
@@ -374,39 +321,9 @@ mod tests {
         assert_eq!(parse_slurm_accounting_duration("00:01.500"), Some(1));
         assert_eq!(parse_slurm_accounting_duration(""), None);
         assert_eq!(parse_slurm_accounting_duration("unknown"), None);
-        // Unlike the score parser, the accounting parser does NOT apply the spec
-        // walltime range rules, so out-of-range fields still parse.
+        // The accounting parser does NOT apply spec walltime range rules, so
+        // out-of-range fields still parse.
         assert_eq!(parse_slurm_accounting_duration("00:90"), Some(90));
-    }
-
-    #[test]
-    fn elapsed_selection_prefers_allocation_rows_and_falls_back_when_missing() {
-        assert_eq!(
-            observed_elapsed_seconds(&accounting_snapshot(vec![
-                accounting_row("12345", Some(100)),
-                accounting_row("12345.0", Some(900)),
-                accounting_row("12345_7", Some(800)),
-            ])),
-            Some(100)
-        );
-        assert_eq!(
-            observed_elapsed_seconds(&accounting_snapshot(vec![
-                accounting_row("12345.0", Some(900)),
-                accounting_row("12345_7", Some(800)),
-            ])),
-            Some(900)
-        );
-        assert_eq!(
-            observed_elapsed_seconds(&accounting_snapshot(vec![
-                accounting_row("12345", None),
-                accounting_row("12345.0", Some(700)),
-            ])),
-            Some(700)
-        );
-        assert_eq!(
-            observed_elapsed_seconds(&accounting_snapshot(Vec::new())),
-            None
-        );
     }
 
     #[test]

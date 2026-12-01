@@ -24,11 +24,6 @@ hpc-compose logs -f compose.yaml --follow
 hpc-compose logs -f compose.yaml --grep 'error|oom' --since 30m
 hpc-compose stats -f compose.yaml
 hpc-compose stats -f compose.yaml --accounting
-hpc-compose inspect -f compose.yaml --rightsize
-hpc-compose score 12345
-hpc-compose germinate -f compose.yaml
-hpc-compose sweep status -f compose.yaml
-hpc-compose sweep list -f compose.yaml
 hpc-compose diff 12345 12346 -f compose.yaml
 ```
 
@@ -40,10 +35,6 @@ hpc-compose diff 12345 12346 -f compose.yaml
 | `replay` | Best-effort DVR for a tracked run, reconstructed from existing runtime artifacts. |
 | `logs` | Text log output, optionally focused, searched, or coarsely time-filtered. |
 | `stats` | Tracked metrics, Slurm step statistics, and optional accounting rollups. |
-| `inspect --rightsize` | Post-run request-versus-usage recommendations for memory, CPUs, GPUs, and walltime. |
-| `score` | 0-100 post-run efficiency score with GPU, memory, compute-time, and kWh components. |
-| `germinate` | Short canary submission; see [Right-Size With Canary Runs](canary-runs.md). |
-| `sweep status` / `sweep list` | Inspect sweep trials and manifests; see [Hyperparameter Sweeps](sweeps.md). |
 | `diff` | Compact comparison between two tracked submissions. |
 
 Use `--format json` on non-streaming commands when automation needs stable fields. `stats` also supports `--format csv` and `--format jsonl`.
@@ -154,7 +145,7 @@ Replay data sources:
 | `logs/*.log` | Service log tails in the replay UI | Service logs do not include guaranteed per-line timestamps, so log panes are contextual tails, not exact log-time scrubbing. |
 | Scheduler commands | Not queried during replay | Historical queue state, pending reason changes, and accounting gaps are not reconstructed. |
 
-Use `--format json` when notebooks, dashboards, or experiment records need the reconstructed events, frame summaries, artifact paths, and fidelity notes.
+Use `--format json` when notebooks or dashboards need the reconstructed events, frame summaries, artifact paths, and fidelity notes.
 
 ## Checkpoints
 
@@ -171,48 +162,6 @@ The history derives from the per-attempt `state.json` files written under `.hpc-
 For each attempt, the command reports the earliest service start, the latest service finish, the derived duration, the job status, and the job exit code. A missing or unreadable per-attempt `state.json` is skipped and surfaced under `degraded[]` rather than failing the command, and a gap in the 0-based attempt indices (for example, an early attempt reaped by retention) is flagged as a truncated history so requeue counts are not silently miscounted.
 
 `--format json` emits one object: `{job_id, compose_file, submitted_at, resume_configured, attempts, requeues, current_attempt, is_resume, resume_dir, entries[], degraded[]}`. This is distinct from the `artifacts --bundle checkpoints` export, which copies model checkpoint files rather than describing attempt history. See [Artifacts and Resume](artifacts-and-resume.md) for the attempt directory layout.
-
-## Experiment Bundles
-
-`hpc-compose experiment bundle` writes a local evidence bundle for one tracked run. It is intended for papers, lab notebooks, handoffs, and artifact review packets where the important thing is to preserve what hpc-compose actually tracked, not to reinterpret the current checkout as if it were the submit-time source.
-
-```bash
-hpc-compose experiment bundle -f compose.yaml
-hpc-compose experiment bundle 12345 --into ./bundles
-hpc-compose experiment bundle 12345 --tarball
-hpc-compose experiment bundle 12345 --include-artifacts --bundle metrics --format json
-```
-
-The directory layout is deterministic:
-
-```text
-hpc-compose-bundle-<job-id>/
-|-- manifest.json
-|-- README.md
-|-- methods.md
-|-- run/
-|   |-- experiment-show.json
-|   |-- submission-record.json
-|   |-- effective-config.yaml      # when the tracked record has a snapshot
-|   |-- submitted.sbatch           # when the persisted script is readable
-|   |-- checkpoint-history.json
-|   `-- evidence/                  # when validated run evidence is available
-|       |-- manifest.json
-|       |-- inputs.lock.json
-|       |-- events.jsonl
-|       `-- view.json              # rebuilt from the validated event stream
-|-- provenance/
-|   `-- provenance.json            # when submit-time provenance was recorded
-`-- artifacts/
-    |-- manifest.json              # when artifact collection wrote one
-    `-- payload/                   # only with --include-artifacts
-```
-
-`manifest.json` is the authoritative index: it records the schema version, job id, creation time, bundle root, optional tarball path, whether artifact payload was included, selected artifact bundles, every materialized file with size and SHA-256 where applicable, and any warnings. Warnings are expected for legacy records that predate config snapshots or provenance, unreadable submitted scripts, missing artifact manifests, missing payload files, or degraded checkpoint history.
-
-When additive run evidence exists, bundle export validates the immutable manifest and exact input-lock digest, validates the event stream, and rebuilds the exported view from those events. Missing evidence preserves the legacy bundle layout with a warning. Corrupt or incomplete evidence fails closed and is omitted with a warning; the read-only export never initializes, repairs, or appends evidence.
-
-The current compose file is used only to resolve the tracked run context and to produce the same bundle-time aggregate that `experiment show` would print. It is not copied as submit-time evidence. Prefer `run/effective-config.yaml`, `run/submitted.sbatch`, `provenance/provenance.json`, and any provenance `source_content_hash` when they are present.
 
 ## Logs
 
@@ -317,44 +266,18 @@ Per-backend reliability: enroot/pyxis, apptainer/singularity, and host services 
 
 Add `--accounting` to `stats` when you need post-run `sacct` rollups for reporting. The accounting summary includes allocated CPU-hours, total CPU-hours when available, allocated GPU-hours, allocation-based memory byte-seconds, and observed maximum RSS. Memory byte-seconds are labeled as allocation-based because Slurm's standard accounting fields do not reliably provide true per-line memory-seconds across all clusters.
 
-Use `hpc-compose inspect --rightsize -f compose.yaml` after a tracked Slurm run to convert those observations into conservative resource suggestions. The assistant requires tracked submission metadata and compares explicit requests such as `x-slurm.mem`, `x-slurm.time`, `x-slurm.gpus`, and service `x-slurm.cpus_per_task` against `sacct`, `sstat`, and `nvidia-smi` sampler evidence. It only reports suggestions; it does not rewrite the compose file. After a run that ended `OUT_OF_MEMORY` or `TIMEOUT` it proposes a larger request (its real need is unknown, so validate it), and after a completed run that used 90% or more of its memory or time it proposes a margin. A canary ran under reduced limits, so a failed canary gets no increase, and `mem: 0` (a whole node's memory) gets no margin advice. Reductions still need a successfully completed run.
-
-Use `hpc-compose score <job-id>` after a tracked Slurm run when you want a compact efficiency grade. The score reuses sampler history, `sacct`, `sstat`, and right-sizing recommendations, then reports GPU utilization, memory utilization, active compute-time versus requested walltime, and a best-effort kWh estimate. Energy uses sampled GPU power when available, otherwise falls back to power limits or configured TDP assumptions through `--gpu-tdp-w`, `--cpu-watts-per-core`, and `--pue`; it does not claim carbon intensity or emissions.
-
-Use `hpc-compose experiment show <job-id>` when you want all of that in one read-only object. A single call aggregates scheduler status, the post-run efficiency score, the artifact manifest, and submit-time provenance, so a notebook or experiment tracker can capture one run with one command (`hpc-compose experiment show <job-id> --format json`). It is static-safe: it contacts the scheduler only as much as `status` and `score` already do, writes nothing, and opens no connection. For each service with TCP or HTTP readiness it emits a per-service `ssh -L` tunnel hint, and `next_commands` carries SSH `ControlMaster`/`ControlPath`/`ControlPersist` multiplexing guidance so an OTP/2FA login node prompts you only once. Legacy records without provenance, non-terminal jobs without a complete efficiency report, and runs without an artifact manifest still produce a valid object with those fields omitted.
-
-### Tag and annotate runs
-
-Instead of keeping a side text file that maps job ids to labels ("baseline", "lr-bug") and observations, attach them to the tracked record itself:
-
-```bash
-hpc-compose experiment tag baseline lr-bug          # tag the latest tracked run
-hpc-compose experiment tag --remove lr-bug --job-id 4815162
-hpc-compose experiment note 'diverged after epoch 3' --job-id 4815162
-hpc-compose jobs list --tag baseline                # filter tracked jobs by tag
-```
-
-Tags are short labels (`[A-Za-z0-9._-]`, max 64 chars, 32 per record) with set semantics: they stay sorted and deduplicated, and adding an existing tag or removing an absent one is a no-op. Notes are append-only and timestamped. Both default to the latest tracked run when no `--job-id` is given, are shown by `experiment show` (and as `tags`/`note_count` in `jobs list`), and support `--format json`. Repeating `--tag` in `jobs list` requires every given tag (AND). These commands contact no scheduler and rewrite only the tracked record; tagging an old run never repoints what hpc-compose considers the "latest" job.
-
-For a short canary run before a full run, use `hpc-compose germinate`; see [Right-Size With Canary Runs](canary-runs.md).
-
-## Sweep Manifests
-
-Sweep submission and monitoring (`sweep submit`, `sweep status`, `sweep list`) are covered in [Hyperparameter Sweeps](sweeps.md). Sweep-trial records do not replace normal `latest.json` or `latest-run.json`, so `hpc-compose status`, `watch`, and `logs` continue to target ordinary runs unless you pass an explicit job id.
-
 ## Diffing Runs
 
-Use `hpc-compose diff <job-id-1> <job-id-2>` to compare two tracked submissions. The compact text view highlights outcome, resource, and config changes; `--format json` returns the full uncapped diff for notebooks or experiment records. Older tracked jobs without config snapshots still compare outcome metadata and report a note that config comparison is unavailable.
+Use `hpc-compose diff <job-id-1> <job-id-2>` to compare two tracked submissions. The compact text view highlights outcome, resource, and config changes; `--format json` returns the full uncapped diff for notebooks or automation. Older tracked jobs without config snapshots still compare outcome metadata and report a note that config comparison is unavailable.
 
 ### N-Way Comparison Matrix
 
-To compare more than two runs at once, drop the positional job ids and pass either `--jobs a,b,c` (an explicit comma-separated list of tracked job ids) or `--across <sweep-id>` (every *submitted* trial of a sweep; unsubmitted trials are skipped with a note). The result is a matrix with one column per run and one row per field that differs in at least one run — fields identical across every run are collapsed and omitted, so the output stays focused on what actually changed. The same outcome, provenance, resource, and config sections as the pairwise diff are projected across all runs.
+To compare more than two runs at once, drop the positional job ids and pass `--jobs a,b,c` (an explicit comma-separated list of tracked job ids). The result is a matrix with one column per run and one row per field that differs in at least one run — fields identical across every run are collapsed and omitted, so the output stays focused on what actually changed. The same outcome, provenance, resource, and config sections as the pairwise diff are projected across all runs.
 
 Choose the output with `--matrix-format text|csv|json` (default `text`). `--matrix-format csv` emits a `section,field,<job_id>...` table for spreadsheets, while `--matrix-format json` serializes the full uncapped matrix (the text view caps the `config` section at 25 rows). This is a pure read-only projection over already-persisted records; like pairwise `diff`, it opens no connection and only probes the scheduler as much as `status` does.
 
 ```bash
 hpc-compose diff --jobs 12345,12346,12347 --matrix-format json
-hpc-compose diff --across sweep-1700000000-1234 --matrix-format csv
 ```
 
 ### Pre-Submit: What Changed Since a Run
@@ -362,8 +285,6 @@ hpc-compose diff --across sweep-1700000000-1234 --matrix-format csv
 `hpc-compose diff --against-spec` compares the current compose file's effective config against the config snapshot recorded on a tracked run — "you changed the learning rate and the image tag since job 12345" — catching accidental variable changes *before* they cost GPU-hours. Pass `--job-id <ID>` to pick the run; without it the latest tracked run is used.
 
 Both sides are **effective** configs: the current side is recomputed through the same interpolation, resource-profile merging, and secret redaction that produced the snapshot at submit time. That cuts both ways deliberately — changing an interpolated environment variable shows up as a change even when the file on disk is untouched, and because secret values read `<redacted>` on both sides, a changed secret does not appear as a change. Records without a snapshot (`run`-style submissions and records written before config snapshots existed) fail with a clear message instead of a misleading empty diff.
-
-When the target run is a sweep trial, the trial's variable overlay (its swept values and `HPC_COMPOSE_SWEEP_*` names) is re-applied to the current side, so the sweep itself does not read as drift — only genuine spec edits do. A note in the report says when this happened.
 
 `--fail-on-change` turns the check into a scriptable gate: it exits non-zero when any change is found and `0` when the spec is unchanged, so a pre-submit guard is one line:
 
@@ -378,5 +299,4 @@ hpc-compose diff --against-spec --fail-on-change && hpc-compose up
 - [Troubleshoot a Failed Run](troubleshooting.md)
 - [Manage the Cache and Clean Up](cache-management.md)
 - [Artifacts and Resume](artifacts-and-resume.md)
-- [Hyperparameter Sweeps](sweeps.md)
-- [Right-Size With Canary Runs](canary-runs.md)
+- [Observe Capacity and Gate Submission](canary-runs.md)

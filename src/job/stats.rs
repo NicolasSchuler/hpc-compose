@@ -372,9 +372,9 @@ pub fn build_stats_snapshot(
 /// re-probing.
 ///
 /// The prefetched status is used only for Slurm-backed records; local records
-/// derive their status from runtime state. Callers batching probes over a whole
-/// sweep (`sweep stats`) thread the batched result through here so each snapshot
-/// avoids a per-job squeue/sacct spawn (sstat is still probed per job).
+/// derive their status from runtime state. Batched callers thread the
+/// prefetched result through here so each snapshot avoids a per-job
+/// squeue/sacct spawn (sstat is still probed per job).
 pub fn build_stats_snapshot_with_status(
     spec_path: &Path,
     job_id: Option<&str>,

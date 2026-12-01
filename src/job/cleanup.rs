@@ -13,7 +13,6 @@ use crate::path_util::absolute_path_cwd;
 use crate::time_util::{SECONDS_PER_DAY, unix_timestamp_now};
 use crate::tracked_paths;
 
-use super::evidence::lock_run_evidence_for_removal;
 use super::metadata_io::read_json;
 use super::model::SubmissionKind;
 use super::record::{
@@ -220,13 +219,11 @@ pub fn run_cleanup_report(report: &CleanupReport) -> Result<()> {
             true,
         )?;
         validate_owned_removal_parents(&record, &record_path)?;
-        let evidence_lock = lock_run_evidence_for_removal(&record.compose_file, &record.job_id)?;
         let persisted_paths = removable_paths_from_paths(
             &record_path,
             &runtime_job_root_for_record(&record),
             &metadata_root.join(&record.job_id),
             &tracked_paths::enroot_runtime_job_dir(&record.cache_dir, &record.job_id),
-            &tracked_paths::run_evidence_dir_for(&record.compose_file, &record.job_id),
             record
                 .batch_log_managed
                 .then_some(record.batch_log.as_path()),
@@ -237,13 +234,12 @@ pub fn run_cleanup_report(report: &CleanupReport) -> Result<()> {
                 job.inventory.job_id
             );
         }
-        plans.push((record_lock, evidence_lock, record, persisted_paths));
+        plans.push((record_lock, record, persisted_paths));
     }
-    // Phase one removes only owned payload paths. Keep every canonical record,
-    // record lock, and evidence lock alive until all payload removals succeed,
-    // so any failure remains retryable and pointer repair follows the global
-    // record -> evidence -> latest lock order.
-    for (_record_lock, _evidence_lock, record, paths) in &plans {
+    // Phase one removes only owned payload paths. Keep every canonical record
+    // and record lock alive until all payload removals succeed, so any failure
+    // remains retryable and pointer repair follows record -> latest lock order.
+    for (_record_lock, record, paths) in &plans {
         let record_path = checked_record_path_for_job_id(&record.compose_file, &record.job_id)?;
         validate_owned_removal_parents(record, &record_path)?;
         let normalized_record_path = normalized(&record_path);
@@ -257,7 +253,7 @@ pub fn run_cleanup_report(report: &CleanupReport) -> Result<()> {
     // Phase two commits canonical-record deletion only after every selected
     // job's owned paths are gone. The guards in `plans` intentionally remain
     // live through latest-pointer repair.
-    for (_record_lock, _evidence_lock, record, _paths) in &plans {
+    for (_record_lock, record, _paths) in &plans {
         let record_path = checked_record_path_for_job_id(&record.compose_file, &record.job_id)?;
         remove_path_if_present(&record_path)?;
     }
@@ -343,7 +339,6 @@ fn removable_paths_for_job(job: &JobInventoryEntry) -> Vec<PathBuf> {
         &job.runtime_job_root,
         &job.legacy_runtime_job_root,
         &job.runtime_cache_dir,
-        &tracked_paths::run_evidence_dir_for(&job.compose_file, &job.job_id),
         job.batch_log_managed.then_some(job.batch_log.as_path()),
     )
 }
@@ -645,8 +640,6 @@ fn size_of_orphan_path(path: &Path) -> Result<u64> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use tempfile::tempdir;
 
     use super::*;
@@ -677,23 +670,6 @@ mod tests {
             cleanup_mode_label(CleanupMode::AllExceptLatest),
             "all_except_latest"
         );
-    }
-
-    #[test]
-    fn cleanup_removes_the_per_job_run_evidence_directory() {
-        let tmpdir = tempdir().expect("tmpdir");
-        let compose = tmpdir.path().join("compose.yaml");
-        fs::write(&compose, "services: {}\n").expect("compose");
-        write_submission_record(&tracked_record(&compose, "11111", 0, "main")).expect("record");
-        let evidence_root = crate::job::evidence::RunEvidencePaths::for_job(&compose, "11111")
-            .expect("evidence paths")
-            .root;
-        assert!(evidence_root.is_dir(), "write must initialize evidence");
-
-        let report = build_cleanup_report(&compose, CleanupMode::Age { age_days: 0 }, false, false)
-            .expect("cleanup report");
-        run_cleanup_report(&report).expect("cleanup");
-        assert!(!evidence_root.exists(), "cleanup must remove run evidence");
     }
 
     #[test]
@@ -870,110 +846,28 @@ mod tests {
         let tmpdir = tempdir().expect("tmpdir");
         let compose = tmpdir.path().join("compose.yaml");
         fs::write(&compose, "services: {}\n").expect("compose");
-        write_submission_record(&tracked_record(&compose, "11111", 10, "main")).expect("older");
+        let mut older = tracked_record(&compose, "11111", 10, "main");
+        older.cache_dir = tmpdir.path().join("cache");
+        write_submission_record(&older).expect("older");
         write_submission_record(&tracked_record(&compose, "22222", 20, "main")).expect("newer");
+        let runtime_cache_job =
+            crate::tracked_paths::enroot_runtime_job_dir(&older.cache_dir, "11111");
+        fs::create_dir_all(&runtime_cache_job).expect("runtime cache job");
         let report = build_cleanup_report(&compose, CleanupMode::AllExceptLatest, false, false)
             .expect("cleanup report");
-        let evidence_base = metadata_root_for(&compose).join(tracked_paths::RUN_EVIDENCE_DIR_NAME);
-        fs::set_permissions(&evidence_base, fs::Permissions::from_mode(0o500))
-            .expect("make evidence base read-only");
+        let runtime_cache_parent = older.cache_dir.join(tracked_paths::ENROOT_RUNTIME_DIR_NAME);
+        fs::set_permissions(&runtime_cache_parent, fs::Permissions::from_mode(0o500))
+            .expect("make runtime cache parent read-only");
 
         let error = run_cleanup_report(&report).expect_err("owned path removal must fail");
         let record_survived = jobs_dir_for(&compose).join("11111.json").exists();
-        fs::set_permissions(&evidence_base, fs::Permissions::from_mode(0o700))
-            .expect("restore evidence base");
+        fs::set_permissions(&runtime_cache_parent, fs::Permissions::from_mode(0o700))
+            .expect("restore runtime cache parent");
         assert!(error.to_string().contains("remove"), "got: {error:#}");
         assert!(
             record_survived,
             "cleanup must retain the canonical record as its retry authority"
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn cleanup_rejects_a_symlinked_evidence_parent_before_external_deletion() {
-        use std::os::unix::fs::symlink;
-
-        let tmpdir = tempdir().expect("tmpdir");
-        let compose = tmpdir.path().join("compose.yaml");
-        fs::write(&compose, "services: {}\n").expect("compose");
-        write_submission_record(&tracked_record(&compose, "11111", 10, "main")).expect("older");
-        write_submission_record(&tracked_record(&compose, "22222", 20, "main")).expect("newer");
-        let report = build_cleanup_report(&compose, CleanupMode::AllExceptLatest, false, false)
-            .expect("cleanup report");
-
-        let evidence_parent =
-            metadata_root_for(&compose).join(tracked_paths::RUN_EVIDENCE_DIR_NAME);
-        let original_evidence = metadata_root_for(&compose).join("evidence-original");
-        fs::rename(&evidence_parent, &original_evidence).expect("move real evidence");
-        let outside_parent = tmpdir.path().join("outside-evidence");
-        let outside_job = outside_parent.join("11111");
-        fs::create_dir_all(&outside_job).expect("outside job");
-        let sentinel = outside_job.join("keep");
-        fs::write(&sentinel, "keep").expect("outside sentinel");
-        symlink(&outside_parent, &evidence_parent).expect("evidence parent symlink");
-
-        let error = run_cleanup_report(&report)
-            .expect_err("a managed evidence-parent symlink must fail closed");
-        assert!(error.to_string().contains("evidence"), "got: {error:#}");
-        assert!(
-            sentinel.exists(),
-            "cleanup must not follow the parent symlink"
-        );
-        assert!(
-            jobs_dir_for(&compose).join("11111.json").exists(),
-            "canonical record must remain retryable"
-        );
-    }
-
-    #[test]
-    fn cleanup_waits_for_the_persistent_evidence_lock_before_any_deletion() {
-        use std::sync::mpsc;
-
-        let tmpdir = tempdir().expect("tmpdir");
-        let compose = tmpdir.path().join("compose.yaml");
-        fs::write(&compose, "services: {}\n").expect("compose");
-        let older = tracked_record(&compose, "11111", 10, "main");
-        write_submission_record(&older).expect("older");
-        write_submission_record(&tracked_record(&compose, "22222", 20, "main")).expect("newer");
-        let runtime_root = runtime_job_root_for_record(&older);
-        fs::create_dir_all(&runtime_root).expect("runtime root");
-        let sentinel = runtime_root.join("keep");
-        fs::write(&sentinel, "keep").expect("runtime sentinel");
-        let report = build_cleanup_report(&compose, CleanupMode::AllExceptLatest, false, false)
-            .expect("cleanup report");
-        let evidence_paths = crate::job::evidence::RunEvidencePaths::for_job(&compose, "11111")
-            .expect("evidence paths");
-        let evidence_guard = crate::secure_io::acquire_flock_strict(
-            &evidence_paths.lock,
-            crate::secure_io::LockKind::Exclusive,
-            Duration::from_secs(1),
-        )
-        .expect("hold evidence lock");
-
-        let (started_tx, started_rx) = mpsc::channel();
-        let (done_tx, done_rx) = mpsc::channel();
-        let cleanup = std::thread::spawn(move || {
-            started_tx.send(()).expect("cleanup started");
-            done_tx
-                .send(run_cleanup_report(&report))
-                .expect("cleanup result");
-        });
-        started_rx.recv().expect("cleanup started");
-        assert!(
-            done_rx.recv_timeout(Duration::from_millis(200)).is_err(),
-            "cleanup must wait for the evidence lock"
-        );
-        assert!(
-            sentinel.exists(),
-            "no owned path may be deleted before the evidence lock is acquired"
-        );
-        drop(evidence_guard);
-        done_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("cleanup completed")
-            .expect("cleanup result");
-        cleanup.join().expect("cleanup thread");
     }
 
     #[test]

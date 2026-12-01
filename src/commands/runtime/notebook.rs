@@ -251,7 +251,7 @@ pub(crate) fn build_connection(
 
 /// Renders the SSH tunnel hint for a Jupyter server on a remote compute node.
 ///
-/// Uses the same connection-multiplexing options as `reach`/`experiment` (via
+/// Uses the same connection-multiplexing options as `reach`/`pull` (via
 /// [`ssh_forward_command`]) and surfaces the [`OTP_MULTIPLEX_NOTE`], so a login
 /// node that requires an OTP/2FA prompts only once for the whole laptop session
 /// instead of charging a fresh prompt for the notebook tunnel.
@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(conn.url, "http://127.0.0.1:8888/lab?token=abc");
         let hint = conn.tunnel_hint.expect("tunnel hint on slurm");
         // Carries the port-forward with the shared connection-multiplexing opts
-        // (one OTP per session), like reach/experiment -- not a bare `ssh -L`.
+        // (one OTP per session), like reach/pull -- not a bare `ssh -L`.
         assert!(hint.contains("-L 8888:gpu-node-07:8888 login.hpc.example"));
         assert!(hint.contains("ControlMaster=auto"));
         assert!(hint.contains("ControlPath=~/.ssh/cm-%r@%h:%p"));

@@ -296,24 +296,6 @@
         "dirty"
       ]
     },
-    "JobNote": {
-      "description": "One append-only observation attached to a tracked job record via\n`experiment note`.",
-      "type": "object",
-      "properties": {
-        "created_at": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "text": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "text",
-        "created_at"
-      ]
-    },
     "JobProvenance": {
       "description": "Provenance pinned into a tracked submission record. Descriptive only.",
       "type": "object",
@@ -396,16 +378,6 @@
           "const": "run"
         },
         {
-          "description": "A short right-sizing probe submitted by `germinate`.",
-          "type": "string",
-          "const": "canary"
-        },
-        {
-          "description": "One trial submitted by `sweep submit`.",
-          "type": "string",
-          "const": "sweep_trial"
-        },
-        {
           "description": "A tracked interactive notebook server submitted by `notebook`.",
           "type": "string",
           "const": "notebook"
@@ -470,13 +442,6 @@
         "kind": {
           "$ref": "#/$defs/SubmissionKind",
           "default": "main"
-        },
-        "notes": {
-          "description": "Append-only timestamped observations attached after submission via\n`experiment note`. Additive; legacy records load with an empty list.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/JobNote"
-          }
         },
         "provenance": {
           "description": "Best-effort provenance pinned at submit time (tool version, git state,\nper-service image refs). Optional and additive; legacy records load with\n`None`. Descriptive only — capturing it contacts no scheduler.",
@@ -549,23 +514,6 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
-        },
-        "sweep": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SweepTrialMetadata"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "tags": {
-          "description": "Short user-assigned labels attached after submission via\n`experiment tag` (e.g. \"baseline\", \"lr-bug\"). Set semantics: kept\nsorted and deduplicated. Additive; legacy records load with an empty\nlist.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
         }
       },
       "required": [
@@ -578,35 +526,6 @@
         "cache_dir",
         "batch_log",
         "service_logs"
-      ]
-    },
-    "SweepTrialMetadata": {
-      "description": "Sweep metadata attached to a trial submission record.",
-      "type": "object",
-      "properties": {
-        "sweep_id": {
-          "type": "string"
-        },
-        "trial_id": {
-          "type": "string"
-        },
-        "trial_index": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "variables": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "string"
-          }
-        }
-      },
-      "required": [
-        "sweep_id",
-        "trial_id",
-        "trial_index",
-        "variables"
       ]
     }
   }

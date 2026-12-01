@@ -137,7 +137,7 @@ re-staging the project:
 hpc-compose status --remote=alice@login01 --format json -f compose.yaml
 hpc-compose logs --remote=alice@login01 --lines 100 -f compose.yaml
 hpc-compose stats --remote=alice@login01 --format json -f compose.yaml
-hpc-compose score --remote=alice@login01 --format json -f compose.yaml
+hpc-compose stats --remote=alice@login01 --format json -f compose.yaml
 hpc-compose pull --remote=alice@login01 --format json -f compose.yaml
 ```
 

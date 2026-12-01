@@ -19,8 +19,6 @@ mod cli_jobs;
 mod cli_remote;
 #[path = "../cli_runtime.rs"]
 mod cli_runtime;
-#[path = "../cli_sweep.rs"]
-mod cli_sweep;
 #[path = "../cli_workspace.rs"]
 mod cli_workspace;
 #[path = "../install_script.rs"]

@@ -1020,7 +1020,7 @@ fn hf_stage_in_renders_cluster_side_download_not_a_mount() {
         "expected guarded huggingface-cli download line; got:\n{script}"
     );
     // Atomic into the CAS path: temp dir + rename under a best-effort flock so
-    // concurrent array/sweep tasks can't corrupt the shared store.
+    // concurrent array tasks can't corrupt the shared store.
     assert!(script.contains("flock 9"), "flock-guarded; got:\n{script}");
     assert!(
         script.contains("mv \"$hf_tmp\" \"$HF_STAGE_TARGET\""),
@@ -4211,7 +4211,6 @@ fn render_from_spec(global: SlurmConfig, services: BTreeMap<String, ServiceSpec>
         software_env: crate::spec::SoftwareEnvConfig::default(),
         slurm: global,
         services,
-        sweep: None,
     };
     let plan = crate::planner::build_plan_with_options(
         std::path::Path::new("."),

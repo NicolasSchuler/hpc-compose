@@ -201,7 +201,7 @@ otp_auths_after_status="$(otp_count)"
 pass "command 2 reused the master — still exactly 1 OTP authentication"
 
 # Command 3: a pull/reach-style transfer over SSH (rsync -e 'ssh <mux opts>'),
-# the exact shape `pull`/`experiment` emit. It must also reuse the one master.
+# the exact shape `pull`/`reach` emit. It must also reuse the one master.
 note "Command 3: pull/reach-style rsync over the shared master"
 ssh_e="ssh ${conn_opts[*]} -o ControlMaster=auto -o ControlPath=$control_socket -o ControlPersist=10m"
 mkdir -p "$work_dir/pulled"

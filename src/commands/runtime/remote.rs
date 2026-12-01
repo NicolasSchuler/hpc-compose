@@ -386,7 +386,7 @@ fn run_delegate_capturing_job_id(
     Ok((status, job_id))
 }
 
-/// Rewrites a local follow-up argv (`status`/`ps`/`stats`/`logs`/`score`/`pull`
+/// Rewrites a local follow-up argv (`status`/`ps`/`stats`/`logs`/`pull`
 /// plus its flags) for delegation to the remote staged checkout: drops the `--remote` flag,
 /// rewrites local compose/settings paths to stage-relative paths, and forwards
 /// every other argument — the subcommand name, `--job-id`, `--format`,
@@ -443,7 +443,7 @@ fn rewrite_followup_args(
     out
 }
 
-/// Delegates a read-only follow-up command (`status`/`ps`/`stats`/`logs`/`score`/`pull`)
+/// Delegates a read-only follow-up command (`status`/`ps`/`stats`/`logs`/`pull`)
 /// to the login node's staged checkout, reusing the same host/login-user/staging context
 /// as `up --remote`. The project is assumed already staged by a prior
 /// `up --remote`, so this does **not** rsync (which would clobber the remote
@@ -452,7 +452,7 @@ fn rewrite_followup_args(
 /// command from the login-node context; the user still runs that command from
 /// the laptop to copy artifacts locally.
 /// Dispatch helper for the read-only follow-up commands
-/// (`status`/`ps`/`stats`/`logs`/`score`/`pull`). When `--remote` was supplied,
+/// (`status`/`ps`/`stats`/`logs`/`pull`). When `--remote` was supplied,
 /// delegate to [`remote_followup`] and return `Some(result)`; otherwise return
 /// `None` so the caller runs the command against local tracking state. The
 /// caller resolves the context first, so context-dependent argument validation
@@ -577,8 +577,6 @@ pub(crate) fn build_rsync_args(
         "target".to_string(),
         "--exclude".to_string(),
         ".hpc-compose/jobs/".to_string(),
-        "--exclude".to_string(),
-        ".hpc-compose/sweeps/".to_string(),
         "--exclude".to_string(),
         ".hpc-compose/locks/".to_string(),
         "--exclude".to_string(),
@@ -1256,11 +1254,10 @@ fn remote_followup_hints(host: &str, compose_display: &str, job_id: Option<&str>
         format!("  hpc-compose {cmd:<6} --remote={host} -f {compose_display} --job-id {target}")
     };
     format!(
-        "Next (run these from your laptop):\n{}\n{}\n{}\n{}\n{}",
+        "Next (run these from your laptop):\n{}\n{}\n{}\n{}",
         line("status"),
         line("stats"),
         line("logs"),
-        line("score"),
         line("pull"),
     )
 }
@@ -1796,8 +1793,8 @@ mod tests {
         assert!(with_id.contains(
             "hpc-compose stats  --remote=vy3326@haicore.scc.kit.edu -f hpc/uv.hpc-compose.yaml --job-id 1653779"
         ));
-        // All five follow-up commands are advertised.
-        for cmd in ["status", "stats", "logs", "score", "pull"] {
+        // All four follow-up commands are advertised.
+        for cmd in ["status", "stats", "logs", "pull"] {
             assert!(
                 with_id.contains(&format!("hpc-compose {cmd}")),
                 "missing {cmd} hint"
@@ -1890,10 +1887,10 @@ mod tests {
         );
 
         // No -f at all: the staged spec path is appended so discovery is pinned.
-        let raw = vec!["score".to_string(), "--remote=host".to_string()];
+        let raw = vec!["status".to_string(), "--remote=host".to_string()];
         assert_eq!(
             rewrite_followup_args(&raw, "x.yaml", None),
-            vec!["score", "-f", "x.yaml"]
+            vec!["status", "-f", "x.yaml"]
         );
     }
 
@@ -2013,7 +2010,6 @@ mod tests {
         assert!(args.contains(&"target".to_string()));
         assert!(!args.contains(&".hpc-compose".to_string()));
         assert!(args.contains(&".hpc-compose/jobs/".to_string()));
-        assert!(args.contains(&".hpc-compose/sweeps/".to_string()));
         assert!(args.contains(&".hpc-compose/locks/".to_string()));
         assert!(args.contains(&".hpc-compose/latest*.json".to_string()));
         assert!(args.contains(&".hpc-compose/[0-9]*/".to_string()));

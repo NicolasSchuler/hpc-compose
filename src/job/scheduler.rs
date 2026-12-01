@@ -977,9 +977,9 @@ fn squeue_state_needs_sacct(squeue: Option<&QueueDiagnosticsProbe>) -> bool {
 /// absent from all probe output maps to the same "scheduler state is unavailable"
 /// status the single-job probe produces.
 ///
-/// sacct is gated here (skipped for jobs squeue already reports as live): the
-/// batched callers — sweep status/stats and `diff --across` — never render the
-/// sacct-only `eligible_time` diagnostic, so gating is output-neutral for them.
+/// sacct is gated here (skipped for jobs squeue already reports as live):
+/// batched callers such as `diff --jobs` never render the sacct-only
+/// `eligible_time` diagnostic, so gating is output-neutral for them.
 pub fn probe_scheduler_status_many(
     job_ids: &[&str],
     options: &SchedulerOptions,
@@ -1561,12 +1561,9 @@ mod tests {
             command_override: None,
             requested_walltime,
             slurm_array: None,
-            sweep: None,
             config_snapshot_yaml: None,
             cached_artifacts: Vec::new(),
             provenance: None,
-            tags: Vec::new(),
-            notes: Vec::new(),
         }
     }
 

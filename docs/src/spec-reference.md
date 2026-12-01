@@ -13,7 +13,6 @@ This page is intentionally complete. If you are new, start with [Quickstart](qui
 | Runtime backend choice | [`runtime`](#runtime) and [Runtime Backends](runtime-backends.md) |
 | Slurm allocation settings | [`x-slurm`](#x-slurm) |
 | Resource profiles | [Resource profiles](#resource-profiles) |
-| Hyperparameter sweeps | [`sweep`](#sweep) and [Hyperparameter Sweeps](sweeps.md) |
 | Secrets | [`secrets`](#secrets) and [Secrets](secrets.md) |
 | Service command, image, env, and mounts | [Service fields](#service-fields), [Image rules](#image-rules), [`command` and `entrypoint`](#command-and-entrypoint), [`environment`](#environment), [`volumes`](#volumes) |
 | Startup ordering | [`depends_on`](#depends_on), [`readiness`](#readiness), and [`healthcheck`](#healthcheck) |
@@ -55,7 +54,6 @@ services:
 | `modules` | list of strings | omitted | List-only shorthand for top-level `x-env.modules.load`; cannot be combined with `x-env.modules`. |
 | `x-env` | mapping | omitted | Structured host-side module, Spack view, and environment setup shared by all services. |
 | `x-slurm` | mapping | omitted | Top-level Slurm settings and shared runtime defaults. |
-| `sweep` | mapping | omitted | Embedded hyperparameter sweep metadata consumed by `hpc-compose sweep submit/status/list`. Normal commands treat it as metadata. |
 | `secrets` | mapping | omitted | Named secret sources resolved into the interpolation map and redacted in `config`/`context` output. See [`secrets`](#secrets). |
 
 ## `extends`
@@ -112,59 +110,6 @@ the command completely, use a child string such as `command: python evaluate.py`
 (which selects shell form), or keep the complete argument list in the leaf
 spec and omit `command` from the base. Review the result with
 `hpc-compose config -f child.yaml` before running it.
-
-## `sweep`
-
-`sweep` defines trial variables for `hpc-compose sweep submit`. It is a top-level metadata block; every generated trial is still planned, rendered, submitted, and tracked as a normal one-allocation job.
-
-Full Cartesian product:
-
-```yaml
-sweep:
-  parameters:
-    lr: [0.001, 0.01, 0.1]
-    batch_size: [32, 64]
-  matrix: full
-```
-
-Random sample without replacement:
-
-```yaml
-sweep:
-  parameters:
-    lr: [0.001, 0.01, 0.1]
-    batch_size: [32, 64]
-  matrix:
-    random: 5
-    seed: "optional-stable-seed"
-```
-
-Rules:
-
-- `parameters` must contain at least one key, and every value list must contain at least one scalar.
-- Parameter keys must be valid interpolation variable names: `[A-Za-z_][A-Za-z0-9_]*`.
-- Parameter keys must not use the reserved `HPC_COMPOSE_SWEEP_` prefix.
-- Parameter values may be strings, numbers, or booleans. They are passed to interpolation as strings.
-- `matrix: full` expands the Cartesian product deterministically over sorted parameter names.
-- `matrix.random` must be at least 1 and cannot exceed the total number of combinations.
-- `matrix.seed` is optional. If omitted, `sweep submit` derives a seed from the new sweep id and persists it.
-- `replicates` (optional, default `1`) submits N seeded replicate trials per parameter config. Each replicate is a separate allocation with a deterministic per-replicate seed; `sweep status`/`observe` roll up mean±std(n) per config. The `--max-trials` guard counts combinations × replicates. `replicates: 0` is rejected; `replicates: 1` is byte-identical to a non-replicated sweep (legacy `t000` trial ids). See [Hyperparameter Sweeps](sweeps.md#replicates).
-- `objective` (optional) declares how `sweep observe` parses and ranks each terminal trial. Set `direction` (`minimize`/`maximize`) and exactly one parse source: `log_pattern` (a regex with optional capture `group`, default 1) or `json_path` + `json_field`. Optionally set `objective.scaling_axis` to the name of a numeric sweep parameter (e.g. `nodes`) to enable the read-only `sweep observe --scaling` report; the named parameter must exist under `sweep.parameters` and all its values must parse as numbers (both checked at validate time). See [Scaling Reports](sweeps.md#scaling-reports).
-- `sweep.spec` is not supported; embed the sweep in the same compose file.
-
-For each trial, sweep variables override existing interpolation variables from `.env`, environment, settings, or `--env`. These reserved variables are also available:
-
-| Variable | Meaning |
-| --- | --- |
-| `HPC_COMPOSE_SWEEP_ID` | Persisted sweep id. |
-| `HPC_COMPOSE_SWEEP_TRIAL` | Trial label such as `t000` (or `t000r0` with replicates). |
-| `HPC_COMPOSE_SWEEP_TRIAL_INDEX` | Zero-based trial index. |
-| `HPC_COMPOSE_SWEEP_REPLICATE` | Zero-based replicate index within the config (`0` when `replicates: 1`). |
-| `HPC_COMPOSE_SWEEP_SEED` | Deterministic per-replicate seed; present only when `replicates` > 1. |
-
-Normal commands do not expand the sweep matrix. If the runnable spec contains `${lr}` with no default, ordinary `plan`, `up`, and `render` still fail unless `lr` is provided. Use defaults such as `${lr:-0.001}` when the base spec should remain runnable, or use `hpc-compose sweep submit --dry-run` to validate sweep-only variables.
-
-`hpc-compose sweep submit` rejects `x-slurm.array`, because every sweep trial is already its own allocation. See [Hyperparameter Sweeps](sweeps.md) for manifests, status aggregation, objective ranking via `sweep observe`, and early termination via `sweep stop`.
 
 ## `secrets`
 

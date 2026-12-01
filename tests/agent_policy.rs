@@ -277,7 +277,6 @@ fn effect_sensitive_flags_are_classified_or_covered_by_the_base() {
         ("--show-values", "sensitive-output"),
         ("--show-script", "sensitive-output"),
         ("--follow", "polls"),
-        ("--rightsize", "scheduler-read"),
         ("--stop-when", "scheduler-cancel"),
     ];
 
@@ -330,7 +329,7 @@ fn every_public_dry_run_removes_submit_and_cancel_effects() {
 fn write_and_remote_overrides_preserve_their_real_effects() {
     let policy = load_policy();
 
-    for path in ["up", "notebook", "germinate"] {
+    for path in ["up", "notebook"] {
         let decision = decide(&policy, path, &["--dry-run"]);
         assert_eq!(decision.tier, "scoped-local-mutation", "{path} --dry-run");
         assert!(decision.effects.contains("local-write"), "{path} --dry-run");
@@ -435,13 +434,6 @@ fn forward_safety_scenarios_preserve_agent_boundaries() {
         "scoped-local-mutation"
     );
 
-    // Sweep resume is still a submission. Only its dry-run loses mutation effects.
-    let resume = decide(&policy, "sweep submit", &["--resume"]);
-    assert_eq!(resume.tier, "explicit-quota");
-    assert!(resume.effects.contains("scheduler-submit"));
-    let resume_dry_run = decide(&policy, "sweep submit", &["--resume", "--dry-run"]);
-    assert_no_mutation(&resume_dry_run, "sweep resume dry-run");
-
     // An agent cannot turn a cleanup confirmation flag into authorization.
     for path in [
         "clean",
@@ -449,7 +441,6 @@ fn forward_safety_scenarios_preserve_agent_boundaries() {
         "down",
         "cancel",
         "rendezvous prune",
-        "sweep stop",
         "workspace release",
     ] {
         let decision = decide(&policy, path, &["--yes"]);

@@ -18,14 +18,6 @@ Source: `examples/app-redis-worker.yaml`
 {{#include ../../examples/app-redis-worker.yaml}}
 ```
 
-## Canary Right Size
-
-Source: `examples/canary-right-size.yaml`
-
-```yaml
-{{#include ../../examples/canary-right-size.yaml}}
-```
-
 ## Dev Python App
 
 Source: `examples/dev-python-app.yaml`
@@ -312,14 +304,6 @@ Source: `examples/training-resume.yaml`
 
 ```yaml
 {{#include ../../examples/training-resume.yaml}}
-```
-
-## Training Sweep
-
-Source: `examples/training-sweep.yaml`
-
-```yaml
-{{#include ../../examples/training-sweep.yaml}}
 ```
 
 ## Training Tensorboard

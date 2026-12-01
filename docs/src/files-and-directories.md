@@ -6,7 +6,7 @@
 
 | Root | Default location | Set with | Scope | Holds |
 | --- | --- | --- | --- | --- |
-| Metadata directory | `<compose-file-dir>/.hpc-compose/` | (always next to the compose file) | Per compose file | Tracked job records, additive run evidence, latest pointers, sweep manifests |
+| Metadata directory | `<compose-file-dir>/.hpc-compose/` | (always next to the compose file) | Per compose file | Tracked job records and latest pointers |
 | Per-job runtime root | `<submit-dir>/.hpc-compose/<job-id>/` | `x-slurm.runtime_root` | Per job | Logs, metrics, artifacts, allocation files, state |
 | Cache directory | `$HOME/.cache/hpc-compose/` | `x-slurm.cache_dir` | Shared across jobs | Content-addressed images, enroot caches, rendezvous records |
 
@@ -14,43 +14,27 @@ The metadata directory and the *default* per-job runtime root share the same `.h
 
 ## Metadata directory
 
-The metadata directory sits next to the compose file (`metadata_root_for` joins `.hpc-compose` onto the compose file's parent). It holds the compatible record of every submission, additive run evidence for new records, and the latest-pointers that let follow-up commands reconnect without resubmitting.
+The metadata directory sits next to the compose file (`metadata_root_for` joins `.hpc-compose` onto the compose file's parent). It holds the compatible record of every submission and the latest-pointers that let follow-up commands reconnect without resubmitting.
 
 ```text
 <compose-file-dir>/.hpc-compose/
 ├── latest.json              # most recent `up` (main) submission record
 ├── latest-run.json          # most recent `run` submission record
-├── latest-canary.json       # most recent `germinate` canary record
 ├── latest-notebook.json     # most recent `notebook` server record
 ├── latest*.json.lock        # persistent per-kind pointer coordination locks
-├── jobs/
-│   ├── <job-id>.json        # one tracked SubmissionRecord per submitted job
-│   └── <job-id>.json.lock   # persistent per-record coordination lock
-├── evidence/
-│   └── <job-id>/
-│       ├── manifest.json     # immutable run identity and submit-time evidence
-│       ├── inputs.lock.json  # immutable input identities and digest strategies
-│       ├── events.jsonl      # logically append-only typed events
-│       ├── view.json         # rebuildable projection of the event stream
-│       └── events.lock       # persistent event-stream coordination lock
-└── sweeps/
-    ├── latest.json          # most recent sweep manifest pointer
-    └── <sweep-id>/
-        └── sweep.json       # per-sweep manifest
+└── jobs/
+    ├── <job-id>.json        # one tracked SubmissionRecord per submitted job
+    └── <job-id>.json.lock   # persistent per-record coordination lock
 ```
 
 | Leaf | Kind | Contents |
 | --- | --- | --- |
 | `latest.json` | file | `SubmissionRecord` for the most recent `up` (main-kind) submission. |
 | `latest-run.json` | file | `SubmissionRecord` for the most recent `run` submission. |
-| `latest-canary.json` | file | `SubmissionRecord` for the most recent `germinate` canary submission. |
 | `latest-notebook.json` | file | `SubmissionRecord` for the most recent tracked `notebook` submission. |
 | `latest*.json.lock` | file | Persistent per-kind locks that serialize pointer publication, synchronization, repair, and removal. |
 | `jobs/<job-id>.json` | file | The authoritative `SubmissionRecord` for one job, keyed by Slurm job id. |
-| `jobs/<job-id>.json.lock` | file | Persistent lock that serializes creation, mutation, validation, and destructive use of one canonical record. |
-| `evidence/<job-id>/` | directory | Additive run manifest, input lock, typed events, rebuildable view, and persistent event lock for a new tracked run. See [Run Evidence Architecture](run-evidence.md). |
-| `sweeps/latest.json` | file | Pointer to the most recent sweep manifest. |
-| `sweeps/<sweep-id>/sweep.json` | file | Manifest describing one sweep and its trials. |
+| `jobs/<job-id>.json.lock` | file | Persistent lock that serializes creation, validation, and destructive use of one canonical record. |
 
 A `SubmissionRecord` carries the paths the runtime root resolves to, including `runtime_root` (the resolved `x-slurm.runtime_root` override, present only when set), `batch_log`, `batch_log_managed`, and `service_logs` (the authoritative service-name to log-path map; see [Log lifecycle](#log-lifecycle)). The current `SubmissionRecord` schema version is `3`. Records written by schema 3 persist the `runtime_root` override when one was set; older records that lack the field fall back to the default `<submit-dir>/.hpc-compose` layout when read.
 
@@ -247,13 +231,12 @@ Different commands reap different subsets of these roots. The table is precise a
 
 | Command / mechanism | Deletes | Preserves |
 | --- | --- | --- |
-| `down` (a.k.a. `cancel`) | The job's tracked record `jobs/<job-id>.json`, additive `evidence/<job-id>/` directory, per-job runtime root `<runtime-root>/<job-id>/`, hpc-compose-managed default batch log when `x-slurm.output` was not set, per-job enroot dir `<cache_dir>/runtime/<job-id>/`, and this job's owned rendezvous records. Repairs the latest pointers afterward. | Other jobs' records, evidence, and runtime roots; user-pinned `x-slurm.output` files; the shared cache root; `base/`/`prepared/` artifacts; and other jobs' rendezvous records. |
-| `clean` | The same per-job state as `down` for each reaped record (tracked record, additive run evidence, per-job runtime root, managed default batch log, per-job enroot dir, owned rendezvous records), selected by `--age DAYS` or `--all` (all except the latest). | The retained records, evidence, and runtime roots; user-pinned `x-slurm.output` files; the shared cache root; and content-addressed artifacts. |
+| `down` (a.k.a. `cancel`) | The job's tracked record `jobs/<job-id>.json`, per-job runtime root `<runtime-root>/<job-id>/`, hpc-compose-managed default batch log when `x-slurm.output` was not set, per-job enroot dir `<cache_dir>/runtime/<job-id>/`, and this job's owned rendezvous records. Repairs the latest pointers afterward. | Other jobs' records and runtime roots; user-pinned `x-slurm.output` files; the shared cache root; `base/`/`prepared/` artifacts; and other jobs' rendezvous records. |
+| `clean` | The same per-job state as `down` for each reaped record (tracked record, per-job runtime root, managed default batch log, per-job enroot dir, owned rendezvous records), selected by `--age DAYS` or `--all` (all except the latest). | The retained records and runtime roots; user-pinned `x-slurm.output` files; the shared cache root; and content-addressed artifacts. |
 | `clean --deep` | Everything ordinary `clean` selects, plus expired rendezvous records and unreferenced per-job enroot runtime dirs under `<cache_dir>/runtime/<job-id>`. Use `--dry-run` to inspect the unified report before deletion. | The retained records and their runtime roots, user-pinned `x-slurm.output` files, the shared cache root, content-addressed artifacts, and per-job enroot runtime dirs still referenced by tracked records. |
 | Batch teardown trap (`x-slurm.cleanup.runtime_cache`) | Only the per-job enroot runtime cache (`ENROOT_CACHE_PATH`/`DATA_PATH`/`TEMP_PATH` under `runtime/<job-id>/`), and only when the policy opts in. Default is `never`; `on_success` runs only on exit code 0; `always` runs on every clean exit. | Everything else. Because cancelled or crashed jobs never run the trap, host-side `down`/`clean` are the reliable reapers of `runtime/<job-id>`. |
 | `cache prune` (`--age DAYS` or `--all-unused`) | Content-addressed artifacts (`base/` and `prepared/` entries plus their manifest/lock sidecars) that are expired or no longer referenced, and now-empty parent directories left behind. | The cache root itself (never removed), still-referenced artifacts, and non-empty parent directories. |
 | `down --purge-cache` | In addition to the per-job teardown above, the cached artifacts attributed to this submission. | The shared cache root and artifacts belonging to other jobs. |
-| `sweep` cleanup | Tracked sweep trial records and per-trial runtime state, consistent with `clean`. | The sweep manifest history under `sweeps/` unless explicitly removed, and the cache. |
 | `rendezvous prune` | Expired rendezvous records (latest and historical) across all names. | Live `latest.json` pointers and other jobs' unexpired records. |
 
 Two things to keep in mind: tracked metadata records live next to the compose file while the managed default batch log lives under `<runtime-root>/logs/`, so cleanup uses the persisted record to remove only the log hpc-compose owns; and the per-job enroot dir is namespaced by job id, so reaping it can never touch the shared cache root or another job's runtime cache.

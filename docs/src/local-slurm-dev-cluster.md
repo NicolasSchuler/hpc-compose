@@ -93,7 +93,7 @@ DEVCLUSTER_E2E_DOWN=1 scripts/devcluster_e2e.sh
 
 The script boots the cluster, runs every spec under `dev-cluster/specs`, asserts
 that each spec has an explicit expected outcome, and verifies scheduler-backed
-commands such as `status`, `ps`, `logs`, and `score` where applicable. CI runs
+commands such as `status`, `ps`, and `logs` where applicable. CI runs
 the same harness as a separate `Dev Cluster E2E` job with a cached image build.
 
 ### Remote and OTP Harnesses
@@ -140,12 +140,12 @@ Validated locally:
 - artifact teardown collection resolved by `pull`/`artifacts` against a real manifest
 - scheduler inter-job dependencies (`after_job` holds a consumer until the producer ends)
 - `failure_policy: ignore` and `depends_on: service_completed_successfully` ordering
-- tracked-state readers over a real run (`experiment`, `replay`, `debug`, `checkpoints`, `jobs`, `clean`)
+- tracked-state readers over a real run (`replay`, `debug`, `checkpoints`, `jobs`, `clean`)
 - the host-backend resume dir resolving to a real on-node path
 - `alloc` + `run` reusing one allocation via `srun`
 - synthetic preemption: USR1 checkpoint, requeue, resumed attempt, and history
 - active shared-filesystem visibility, atomic rename, and headroom probes
-- remote `status`, `stats`, `logs`, `score`, and `pull` over one staged run
+- remote `status`, `stats`, `logs`, and `pull` over one staged run
 
 Still validate on the real cluster:
 

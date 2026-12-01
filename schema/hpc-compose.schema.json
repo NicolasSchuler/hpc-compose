@@ -83,9 +83,6 @@
     "x-slurm": {
       "$ref": "#/definitions/slurm"
     },
-    "sweep": {
-      "$ref": "#/definitions/sweep"
-    },
     "secrets": {
       "$ref": "#/definitions/secrets",
       "description": "Named secrets resolved from local files or environment variables. Each value feeds the interpolation map as a secret and is redacted in config/context output."
@@ -262,118 +259,6 @@
         {
           "required": ["env"],
           "not": { "required": ["file"] }
-        }
-      ]
-    },
-    "sweep": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["parameters", "matrix"],
-      "properties": {
-        "parameters": {
-          "type": "object",
-          "minProperties": 1,
-          "propertyNames": {
-            "allOf": [
-              { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
-              { "not": { "pattern": "^HPC_COMPOSE_SWEEP_" } }
-            ]
-          },
-          "additionalProperties": {
-            "type": "array",
-            "minItems": 1,
-            "items": { "$ref": "#/definitions/sweepParameterValue" }
-          },
-          "description": "Interpolation variables expanded by hpc-compose sweep submit. Values must be scalar strings, numbers, or booleans."
-        },
-        "matrix": {
-          "$ref": "#/definitions/sweepMatrix"
-        },
-        "objective": {
-          "$ref": "#/definitions/sweepObjective",
-          "description": "Optional objective parsed from terminal trials by `sweep observe` and used by `sweep stop --stop-when`."
-        },
-        "replicates": {
-          "$ref": "#/definitions/positiveInteger",
-          "default": 1,
-          "description": "Number of seeded replicate trials per parameter config; status/observe roll up mean+/-std(n) per config."
-        }
-      },
-      "description": "Embedded hyperparameter sweep metadata consumed by hpc-compose sweep submit/status/list. sweep.spec is intentionally unsupported in v1."
-    },
-    "sweepObjective": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["direction"],
-      "properties": {
-        "direction": {
-          "type": "string",
-          "enum": ["minimize", "maximize"],
-          "description": "Whether lower or higher objective values are better."
-        },
-        "log_pattern": {
-          "type": "string",
-          "description": "Regex matched against the trial's primary service log; capture group `group` is parsed as a float."
-        },
-        "group": {
-          "type": "integer",
-          "minimum": 1,
-          "default": 1,
-          "description": "Capture group index for log_pattern (1-based)."
-        },
-        "json_path": {
-          "type": "string",
-          "description": "Artifact-collected JSON file whose json_field holds the objective."
-        },
-        "json_field": {
-          "type": "string",
-          "description": "Field to read from json_path. Required when json_path is set."
-        },
-        "scaling_axis": {
-          "type": "string",
-          "description": "Name of a sweep parameter (e.g. nodes, model_size) to use as the x-axis for the post-hoc scaling report printed by `sweep observe --scaling`. Must name a key under sweep.parameters whose values parse as numbers."
-        }
-      },
-      "oneOf": [
-        {
-          "required": ["log_pattern"],
-          "not": { "required": ["json_path"] }
-        },
-        {
-          "required": ["json_path", "json_field"],
-          "not": { "required": ["log_pattern"] }
-        }
-      ],
-      "description": "Set exactly one of log_pattern or json_path."
-    },
-    "sweepParameterValue": {
-      "oneOf": [
-        { "type": "string" },
-        { "type": "number" },
-        { "type": "boolean" }
-      ]
-    },
-    "sweepMatrix": {
-      "oneOf": [
-        {
-          "type": "string",
-          "const": "full",
-          "description": "Generate the full Cartesian product over sorted parameter names."
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["random"],
-          "properties": {
-            "random": {
-              "$ref": "#/definitions/positiveInteger",
-              "description": "Number of combinations to sample without replacement."
-            },
-            "seed": {
-              "type": "string",
-              "description": "Optional stable seed for deterministic random ordering."
-            }
-          }
         }
       ]
     },

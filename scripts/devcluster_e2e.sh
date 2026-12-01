@@ -5,7 +5,7 @@
 # `up` -> `sbatch` -> `slurmd` -> `sacct` path against it for every spec under
 # dev-cluster/specs, asserting the parts unit tests can't reach: real sbatch
 # submission, the job draining to the expected terminal state via sacct, expected
-# log output, and that `status`/`ps`/`score` render where applicable. This
+# log output, and that `status`/`ps`/`stats` render where applicable. This
 # directly exercises the cluster code paths the unit suite mocks out.
 #
 #   scripts/devcluster_e2e.sh            boot (build if needed), run, assert
@@ -276,28 +276,10 @@ for spec_path in "${spec_paths[@]}"; do
     || fail "ps JSON did not include services for job $jobid"
   pass "ps renders service runtime state"
 
-  score_out=""
-  if [[ "$expect_outcome" == "success" ]]; then
-    score_ok=0
-    for _ in $(seq 1 10); do
-      if score_out="$(inctr hpc-compose score -f "$rel" "$jobid" 2>&1)" \
-        && printf '%s' "$score_out" | grep -q 'EFFICIENCY SCORE'; then
-        score_ok=1
-        break
-      fi
-      sleep 1
-    done
-    if [[ "$score_ok" != 1 ]]; then
-      printf '%s' "$score_out" | sed 's/^/    | /' >&2
-      fail "score did not render an efficiency score for job $jobid"
-    fi
-    pass "score renders (sacct-backed)"
-  fi
-
-  # stats/score must not emit the sstat 'Invalid field requested: AllocTRES'
+  # stats must not emit the sstat 'Invalid field requested: AllocTRES'
   # notice (AllocTRES is a sacct field, not an sstat one).
   stats_out="$(inctr hpc-compose stats -f "$rel" --job-id "$jobid" 2>&1 || true)"
-  if printf '%s\n%s' "$stats_out" "$score_out" | grep -qiE 'AllocTRES|Invalid field requested'; then
+  if printf '%s' "$stats_out" | grep -qiE 'AllocTRES|Invalid field requested'; then
     fail "stats/sstat emitted the AllocTRES field error for job $jobid"
   fi
   pass "stats renders without the sstat AllocTRES error"
@@ -355,8 +337,6 @@ pass "artifacts exported the declared bundles"
 note "Read-side smoke pack"
 [[ -n "$hello_jobid" ]] || fail "hello.yaml did not run (no job id for the read-side pack)"
 hello_rel=".tmp/devcluster-e2e/specs/hello.yaml"
-inctr hpc-compose experiment show "$hello_jobid" -f "$hello_rel" >/dev/null 2>&1 \
-  || fail "experiment show failed for job $hello_jobid"
 inctr hpc-compose replay --job-id "$hello_jobid" -f "$hello_rel" --watch-mode line >/dev/null 2>&1 \
   || fail "replay failed for job $hello_jobid"
 inctr hpc-compose debug --job-id "$hello_jobid" -f "$hello_rel" >/dev/null 2>&1 \
@@ -367,7 +347,7 @@ inctr hpc-compose jobs list 2>&1 | grep -qw "$hello_jobid" \
   || fail "jobs list did not include tracked job $hello_jobid"
 inctr hpc-compose clean -f "$hello_rel" --all --dry-run >/dev/null 2>&1 \
   || fail "clean --all --dry-run failed"
-pass "experiment/replay/debug/checkpoints/jobs/clean render over a real run"
+pass "replay/debug/checkpoints/jobs/clean render over a real run"
 
 # --- 3b'. metrics-probe: exercise the real perf_event_open / NVML probe ------
 # The unit suite only drives mocks; this runs the genuine SYS_perf_event_open
@@ -477,7 +457,7 @@ mkdir -p "$work_specs_dir/_extra"
 cp "${extra_specs[@]}" "$work_specs_dir/_extra"/
 # Every _extra spec must be handled by a block below; fail loudly on a new one so
 # it can never be silently skipped (mirrors the generic loop's spec registry).
-handled_extra=(array.yaml long-running.yaml dep-producer.yaml dep-consumer.yaml resume.yaml when.yaml watch-tui.yaml sweep.yaml test-pass.yaml test-fail.yaml germinate.yaml down.yaml)
+handled_extra=(array.yaml long-running.yaml dep-producer.yaml dep-consumer.yaml resume.yaml when.yaml watch-tui.yaml test-pass.yaml test-fail.yaml down.yaml)
 for ex in "${extra_specs[@]}"; do
   exb="$(basename "$ex")"
   found=0
@@ -700,62 +680,6 @@ inctr grep -q 'COMPLETED' "$wt_cap" || fail "watch TUI did not render the termin
 inctr rm -f "$wt_cap" >/dev/null 2>&1 || true
 pass "watch TUI entered + restored the alternate screen and tracked to COMPLETED"
 
-# 4h. Sweep: expand one embedded `sweep` block into N independent tracked Slurm
-# jobs. The generic loop cannot drive this -- `sweep` owns its submit/status/
-# results verbs and a manifest tying the trials together. Submit both trials,
-# register every trial job id for teardown, poll `sweep status` until both are
-# terminal, then assert `sweep results` lists both and sacct agrees per trial.
-note "Sweep block (embedded sweep -> N independent trials)"
-sweep_rel=".tmp/devcluster-e2e/specs/_extra/sweep.yaml"
-sweep_out="$(mktemp)"
-if ! inctr hpc-compose sweep submit -f "$sweep_rel" --skip-prepare --no-preflight >"$sweep_out" 2>&1; then
-  sed 's/^/    | /' "$sweep_out" >&2; rm -f "$sweep_out"; fail "sweep submit failed"
-fi
-# Register every trial's real sbatch job id for trap-cleanup ("submitted t000 job
-# <id> (...)" per trial). MUST land in the current shell, not a subshell, so the
-# cleanup array survives.
-sweep_jobids=()
-while read -r _sj; do
-  [[ -n "$_sj" ]] && { sweep_jobids+=("$_sj"); detached_jobids+=("$_sj"); }
-done < <(grep -oE 'submitted t[0-9r]+ job [0-9]+' "$sweep_out" | grep -oE '[0-9]+$')
-rm -f "$sweep_out"
-[[ ${#sweep_jobids[@]} -eq 2 ]] \
-  || fail "sweep did not submit 2 trials via real sbatch (parsed ${#sweep_jobids[@]})"
-pass "sweep submitted 2 trials via real sbatch (${sweep_jobids[*]})"
-sweep_ok=0
-sweep_status_json=""
-for _ in $(seq 1 60); do
-  sweep_status_json="$(inctr hpc-compose sweep status -f "$sweep_rel" --format json 2>/dev/null || true)"
-  # `|| true`: grep exits 1 while no trial is COMPLETED yet, and pipefail would
-  # otherwise fail the assignment and abort the whole harness via set -e.
-  term_n="$(printf '%s' "$sweep_status_json" | grep -c '"scheduler_state": "COMPLETED"' || true)"
-  if [[ "$term_n" -ge 2 ]]; then sweep_ok=1; break; fi
-  sleep 2
-done
-if [[ "$sweep_ok" != 1 ]]; then
-  printf '%s\n' "$sweep_status_json" | sed 's/^/    | /' >&2
-  fail "sweep: both trials did not reach COMPLETED via sweep status"
-fi
-pass "sweep status reports both trials COMPLETED"
-sweep_results_json="$(inctr hpc-compose sweep results -f "$sweep_rel" --format json 2>&1)" \
-  || { printf '%s\n' "$sweep_results_json" | sed 's/^/    | /' >&2; fail "sweep results failed"; }
-results_completed="$(printf '%s' "$sweep_results_json" | grep -c '"scheduler_state": "COMPLETED"' || true)"
-[[ "$results_completed" -ge 2 ]] \
-  || { printf '%s\n' "$sweep_results_json" | sed 's/^/    | /' >&2; fail "sweep results did not tabulate 2 COMPLETED trials"; }
-for _t in t000 t001; do
-  printf '%s' "$sweep_results_json" | grep -q "\"trial_id\": \"$_t\"" \
-    || { printf '%s\n' "$sweep_results_json" | sed 's/^/    | /' >&2; fail "sweep results missing trial $_t"; }
-done
-pass "sweep results tabulated both trials (t000,t001) as COMPLETED"
-# sacct is authoritative: every trial job id must be COMPLETED 0:0.
-for _j in "${sweep_jobids[@]}"; do
-  wait_for_sacct_state "$_j" COMPLETED 30 || fail "sweep: sacct did not report COMPLETED for trial job $_j"
-  _row="$(inctr sacct -j "$_j" -n -P --format=State,ExitCode 2>/dev/null | head -n1)"
-  printf '%s' "$_row" | grep -q '0:0' \
-    || fail "sweep: trial job $_j ExitCode not 0:0 (sacct row: $_row)"
-done
-pass "sweep: sacct confirms every trial job COMPLETED 0:0"
-
 # 4i. Test (smoke command): `test --submit` runs a short Slurm job and passes only
 # when every service launched and completed successfully. Prove both verdicts: a
 # healthy spec passes (exit 0, "smoke test passed"), a broken spec fails (nonzero
@@ -791,32 +715,6 @@ grep -q 'smoke test failed' "$tf_out" \
   || { sed 's/^/    | /' "$tf_out" >&2; rm -f "$tf_out"; fail "test did not report a failing smoke test"; }
 rm -f "$tf_out"
 pass "test --submit failed a broken smoke spec (nonzero exit + smoke test failed)"
-
-# 4j. Germinate: render a minimized canary of the plan, submit it as a real
-# sbatch, wait for terminal, and build a rightsize report + suggested YAML patch
-# from sacct accounting. germinate blocks until the canary is terminal, so it is
-# not detached (no teardown registration needed). The unit suite only drives the
-# canary planner against fakes; this runs the real submit -> terminal -> sacct
-# rightsize path.
-note "Germinate (canary rightsize) block"
-germ_rel=".tmp/devcluster-e2e/specs/_extra/germinate.yaml"
-germ_out="$(mktemp)"
-if ! inctr hpc-compose germinate -f "$germ_rel" --skip-prepare --no-preflight --canary-time 00:02:00 >"$germ_out" 2>&1; then
-  sed 's/^/    | /' "$germ_out" >&2; rm -f "$germ_out"; fail "germinate exited nonzero"
-fi
-# germinate does not echo the raw "Submitted batch job" line (it consumes the
-# sbatch stdout internally); its "canary job: <id>" line is the submission proof,
-# and the sacct check below confirms the id is a real accounting row.
-germ_jobid="$(grep -oE 'canary job: [0-9]+' "$germ_out" | head -n1 | grep -oE '[0-9]+' || true)"
-[[ -n "$germ_jobid" ]] \
-  || { sed 's/^/    | /' "$germ_out" >&2; rm -f "$germ_out"; fail "germinate did not report a canary job id"; }
-grep -q 'suggested YAML patch' "$germ_out" \
-  || { sed 's/^/    | /' "$germ_out" >&2; rm -f "$germ_out"; fail "germinate did not render a rightsize report/patch section"; }
-rm -f "$germ_out"
-pass "germinate submitted a real canary (job $germ_jobid) and rendered a rightsize report"
-wait_for_sacct_state "$germ_jobid" COMPLETED 30 \
-  || fail "germinate: sacct did not report COMPLETED for canary job $germ_jobid"
-pass "germinate: sacct confirms the canary COMPLETED (job $germ_jobid)"
 
 # 4k. Down: the tracked-teardown path. Up a long job, `down --job-id --yes`, and
 # assert the real scancel drove sacct to CANCELLED AND the tracked runtime state

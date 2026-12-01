@@ -22,7 +22,7 @@ pub(crate) fn format_binary_bytes(bytes: u64) -> String {
 /// byte count.
 ///
 /// This is the single shared implementation used by the linter and the
-/// `job` accounting/rightsize/scoring code so they all agree on units and edge
+/// `job` accounting code so they all agree on units and edge
 /// cases. It accepts an optional decimal magnitude, the `B`/`K`/`M`/`G`/`T`/`P`
 /// suffixes (with `B`/`iB` variants), and a bare byte count. The Slurm `sacct`
 /// literal `unknown` (any case) and the empty string map to `None`. All
@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn slurm_memory_requests_read_bare_numbers_as_megabytes() {
-        // Regression: rightsize and score read a bare x-slurm.mem as bytes.
+        // Regression: bare x-slurm.mem values parse as megabytes.
         assert_eq!(
             parse_slurm_memory_request_bytes("4000"),
             Some(4_000 * 1_024 * 1_024)

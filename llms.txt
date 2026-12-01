@@ -23,7 +23,7 @@ Invariant: services in one spec share one allocation. Establish the installed CL
 ## Operations and recovery
 
 - [Real-cluster runbook](https://nicolasschuler.github.io/hpc-compose/raw/runbook.md): Operate submission, observation, logs, and cleanup.
-- [Runtime observability](https://nicolasschuler.github.io/hpc-compose/raw/runtime-observability.md): Use status, logs, watch, stats, and score.
+- [Runtime observability](https://nicolasschuler.github.io/hpc-compose/raw/runtime-observability.md): Use status, logs, watch, stats, and ps.
 - [Troubleshooting](https://nicolasschuler.github.io/hpc-compose/raw/troubleshooting.md): Diagnose symptoms with evidence and safe next commands.
 - [Artifacts and resume](https://nicolasschuler.github.io/hpc-compose/raw/artifacts-and-resume.md): Export recovery artifacts and preserve restart contracts.
 
@@ -45,8 +45,7 @@ Invariant: services in one spec share one allocation. Establish the installed CL
 
 - [Execution model](https://nicolasschuler.github.io/hpc-compose/raw/execution-model.md): Follow validation, planning, rendering, preparation, and launch data flow.
 - [Docker Compose migration](https://nicolasschuler.github.io/hpc-compose/raw/docker-compose-migration.md): Translate a service-oriented local spec into HPC semantics.
-- [Sweeps](https://nicolasschuler.github.io/hpc-compose/raw/sweeps.md): Expand, resume, observe, and stop parameter sweeps.
-- [Canary runs](https://nicolasschuler.github.io/hpc-compose/raw/canary-runs.md): Observe capacity, measure a canary, and right-size cautiously.
+- [Canary runs](https://nicolasschuler.github.io/hpc-compose/raw/canary-runs.md): Observe capacity and submit conditionally.
 - [Secrets](https://nicolasschuler.github.io/hpc-compose/raw/secrets.md): Source secrets without exposing values in generated artifacts or agent output.
 - [Files and directories](https://nicolasschuler.github.io/hpc-compose/raw/files-and-directories.md): Understand local state, cache, runtime, and artifact paths.
 - [Support matrix](https://nicolasschuler.github.io/hpc-compose/raw/support-matrix.md): Distinguish authoring support from real-cluster runtime evidence.

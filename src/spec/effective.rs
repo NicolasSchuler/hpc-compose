@@ -24,7 +24,6 @@ use super::storage::{
     ArtifactBundleSpec, ArtifactCollectPolicy, BurstBufferConfig, CleanupConfig, ResumeConfig,
     ScratchConfig, ServiceScratchConfig, StageInConfig, StageOutConfig, is_default_cleanup,
 };
-use super::sweep::SweepConfig;
 
 /// Stable, fully interpolated config surface used by `hpc-compose config`
 /// and persisted for resume-diff checks.
@@ -34,8 +33,6 @@ pub struct EffectiveComposeConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub runtime: RuntimeConfig,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sweep: Option<SweepConfig>,
     #[serde(rename = "x-env", skip_serializing_if = "SoftwareEnvConfig::is_empty")]
     #[schemars(default)]
     pub software_env: SoftwareEnvConfig,
@@ -569,7 +566,6 @@ impl ComposeSpec {
         Ok(EffectiveComposeConfig {
             name: self.name.clone(),
             runtime: self.runtime.clone(),
-            sweep: self.sweep.clone(),
             software_env: self.software_env.clone(),
             slurm: EffectiveSlurmConfig {
                 resources: self.slurm.resources.clone(),

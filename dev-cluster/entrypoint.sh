@@ -51,7 +51,7 @@ if ! grep -q 'hpc-compose-dev' /etc/hosts; then
 fi
 
 # --- 4. accounting: mariadb + slurmdbd --------------------------------------
-# Gives `sacct` real data so `up`/`status`/`stats`/`score` track jobs to a
+# Gives `sacct` real data so `up`/`status`/`stats` track jobs to a
 # terminal state instead of degrading to "unknown".
 install -d -o mysql -g mysql -m 0755 /var/lib/mysql /run/mysqld
 if [[ ! -d /var/lib/mysql/mysql ]]; then

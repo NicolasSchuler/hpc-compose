@@ -11,9 +11,8 @@ mod help;
 
 pub use crate::term::ColorPolicy;
 pub use commands::{
-    CacheCommands, Cli, Commands, CompletionValueKind, DoctorCommands, ExperimentCommands,
-    JobsCommands, NotebookCommands, RendezvousCommands, RuntimeLaunchArgs, SweepCommands,
-    WorkspaceCommands, WorkspaceToolArgs,
+    CacheCommands, Cli, Commands, CompletionValueKind, DoctorCommands, JobsCommands,
+    NotebookCommands, RendezvousCommands, RuntimeLaunchArgs, WorkspaceCommands, WorkspaceToolArgs,
 };
 pub use help::examples_for_path;
 
@@ -40,11 +39,9 @@ pub enum StatsOutputFormat {
     Jsonl,
 }
 
-/// Output format for tabular commands that additionally support CSV, i.e.
-/// `sweep results` (row-per-run) and the N-way `diff --across`/`--jobs` matrix
-/// (column-per-run). CSV is table-specific and cannot live on the shared
-/// [`OutputFormat`] (which is Text/Json only); both commands share the exact
-/// same Text/Json/Csv variant set, so they share one enum.
+/// Output format for tabular commands that additionally support CSV, i.e. the
+/// N-way `diff --jobs` matrix (column-per-run). CSV is table-specific and
+/// cannot live on the shared [`OutputFormat`] (which is Text/Json only).
 #[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]
 pub enum CsvOutputFormat {
     Text,

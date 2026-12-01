@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use hpc_compose::cli::{
-    CacheCommands, Cli, Commands, CompletionValueKind, DoctorCommands, ExperimentCommands,
-    JobsCommands, NotebookCommands, OutputFormat, SweepCommands,
+    CacheCommands, Cli, Commands, CompletionValueKind, DoctorCommands, JobsCommands,
+    NotebookCommands, OutputFormat,
 };
 use hpc_compose::context::{
     BinaryOverrides, ResolveRequest, ResolvedContext, resolve, resolve_binaries_only,
@@ -242,30 +242,14 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         Commands::Preflight { .. } => Some("preflight runtime and scheduler probing"),
         Commands::Doctor { .. } => Some("doctor runtime and cluster probes"),
         Commands::Weather { .. } => Some("Slurm scheduler weather queries"),
-        Commands::Inspect {
-            rightsize, job_id, ..
-        } => (*rightsize || job_id.is_some())
-            .then_some("right-size inspection scheduler and metrics probes"),
         Commands::Up { dry_run, .. } => (!*dry_run).then_some("real up submission or local launch"),
         Commands::Test { .. } => Some("test launches and submissions"),
         Commands::Dev { .. } => Some("development launches"),
         Commands::Tmux { .. } => Some("tmux launches"),
-        Commands::Sweep { command } => match command {
-            SweepCommands::Submit { dry_run, .. } => (!*dry_run).then_some("real sweep submission"),
-            SweepCommands::Status { .. } => Some("sweep scheduler status queries"),
-            SweepCommands::List { .. } => None,
-            SweepCommands::Observe { .. } => {
-                Some("sweep scheduler observation and optional cancellation")
-            }
-            SweepCommands::Stop { .. } => Some("sweep cancellation"),
-            SweepCommands::Results { .. } => Some("sweep scheduler/accounting result queries"),
-        },
-        Commands::Germinate { dry_run, .. } => (!*dry_run).then_some("canary submission"),
         Commands::When { .. } => Some("conditional scheduler polling and submission"),
         Commands::Alloc { .. } => Some("Slurm allocation"),
         Commands::Status { .. } => Some("Slurm scheduler status queries"),
         Commands::Stats { .. } => Some("Slurm scheduler/accounting statistics queries"),
-        Commands::Score { .. } => Some("Slurm scheduler/accounting efficiency queries"),
         Commands::Diff { against_spec, .. } => {
             (!*against_spec).then_some("tracked-job scheduler comparison queries")
         }
@@ -290,14 +274,9 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         } => None,
         Commands::Notebook { dry_run, .. } => (!*dry_run).then_some("notebook submission"),
         Commands::Reach { .. } => Some("scheduler-backed reachability lookup"),
-        Commands::Experiment { command } => match command {
-            ExperimentCommands::Show { .. } => Some("experiment scheduler/accounting aggregation"),
-            ExperimentCommands::Bundle { .. }
-            | ExperimentCommands::Tag { .. }
-            | ExperimentCommands::Note { .. } => None,
-        },
         Commands::Validate { .. }
         | Commands::Lint { .. }
+        | Commands::Inspect { .. }
         | Commands::Render { .. }
         | Commands::Explain { .. }
         | Commands::Config { .. }
@@ -443,32 +422,17 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
         Commands::Inspect {
             file,
             tree,
-            rightsize,
             dependencies,
             dependencies_format,
-            job_id,
-            sstat_bin,
-            squeue_bin,
-            sacct_bin,
             format,
         } => {
-            let context = resolve_ctx(
-                options,
-                file,
-                &[
-                    ("--sstat-bin", &sstat_bin),
-                    ("--squeue-bin", &squeue_bin),
-                    ("--sacct-bin", &sacct_bin),
-                ],
-            )?;
+            let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             spec::inspect(
                 context,
                 options.verbose > 0 || options.debug,
                 tree,
-                rightsize,
                 dependencies,
                 dependencies_format,
-                job_id,
                 format,
             )
         }
@@ -924,209 +888,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 options.quiet,
             )
         }
-        Commands::Sweep { command } => match command {
-            SweepCommands::Submit {
-                file,
-                dry_run,
-                max_trials,
-                skip_prepare,
-                force_rebuild,
-                no_preflight,
-                resume,
-                sweep_id,
-                format,
-                sbatch_bin,
-                srun_bin,
-                scontrol_bin,
-                enroot_bin,
-                apptainer_bin,
-                singularity_bin,
-                huggingface_cli_bin,
-            } => {
-                let context = resolve_ctx(
-                    options,
-                    file,
-                    &[
-                        ("--enroot-bin", &enroot_bin),
-                        ("--sbatch-bin", &sbatch_bin),
-                        ("--srun-bin", &srun_bin),
-                        ("--scontrol-bin", &scontrol_bin),
-                        ("--apptainer-bin", &apptainer_bin),
-                        ("--singularity-bin", &singularity_bin),
-                        ("--huggingface-cli-bin", &huggingface_cli_bin),
-                    ],
-                )?;
-                runtime::sweep_submit(
-                    context,
-                    dry_run,
-                    max_trials,
-                    skip_prepare,
-                    force_rebuild,
-                    no_preflight,
-                    format,
-                    resume,
-                    sweep_id,
-                    options.quiet,
-                )
-            }
-            SweepCommands::Status {
-                file,
-                sweep_id,
-                format,
-                squeue_bin,
-                sacct_bin,
-            } => {
-                let context = resolve_ctx(
-                    options,
-                    file,
-                    &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
-                )?;
-                runtime::sweep_status(context, sweep_id, format)
-            }
-            SweepCommands::List { file, format } => {
-                let context =
-                    resolve_command_context(options, file, BinaryOverrides::default(), None)?;
-                runtime::sweep_list(context, format)
-            }
-            SweepCommands::Observe {
-                file,
-                sweep_id,
-                watch,
-                stop_when,
-                poll_interval,
-                timeout,
-                format,
-                scaling,
-                squeue_bin,
-                sacct_bin,
-                scancel_bin,
-            } => {
-                use hpc_compose::spec::parse_short_duration;
-                let context = resolve_ctx(
-                    options,
-                    file,
-                    &[
-                        ("--squeue-bin", &squeue_bin),
-                        ("--sacct-bin", &sacct_bin),
-                        ("--scancel-bin", &scancel_bin),
-                    ],
-                )?;
-                let poll = parse_short_duration(&poll_interval).with_context(|| {
-                    format!("--poll-interval '{poll_interval}' must be like 30s, 5m")
-                })?;
-                let timeout_dur = match timeout.as_deref() {
-                    Some(raw) => {
-                        let secs = parse_short_duration(raw)
-                            .with_context(|| format!("--timeout '{raw}' must be like 10m or 0s"))?;
-                        Some(std::time::Duration::from_secs(secs))
-                    }
-                    None => None,
-                };
-                runtime::sweep_observe(
-                    context,
-                    sweep_id,
-                    watch,
-                    stop_when,
-                    std::time::Duration::from_secs(poll),
-                    timeout_dur,
-                    format,
-                    scaling,
-                )
-            }
-            SweepCommands::Stop {
-                file,
-                sweep_id,
-                yes,
-                reason,
-                format,
-                squeue_bin,
-                sacct_bin,
-                scancel_bin,
-            } => {
-                let context = resolve_ctx(
-                    options,
-                    file,
-                    &[
-                        ("--squeue-bin", &squeue_bin),
-                        ("--sacct-bin", &sacct_bin),
-                        ("--scancel-bin", &scancel_bin),
-                    ],
-                )?;
-                runtime::sweep_stop(context, sweep_id, yes, reason, format)
-            }
-            SweepCommands::Results {
-                file,
-                sweep_id,
-                format,
-                include,
-                squeue_bin,
-                sacct_bin,
-                sstat_bin,
-            } => {
-                let context = resolve_ctx(
-                    options,
-                    file,
-                    &[
-                        ("--squeue-bin", &squeue_bin),
-                        ("--sacct-bin", &sacct_bin),
-                        ("--sstat-bin", &sstat_bin),
-                    ],
-                )?;
-                runtime::sweep_results(context, sweep_id, format, include)
-            }
-        },
-        Commands::Germinate {
-            launch,
-            script_out,
-            canary_time,
-            metrics_interval,
-            timeout,
-            min_cpus,
-            min_mem,
-            min_gpus,
-            sbatch_bin,
-            srun_bin,
-            squeue_bin,
-            sacct_bin,
-            sstat_bin,
-            dry_run,
-            format,
-        } => {
-            let context = resolve_ctx(
-                options,
-                launch.file,
-                &[
-                    ("--enroot-bin", &launch.enroot_bin),
-                    ("--sbatch-bin", &sbatch_bin),
-                    ("--srun-bin", &srun_bin),
-                    ("--squeue-bin", &squeue_bin),
-                    ("--sacct-bin", &sacct_bin),
-                    ("--sstat-bin", &sstat_bin),
-                    ("--apptainer-bin", &launch.apptainer_bin),
-                    ("--singularity-bin", &launch.singularity_bin),
-                    ("--huggingface-cli-bin", &launch.huggingface_cli_bin),
-                ],
-            )?;
-            runtime::germinate(
-                context,
-                script_out,
-                canary_time,
-                metrics_interval,
-                timeout,
-                min_cpus,
-                min_mem,
-                min_gpus,
-                runtime::PrepareFlags {
-                    keep_failed_prep: launch.keep_failed_prep,
-                    skip_prepare: launch.skip_prepare,
-                    force_rebuild: launch.force_rebuild,
-                    no_preflight: launch.no_preflight,
-                },
-                dry_run,
-                format,
-                options.quiet,
-            )
-        }
         Commands::When {
             launch,
             partition,
@@ -1287,7 +1048,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
         Commands::Stats {
             file,
             job_id,
-            sweep,
             remote,
             format,
             accounting,
@@ -1307,8 +1067,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             if let Some(result) = runtime::maybe_remote_followup(&context, remote.remote.as_deref())
             {
                 result
-            } else if sweep.is_some() {
-                runtime::stats_sweep(context, sweep, format, accounting)
             } else {
                 runtime::stats(context, job_id, false, format, accounting)
             }
@@ -1318,41 +1076,9 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             format,
             compare_nvidia_smi,
         } => runtime::metrics_probe(duration_seconds, format, compare_nvidia_smi),
-        Commands::Score {
-            job_id,
-            sweep,
-            file,
-            remote,
-            format,
-            pue,
-            gpu_tdp_w,
-            cpu_watts_per_core,
-            sstat_bin,
-            squeue_bin,
-            sacct_bin,
-        } => {
-            let context = resolve_ctx(
-                options,
-                file,
-                &[
-                    ("--sstat-bin", &sstat_bin),
-                    ("--squeue-bin", &squeue_bin),
-                    ("--sacct-bin", &sacct_bin),
-                ],
-            )?;
-            if let Some(result) = runtime::maybe_remote_followup(&context, remote.remote.as_deref())
-            {
-                result
-            } else if sweep.is_some() {
-                runtime::score_sweep(context, sweep, format, pue, gpu_tdp_w, cpu_watts_per_core)
-            } else {
-                runtime::score(context, job_id, format, pue, gpu_tdp_w, cpu_watts_per_core)
-            }
-        }
         Commands::Diff {
             job_id_1,
             job_id_2,
-            across,
             jobs,
             against_spec,
             job_id,
@@ -1370,8 +1096,8 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             )?;
             if against_spec {
                 runtime::diff_against_spec(context, job_id, fail_on_change, format)
-            } else if across.is_some() || !jobs.is_empty() {
-                runtime::diff_matrix(context, across, jobs, matrix_format)
+            } else if !jobs.is_empty() {
+                runtime::diff_matrix(context, jobs, matrix_format)
             } else {
                 runtime::diff(context, job_id_1, job_id_2, format)
             }
@@ -1806,11 +1532,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             workspace::run(context, command)
         }
         Commands::Jobs { command } => match command {
-            JobsCommands::List {
-                disk_usage,
-                tag,
-                format,
-            } => runtime::jobs_list(disk_usage, tag, format),
+            JobsCommands::List { disk_usage, format } => runtime::jobs_list(disk_usage, format),
         },
         Commands::Clean {
             file,
@@ -1968,76 +1690,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             )?;
             runtime::reach(context, service, job_id, port, open, format)
         }
-        Commands::Experiment { command } => match command {
-            ExperimentCommands::Show {
-                job_id,
-                file,
-                format,
-                pue,
-                gpu_tdp_w,
-                cpu_watts_per_core,
-                sstat_bin,
-                squeue_bin,
-                sacct_bin,
-            } => {
-                let context = resolve_ctx(
-                    options,
-                    file,
-                    &[
-                        ("--sstat-bin", &sstat_bin),
-                        ("--squeue-bin", &squeue_bin),
-                        ("--sacct-bin", &sacct_bin),
-                    ],
-                )?;
-                runtime::experiment_show(
-                    context,
-                    job_id,
-                    format,
-                    pue,
-                    gpu_tdp_w,
-                    cpu_watts_per_core,
-                )
-            }
-            ExperimentCommands::Bundle {
-                job_id,
-                file,
-                into,
-                tarball,
-                include_artifacts,
-                bundles,
-                format,
-            } => {
-                let context = resolve_ctx(options, file, &[])?;
-                runtime::experiment_bundle(
-                    context,
-                    job_id,
-                    into,
-                    tarball,
-                    include_artifacts,
-                    bundles,
-                    format,
-                )
-            }
-            ExperimentCommands::Tag {
-                tags,
-                remove,
-                job_id,
-                file,
-                format,
-            } => {
-                let context = resolve_ctx(options, file, &[])?;
-                runtime::experiment_tag(context, tags, remove, job_id, format)
-            }
-            ExperimentCommands::Note {
-                text,
-                job_id,
-                file,
-                format,
-            } => {
-                let context = resolve_ctx(options, file, &[])?;
-                runtime::experiment_note(context, text, job_id, format)
-            }
-        },
         Commands::Completions { shell } => completions::completions(shell),
     }
 }
@@ -2613,7 +2265,6 @@ mod tests {
                     command: Commands::Jobs {
                         command: JobsCommands::List {
                             disk_usage: false,
-                            tag: Vec::new(),
                             format: Some(hpc_compose::cli::OutputFormat::Json),
                         },
                     },
@@ -2628,120 +2279,5 @@ mod tests {
             )
         })
         .expect("run cli jobs list");
-    }
-
-    #[test]
-    fn run_cli_dispatches_experiment_show() {
-        // Routes to runtime::experiment_show in a throwaway dir with no tracked
-        // run; the dispatch is proven by the tracked-job hint error (not a
-        // command-not-wired panic), and nothing is submitted or written.
-        let dir = tempfile::tempdir().expect("tmpdir");
-        let compose = dir.path().join("compose.yaml");
-        std::fs::write(
-            &compose,
-            "name: dispatch-test\nx-slurm:\n  time: \"00:10:00\"\nservices:\n  app:\n    image: docker://python:3.12\n    command: [\"true\"]\n",
-        )
-        .expect("write compose");
-        let err =
-            hpc_compose::term::with_test_color_policy(hpc_compose::cli::ColorPolicy::Auto, || {
-                run_cli(
-                    Cli {
-                        color: hpc_compose::cli::ColorPolicy::Auto,
-                        quiet: false,
-                        verbose: 0,
-                        debug: false,
-                        offline: false,
-                        profile: None,
-                        settings_file: None,
-                        command: Commands::Experiment {
-                            command: ExperimentCommands::Show {
-                                job_id: Some("99999".to_string()),
-                                file: Some(compose.clone()),
-                                format: Some(hpc_compose::cli::OutputFormat::Json),
-                                pue: 1.20,
-                                gpu_tdp_w: 300.0,
-                                cpu_watts_per_core: 8.0,
-                                sstat_bin: "sstat".to_string(),
-                                squeue_bin: "squeue".to_string(),
-                                sacct_bin: "sacct".to_string(),
-                            },
-                        },
-                    },
-                    &[
-                        OsString::from("hpc-compose"),
-                        OsString::from("experiment"),
-                        OsString::from("show"),
-                        OsString::from("99999"),
-                        OsString::from("-f"),
-                        OsString::from(compose.as_os_str()),
-                        OsString::from("--format"),
-                        OsString::from("json"),
-                    ],
-                )
-            })
-            .expect_err("unknown tracked job should error");
-        assert!(
-            err.to_string().contains("was not found"),
-            "expected tracked-job hint, got: {err}"
-        );
-    }
-
-    #[test]
-    fn run_cli_dispatches_experiment_bundle() {
-        // Mirrors the show dispatch guard: with no tracked run available, the
-        // bundle path should reach tracked-record resolution before it could
-        // write any bundle files.
-        let dir = tempfile::tempdir().expect("tmpdir");
-        let compose = dir.path().join("compose.yaml");
-        let out = dir.path().join("bundles");
-        std::fs::write(
-            &compose,
-            "name: dispatch-test\nx-slurm:\n  time: \"00:10:00\"\nservices:\n  app:\n    image: docker://python:3.12\n    command: [\"true\"]\n",
-        )
-        .expect("write compose");
-        let err =
-            hpc_compose::term::with_test_color_policy(hpc_compose::cli::ColorPolicy::Auto, || {
-                run_cli(
-                    Cli {
-                        color: hpc_compose::cli::ColorPolicy::Auto,
-                        quiet: false,
-                        verbose: 0,
-                        debug: false,
-                        offline: false,
-                        profile: None,
-                        settings_file: None,
-                        command: Commands::Experiment {
-                            command: ExperimentCommands::Bundle {
-                                job_id: Some("99999".to_string()),
-                                file: Some(compose.clone()),
-                                into: out.clone(),
-                                tarball: true,
-                                include_artifacts: false,
-                                bundles: Vec::new(),
-                                format: Some(hpc_compose::cli::OutputFormat::Json),
-                            },
-                        },
-                    },
-                    &[
-                        OsString::from("hpc-compose"),
-                        OsString::from("experiment"),
-                        OsString::from("bundle"),
-                        OsString::from("99999"),
-                        OsString::from("-f"),
-                        OsString::from(compose.as_os_str()),
-                        OsString::from("--into"),
-                        OsString::from(out.as_os_str()),
-                        OsString::from("--tarball"),
-                        OsString::from("--format"),
-                        OsString::from("json"),
-                    ],
-                )
-            })
-            .expect_err("unknown tracked job should error");
-        assert!(
-            err.to_string().contains("was not found"),
-            "expected tracked-job hint, got: {err}"
-        );
-        assert!(!out.exists(), "bundle output should not be created");
     }
 }

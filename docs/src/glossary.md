@@ -12,9 +12,6 @@ One-line definitions; follow the link for the owning reference section.
 <dt id="artifact-bundle">artifact bundle</dt>
 <dd>A named group of output paths declared under <code>x-slurm.artifacts</code> and exported with <code>hpc-compose artifacts</code>. See <a href="spec-reference.md#x-slurmartifacts"><code>x-slurm.artifacts</code></a>.</dd>
 
-<dt id="canary">canary</dt>
-<dd>A short, minimized probe run from <code>hpc-compose germinate</code> that writes <code>latest-canary.json</code> and leaves <code>latest.json</code> untouched. See <a href="cli-reference.md#germinate-canary-runs"><code>germinate</code></a>.</dd>
-
 <dt id="cache-directory">cache directory</dt>
 <dd>Shared storage for imported and prepared images, visible from both the submission host and the compute nodes. See <a href="spec-reference.md#x-slurmcache_dir"><code>x-slurm.cache_dir</code></a>.</dd>
 
@@ -54,9 +51,6 @@ One-line definitions; follow the link for the owning reference section.
 <dt id="resume">resume</dt>
 <dd>Resume-aware reruns backed by a shared <code>x-slurm.resume.path</code> and attempt-aware state. See <a href="spec-reference.md#x-slurmresume"><code>x-slurm.resume</code></a>.</dd>
 
-<dt id="right-sizing">right-sizing</dt>
-<dd>Comparing requested versus observed usage to suggest reductions (<code>inspect --rightsize</code>) plus the efficiency grade from <code>score</code>. See <a href="cli-reference.md#tracked-runtime">Tracked Runtime</a>.</dd>
-
 <dt id="runtime-backend">runtime backend</dt>
 <dd>The mechanism used to launch services: Pyxis/Enroot, Apptainer, Singularity, or host software, selected with <code>runtime.backend</code>. See <a href="spec-reference.md#runtime"><code>runtime</code></a>.</dd>
 
@@ -65,9 +59,6 @@ One-line definitions; follow the link for the owning reference section.
 
 <dt id="smoke-test">smoke test</dt>
 <dd>A finite end-to-end run (<code>hpc-compose test</code>) where every service must start, pass readiness, and complete successfully. See <a href="cli-reference.md#development-workflow"><code>test</code></a>.</dd>
-
-<dt id="sweep">sweep</dt>
-<dd>An embedded <code>sweep</code> block expanded by <code>hpc-compose sweep submit</code> into many independent tracked allocations, one per trial. See <a href="spec-reference.md#sweep"><code>sweep</code></a>.</dd>
 
 <dt id="tracked-job">tracked job / tracked run</dt>
 <dd>Metadata under <code>.hpc-compose/&lt;job-id&gt;/</code> that lets <code>status</code>, <code>ps</code>, <code>watch</code>, <code>logs</code>, <code>stats</code>, and <code>artifacts</code> reconnect to a run later; "tracked job" and "tracked run" are the same thing. See <a href="cli-reference.md#tracked-runtime">Tracked Runtime</a>.</dd>

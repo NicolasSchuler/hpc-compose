@@ -11,7 +11,6 @@ use hpc_compose::context::{BinaryOverrides, ResolvedContext};
 use hpc_compose::job::{
     ArtifactManifest, SubmissionRecord, artifact_manifest_path_for_record,
     find_submission_record_in_repo, load_submission_record_optional, scan_job_inventory,
-    scan_sweep_manifests,
 };
 
 use super::{GlobalCommandOptions, resolve_command_context};
@@ -40,8 +39,6 @@ fn collect_completion_values(
         CompletionValueKind::Resources => resource_profile_candidates(context.as_ref()),
         CompletionValueKind::Service => service_candidates(context.as_ref(), file.as_ref()),
         CompletionValueKind::JobId => job_id_candidates(context.as_ref(), file.as_ref()),
-        CompletionValueKind::Tag => tag_candidates(context.as_ref(), file.as_ref()),
-        CompletionValueKind::SweepId => sweep_id_candidates(context.as_ref(), file.as_ref()),
         CompletionValueKind::Bundle => bundle_candidates(context.as_ref(), file.as_ref(), job_id),
     }
 }
@@ -122,36 +119,6 @@ fn job_id_candidates(
     let mut candidates = BTreeSet::new();
     for entry in filtered_inventory(context, file) {
         insert_candidate(&mut candidates, entry.job_id);
-    }
-    candidates
-}
-
-fn tag_candidates(context: Option<&ResolvedContext>, file: Option<&PathBuf>) -> BTreeSet<String> {
-    let mut candidates = BTreeSet::new();
-    for entry in filtered_inventory(context, file) {
-        for tag in entry.tags {
-            insert_candidate(&mut candidates, tag);
-        }
-    }
-    candidates
-}
-
-fn sweep_id_candidates(
-    context: Option<&ResolvedContext>,
-    file: Option<&PathBuf>,
-) -> BTreeSet<String> {
-    let mut candidates = BTreeSet::new();
-    if let Some(compose_file) = compose_path_for_completion(context, file)
-        && let Ok(manifests) = scan_sweep_manifests(&compose_file)
-    {
-        for manifest in manifests {
-            insert_candidate(&mut candidates, manifest.sweep_id);
-        }
-    }
-    for record in filtered_submission_records(context, file) {
-        if let Some(sweep) = record.sweep {
-            insert_candidate(&mut candidates, sweep.sweep_id);
-        }
     }
     candidates
 }

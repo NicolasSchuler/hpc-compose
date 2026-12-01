@@ -134,23 +134,6 @@ def check_remote_stats(value: dict[str, Any], job_id: str | None) -> None:
     require(isinstance(rows, list) and rows, "remote accounting contains no rows")
 
 
-def check_remote_score(value: dict[str, Any], job_id: str | None) -> None:
-    require(value.get("schema_version") == 1, "schema_version must be 1")
-    require_job_id(job_id, value.get("job_id"))
-    require(value.get("scheduler_state") == "COMPLETED", "remote score is not COMPLETED")
-    require(value.get("complete") is True, "remote score is incomplete")
-    score = value.get("score")
-    require(isinstance(score, int) and 0 <= score <= 100, "remote score is outside 0..100")
-
-
-def check_remote_pull(value: dict[str, Any], job_id: str | None) -> None:
-    require(value.get("schema_version") == 1, "schema_version must be 1")
-    require_job_id(job_id, value.get("job_id"))
-    files = value.get("files")
-    require(isinstance(files, int) and files > 0, "remote pull resolved no artifact files")
-    bundles = value.get("bundles")
-    require(isinstance(bundles, list) and "logs" in bundles, "remote pull is missing the logs bundle")
-    command = value.get("suggested_command")
     require(isinstance(command, str) and "rsync " in command, "remote pull has no rsync command")
 
 
@@ -160,7 +143,6 @@ CHECKS = {
     "fs-probes": check_fs_probes,
     "remote-status": check_remote_status,
     "remote-stats": check_remote_stats,
-    "remote-score": check_remote_score,
     "remote-pull": check_remote_pull,
 }
 

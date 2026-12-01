@@ -42,6 +42,7 @@ pub(super) struct GpuDeviceSampleRow {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct GpuProcessSampleRow {
+    #[allow(dead_code)]
     pub(super) sampled_at: String,
     #[serde(default)]
     pub(super) node: Option<String>,

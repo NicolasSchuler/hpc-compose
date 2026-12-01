@@ -668,7 +668,7 @@ fn spec_submodules_form_strict_acyclic_dag() {
         "spec submodules must form an acyclic DAG, found cycles: {sccs:?}"
     );
 
-    for leaf in ["validation", "interpolate", "raw_options", "sweep"] {
+    for leaf in ["validation", "interpolate", "raw_options"] {
         let deps = &graph[leaf];
         assert!(
             deps.is_empty(),
@@ -842,14 +842,12 @@ fn job_submodules_form_strict_acyclic_dag() {
 
     for leaf in [
         "analytics",
-        "annotation_policy",
         "config_snapshot",
         "file_digest",
         "metadata_io",
         "metrics_probe",
         "provenance",
         "scheduler_command",
-        "stats_rollup",
     ] {
         let deps = &graph[leaf];
         assert!(
@@ -900,9 +898,7 @@ fn job_submodules_form_strict_acyclic_dag() {
     assert_no_edges(&graph, "status", &["stats", "verify"]);
     assert_no_edges(&graph, "stats", &["status", "verify"]);
 
-    let top_level_consumers = [
-        "bundle", "cleanup", "diff", "history", "logs", "replay", "score", "sweep", "verify",
-    ];
+    let top_level_consumers = ["cleanup", "diff", "history", "logs", "replay", "verify"];
     for source in graph.keys() {
         assert_no_edges(&graph, source, &top_level_consumers);
     }

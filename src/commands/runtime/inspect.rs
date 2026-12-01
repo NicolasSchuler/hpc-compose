@@ -4,12 +4,11 @@ use anyhow::{Context, Result, bail};
 use hpc_compose::cli::{CsvOutputFormat, HoldOnExit, OutputFormat, StatsOutputFormat, WatchMode};
 use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::{
-    ArtifactExportOptions, EfficiencyScoreOptions, MetricsProbeOptions, SchedulerOptions,
-    StatsOptions, build_array_status_snapshot, build_efficiency_score_report,
-    build_job_diff_report, build_job_matrix_report, build_metrics_probe_report, build_ps_snapshot,
-    build_replay_report, build_spec_diff_report, build_stats_snapshot,
-    build_status_snapshot_with_array, export_artifacts, interpolation_vars_for_sweep_metadata,
-    load_sweep_manifest, parse_log_since_duration, print_logs, serialize_metrics_probe_report,
+    ArtifactExportOptions, MetricsProbeOptions, SchedulerOptions, StatsOptions,
+    build_array_status_snapshot, build_job_diff_report, build_job_matrix_report,
+    build_metrics_probe_report, build_ps_snapshot, build_replay_report, build_spec_diff_report,
+    build_stats_snapshot, build_status_snapshot_with_array, export_artifacts,
+    parse_log_since_duration, print_logs, serialize_metrics_probe_report,
     validate_metrics_probe_options,
 };
 
@@ -158,56 +157,6 @@ pub(crate) fn metrics_probe(
     Ok(())
 }
 
-pub(crate) fn score(
-    context: ResolvedContext,
-    job_id: Option<String>,
-    format: Option<OutputFormat>,
-    pue: f64,
-    gpu_tdp_w: f64,
-    cpu_watts_per_core: f64,
-) -> Result<()> {
-    let record = resolve_tracked_record(&context, job_id.as_deref())?
-        .with_context(|| tracked_job_hint(job_id.as_deref()))?;
-    let runtime_plan = load::load_runtime_plan(
-        load::LoadRequest::from_context(&context).with_path(&record.compose_file),
-    )
-    .with_context(|| {
-        format!(
-            "failed to load runtime plan for tracked job {} from {}",
-            record.job_id,
-            record.compose_file.display()
-        )
-    })?;
-    let report = build_efficiency_score_report(
-        &runtime_plan,
-        &record,
-        &EfficiencyScoreOptions {
-            scheduler: SchedulerOptions {
-                squeue_bin: context.binaries.squeue.value,
-                sacct_bin: context.binaries.sacct.value,
-            },
-            sstat_bin: context.binaries.sstat.value,
-            pue,
-            gpu_tdp_w,
-            cpu_watts_per_core,
-        },
-    )?;
-    match output::resolve_output_format(format) {
-        OutputFormat::Text => {
-            output::print_efficiency_score_report(&report)
-                .context("failed to write score output")?;
-        }
-        OutputFormat::Json => {
-            println!(
-                "{}",
-                crate::output::to_pretty_json(&output::contract::ScoreOutput::new(report))
-                    .context("failed to serialize score output")?
-            );
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn artifacts(
     context: ResolvedContext,
     job_id: Option<String>,
@@ -247,7 +196,7 @@ pub(crate) fn diff(
 ) -> Result<()> {
     let (Some(job_id_1), Some(job_id_2)) = (job_id_1, job_id_2) else {
         bail!(
-            "pairwise diff requires two tracked job ids; pass both (e.g. 'hpc-compose diff 12345 12346'), or use --across <sweep>/--jobs a,b,c for an N-way matrix"
+            "pairwise diff requires two tracked job ids; pass both (e.g. 'hpc-compose diff 12345 12346'), or use --jobs a,b,c for an N-way matrix"
         );
     };
     let left = resolve_tracked_record(&context, Some(&job_id_1))?
@@ -285,9 +234,7 @@ pub(crate) fn diff(
 /// snapshot (interpolation, resource profiles, cache default, secret
 /// redaction), so both sides are effective configs — an env-var change shows up
 /// even when the file is untouched, and a changed secret is invisible because
-/// both sides read `<redacted>`. For a sweep-trial record the trial's variable
-/// overlay is re-applied to the current side, so swept values don't surface as
-/// spec drift.
+/// both sides read `<redacted>`.
 pub(crate) fn diff_against_spec(
     context: ResolvedContext,
     job_id: Option<String>,
@@ -302,16 +249,7 @@ pub(crate) fn diff_against_spec(
             record.job_id
         );
     };
-    // A sweep trial's snapshot was minted with the trial's variable overlay;
-    // re-apply what the record carries (swept axes + the persisted reserved
-    // HPC_COMPOSE_SWEEP_* names) so the sweep itself doesn't read as drift.
-    let mut interpolation_vars = context.interpolation_vars.clone();
-    if let Some(sweep) = &record.sweep {
-        interpolation_vars.extend(interpolation_vars_for_sweep_metadata(sweep));
-    }
-    let effective_config = load::load_effective_config(
-        load::LoadRequest::from_context(&context).with_vars(&interpolation_vars),
-    )?;
+    let effective_config = load::load_effective_config(load::LoadRequest::from_context(&context))?;
     let current_yaml =
         crate::job::effective_config_snapshot_yaml(&effective_config, &context.secret_values())?;
     let mut report = build_spec_diff_report(
@@ -326,12 +264,6 @@ pub(crate) fn diff_against_spec(
             "job {} was submitted from a different compose file: {}",
             record.job_id,
             record.compose_file.display()
-        ));
-    }
-    if let Some(sweep) = &record.sweep {
-        report.notes.push(format!(
-            "job {} is a sweep trial ({}/{}); its swept variables were re-applied, so the sweep overlay itself does not appear as drift",
-            record.job_id, sweep.sweep_id, sweep.trial_id
         ));
     }
     let changed = report.has_changes();
@@ -356,11 +288,10 @@ pub(crate) fn diff_against_spec(
     Ok(())
 }
 
-/// Builds an N-way comparison matrix over either every submitted trial of a
-/// sweep (`--across`) or an explicit list of tracked job ids (`--jobs`).
+/// Builds an N-way comparison matrix over an explicit list of tracked job ids
+/// (`--jobs`).
 pub(crate) fn diff_matrix(
     context: ResolvedContext,
-    across: Option<String>,
     jobs: Vec<String>,
     format: Option<CsvOutputFormat>,
 ) -> Result<()> {
@@ -369,31 +300,10 @@ pub(crate) fn diff_matrix(
         sacct_bin: context.binaries.sacct.value.clone(),
     };
     let mut records = Vec::new();
-    let mut notes = Vec::new();
-    match across {
-        Some(sweep) => {
-            let manifest = load_sweep_manifest(&context.compose_file.value, Some(&sweep))?;
-            for trial in &manifest.trials {
-                match trial.job_id.as_deref() {
-                    Some(job_id) => {
-                        let record = resolve_tracked_record(&context, Some(job_id))?
-                            .with_context(|| format!("tracked job '{job_id}' was not found"))?;
-                        records.push(record);
-                    }
-                    None => notes.push(format!(
-                        "trial '{}' has not been submitted; skipping",
-                        trial.trial_id
-                    )),
-                }
-            }
-        }
-        None => {
-            for job_id in &jobs {
-                let record = resolve_tracked_record(&context, Some(job_id))?
-                    .with_context(|| format!("tracked job '{job_id}' was not found"))?;
-                records.push(record);
-            }
-        }
+    for job_id in &jobs {
+        let record = resolve_tracked_record(&context, Some(job_id))?
+            .with_context(|| format!("tracked job '{job_id}' was not found"))?;
+        records.push(record);
     }
     if records.len() < 2 {
         bail!(
@@ -402,9 +312,7 @@ pub(crate) fn diff_matrix(
         );
     }
 
-    let mut report = build_job_matrix_report(&records, &options);
-    // Surface any unsubmitted-trial notes alongside the builder's own notes.
-    report.notes.splice(0..0, notes);
+    let report = build_job_matrix_report(&records, &options);
 
     match output::resolve_diff_matrix_format(format) {
         CsvOutputFormat::Text => {

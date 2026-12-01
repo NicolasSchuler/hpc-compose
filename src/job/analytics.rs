@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 
-use crate::memory::{GIB, parse_memory_bytes};
+#[cfg(test)]
+use crate::memory::GIB;
+use crate::memory::parse_memory_bytes;
 
 pub(super) fn parse_tres_map(raw: &str) -> Result<BTreeMap<String, String>> {
     let mut values = BTreeMap::new();
@@ -58,32 +60,12 @@ pub(super) fn estimated_step_memory_bytes(
     max_option(max_rss, ave_rss_total)
 }
 
-pub(super) fn gpu_device_key(
-    uuid: Option<&str>,
-    node: Option<&str>,
-    index: Option<&str>,
-) -> String {
-    uuid.filter(|value| !value.trim().is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            format!(
-                "{}:{}",
-                node.unwrap_or("unknown-node"),
-                index.unwrap_or("unknown-index")
-            )
-        })
-}
-
 pub(super) fn parse_f64(raw: Option<&str>) -> Option<f64> {
     raw?.trim().parse::<f64>().ok()
 }
 
 pub(super) fn parse_u64(raw: Option<&str>) -> Option<u64> {
     raw?.trim().parse::<u64>().ok()
-}
-
-pub(super) fn format_bytes_gib(bytes: u64) -> String {
-    format!("{:.1} GiB", bytes as f64 / GIB as f64)
 }
 
 fn max_option(left: Option<u64>, right: Option<u64>) -> Option<u64> {
@@ -164,19 +146,5 @@ mod tests {
             estimated_step_memory_bytes("", "2G", "not-a-number"),
             Some(2 * GIB)
         );
-
-        assert_eq!(
-            gpu_device_key(Some("  GPU-0  "), None, Some("0")),
-            "  GPU-0  "
-        );
-        assert_eq!(
-            gpu_device_key(Some("   "), Some(" node "), Some(" 7 ")),
-            " node : 7 "
-        );
-        assert_eq!(
-            gpu_device_key(None, None, None),
-            "unknown-node:unknown-index"
-        );
-        assert_eq!(format_bytes_gib(GIB + GIB / 2), "1.5 GiB");
     }
 }

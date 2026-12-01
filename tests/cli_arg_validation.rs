@@ -3,7 +3,7 @@
 //! `src/cli/commands.rs` is ~3000 lines of clap derive definitions that
 //! llvm-cov cannot instrument and the coverage gate excludes, yet the
 //! `conflicts_with`/`requires` rules on them are real, user-facing input
-//! validation. A dropped rule (e.g. silently allowing `--rightsize` together
+//! validation. A dropped rule (e.g. silently allowing `--tree` together
 //! with `--dependencies`) would be invisible to coverage. These tests pin the
 //! parse-time rejections so such a regression fails loudly.
 //!
@@ -29,26 +29,8 @@ fn inspect_rejects_tree_with_dependencies() {
 }
 
 #[test]
-fn inspect_rejects_rightsize_with_dependencies() {
-    let stderr = arg_error(&["inspect", "--rightsize", "--dependencies"]);
-    assert!(
-        stderr.contains("cannot be used with"),
-        "expected a clap conflict error, got: {stderr}"
-    );
-}
-
-#[test]
 fn inspect_rejects_dependencies_format_without_dependencies() {
     let stderr = arg_error(&["inspect", "--dependencies-format", "dot"]);
-    assert!(
-        stderr.to_lowercase().contains("required"),
-        "expected a clap requires error, got: {stderr}"
-    );
-}
-
-#[test]
-fn inspect_rejects_job_id_without_rightsize() {
-    let stderr = arg_error(&["inspect", "--job-id", "12345"]);
     assert!(
         stderr.to_lowercase().contains("required"),
         "expected a clap requires error, got: {stderr}"

@@ -164,7 +164,6 @@ pub(crate) fn build_synthetic_service_plan(
         runtime: RuntimeConfig::default(),
         software_env: SoftwareEnvConfig::default(),
         slurm,
-        sweep: None,
         secrets: BTreeMap::new(),
         services,
     };

@@ -250,12 +250,9 @@ fn sample_snapshot() -> PsSnapshot {
                 seconds: 600,
             }),
             slurm_array: None,
-            sweep: None,
             config_snapshot_yaml: None,
             cached_artifacts: Vec::new(),
             provenance: None,
-            tags: Vec::new(),
-            notes: Vec::new(),
         },
         scheduler: SchedulerStatus {
             state: "RUNNING".into(),

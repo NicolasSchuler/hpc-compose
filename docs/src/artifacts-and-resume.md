@@ -29,7 +29,7 @@ hpc-compose artifacts -f compose.yaml
 hpc-compose artifacts -f compose.yaml --bundle checkpoints --tarball
 ```
 
-> **`export_dir` is populated only by `hpc-compose artifacts`.** Nothing runs it for you: `down` tears the job down without exporting, and `pull` only prints an `rsync` line that copies the runtime payload to your laptop (it does not touch `export_dir`). If downstream jobs read `<export_dir>/<job-id>`, run `hpc-compose artifacts` before `down`. When an `export_dir` is configured, hpc-compose surfaces this step in the "Next:" hints after `up`, `status`, and `experiment`.
+> **`export_dir` is populated only by `hpc-compose artifacts`.** Nothing runs it for you: `down` tears the job down without exporting, and `pull` only prints an `rsync` line that copies the runtime payload to your laptop (it does not touch `export_dir`). If downstream jobs read `<export_dir>/<job-id>`, run `hpc-compose artifacts` before `down`. When an `export_dir` is configured, hpc-compose surfaces this step in the "Next:" hints after `up` and `status`.
 
 `export_dir` is resolved relative to the compose file and expands `${SLURM_JOB_ID}` from tracked metadata. Named bundles are written under `<export_dir>/bundles/<bundle>/`, and provenance JSON is written under `<export_dir>/_hpc-compose/bundles/<bundle>.json`.
 

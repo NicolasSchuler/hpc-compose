@@ -11,9 +11,8 @@ use hpc_compose::context::{
     repo_root_or_cwd, resolve, write_settings,
 };
 use hpc_compose::job::{
-    CleanupMode, CleanupReport, DeepCleanupDetails, MAX_NOTE_LEN, MAX_TAG_LEN, MAX_TAGS_PER_RECORD,
-    apply_tag_changes, build_cleanup_report, build_deep_cleanup_report, run_cleanup_report,
-    run_deep_cleanup_report, validate_note_text, validate_tag,
+    CleanupMode, CleanupReport, DeepCleanupDetails, build_cleanup_report,
+    build_deep_cleanup_report, run_cleanup_report, run_deep_cleanup_report,
 };
 use hpc_compose::manpages::{check_manpages, render_manpages, write_manpages};
 use hpc_compose::planner::{
@@ -130,40 +129,6 @@ fn public_context_and_manpage_apis_work_from_integration_tests() {
     write_manpages(&man_dir).expect("write manpages");
     check_manpages(&man_dir).expect("check manpages");
     assert!(man_dir.join("hpc-compose.1").exists());
-}
-
-#[test]
-fn public_job_annotation_policy_paths_remain_compatible() {
-    let _: fn(&str) -> anyhow::Result<()> = validate_tag;
-    let _: fn(&str) -> anyhow::Result<String> = validate_note_text;
-
-    assert_eq!(MAX_TAGS_PER_RECORD, 32);
-    assert_eq!(MAX_TAG_LEN, 64);
-    assert_eq!(MAX_NOTE_LEN, 4096);
-    assert_eq!(
-        validate_tag("").expect_err("empty tag").to_string(),
-        "tag must not be empty"
-    );
-    assert_eq!(
-        validate_tag("bad tag")
-            .expect_err("unsupported tag")
-            .to_string(),
-        "tag 'bad tag' contains unsupported characters; use only letters, digits, '.', '_', and '-'"
-    );
-
-    let mut tags = vec!["zeta".to_string()];
-    apply_tag_changes(&mut tags, &["alpha".to_string()], &[]).expect("tag change");
-    assert_eq!(tags, vec!["alpha".to_string(), "zeta".to_string()]);
-    assert_eq!(
-        validate_note_text("  stable loss\n").expect("normalized note"),
-        "stable loss"
-    );
-    assert_eq!(
-        validate_note_text(" \n\t")
-            .expect_err("empty note")
-            .to_string(),
-        "note text must not be empty"
-    );
 }
 
 #[test]

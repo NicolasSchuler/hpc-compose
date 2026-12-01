@@ -1,5 +1,5 @@
 //! Shared SSH connection-multiplexing helpers for the laptop-facing commands
-//! (`reach`, `pull`, `experiment`). Emitting identical ControlMaster options
+//! (`reach`, `pull`, `notebook`). Emitting identical ControlMaster options
 //! everywhere keeps a per-session OTP/2FA prompt down to a single
 //! authentication that is then reused across tunnels and transfers.
 

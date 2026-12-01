@@ -9,7 +9,7 @@
 //! Most leaks use a **flatten envelope** ([`flatten_envelope!`]): the envelope
 //! prepends `schema_version` and `#[serde(flatten)]`s the report, so existing
 //! fields keep their exact bytes (guarded by
-//! [`tests::score_output_only_prepends_schema_version`]). A few commands emit a
+//! [`tests::clean_output_only_prepends_schema_version`]). A few commands emit a
 //! bare JSON array or a record that already carries its own version
 //! (`cache list`, `rendezvous list`, `rendezvous resolve`, `metrics-probe`);
 //! those stay byte-unchanged and only register a published schema — wrapping
@@ -28,9 +28,9 @@ use serde::Serialize;
 use hpc_compose::cache::CacheEntryManifest;
 use hpc_compose::diagnostics::{GroupedReport, Notice};
 use hpc_compose::job::{
-    ArtifactExportReport, CheckpointHistory, CleanupReport, EfficiencyScoreReport, JobDiffReport,
-    JobInventoryScan, JobMatrixReport, MetricsProbeReport, PsSnapshot, ReplayReport,
-    RightsizeReport, SpecDiffReport, StatsSnapshot, StatusSnapshot,
+    ArtifactExportReport, CheckpointHistory, CleanupReport, JobDiffReport, JobInventoryScan,
+    JobMatrixReport, MetricsProbeReport, PsSnapshot, ReplayReport, SpecDiffReport, StatsSnapshot,
+    StatusSnapshot,
 };
 use hpc_compose::prepare::PrepareSummary;
 use hpc_compose::rendezvous::{RendezvousPruneReport, RendezvousRecord};
@@ -73,11 +73,6 @@ macro_rules! flatten_envelope {
     };
 }
 
-flatten_envelope!(
-    /// `score` post-run efficiency report (`--format json`).
-    ScoreOutput,
-    EfficiencyScoreReport
-);
 flatten_envelope!(
     /// `jobs list` / `ls` tracked-job inventory (`--format json`).
     JobListOutput,
@@ -154,11 +149,6 @@ flatten_envelope!(
     GroupedReport
 );
 flatten_envelope!(
-    /// `spec inspect --rightsize` right-sizing report (`--format json`).
-    RightsizeOutput,
-    RightsizeReport
-);
-flatten_envelope!(
     /// `weather` cluster weather report (`--format json`).
     WeatherOutput,
     WeatherReport
@@ -189,7 +179,6 @@ macro_rules! output_schemas {
 }
 
 output_schemas! {
-    "score" => ScoreOutput,
     "jobs-list" => JobListOutput,
     "status" => StatusOutput,
     "ps" => PsOutput,
@@ -205,7 +194,6 @@ output_schemas! {
     "prepare" => PrepareOutput,
     "preflight" => PreflightOutput,
     "doctor" => DoctorOutput,
-    "rightsize" => RightsizeOutput,
     "weather" => WeatherOutput,
     // Owned DTOs with their own `schema_version` field (registered directly).
     "validate" => ValidateOutput,
@@ -224,24 +212,11 @@ output_schemas! {
     "spec-config" => EffectiveComposeConfig,
     "spec-inspect" => RuntimePlan,
     // Command output DTOs (each carries its own `schema_version` field).
-    "sweep-submit" => super::sweep::SweepSubmitOutput<'static>,
-    "sweep-status" => crate::commands::runtime::sweep::SweepStatusOutput,
-    "sweep-list" => super::sweep::SweepListOutput,
-    "sweep-observe" => crate::commands::runtime::sweep::SweepObserveOutput,
-    "sweep-stop" => super::sweep::SweepStopOutput,
-    "sweep-results" => crate::commands::runtime::sweep::SweepResultsOutput,
-    "sweep-score" => crate::commands::runtime::sweep::SweepScoreOutput,
-    "sweep-stats" => super::sweep::SweepStatsOutput,
     "doctor-mpi-smoke" => crate::commands::doctor::MpiSmokeJsonOutput,
     "doctor-fabric-smoke" => crate::commands::doctor::FabricSmokeJsonOutput,
     "doctor-readiness" => super::doctor::ReadinessDoctorOutput,
     "doctor-cluster-report" => super::doctor::ClusterReportJsonOutput<'static>,
     "diagnostic-notice" => Notice,
-    "experiment" => super::runtime::ExperimentShowOutput,
-    "experiment-bundle" => hpc_compose::job::ExperimentBundleManifest,
-    "experiment-tag" => super::runtime::ExperimentTagOutput,
-    "experiment-note" => super::runtime::ExperimentNoteOutput,
-    "germinate" => super::runtime::GerminateOutput<'static>,
     "when" => super::runtime::WhenSubmitOutput<'static>,
     "test" => crate::commands::runtime::SmokeTestOutput,
     "pull" => super::runtime::PullOutput,
@@ -405,8 +380,6 @@ mod contract_gen {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use hpc_compose::job::EfficiencyScoreConfidence;
-
     use super::contract_gen::{
         DEFAULT_OUTPUT_SCHEMA_DIR, check_output_schemas, write_output_schemas,
     };
@@ -416,23 +389,19 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(DEFAULT_OUTPUT_SCHEMA_DIR)
     }
 
-    fn sample_score_report() -> EfficiencyScoreReport {
-        EfficiencyScoreReport {
-            job_id: "12345".to_string(),
-            scheduler_state: "COMPLETED".to_string(),
-            scheduler_source: "sacct".to_string(),
-            complete: true,
-            score: 72,
-            grade: "B".to_string(),
-            components: Vec::new(),
-            energy_kwh: Some(1.5),
-            energy_basis: "measured".to_string(),
-            confidence: EfficiencyScoreConfidence::High,
-            tips: vec!["raise ntasks".to_string()],
-            sources: vec!["sacct".to_string()],
-            notes: Vec::new(),
-            telemetry_coverage: Vec::new(),
-            confidence_notes: Vec::new(),
+    fn sample_cleanup_report() -> CleanupReport {
+        CleanupReport {
+            compose_file: PathBuf::from("compose.yaml"),
+            mode: "age".to_string(),
+            dry_run: true,
+            removed_job_ids: vec!["12345".to_string()],
+            kept_job_ids: vec!["67890".to_string()],
+            latest_pointer_job_id_before: Some("12345".to_string()),
+            latest_job_id_before: Some("12345".to_string()),
+            latest_job_id_after: Some("67890".to_string()),
+            total_bytes_reclaimed: Some(2_048),
+            jobs: Vec::new(),
+            deep: None,
         }
     }
 
@@ -441,11 +410,10 @@ mod tests {
     /// report except for a single inserted `schema_version` line. If serde ever
     /// reorders flattened fields this fails loudly.
     #[test]
-    fn score_output_only_prepends_schema_version() {
-        let report = sample_score_report();
+    fn clean_output_only_prepends_schema_version() {
+        let report = sample_cleanup_report();
         let raw = serde_json::to_string_pretty(&report).expect("raw");
-        let wrapped =
-            serde_json::to_string_pretty(&ScoreOutput::new(report.clone())).expect("wrapped");
+        let wrapped = serde_json::to_string_pretty(&CleanOutput::new(report)).expect("wrapped");
         let expected = raw.replacen("{\n", "{\n  \"schema_version\": 1,\n", 1);
         assert_eq!(wrapped, expected);
     }
@@ -553,8 +521,6 @@ mod tests {
             "rendezvous-resolve",
             "render",
             "replay",
-            "rightsize",
-            "score",
             "spec-config",
             "spec-inspect",
             "stats",
@@ -568,12 +534,7 @@ mod tests {
             "doctor-fabric-smoke",
             "doctor-mpi-smoke",
             "doctor-readiness",
-            "experiment",
-            "experiment-bundle",
-            "experiment-note",
-            "experiment-tag",
             "explain",
-            "germinate",
             "lint",
             "notebook",
             "notebook-dry-run",
@@ -581,14 +542,6 @@ mod tests {
             "pull",
             "reach",
             "rendezvous-register",
-            "sweep-list",
-            "sweep-observe",
-            "sweep-results",
-            "sweep-score",
-            "sweep-stats",
-            "sweep-status",
-            "sweep-stop",
-            "sweep-submit",
             "test",
             "vars",
             "when",

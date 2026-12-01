@@ -71,7 +71,7 @@ pub struct Cli {
     pub command: Commands,
 }
 
-/// Common runtime launch flags shared across `up`, `germinate`, `test`, `dev`,
+/// Common runtime launch flags shared across `up`, `test`, `dev`,
 /// `tmux`, `when`, `alloc`, and `run`.
 #[derive(Debug, clap::Args)]
 pub struct RuntimeLaunchArgs {
@@ -131,7 +131,7 @@ pub struct RuntimeLaunchArgs {
 }
 
 /// The `--remote[=HOST]` follow-up delegation flag shared by the read-only
-/// inspection commands (`status`, `stats`, `score`, `pull`, `logs`, `ps`). Runs
+/// inspection commands (`status`, `stats`, `pull`, `logs`, `ps`). Runs
 /// the command on the login node's staged checkout from a prior `up --remote`.
 /// (`up`'s own `--remote` has different help and delegation semantics, so it
 /// keeps its own field rather than flattening this.)
@@ -478,19 +478,13 @@ pub enum Commands {
         file: Option<PathBuf>,
         #[arg(
             long,
-            conflicts_with_all = ["rightsize", "dependencies"],
+            conflicts_with = "dependencies",
             help = "Show services as a dependency tree"
         )]
         tree: bool,
         #[arg(
             long,
-            conflicts_with = "dependencies",
-            help = "Compare requests with tracked usage; suggest reductions only with successful, attributed evidence"
-        )]
-        rightsize: bool,
-        #[arg(
-            long,
-            conflicts_with_all = ["tree", "rightsize"],
+            conflicts_with = "tree",
             help = "Show the normalized service dependency graph"
         )]
         dependencies: bool,
@@ -503,37 +497,6 @@ pub enum Commands {
             help = "Dependency graph output format"
         )]
         dependencies_format: DependencyOutputFormat,
-        #[arg(
-            long,
-            requires = "rightsize",
-            value_name = "JOB_ID",
-            help = "Tracked Slurm job id to right-size instead of the latest recorded submission"
-        )]
-        job_id: Option<String>,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sstat",
-            help_heading = "Tool overrides",
-            help = "Path to the sstat executable for --rightsize"
-        )]
-        sstat_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "squeue",
-            help_heading = "Tool overrides",
-            help = "Path to the squeue executable for --rightsize"
-        )]
-        squeue_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sacct",
-            help_heading = "Tool overrides",
-            help = "Path to the sacct executable for --rightsize"
-        )]
-        sacct_bin: String,
         #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
         format: Option<OutputFormat>,
     },
@@ -577,7 +540,7 @@ pub enum Commands {
         #[arg(
             long,
             value_name = "COMMAND",
-            help = "Print the JSON Schema for a command's --format json output (e.g. score, jobs-list)"
+            help = "Print the JSON Schema for a command's --format json output (e.g. status, jobs-list)"
         )]
         output: Option<String>,
     },
@@ -937,117 +900,6 @@ pub enum Commands {
             help = "With --remote, bootstrap/upgrade hpc-compose on the login node before delegating: auto installs the newest release when it is missing or older than the local version, force always reinstalls, never only probes and errors (override with HPC_COMPOSE_REMOTE_INSTALL)"
         )]
         remote_install: RemoteInstallMode,
-    },
-    #[command(
-        display_order = 112,
-        about = "Submit and inspect hyperparameter sweeps",
-        long_about = "Expand an embedded top-level sweep block into independent tracked Slurm submissions, then aggregate their tracked scheduler and runtime state.",
-        after_help = SWEEP_HELP
-    )]
-    Sweep {
-        #[command(subcommand)]
-        command: SweepCommands,
-    },
-    #[command(
-        display_order = 111,
-        about = "Submit a short canary run and recommend resource settings",
-        long_about = "Submit a minimized Slurm canary allocation, force metrics sampling on, wait for it to finish, then compare observed usage against the original compose request. Reduction candidates require successful final accounting and sufficient attributed measurements; unavailable evidence yields observations and reasons without a resource patch. Successful canary candidates remain low confidence and never reduce walltime."
-    )]
-    Germinate {
-        #[command(flatten)]
-        launch: RuntimeLaunchArgs,
-        #[arg(
-            long,
-            value_name = "OUTPUT",
-            help = "Write the rendered canary script to this path before submission"
-        )]
-        script_out: Option<PathBuf>,
-        #[arg(
-            long,
-            value_name = "TIME",
-            default_value = "00:01:00",
-            help = "Walltime for the canary allocation"
-        )]
-        canary_time: String,
-        #[arg(
-            long,
-            value_name = "SECONDS",
-            default_value_t = 5,
-            help = "Metrics sampler interval forced into the canary plan"
-        )]
-        metrics_interval: u64,
-        #[arg(
-            long,
-            value_name = "DURATION",
-            default_value = "30m",
-            help = "Give up if the canary remains non-terminal for this long"
-        )]
-        timeout: String,
-        #[arg(
-            long,
-            value_name = "CPUS",
-            default_value_t = 1,
-            help = "Minimum canary CPUs per task"
-        )]
-        min_cpus: u32,
-        #[arg(
-            long,
-            value_name = "MEM",
-            default_value = "1G",
-            help = "Minimum canary memory"
-        )]
-        min_mem: String,
-        #[arg(
-            long,
-            value_name = "GPUS",
-            default_value_t = 1,
-            help = "Minimum canary GPU count when the original plan requests GPUs"
-        )]
-        min_gpus: u32,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sbatch",
-            help_heading = "Tool overrides",
-            help = "Path to the sbatch executable"
-        )]
-        sbatch_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "srun",
-            help_heading = "Tool overrides",
-            help = "Path to the srun executable"
-        )]
-        srun_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "squeue",
-            help_heading = "Tool overrides",
-            help = "Path to the squeue executable"
-        )]
-        squeue_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sacct",
-            help_heading = "Tool overrides",
-            help = "Path to the sacct executable"
-        )]
-        sacct_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sstat",
-            help_heading = "Tool overrides",
-            help = "Path to the sstat executable"
-        )]
-        sstat_bin: String,
-        #[arg(long, help = "Render the canary script without submitting it")]
-        dry_run: bool,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
     },
     #[command(
         name = "test",
@@ -1461,7 +1313,7 @@ pub enum Commands {
     #[command(
         display_order = 250,
         about = "Show tracked runtime metrics and step stats",
-        long_about = "Read tracked metrics and Slurm step statistics for a submitted job. Prefer machine-readable formats when integrating with dashboards or experiment tooling.",
+        long_about = "Read tracked metrics and Slurm step statistics for a submitted job. Prefer machine-readable formats when integrating with dashboards or scripts.",
         after_help = STATS_HELP
     )]
     Stats {
@@ -1478,13 +1330,6 @@ pub enum Commands {
             help = "Tracked Slurm job id to inspect instead of the latest recorded submission"
         )]
         job_id: Option<String>,
-        #[arg(
-            long,
-            value_name = "ID",
-            conflicts_with = "job_id",
-            help = "Aggregate per-trial stats over all trials of this sweep id instead of a single job"
-        )]
-        sweep: Option<String>,
         #[command(flatten)]
         remote: RemoteArgs,
         #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
@@ -1543,82 +1388,9 @@ pub enum Commands {
         compare_nvidia_smi: bool,
     },
     #[command(
-        display_order = 252,
-        about = "Score tracked job resource efficiency",
-        long_about = "Compute a post-run 0-100 efficiency score for a tracked Slurm job from GPU sampler history, memory usage, active compute time, accounting, and best-effort energy estimates.",
-        after_help = SCORE_HELP
-    )]
-    Score {
-        #[arg(value_name = "JOB_ID", help = "Tracked Slurm job id to score")]
-        job_id: Option<String>,
-        #[arg(
-            long,
-            value_name = "ID",
-            conflicts_with = "job_id",
-            help = "Score every trial of this sweep id instead of a single job"
-        )]
-        sweep: Option<String>,
-        #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
-        #[command(flatten)]
-        remote: RemoteArgs,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-        #[arg(
-            long,
-            value_name = "FLOAT",
-            default_value_t = 1.20,
-            help = "Power usage effectiveness multiplier for kWh estimates"
-        )]
-        pue: f64,
-        #[arg(
-            long,
-            value_name = "WATTS",
-            default_value_t = 300.0,
-            help = "Fallback GPU TDP in watts when sampler power is unavailable"
-        )]
-        gpu_tdp_w: f64,
-        #[arg(
-            long,
-            value_name = "WATTS",
-            default_value_t = 8.0,
-            help = "Fallback CPU watts per allocated core for energy estimates"
-        )]
-        cpu_watts_per_core: f64,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sstat",
-            help_heading = "Tool overrides",
-            help = "Path to the sstat executable"
-        )]
-        sstat_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "squeue",
-            help_heading = "Tool overrides",
-            help = "Path to the squeue executable"
-        )]
-        squeue_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sacct",
-            help_heading = "Tool overrides",
-            help = "Path to the sacct executable"
-        )]
-        sacct_bin: String,
-    },
-    #[command(
         display_order = 255,
         about = "Compare two tracked job submissions",
-        long_about = "Compare tracked submission metadata, effective config snapshots, selected resource settings, and observed outcomes between two jobs. With --across <SWEEP_ID> or --jobs <a,b,c> the comparison becomes an N-way matrix (one column per run, one row per field that differs in at least one run). With --against-spec the current compose file's effective config (interpolated and profile-merged, so an environment-variable change shows up even when the file is untouched) is compared against the config snapshot recorded on a tracked run — a pre-submit \"what changed since job X\" check. Secret values are redacted on both sides of that comparison, so a changed secret does not appear as a change.",
+        long_about = "Compare tracked submission metadata, effective config snapshots, selected resource settings, and observed outcomes between two jobs. With --jobs <a,b,c> the comparison becomes an N-way matrix (one column per run, one row per field that differs in at least one run). With --against-spec the current compose file's effective config (interpolated and profile-merged, so an environment-variable change shows up even when the file is untouched) is compared against the config snapshot recorded on a tracked run — a pre-submit \"what changed since job X\" check. Secret values are redacted on both sides of that comparison, so a changed secret does not appear as a change.",
         after_help = DIFF_HELP
     )]
     Diff {
@@ -1628,22 +1400,15 @@ pub enum Commands {
         job_id_2: Option<String>,
         #[arg(
             long,
-            value_name = "SWEEP_ID",
-            conflicts_with_all = ["job_id_1", "job_id_2", "jobs"],
-            help = "Compare every submitted trial of this sweep id as an N-way matrix"
-        )]
-        across: Option<String>,
-        #[arg(
-            long,
             value_name = "JOB_IDS",
             value_delimiter = ',',
-            conflicts_with_all = ["job_id_1", "job_id_2", "across"],
+            conflicts_with_all = ["job_id_1", "job_id_2"],
             help = "Compare these tracked job ids as an N-way matrix (comma-separated)"
         )]
         jobs: Vec<String>,
         #[arg(
             long,
-            conflicts_with_all = ["job_id_1", "job_id_2", "across", "jobs"],
+            conflicts_with_all = ["job_id_1", "job_id_2", "jobs"],
             help = "Compare the current compose file's effective config against a tracked run's recorded snapshot"
         )]
         against_spec: bool,
@@ -2624,16 +2389,6 @@ pub enum Commands {
         sacct_bin: String,
     },
     #[command(
-        display_order = 256,
-        about = "Aggregate, tag, and annotate one tracked run",
-        long_about = "Work with a single tracked run's record. `show` is a read-only aggregation: scheduler status, the post-run efficiency score, the artifact manifest, and submit-time provenance in one object, contacting the scheduler only as much as `status`/`score` already do (squeue, terminal-only sacct/sstat). `tag` and `note` attach labels and timestamped observations to the tracked record; they contact no scheduler and rewrite only that record. Nothing here submits, cancels, exports, or opens a connection.",
-        after_help = EXPERIMENT_HELP
-    )]
-    Experiment {
-        #[command(subcommand)]
-        command: ExperimentCommands,
-    },
-    #[command(
         display_order = 480,
         about = "Generate shell completions",
         long_about = "Generate shell completion scripts for the supported shells.",
@@ -2656,8 +2411,6 @@ pub enum CompletionValueKind {
     Resources,
     Service,
     JobId,
-    Tag,
-    SweepId,
     Bundle,
 }
 
@@ -3049,480 +2802,7 @@ pub enum JobsCommands {
             help = "Include recursive disk-usage totals for tracked job paths"
         )]
         disk_usage: bool,
-        #[arg(
-            long,
-            value_name = "TAG",
-            help = "Only list jobs carrying this tag; repeat to require every given tag"
-        )]
-        tag: Vec<String>,
         #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
         format: Option<OutputFormat>,
-    },
-}
-
-/// Subcommands for the `experiment` run-tracking family: the read-only `show`
-/// aggregator plus tracked-record annotation (`tag`, `note`).
-#[derive(Debug, Subcommand)]
-pub enum ExperimentCommands {
-    #[command(
-        about = "Show one tracked run aggregated into a single object",
-        long_about = "Aggregate a single tracked run's scheduler status, post-run efficiency score, artifact manifest, and submit-time provenance into one read-only object. Defaults to the latest tracked run when no job id is given. Static-safe: contacts the scheduler only as much as `status`/`score` already do and writes nothing.",
-        after_help = EXPERIMENT_SHOW_HELP
-    )]
-    Show {
-        #[arg(
-            value_name = "JOB_ID",
-            help = "Tracked Slurm job id to aggregate; defaults to the latest tracked run"
-        )]
-        job_id: Option<String>,
-        #[arg(short = 'f', long, value_name = "FILE", help = FILE_ARG_HELP)]
-        file: Option<PathBuf>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-        #[arg(
-            long,
-            value_name = "FLOAT",
-            default_value_t = 1.20,
-            help = "Power usage effectiveness multiplier for the embedded efficiency report"
-        )]
-        pue: f64,
-        #[arg(
-            long,
-            value_name = "WATTS",
-            default_value_t = 300.0,
-            help = "Fallback GPU TDP in watts when sampler power is unavailable"
-        )]
-        gpu_tdp_w: f64,
-        #[arg(
-            long,
-            value_name = "WATTS",
-            default_value_t = 8.0,
-            help = "Fallback CPU watts per allocated core for energy estimates"
-        )]
-        cpu_watts_per_core: f64,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sstat",
-            help_heading = "Tool overrides",
-            help = "Path to the sstat executable"
-        )]
-        sstat_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "squeue",
-            help_heading = "Tool overrides",
-            help = "Path to the squeue executable"
-        )]
-        squeue_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sacct",
-            help_heading = "Tool overrides",
-            help = "Path to the sacct executable"
-        )]
-        sacct_bin: String,
-    },
-    #[command(
-        about = "Write a reproducibility bundle for one tracked run",
-        long_about = "Write a local directory containing one tracked run's aggregate status, submission record, submit-time config snapshot, submitted script, checkpoint history, provenance, artifact manifest, and optionally artifact payload. Defaults to the latest tracked run when no job id is given. It does not submit, cancel, export from the cluster, or mutate tracked job records.",
-        after_help = EXPERIMENT_BUNDLE_HELP
-    )]
-    Bundle {
-        #[arg(
-            value_name = "JOB_ID",
-            help = "Tracked Slurm job id to bundle; defaults to the latest tracked run"
-        )]
-        job_id: Option<String>,
-        #[arg(short = 'f', long, value_name = "FILE", help = FILE_ARG_HELP)]
-        file: Option<PathBuf>,
-        #[arg(
-            long,
-            value_name = "DIR",
-            default_value = ".",
-            help = "Directory in which to create hpc-compose-bundle-<JOB_ID>"
-        )]
-        into: PathBuf,
-        #[arg(long, help = "Also create hpc-compose-bundle-<JOB_ID>.tar.gz")]
-        tarball: bool,
-        #[arg(
-            long,
-            help = "Copy artifact payload into artifacts/payload/ in addition to metadata"
-        )]
-        include_artifacts: bool,
-        #[arg(
-            long = "bundle",
-            value_name = "NAME",
-            help = "Artifact payload bundle to copy when --include-artifacts is set; may be repeated"
-        )]
-        bundles: Vec<String>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-    },
-    #[command(
-        about = "Add or remove short labels on a tracked run",
-        long_about = "Attach short labels (\"baseline\", \"lr-bug\") to a tracked job record. Tags are a sorted set: adding an existing tag or removing an absent one is a no-op. Defaults to the latest tracked run when no --job-id is given. Contacts no scheduler; only the tracked record (and its latest-pointer duplicate, when it names this job) is rewritten.",
-        after_help = EXPERIMENT_TAG_HELP
-    )]
-    Tag {
-        #[arg(
-            value_name = "TAG",
-            help = "Tags to add; may be omitted when only removing"
-        )]
-        tags: Vec<String>,
-        #[arg(
-            long,
-            value_name = "TAG",
-            help = "Tag to remove; repeat for multiple tags"
-        )]
-        remove: Vec<String>,
-        #[arg(
-            long,
-            value_name = "JOB_ID",
-            help = "Tracked Slurm job id to tag; defaults to the latest tracked run"
-        )]
-        job_id: Option<String>,
-        #[arg(short = 'f', long, value_name = "FILE", help = FILE_ARG_HELP)]
-        file: Option<PathBuf>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-    },
-    #[command(
-        about = "Append a timestamped note to a tracked run",
-        long_about = "Append one timestamped observation to a tracked job record. Notes are append-only and shown by `experiment show`. Defaults to the latest tracked run when no --job-id is given. Contacts no scheduler; only the tracked record (and its latest-pointer duplicate, when it names this job) is rewritten.",
-        after_help = EXPERIMENT_NOTE_HELP
-    )]
-    Note {
-        #[arg(value_name = "TEXT", help = "Note text to append")]
-        text: String,
-        #[arg(
-            long,
-            value_name = "JOB_ID",
-            help = "Tracked Slurm job id to annotate; defaults to the latest tracked run"
-        )]
-        job_id: Option<String>,
-        #[arg(short = 'f', long, value_name = "FILE", help = FILE_ARG_HELP)]
-        file: Option<PathBuf>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum SweepCommands {
-    #[command(
-        about = "Submit all trials in an embedded sweep",
-        long_about = "Expand the top-level sweep block, render one batch script per trial, submit each trial as an independent Slurm job, and persist a sweep manifest.",
-        after_help = SWEEP_SUBMIT_HELP
-    )]
-    Submit {
-        #[arg(short = 'f', long, value_name = "FILE", help = FILE_ARG_HELP)]
-        file: Option<PathBuf>,
-        #[arg(
-            long,
-            help = "Validate and print the expanded trials without writing scripts or submitting jobs"
-        )]
-        dry_run: bool,
-        #[arg(
-            long,
-            value_name = "N",
-            help = "Maximum number of trials allowed for this submission; defaults to 100"
-        )]
-        max_trials: Option<usize>,
-        #[arg(long, help = "Skip image preparation and reuse existing artifacts")]
-        skip_prepare: bool,
-        #[arg(
-            long,
-            help = "Refresh imported and prepared artifacts before submission"
-        )]
-        force_rebuild: bool,
-        #[arg(long, help = "Skip the preflight phase before submission")]
-        no_preflight: bool,
-        #[arg(
-            long,
-            help = "Re-drive an existing sweep manifest, submitting only trials that never got a job (failed or unattempted); already-submitted trials are left untouched"
-        )]
-        resume: bool,
-        #[arg(
-            long,
-            value_name = "ID",
-            requires = "resume",
-            help = "Sweep id to resume; defaults to the latest sweep (requires --resume)"
-        )]
-        sweep_id: Option<String>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sbatch",
-            help_heading = "Tool overrides",
-            help = "Path to the sbatch executable"
-        )]
-        sbatch_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "srun",
-            help_heading = "Tool overrides",
-            help = "Path to the srun executable"
-        )]
-        srun_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "scontrol",
-            help_heading = "Tool overrides",
-            help = "Path to the scontrol executable"
-        )]
-        scontrol_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "enroot",
-            help_heading = "Tool overrides",
-            help = "Path to the enroot executable"
-        )]
-        enroot_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "apptainer",
-            help_heading = "Tool overrides",
-            help = "Path to the apptainer executable"
-        )]
-        apptainer_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "singularity",
-            help_heading = "Tool overrides",
-            help = "Path to the singularity executable"
-        )]
-        singularity_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "huggingface-cli",
-            help_heading = "Tool overrides",
-            help = "Path to the huggingface-cli executable used by hf:// stage-in trials"
-        )]
-        huggingface_cli_bin: String,
-    },
-    #[command(
-        about = "Show aggregated tracked state for one sweep",
-        long_about = "Load a persisted sweep manifest and query tracked scheduler/runtime state for each submitted trial.",
-        after_help = SWEEP_STATUS_HELP
-    )]
-    Status {
-        #[arg(short = 'f', long, value_name = "FILE", help = FILE_ARG_HELP)]
-        file: Option<PathBuf>,
-        #[arg(
-            long,
-            value_name = "ID",
-            help = "Sweep id to inspect; defaults to the latest sweep"
-        )]
-        sweep_id: Option<String>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "squeue",
-            help_heading = "Tool overrides",
-            help = "Path to the squeue executable"
-        )]
-        squeue_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sacct",
-            help_heading = "Tool overrides",
-            help = "Path to the sacct executable"
-        )]
-        sacct_bin: String,
-    },
-    #[command(
-        about = "List persisted sweeps for a compose file",
-        long_about = "List sweep manifests stored under the compose file's .hpc-compose/sweeps directory without querying the scheduler.",
-        after_help = SWEEP_LIST_HELP
-    )]
-    List {
-        #[arg(short = 'f', long, value_name = "FILE", help = FILE_ARG_HELP)]
-        file: Option<PathBuf>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-    },
-    #[command(
-        about = "Parse and rank trial objectives for one sweep",
-        long_about = "Read each terminal trial's objective (from a log regex or JSON artifact), write it back to the sweep manifest, and print a ranked table. With --watch --stop-when, poll until the objective condition is met and then stop the sweep.",
-        after_help = SWEEP_OBSERVE_HELP
-    )]
-    Observe {
-        #[arg(short = 'f', long, value_name = "FILE", help = FILE_ARG_HELP)]
-        file: Option<PathBuf>,
-        #[arg(
-            long,
-            value_name = "ID",
-            help = "Sweep id to observe; defaults to the latest sweep"
-        )]
-        sweep_id: Option<String>,
-        #[arg(
-            long,
-            help = "Poll until a terminal trial satisfies --stop-when, then stop the sweep"
-        )]
-        watch: bool,
-        #[arg(
-            long,
-            value_name = "EXPR",
-            requires = "watch",
-            help = "Stop condition, e.g. `objective < 0.05` or `objective > 0.9` (matches the sweep.objective.direction)"
-        )]
-        stop_when: Option<String>,
-        #[arg(
-            long,
-            value_name = "DURATION",
-            default_value = "30s",
-            requires = "watch",
-            help = "Polling interval for --watch"
-        )]
-        poll_interval: String,
-        #[arg(
-            long,
-            value_name = "DURATION",
-            requires = "watch",
-            help = "Give up watching after this duration; 0s watches without a deadline"
-        )]
-        timeout: Option<String>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-        #[arg(
-            long,
-            help = "Print a post-hoc scaling report (objective vs sweep.objective.scaling_axis: log-log slope + efficiency table) over terminal trials"
-        )]
-        scaling: bool,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "squeue",
-            help_heading = "Tool overrides",
-            help = "Path to the squeue executable"
-        )]
-        squeue_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sacct",
-            help_heading = "Tool overrides",
-            help = "Path to the sacct executable"
-        )]
-        sacct_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "scancel",
-            help_heading = "Tool overrides",
-            help = "Path to the scancel executable (used by --watch --stop-when)"
-        )]
-        scancel_bin: String,
-    },
-    #[command(
-        about = "Cancel all non-terminal trials of one sweep",
-        long_about = "Cancel every still-running or pending trial in a sweep via scancel and record the stop on the manifest. Use after `sweep observe` to realize early termination once an objective threshold is met.",
-        after_help = SWEEP_STOP_HELP
-    )]
-    Stop {
-        #[arg(short = 'f', long, value_name = "FILE", help = FILE_ARG_HELP)]
-        file: Option<PathBuf>,
-        #[arg(
-            long,
-            value_name = "ID",
-            help = "Sweep id to stop; defaults to the latest sweep"
-        )]
-        sweep_id: Option<String>,
-        #[arg(long, help = "Skip the interactive confirmation prompt")]
-        yes: bool,
-        #[arg(
-            long,
-            value_name = "REASON",
-            help = "Free-form stop reason recorded on the manifest"
-        )]
-        reason: Option<String>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "squeue",
-            help_heading = "Tool overrides",
-            help = "Path to the squeue executable"
-        )]
-        squeue_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sacct",
-            help_heading = "Tool overrides",
-            help = "Path to the sacct executable"
-        )]
-        sacct_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "scancel",
-            help_heading = "Tool overrides",
-            help = "Path to the scancel executable"
-        )]
-        scancel_bin: String,
-    },
-    #[command(
-        about = "Tabulate per-trial results for one sweep",
-        long_about = "Read a persisted sweep manifest and print one tidy row per trial (each sweep variable as its own column, status, and parsed objective) as text, JSON, or CSV. Read-only: unlike `sweep observe`, it never writes objective state back to the manifest.",
-        after_help = SWEEP_RESULTS_HELP
-    )]
-    Results {
-        #[arg(short = 'f', long, value_name = "FILE", help = FILE_ARG_HELP)]
-        file: Option<PathBuf>,
-        #[arg(
-            long,
-            value_name = "ID",
-            help = "Sweep id to tabulate; defaults to the latest sweep"
-        )]
-        sweep_id: Option<String>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<CsvOutputFormat>,
-        #[arg(
-            long,
-            value_name = "METRIC",
-            value_delimiter = ',',
-            help = "Extra per-trial columns: score, energy (comma-separated)"
-        )]
-        include: Vec<String>,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "squeue",
-            help_heading = "Tool overrides",
-            help = "Path to the squeue executable"
-        )]
-        squeue_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sacct",
-            help_heading = "Tool overrides",
-            help = "Path to the sacct executable"
-        )]
-        sacct_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sstat",
-            help_heading = "Tool overrides",
-            help = "Path to the sstat executable"
-        )]
-        sstat_bin: String,
     },
 }

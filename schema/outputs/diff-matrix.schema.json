@@ -132,16 +132,6 @@
           "const": "run"
         },
         {
-          "description": "A short right-sizing probe submitted by `germinate`.",
-          "type": "string",
-          "const": "canary"
-        },
-        {
-          "description": "One trial submitted by `sweep submit`.",
-          "type": "string",
-          "const": "sweep_trial"
-        },
-        {
           "description": "A tracked interactive notebook server submitted by `notebook`.",
           "type": "string",
           "const": "notebook"

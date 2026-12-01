@@ -8,13 +8,13 @@ Apply the highest matching authorization tier. `sensitive-output` is an independ
 
 May run automatically when its independent sensitive-output guard is also satisfied.
 
-`cache`, `cache inspect`, `cache list`, `checkpoints`, `completions`, `config`, `context`, `debug`, `diff`, `doctor`, `doctor fabric-smoke`, `doctor mpi-smoke`, `doctor readiness`, `experiment`, `experiment show`, `explain`, `inspect`, `jobs`, `jobs list`, `lint`, `logs`, `plan`, `preflight`, `ps`, `pull`, `reach`, `render`, `rendezvous`, `rendezvous list`, `rendezvous resolve`, `replay`, `schema`, `score`, `stats`, `status`, `sweep`, `sweep list`, `sweep results`, `sweep status`, `validate`, `watch`, `weather`, `workspace`.
+`cache`, `cache inspect`, `cache list`, `checkpoints`, `completions`, `config`, `context`, `debug`, `diff`, `doctor`, `doctor fabric-smoke`, `doctor mpi-smoke`, `doctor readiness`, `explain`, `inspect`, `jobs`, `jobs list`, `lint`, `logs`, `plan`, `preflight`, `ps`, `pull`, `reach`, `render`, `rendezvous`, `rendezvous list`, `rendezvous resolve`, `replay`, `schema`, `stats`, `status`, `validate`, `watch`, `weather`, `workspace`.
 
 ## 2. `scoped-local-mutation`
 
 Requires authorization for the named local write scope.
 
-`artifacts`, `doctor cluster-report`, `experiment bundle`, `experiment note`, `experiment tag`, `notebook promote`, `sweep observe`, `workspace status`.
+`artifacts`, `doctor cluster-report`, `notebook promote`, `workspace status`.
 
 ## 3. `explicit-runtime-or-external-mutation`
 
@@ -26,13 +26,13 @@ Requires explicit authorization before executing workload code or changing an ex
 
 Requires explicit authorization for scheduler submission, allocation, or quota consumption.
 
-`alloc`, `germinate`, `notebook`, `run`, `shell`, `sweep submit`, `up`, `when`.
+`alloc`, `notebook`, `run`, `shell`, `up`, `when`.
 
 ## 5. `explicit-destructive`
 
 Requires explicit authorization for deletion, cancellation, requeue, or other destructive mutation.
 
-`cache prune`, `cancel`, `clean`, `down`, `rendezvous prune`, `sweep stop`, `workspace release`.
+`cache prune`, `cancel`, `clean`, `down`, `rendezvous prune`, `workspace release`.
 
 ## Complete flag overrides
 
@@ -51,9 +51,6 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `doctor mpi-smoke` | `--script-out` | `scoped-local-mutation` | adds `local-write` | Writes the rendered probe script to the requested path. |
 | `doctor mpi-smoke` | `--submit` | `explicit-quota` | adds `local-write`, `executes-user-code`, `scheduler-read`, `scheduler-submit`, `polls` | Submits and waits for the MPI probe. |
 | `doctor readiness` | `--run` | `explicit-runtime-or-external-mutation` | adds `executes-user-code`, `network-or-ssh` | Runs the spec-defined readiness probe from the current host. |
-| `germinate` | `--dry-run` | `scoped-local-mutation` | adds `sensitive-output`; removes `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls` | Skips preparation and submission but writes an owner-only canary script to the explicit or default path. |
-| `germinate` | `--script-out` | `scoped-local-mutation` | adds `local-write` | Writes the rendered canary script to the requested path. |
-| `inspect` | `--rightsize` | unchanged | adds `scheduler-read` | Reads tracked post-run metrics and scheduler accounting for right-sizing. |
 | `lint` | `--fix` | `scoped-local-mutation` | adds `local-write` | Applies auto-fixable findings to the spec. |
 | `lint` | `--dry-run` | `automatic-read-only` | adds `sensitive-output`; removes `local-write` | With --fix, prints a proposed diff without writing. |
 | `logs` | `--follow` | unchanged | adds `polls` | Continues reading appended log data until interrupted. |
@@ -69,11 +66,8 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `render` | `--output` | `scoped-local-mutation` | adds `local-write` | Writes the generated script to the requested path. The caller must request an owner-only destination and must not read it back into the conversation. |
 | `run` | `--local` | `explicit-runtime-or-external-mutation` | removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel` | Runs workload code through the local launcher instead of Slurm. |
 | `run` | `--script-out` | `scoped-local-mutation` | adds `local-write` | Writes the rendered script to the requested path. |
-| `score` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the read over SSH. |
 | `stats` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the read over SSH. |
 | `status` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the read over SSH. |
-| `sweep observe` | `--watch` + `--stop-when` | `explicit-destructive` | adds `scheduler-cancel`, `polls` | Polls until a condition matches and then cancels remaining trials. |
-| `sweep submit` | `--dry-run` | `automatic-read-only` | removes `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls` | Validates and prints expanded trials without writing scripts or submitting jobs. |
 | `test` | `--submit` | `explicit-quota` | adds `scheduler-read`, `scheduler-submit` | Submits the finite smoke test to Slurm. |
 | `test` | `--preemption` | `explicit-destructive` | adds `scheduler-read`, `scheduler-submit`, `scheduler-cancel` | Submits, signals, requeues, and observes a synthetic preemption drill. |
 | `up` | `--dry-run` | `scoped-local-mutation` | removes `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls` | Skips preparation and submission but writes an owner-only launcher script to the explicit or default path. |

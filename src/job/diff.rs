@@ -1002,12 +1002,9 @@ mod tests {
             command_override: None,
             requested_walltime: None,
             slurm_array: None,
-            sweep: None,
             config_snapshot_yaml: Some(config_snapshot_yaml.to_string()),
             cached_artifacts: Vec::new(),
             provenance: None,
-            tags: Vec::new(),
-            notes: Vec::new(),
         }
     }
 

@@ -109,8 +109,8 @@ part):
 - service startup ordering (`depends_on`) and readiness gates
 - multi-service composition inside one allocation
 - scheduler-facing observability: `up`, `status`, `watch`, `logs`, `ps`
-- `sacct`-backed commands — `up` tracks to a terminal state, `score` reports
-  efficiency — thanks to the in-container `slurmdbd` + MariaDB
+- `sacct`-backed commands — `up` and `stats` track to a terminal state thanks to
+  the in-container `slurmdbd` + MariaDB
 - expected failure propagation from a nonzero service exit through `up`,
   `status`, `ps`, `logs`, and accounting
 - real `sbatch --array` fan-out: per-task `sacct` accounting rows and the
@@ -128,7 +128,7 @@ part):
 - `failure_policy: ignore` — a nonzero service exit does NOT fail the job
   (`specs/ignore-policy.yaml`); and `depends_on: service_completed_successfully`
   one-shot DAG ordering across three stages (`specs/pipeline-dag.yaml`)
-- the tracked-state readers over a real run — `experiment`, `replay`, `debug`,
+- the tracked-state readers over a real run — `replay`, `debug`,
   `checkpoints`, `jobs list`, `clean --dry-run`
 - the host-backend resume dir — `$HPC_COMPOSE_RESUME_DIR` resolves to the real
   on-node path, not the unmounted container mount (`specs/_extra/resume.yaml`)
@@ -156,7 +156,7 @@ part):
 - GPU execution (no NVIDIA on a Mac).
 - `stats` live step sampling (`sstat`) — it applies only to a running job, and
   on this Slurm build emits an `Invalid field requested: AllocTRES` notice for a
-  completed one. Post-run accounting via `sacct` (used by `score`) works.
+  completed one. Post-run accounting via `sacct` works.
 
 ## Automated end-to-end check
 
@@ -170,8 +170,7 @@ an explicit expected outcome, and the harness asserts:
 - the expected log output is present, and
 - `status` and `ps` render tracked runtime data.
 
-For successful specs, the harness also checks `score` against `sacct`-backed
-efficiency data. For all specs, it checks `stats` does not regress into the
+For all specs, it checks `stats` does not regress into the
 known `sstat`/`AllocTRES` field mismatch.
 
 ### Selectable local cases (not CI)
@@ -190,7 +189,7 @@ just dev-cluster-case remote-reads
 resume, and checkpoint history. `fs-probes` runs the active `sbatch --wait`
 visibility/rename/headroom probe. `remote-reads` submits an artifact-producing
 job through the SSH stand-in, then reads that same job through remote `status`,
-`stats`, `logs`, `score`, and `pull` without creating another allocation.
+`stats`, `logs`, and `pull` without creating another allocation.
 
 The cluster stays up between cases for fast local iteration. Set
 `DEVCLUSTER_E2E_DOWN=1` on a case invocation to tear it down afterward. A failed
@@ -304,10 +303,8 @@ unrelated production jobs — removes this run's remote stage dir
 | `specs/_extra/resume.yaml` | Host-backend resume dir: `$HPC_COMPOSE_RESUME_DIR` is a real on-node path, not the container mount |
 | `specs/_extra/when.yaml` | Pins `x-slurm.partition` so the `when` block can evaluate `--free-nodes` against the live scheduler and decline to submit |
 | `specs/_extra/watch-tui.yaml` | A ~20s job that stays RUNNING long enough for the pty-driven `watch` TUI block to attach, render, and auto-exit on success |
-| `specs/_extra/sweep.yaml` | Embedded `sweep` block: `sweep submit` fans two trials into independent tracked sbatch jobs, then `sweep status`/`results` and sacct agree per trial |
 | `specs/_extra/test-pass.yaml` | Passing half of the `test --submit` smoke block (service completes → "smoke test passed", exit 0) |
 | `specs/_extra/test-fail.yaml` | Failing half of the `test --submit` smoke block (service exits nonzero → "smoke test failed", nonzero exit) |
-| `specs/_extra/germinate.yaml` | `germinate` renders + submits a minimized canary, waits for terminal, and rightsizes from sacct accounting |
 | `specs/_extra/down.yaml` | A long sleep used by the `down --job-id --yes` block: real scancel → CANCELLED plus tracked-state reaping |
 | `specs/_local/preemption.yaml` | Opt-in local-only USR1 checkpoint → requeue → resumed-attempt contract |
 | `specs/_local/fs-probes.yaml` | Opt-in local-only input for the active shared-filesystem probe |
@@ -315,7 +312,7 @@ unrelated production jobs — removes this run's remote stage dir
 | `../scripts/devcluster_case.sh` | Selectable local-only case dispatcher (`preemption`, `fs-probes`, `remote-reads`); not run in CI |
 | `../scripts/devcluster_local_case.sh` | Shared lifecycle, scoped cleanup, and failure diagnostics for in-container local cases |
 | `../scripts/devcluster_case_assert.py` | Stable JSON contract assertions used by the selectable local cases |
-| `../scripts/devcluster_e2e.sh` | UC1 end-to-end harness (generic loop + `_extra/` dedicated blocks; checks `sacct`/`status`/`ps`/`score`/`pull`) |
+| `../scripts/devcluster_e2e.sh` | UC1 end-to-end harness (generic loop + `_extra/` dedicated blocks; checks `sacct`/`status`/`ps`/`stats`/`pull`) |
 | `../scripts/devcluster_remote_e2e.sh` | UC2 end-to-end harness: drives `up --remote` from the host against this node as an SSH login-node stand-in (`sshd` + `rsync` in the image; port `2222`); also asserts remote `--dry-run` is a local static preview with no remote stage or submission |
 | `../scripts/devcluster_otp_e2e.sh` | UC3 end-to-end harness: flips the stand-in into an OTP/2FA-requiring sshd and proves a multi-command laptop session authenticates exactly once via SSH ControlMaster multiplexing |
 | `../scripts/remote_gpu_e2e.sh` | Opt-in **real-GPU** manual check (`just remote-gpu-e2e`, HAICORE by default; **not** in CI): one-OTP session that `up --remote`s a 1-GPU job and asserts the metrics pipeline (`gpu.jsonl`, `cpu.jsonl`, `stats --format json` sampler nodes + `gpu_count`) against real hardware |

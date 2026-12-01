@@ -12,8 +12,8 @@ use crate::tracked_paths::{
 
 const SUPPORTED_SPEC_VERSION: &str = "1";
 const ROOT_ALLOWED_KEYS: &[&str] = &[
-    "extends", "name", "modules", "runtime", "secrets", "services", "steps", "sweep", "version",
-    "x-env", "x-slurm",
+    "extends", "name", "modules", "runtime", "secrets", "services", "steps", "version", "x-env",
+    "x-slurm",
 ];
 const SERVICE_ALLOWED_KEYS: &[&str] = &[
     "extends",
@@ -588,7 +588,6 @@ pub(super) fn validate_root(value: &Value) -> Result<()> {
     validate_mapping_keys("root", root, ROOT_ALLOWED_KEYS)?;
     validate_spec_version(root)?;
     validate_modules_alias_conflict("root", root)?;
-    validate_sweep_authoring_shape(root)?;
     let services_key = Value::String("services".into());
     let steps_key = Value::String("steps".into());
     let services = root.get(&services_key);
@@ -625,19 +624,6 @@ pub(super) fn validate_root(value: &Value) -> Result<()> {
         validate_modules_alias_conflict(&format!("service '{service_name}'"), service_mapping)?;
         validate_script_conflicts(service_name, service_mapping)?;
         validate_service_slurm_allocation_routing_fields(service_name, service_mapping)?;
-    }
-    Ok(())
-}
-
-fn validate_sweep_authoring_shape(root: &Mapping) -> Result<()> {
-    let Some(sweep) = root.get(Value::String("sweep".into())) else {
-        return Ok(());
-    };
-    let Some(sweep) = sweep.as_mapping() else {
-        bail!("top-level 'sweep' must be a mapping");
-    };
-    if sweep.contains_key(Value::String("spec".into())) {
-        bail!("sweep.spec is not supported in v1; embed sweep in the compose file");
     }
     Ok(())
 }

@@ -14,7 +14,6 @@ mod rendezvous;
 mod service;
 mod slurm;
 mod storage;
-mod sweep;
 mod validation;
 
 pub use compose::{ComposeSpec, RuntimeBackend, RuntimeConfig, RuntimeGpuPolicy, SecretSpec};
@@ -53,9 +52,6 @@ pub use storage::{
     HfStageKind, HfStageSource, ResumeConfig, RuntimeCacheCleanupPolicy, ScratchCleanupPolicy,
     ScratchConfig, ScratchScope, ServiceScratchConfig, StageInConfig, StageMode, StageOutConfig,
     StageOutWhen,
-};
-pub use sweep::{
-    ObjectiveDirection, SweepConfig, SweepMatrix, SweepObjective, SweepParameterValue,
 };
 pub(crate) use validation::gres_gpu_count;
 pub use validation::{gres_requests_gpu, parse_short_duration, parse_slurm_time_limit};

@@ -5,7 +5,7 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 ## Module map
 
 - `cli`: define and parse the Clap command tree and its typed arguments
-- `spec`: thin public facade over an acyclic submodule DAG: layer-0 leaves (`validation`, `interpolate`, `raw_options`, `sweep`), domain modules (`env`, `healthcheck`, `storage`, `observability`, `rendezvous`, `mpi`, `slurm`, `service`, `compose`), and top-level loaders/projections (`parse`, `load`, `effective`). `spec` owns YAML schema shape, authoring `extends` resolution, interpolation, single-scope semantic validation, and idempotent service normalization (`ComposeSpec::validate`)
+- `spec`: thin public facade over an acyclic submodule DAG: layer-0 leaves (`validation`, `interpolate`, `raw_options`), domain modules (`env`, `healthcheck`, `storage`, `observability`, `rendezvous`, `mpi`, `slurm`, `service`, `compose`), and top-level loaders/projections (`parse`, `load`, `effective`). `spec` owns YAML schema shape, authoring `extends` resolution, interpolation, single-scope semantic validation, and idempotent service normalization (`ComposeSpec::validate`)
 - `planner`: applies settings resource-profile defaults (`x-slurm.resources`), re-runs `ComposeSpec::validate` as an enforcement chokepoint, and resolves project-relative paths, backend compatibility, multi-service placement geometry, and dependency order into a deterministic `Plan`
 - `lint`: run opinionated static checks over validated plans
 - `context`: resolve `.hpc-compose/settings.toml`, profiles, env files, interpolation variables, and binary overrides
@@ -27,21 +27,18 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 - `prepare`: layered acyclic submodules unifying Pyxis/Enroot and SIF preparation through the `ContainerPrepareBackend` strategy, isolated transaction staging/locking, and explicit `PrepareOptions::{verbose, gpu_hook}` overrides
 - `prepare::stream`: privately own prepare-specific subprocess draining, bounded lossy output decoding and stderr tails, shared `run_container_command` dispatch, and streamed failure classification
 - `render`: layered acyclic submodules generating structured `RenderedScript` sections (`shebang`, `header_comments`, `sbatch_directives`, `body`, `spans`) and target-specific script serialization (`RenderTarget::Sbatch`, `RenderTarget::ActiveAllocation`); `render::local` embeds `RenderedScript::to_embedded_body()` into the local launcher wrapper
-- `job`: layered acyclic submodule DAG tracking submissions, status, logs, metrics, replay, verification, right-sizing, cleanup, and artifact export (layer-0 leaves → `model`/`record`/`runtime_state`/`telemetry` → `scheduler`/`sampler_protocol`/`cleanup` → `watchdog` → `status`/`stats`/`ps` → top-level reports/consumers)
+- `job`: layered acyclic submodule DAG tracking submissions, status, logs, metrics, replay, verification, cleanup, and artifact export (layer-0 leaves → `model`/`record`/`runtime_state`/`telemetry` → `scheduler`/`sampler_protocol`/`cleanup` → `watchdog` → `status`/`stats`/`ps` → top-level reports/consumers)
 - `job::cleanup`: unify tracked-job and deep shared-cache cleanup planning/execution without back-edges into `job::record`
 - `job::config_snapshot`: privately own redacted effective-config YAML serialization persisted for resume and diff comparisons
-- `job::analytics`: privately own dependency-leaf TRES parsing and pure primitives shared by accounting, scoring, right-sizing, stats, and watchdog analysis
-- `job::annotation_policy`: privately own tag/note limits and validation shared by record and evidence persistence
+- `job::analytics`: privately own dependency-leaf TRES parsing and pure primitives shared by accounting, stats, and watchdog analysis
 - `job::batch_log`: privately own submitted batch-log path expansion and discovery used by record persistence
-- `job::file_digest`: privately own ordinary SHA-256 reader/file derivation shared by artifact export, experiment bundles, and sweep compose identity
-- `job::telemetry`: own shared `StepStats`, collector status/coverage models, and record metrics-directory/node-count helpers consumed downward by sampler parsing, watchdog, status, stats, right-sizing, and scoring
+- `job::file_digest`: privately own ordinary SHA-256 reader/file derivation used by artifact export
+- `job::telemetry`: own shared `StepStats`, collector status/coverage models, and record metrics-directory/node-count helpers consumed downward by sampler parsing, watchdog, status, and stats
 - `job::sampler_protocol`: privately own persisted sampler JSON/JSONL row shapes, step-row conversion, and metadata coverage summary loading on top of `job::telemetry`
 - `job::scheduler_command`: privately own bounded scheduler subprocess execution and unavailable/error classification shared by scheduler, accounting, and stats
 - `job::status`: assemble `StatusSnapshot` and hold the `StatusVerificationReport` / `StatusVerificationCheck` DTOs cleanly separated from scheduler probing, stats, and `job::verify`
 - `job::logs`: own tracked-log selection, streaming, and the bounded lossy tail reader shared with `watch_ui`
-- `job::metadata_io`: privately own ordinary tracked-metadata JSON persistence; run-evidence and experiment-bundle formats remain with their protocol modules
-- `job::evidence`: persist the additive immutable manifest/input lock, typed
-  append-only annotation events, and rebuildable materialized run view
+- `job::metadata_io`: privately own ordinary tracked-metadata JSON persistence
 - `tracked_paths`: centralize the `.hpc-compose/` layout used by render and job tracking
 - `time_util`: centralize equivalent crate-internal current Unix seconds, milliseconds, and full-nanoseconds reads, system-time conversion, and shared duration constants; secure-I/O subsecond temp names and the notebook token's distinct error fallback remain protocol-local
 - `cache`: layered acyclic facade re-exporting sidecar manifest operations (`cache::manifest`), scanning/pruning (`cache::prune`), content-addressed staged inputs (`cache::dataset`), source snapshots (`cache::source`), and read-only cache observation (`cache::observation`)
@@ -53,14 +50,14 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 - `manpages`: own generated section-1 manpage rendering and checks
 - `commands::load`: provide `LoadRequest`, single-pass `load_submission_inputs`, `prepare_options`, and compose-parent cluster-profile discovery shared across command families
 - `commands/spec`: own spec-rooted schema, validation, planning, rendering, explanation, inspection, config/context, prepare, and preflight handlers
-- `commands/runtime`: submission, tracked-run, and local-development commands such as `up`, `when`, `run`, `alloc`, `debug`, `status`, `ps`, `watch`, `replay`, `stats`, `logs`, `artifacts`, `down`, `cancel`, `clean`, `dev`, `tmux`, `test`, `sweep`, `experiment`, `notebook`, `pull`, `reach`, `germinate`, and rendezvous operations
+- `commands/runtime`: submission, tracked-run, and local-development commands such as `up`, `when`, `run`, `alloc`, `debug`, `status`, `ps`, `watch`, `replay`, `stats`, `logs`, `artifacts`, `down`, `cancel`, `clean`, `dev`, `tmux`, `test`, `notebook`, `pull`, `reach`, and rendezvous operations
 - `commands/cache`: cache inspection and pruning; private `commands::cache::inspect_report` owns fallible cache-inspect filesystem queries and report assembly
 - `commands/doctor`, `commands/weather`, `commands/workspace`: the `doctor`, `weather`, and `workspace` command families
 - `commands/completions`: dynamic and static shell completion generation
 - `commands` (`mod.rs`): intentionally centralize global output-mode detection, offline policy, raw explicit-flag handling, context/binary resolution, destructive confirmation, and routing to handler modules
 - `watch_ui`: terminal UI controller and renderer for `up`, `watch`, and replay playback
 - `runtime_control`: privately own atomic local-supervisor control-message publication shared by dev watch and the watch TUI
-- `output`: crate-private text, JSON, CSV, and JSONL presentation; `output::contract` registers schema envelopes, while presentation-only DTO families live in `output::{runtime,spec,doctor,sweep,workspace}`
+- `output`: crate-private text, JSON, CSV, and JSONL presentation; `output::contract` registers schema envelopes, while presentation-only DTO families live in `output::{runtime,spec,doctor,workspace}`
 - `output::common`: own shared output-format default and legacy-JSON selection policy
 - `output::spec`: own spec-family presentation models and exact dry-run diff rendering
 - `output::contract`: own versioned command-output envelopes plus checked-in output-schema registration and generation
@@ -68,8 +65,8 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 ## Known retained boundaries
 
 - `tests/architecture_contracts.rs` (wired into `project_contracts`) enforces the top-level module DAG so only the `commands`/`output` cycle remains, `spec`/`planner`/`diagnostics`/`context`/`preflight` layering does not regress, and `src/spec/`, `src/render/`, `src/prepare/`, `src/cache/`, and `src/job/` submodules each form strict internal acyclic DAGs without facade back-edges.
-- Seven schema-registered execution/result models remain command-owned: sweep status, observe, results, and score; doctor MPI and fabric smoke; and runtime smoke-test output. Their fields still drive scheduling, rollups, or command failure. Moving only their declarations would put execution policy in presentation; split a neutral result model first if a future behavior-backed refactor justifies it.
-- `output` still contains three compatibility-sensitive seams beyond pure formatting: inspect time-limit advisories, watch outcome-to-result handling, and failed-service state observation. Commands such as weather, workspace, and sweep also retain presentation where exact writer fixtures or neutral result models are absent. Move these one characterized family at a time rather than relocating untyped filesystem reads, error ordering, ranking, or CSV policy mechanically.
+- Three schema-registered execution/result models remain command-owned: doctor MPI and fabric smoke, and runtime smoke-test output. Their fields still drive scheduling or command failure. Moving only their declarations would put execution policy in presentation; split a neutral result model first if a future behavior-backed refactor justifies it.
+- `output` still contains three compatibility-sensitive seams beyond pure formatting: inspect time-limit advisories, watch outcome-to-result handling, and failed-service state observation. Commands such as weather and workspace also retain presentation where exact writer fixtures or neutral result models are absent. Move these one characterized family at a time rather than relocating untyped filesystem reads, error ordering, ranking, or CSV policy mechanically.
 - Parent-module compatibility reexports are not treated as implementation-policy ownership. Public `job` reexports preserve the library API, `commands::runtime` remains the crate-private family facade used by the centralized router and sibling handlers, and the CLI command catalog imports its cohesive help-text catalog. Dependency reviews should distinguish these facade edges from nominal-type and call edges before proposing a cycle break.
 - The root command router retains workflows whose validation, context resolution, environment reads, raw-argument checks, and confirmation order are observable. Family routers move only when the root can pass resolved values without handing down global options or resolver callbacks.
 
@@ -85,7 +82,7 @@ A typical spec-rooted submission follows this order; commands that do not need a
 6. Submission-oriented handlers call `preflight::run` to check login-node prerequisites and cluster policy before mutation.
 7. `prepare::prepare_runtime_plan` imports or rebuilds artifacts when needed.
 8. `render::render_script` emits the batch script consumed by `sbatch`; runtime handlers submit it or adapt the rendered body for an already active or local execution environment.
-9. `job` persists tracked metadata under `.hpc-compose/` and powers `status`, `ps`, `watch`, `replay`, `stats`, `logs`, `cancel`, and artifact export. New submissions also initialize additive run evidence under `.hpc-compose/evidence/<job-id>/`; explicit note and tag mutations append evidence events, while scheduler observation commands remain read-only. During the additive migration, the legacy record remains the commit boundary: evidence failures emit `run_evidence_degraded` and retry on a later write instead of misreporting an already-tracked operation as failed. `job::replay` reconstructs a best-effort timeline from existing state, service-exit, metrics, and log artifacts while reusing the watch renderer for playback.
+9. `job` persists tracked metadata under `.hpc-compose/` and powers `status`, `ps`, `watch`, `replay`, `stats`, `logs`, `cancel`, and artifact export. `job::replay` reconstructs a best-effort timeline from existing state, service-exit, metrics, and log artifacts while reusing the watch renderer for playback.
 10. Crate-private `output` renders the selected text, JSON, CSV, or JSONL presentation; `main` is the only process-exit site and maps typed failures to the stable exit-code catalog.
 
 `authoring_diagnostics` is an alternate static path rather than a submission step: it overlays the open root YAML buffer, resolves the same spec/plan/runtime-plan core, and reports blocking errors or lint/cluster-profile warnings without prepare, render, Slurm, SSH, or network access.
@@ -106,12 +103,6 @@ The library returns `anyhow::Error` with typed error carriers down-cast by `exit
 `tracked_paths` is the single source of truth for the tracked-job layout shared by `render` and `job`.
 
 - Compose-level metadata lives under `.hpc-compose/` next to the compose file.
-- Additive run evidence lives under `.hpc-compose/evidence/<job-id>/`. Its
-  immutable manifest and input lock are authoritative protocol inputs;
-  `events.jsonl` is append-only under `events.lock`, and `view.json` is an
-  atomically published, rebuildable projection. See
-  [Run Evidence Architecture](run-evidence.md) for the identity, migration,
-  concurrency, and privacy contracts.
 - Per-job runtime state lives under `<runtime-root>/<job-id>/`, where `<runtime-root>` defaults to `<submit-dir>/.hpc-compose` and can be overridden with `x-slurm.runtime_root`. The renderer resolves this to an absolute path at submit time and bakes it into `JOB_ROOT`, so a running job does not depend on `$SLURM_SUBMIT_DIR`. Records persist an explicit override so later lookups address the same directory.
 - Root-level `logs/`, `metrics/`, `artifacts/`, and `state.json` are the latest-view paths used by status and export commands.
 - Resume-aware runs still write attempt-specific state under `attempts/<attempt>/...`.
@@ -129,7 +120,7 @@ mdbook build docs
 cargo run --features manpage-bin --bin gen-manpages -- --check
 ```
 
-The full suite uses three explicit integration-test binaries defined in `tests/harnesses/`: `cli_authoring` (offline authoring, spec validation, init, context, and LSP suites), `cli_runtime` (submission, state, cache, sweep, and fake-scheduler execution suites), and `project_contracts` (binary-free documentation, schema, architecture, public-API, and release-metadata contracts).
+The full suite uses three explicit integration-test binaries defined in `tests/harnesses/`: `cli_authoring` (offline authoring, spec validation, init, and context suites), `cli_runtime` (submission, state, cache, and fake-scheduler execution suites), and `project_contracts` (binary-free documentation, schema, architecture, public-API, and release-metadata contracts).
 
 ## Coverage Notes
 
@@ -137,10 +128,6 @@ The full suite uses three explicit integration-test binaries defined in `tests/h
 - Render changes should keep generated-script assertions close to the responsible `src/render/` submodules (`src/render/tests.rs`). `just examples-check` shellchecks rendered batch scripts, while local launchers and active-allocation scripts are produced through `RenderedScript` / `RenderTarget` and covered by dedicated byte-stream contract tests.
 - Runtime command refactors should start with pure helpers that have deterministic unit tests and existing CLI integration filters. Submission, tracking, watching, and process orchestration should stay together until a narrower harness makes a larger move low risk.
 - Router changes require characterization of validation, diagnostic, fallback, confirmation, and destructive short-circuit order before moving a boundary; a compile-only dependency cleanup is not evidence that these runtime contracts are interchangeable.
-- Run-evidence changes must preserve immutable-document publication,
-  monotonically sequenced locked appends, deterministic view rebuilding, and
-  legacy-record fallback. Add filesystem-level regression coverage; an
-  in-memory fold alone does not verify the crash and concurrency contract.
 
 ## Documentation split
 
@@ -151,6 +138,5 @@ The full suite uses three explicit integration-test binaries defined in `tests/h
 ## Related Docs
 
 - [Execution Model](execution-model.md)
-- [Run Evidence Architecture](run-evidence.md)
 - [Spec Reference](spec-reference.md)
 - [Roadmap](roadmap.md)

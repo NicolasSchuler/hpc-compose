@@ -4,7 +4,7 @@
 //! string (e.g. `OUT_OF_MEMORY`) is necessary but not sufficient — the whole
 //! value proposition of the tool is helping users move from an opaque failure
 //! to the next action. [`interpret`] maps the common terminal-failure states to
-//! a one-line explanation and a hint about whether right-sizing is relevant.
+//! a one-line explanation and a hint about whether resource accounting is relevant.
 
 /// Actionable guidance for a terminal Slurm job state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,7 +12,7 @@ pub(crate) struct TerminalRemediation {
     /// One-line, user-facing explanation of what the state means and what to do.
     pub message: &'static str,
     /// Whether pointing at `stats --accounting` is relevant (memory/time
-    /// issues). `inspect --rightsize` gives no advice for failed runs.
+    /// issues).
     pub suggest_accounting: bool,
 }
 
@@ -26,11 +26,11 @@ pub(crate) fn interpret(state: &str) -> Option<TerminalRemediation> {
     let key = normalized.split_whitespace().next().unwrap_or("");
     let (message, suggest_accounting) = match key {
         "OUT_OF_MEMORY" | "OOM" => (
-            "the job exceeded its memory allocation; raise x-slurm.mem (memory per node, shared by the service steps on it); `hpc-compose inspect --rightsize` proposes a value",
+            "the job exceeded its memory allocation; inspect `hpc-compose stats --accounting` and raise x-slurm.mem (memory per node, shared by the service steps on it)",
             true,
         ),
         "TIMEOUT" => (
-            "the job exceeded its walltime; raise x-slurm.time (`hpc-compose inspect --rightsize` proposes a value), or checkpoint with x-slurm.signal and x-slurm.resume",
+            "the job exceeded its walltime; inspect `hpc-compose stats --accounting` and raise x-slurm.time, or checkpoint with x-slurm.signal and x-slurm.resume",
             true,
         ),
         "NODE_FAIL" | "BOOT_FAIL" => (
@@ -66,12 +66,15 @@ mod tests {
         assert!(interpret("OUT_OF_MEMORY").unwrap().suggest_accounting);
         assert!(interpret("timeout").unwrap().suggest_accounting);
         assert!(!interpret("NODE_FAIL").unwrap().suggest_accounting);
-        // Regression: the hints named a service-level mem field that does not
-        // exist; rightsize now proposes increases for these failed runs.
+        // Regression: the hints must name x-slurm.mem / x-slurm.time rather
+        // than a non-existent service-level mem field.
         for state in ["OUT_OF_MEMORY", "TIMEOUT"] {
             let message = interpret(state).unwrap().message;
             assert!(!message.contains("service's mem"), "{message}");
-            assert!(message.contains("--rightsize"), "{message}");
+            assert!(
+                message.contains("x-slurm.mem") || message.contains("x-slurm.time"),
+                "{message}"
+            );
         }
         assert!(interpret("PREEMPTED").is_some());
     }

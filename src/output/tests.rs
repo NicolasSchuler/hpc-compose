@@ -1565,8 +1565,6 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
             .join(".hpc-compose/logs/hpc-compose-12345.out"),
         batch_log_managed: true,
         disk_usage_bytes: Some(2_048),
-        tags: Vec::new(),
-        note_count: 0,
     };
     let scan = JobInventoryScan {
         scan_root: tmpdir.path().to_path_buf(),
@@ -1731,13 +1729,8 @@ fn run_command_covers_success_and_error_arms() {
     run_command(Commands::Inspect {
         file: Some(compose.clone()),
         tree: false,
-        rightsize: false,
         dependencies: false,
         dependencies_format: hpc_compose::cli::DependencyOutputFormat::Text,
-        job_id: None,
-        sstat_bin: "sstat".into(),
-        squeue_bin: "squeue".into(),
-        sacct_bin: "sacct".into(),
         format: None,
     })
     .expect("inspect");
@@ -2105,54 +2098,6 @@ services:
 }
 
 #[test]
-fn score_bar_fills_proportionally_and_clamps() {
-    assert_eq!(score_bar(0.0), "..........");
-    assert_eq!(score_bar(1.0), "##########");
-    assert_eq!(score_bar(0.5), "#####.....");
-    // Out-of-range utilization is clamped to [0, 1].
-    assert_eq!(score_bar(2.0), "##########");
-    assert_eq!(score_bar(-1.0), "..........");
-}
-
-#[test]
-fn clip_ascii_truncates_with_ellipsis_and_handles_narrow_widths() {
-    assert_eq!(clip_ascii("hello", 10), "hello");
-    assert_eq!(clip_ascii("abc", 3), "abc");
-    assert_eq!(clip_ascii("hello world", 8), "hello...");
-    // Widths too small for an ellipsis collapse to dots.
-    assert_eq!(clip_ascii("hello", 2), "..");
-    // Multi-byte content: a byte budget that lands inside a char ('é' is 2 bytes
-    // at width 5 -> budget 2) must walk back to a boundary instead of panicking.
-    assert_eq!(clip_ascii("sérvice", 5), "s...");
-}
-
-#[test]
-fn wrap_score_card_text_wraps_on_width_and_keeps_one_empty_line() {
-    assert_eq!(
-        wrap_score_card_text("the quick brown fox", 9),
-        vec!["the quick".to_string(), "brown fox".to_string()]
-    );
-    assert_eq!(wrap_score_card_text("", 5), vec![String::new()]);
-}
-
-#[test]
-fn score_confidence_label_covers_all_variants() {
-    use hpc_compose::job::EfficiencyScoreConfidence;
-    assert_eq!(
-        score_confidence_label(EfficiencyScoreConfidence::High),
-        "high"
-    );
-    assert_eq!(
-        score_confidence_label(EfficiencyScoreConfidence::Medium),
-        "medium"
-    );
-    assert_eq!(
-        score_confidence_label(EfficiencyScoreConfidence::Low),
-        "low"
-    );
-}
-
-#[test]
 fn format_compact_elapsed_covers_each_duration_band() {
     assert_eq!(format_compact_elapsed(0), "0s");
     assert_eq!(format_compact_elapsed(59), "59s");
@@ -2160,14 +2105,6 @@ fn format_compact_elapsed_covers_each_duration_band() {
     assert_eq!(format_compact_elapsed(3_600), "1h0m");
     assert_eq!(format_compact_elapsed(3_661), "1h1m");
     assert_eq!(format_compact_elapsed(90_000), "1d1h");
-}
-
-#[test]
-fn confidence_label_covers_all_rightsize_variants() {
-    use hpc_compose::job::RightsizeConfidence;
-    assert_eq!(confidence_label(RightsizeConfidence::High), "high");
-    assert_eq!(confidence_label(RightsizeConfidence::Medium), "medium");
-    assert_eq!(confidence_label(RightsizeConfidence::Low), "low");
 }
 
 #[test]

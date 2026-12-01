@@ -62,14 +62,8 @@ Global `--offline` removes network/SSH and scheduler effects, but it does not ma
 | `hpc-compose doctor mpi-smoke` | `automatic-read-only` | `local-read`, `sensitive-output` | `--script-out`: tier `scoped-local-mutation`, adds `local-write`<br>`--submit`: tier `explicit-quota`, adds `local-write`, `executes-user-code`, `scheduler-read`, `scheduler-submit`, `polls` |
 | `hpc-compose doctor readiness` | `automatic-read-only` | `local-read` | `--run`: tier `explicit-runtime-or-external-mutation`, adds `executes-user-code`, `network-or-ssh` |
 | `hpc-compose down` | `explicit-destructive` | `local-read`, `local-write`, `local-delete`, `scheduler-cancel` | — |
-| `hpc-compose experiment` | `automatic-read-only` | None | — |
-| `hpc-compose experiment bundle` | `scoped-local-mutation` | `local-read`, `local-write`, `sensitive-output` | — |
-| `hpc-compose experiment note` | `scoped-local-mutation` | `local-read`, `local-write` | — |
-| `hpc-compose experiment show` | `automatic-read-only` | `local-read`, `scheduler-read`, `sensitive-output` | — |
-| `hpc-compose experiment tag` | `scoped-local-mutation` | `local-read`, `local-write` | — |
 | `hpc-compose explain` | `automatic-read-only` | `local-read` | — |
-| `hpc-compose germinate` | `explicit-quota` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `polls` | `--dry-run`: tier `scoped-local-mutation`, adds `sensitive-output`, removes `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls`<br>`--script-out`: tier `scoped-local-mutation`, adds `local-write` |
-| `hpc-compose inspect` | `automatic-read-only` | `local-read` | `--rightsize`: adds `scheduler-read` |
+| `hpc-compose inspect` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose jobs` | `automatic-read-only` | None | — |
 | `hpc-compose jobs list` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose lint` | `automatic-read-only` | `local-read` | `--fix`: tier `scoped-local-mutation`, adds `local-write`<br>`--dry-run`: tier `automatic-read-only`, adds `sensitive-output`, removes `local-write` |
@@ -91,17 +85,9 @@ Global `--offline` removes network/SSH and scheduler effects, but it does not ma
 | `hpc-compose replay` | `automatic-read-only` | `local-read`, `polls`, `sensitive-output` | — |
 | `hpc-compose run` | `explicit-quota` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `polls`, `sensitive-output` | `--local`: tier `explicit-runtime-or-external-mutation`, removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel`<br>`--script-out`: tier `scoped-local-mutation`, adds `local-write` |
 | `hpc-compose schema` | `automatic-read-only` | `local-read` | — |
-| `hpc-compose score` | `automatic-read-only` | `local-read`, `scheduler-read` | `--remote`: adds `network-or-ssh` |
 | `hpc-compose shell` | `explicit-quota` | `executes-user-code`, `scheduler-submit`, `polls`, `sensitive-output` | — |
 | `hpc-compose stats` | `automatic-read-only` | `local-read`, `scheduler-read` | `--remote`: adds `network-or-ssh` |
 | `hpc-compose status` | `automatic-read-only` | `local-read`, `scheduler-read` | `--remote`: adds `network-or-ssh` |
-| `hpc-compose sweep` | `automatic-read-only` | None | — |
-| `hpc-compose sweep list` | `automatic-read-only` | `local-read` | — |
-| `hpc-compose sweep observe` | `scoped-local-mutation` | `local-read`, `local-write`, `scheduler-read` | `--watch` + `--stop-when`: tier `explicit-destructive`, adds `scheduler-cancel`, `polls` |
-| `hpc-compose sweep results` | `automatic-read-only` | `local-read`, `scheduler-read` | — |
-| `hpc-compose sweep status` | `automatic-read-only` | `local-read`, `scheduler-read` | — |
-| `hpc-compose sweep stop` | `explicit-destructive` | `local-read`, `local-write`, `scheduler-read`, `scheduler-cancel` | — |
-| `hpc-compose sweep submit` | `explicit-quota` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit` | `--dry-run`: tier `automatic-read-only`, removes `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls` |
 | `hpc-compose test` | `explicit-runtime-or-external-mutation` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `polls`, `sensitive-output` | `--submit`: tier `explicit-quota`, adds `scheduler-read`, `scheduler-submit`<br>`--preemption`: tier `explicit-destructive`, adds `scheduler-read`, `scheduler-submit`, `scheduler-cancel` |
 | `hpc-compose tmux` | `explicit-runtime-or-external-mutation` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `polls`, `sensitive-output` | — |
 | `hpc-compose up` | `explicit-quota` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `polls`, `sensitive-output` | `--dry-run`: tier `scoped-local-mutation`, removes `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls`<br>`--resume-diff-only`: tier `automatic-read-only`, removes `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls`<br>`--local`: tier `explicit-runtime-or-external-mutation`, removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel`<br>`--script-out`: tier `scoped-local-mutation`, adds `local-write` |
@@ -117,10 +103,9 @@ Global `--offline` removes network/SSH and scheduler effects, but it does not ma
 
 ## High-risk examples
 
-- `when` and `germinate` submit automatically after their conditions or canary setup; only `germinate --dry-run` removes submission effects.
+- `when` submits automatically once its conditions match.
 - `preflight --fs-probes`, `doctor mpi-smoke --submit`, and `doctor fabric-smoke --submit` consume a small allocation.
 - `test --preemption` submits, signals, and requeues a job and therefore uses the destructive tier.
-- `sweep observe --watch --stop-when` and `sweep stop` can cancel trials; `sweep submit --resume` can submit previously unattempted trials.
 - `workspace allocate` and `workspace extend` mutate external site storage; `workspace release`, cache pruning, rendezvous pruning, cleanup, and cancellation are destructive.
 - Local runtime modes (`up --local`, `run --local`, `notebook --local`, `dev`, `tmux`, and `test --local`) execute workload code and are never automatic read-only operations.
 

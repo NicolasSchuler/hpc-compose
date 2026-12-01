@@ -12,7 +12,7 @@ Usage: scripts/devcluster_case.sh --list
 Cases:
   preemption   real USR1 checkpoint -> scontrol requeue -> resumed attempt
   fs-probes    real preflight --fs-probes sbatch --wait round trip
-  remote-reads remote status/stats/logs/score/pull over the SSH stand-in
+  remote-reads remote status/stats/logs/pull over the SSH stand-in
 
 The cluster stays up by default so consecutive cases reuse it. Set
 DEVCLUSTER_E2E_DOWN=1 to tear it down after the selected case.

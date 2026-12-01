@@ -3416,19 +3416,16 @@ fn schema_unknown_output_preserves_exact_registry_order_diagnostic() {
         concat!(
             "hpc_compose::error\n",
             "\n",
-            "  × unknown output schema 'definitely-not-a-command'; known commands: score,\n",
-            "  │ jobs-list, status, ps, stats, artifacts, diff, diff-matrix, diff-spec,\n",
-            "  │ replay, clean, checkpoints, rendezvous-prune, prepare, preflight, doctor,\n",
-            "  │ rightsize, weather, validate, render, cache-inspect, cache-prune, up,\n",
-            "  │ cancel, dependencies, metrics-probe, rendezvous-resolve, rendezvous-list,\n",
-            "  │ cache-list, spec-config, spec-inspect, sweep-submit, sweep-status, sweep-\n",
-            "  │ list, sweep-observe, sweep-stop, sweep-results, sweep-score, sweep-stats,\n",
-            "  │ doctor-mpi-smoke, doctor-fabric-smoke, doctor-readiness, doctor-cluster-\n",
-            "  │ report, diagnostic-notice, experiment, experiment-bundle, experiment-tag,\n",
-            "  │ experiment-note, germinate, when, test, pull, reach, notebook-dry-run,\n",
-            "  │ notebook, debug, rendezvous-register, explain, lint, plan, context,\n",
-            "  │ workspace-status, workspace-allocate, workspace-extend, workspace-release,\n",
-            "  │ vars\n",
+            "  × unknown output schema 'definitely-not-a-command'; known commands: jobs-\n",
+            "  │ list, status, ps, stats, artifacts, diff, diff-matrix, diff-spec, replay,\n",
+            "  │ clean, checkpoints, rendezvous-prune, prepare, preflight, doctor, weather,\n",
+            "  │ validate, render, cache-inspect, cache-prune, up, cancel, dependencies,\n",
+            "  │ metrics-probe, rendezvous-resolve, rendezvous-list, cache-list, spec-\n",
+            "  │ config, spec-inspect, doctor-mpi-smoke, doctor-fabric-smoke, doctor-\n",
+            "  │ readiness, doctor-cluster-report, diagnostic-notice, when, test, pull,\n",
+            "  │ reach, notebook-dry-run, notebook, debug, rendezvous-register, explain,\n",
+            "  │ lint, plan, context, workspace-status, workspace-allocate, workspace-\n",
+            "  │ extend, workspace-release, vars\n",
             "\n",
         )
     );
@@ -3512,12 +3509,6 @@ fn schema_encodes_runtime_conditionals_and_readiness_bounds() {
             .map(Vec::len),
         Some(2)
     );
-    assert_eq!(
-        value["definitions"]["sweepObjective"]["oneOf"]
-            .as_array()
-            .map(Vec::len),
-        Some(2)
-    );
 
     let service_constraints = value["definitions"]["service"]["allOf"]
         .as_array()
@@ -3573,8 +3564,8 @@ fn schema_root_and_service_keys_match_parser_whitelists() {
     let value = load_schema_json();
 
     let root_keys: BTreeSet<&str> = [
-        "extends", "name", "modules", "runtime", "secrets", "services", "steps", "sweep",
-        "version", "x-env", "x-slurm",
+        "extends", "name", "modules", "runtime", "secrets", "services", "steps", "version",
+        "x-env", "x-slurm",
     ]
     .into_iter()
     .collect();
@@ -3788,21 +3779,6 @@ fn schema_definition_property_keys_match_exhaustive_catalog() {
         ("runtime", &["backend", "gpu"]),
         ("serviceRuntime", &["prepare"]),
         ("serviceEnroot", &["prepare"]),
-        (
-            "sweep",
-            &["parameters", "matrix", "objective", "replicates"],
-        ),
-        (
-            "sweepObjective",
-            &[
-                "direction",
-                "log_pattern",
-                "group",
-                "json_path",
-                "json_field",
-                "scaling_axis",
-            ],
-        ),
     ];
 
     for (def_name, expected_keys) in catalog {
@@ -3819,23 +3795,6 @@ fn schema_definition_property_keys_match_exhaustive_catalog() {
             "definition `{def_name}` must have additionalProperties: false"
         );
     }
-}
-
-#[test]
-fn sweep_objective_definition_includes_scaling_axis() {
-    let value = load_schema_json();
-    let scaling_axis = &value["definitions"]["sweepObjective"]["properties"]["scaling_axis"];
-    assert_eq!(
-        scaling_axis["type"],
-        Value::from("string"),
-        "sweepObjective.scaling_axis must be a string property"
-    );
-    assert!(
-        scaling_axis["description"]
-            .as_str()
-            .is_some_and(|d| d.contains("scaling report")),
-        "sweepObjective.scaling_axis must document the scaling report"
-    );
 }
 
 #[test]

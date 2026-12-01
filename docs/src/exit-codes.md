@@ -33,9 +33,9 @@ Most `1` exits are unexpected failures, but a few commands use it as a deliberat
 ### Code 3 — preflight and environment
 
 - `preflight` exits `3` when it finds errors, or warnings under `--strict`.
-- The inline preflight gate that `up`, `alloc`, `run`, `shell`, `notebook`, `germinate`, `dev`, `when`, `debug`, and `sweep submit` run before launching also exits `3` on errors, matching the standalone command.
+- The inline preflight gate that `up`, `alloc`, `run`, `shell`, `notebook`, `dev`, `when`, and `debug` run before launching also exits `3` on errors, matching the standalone command.
 - `doctor` exits `3` when a smoke or readiness probe fails.
-- `up --remote` and the remote follow-up commands (`status`/`stats`/`logs`/`score`/`pull --remote`) exit `3` when the login node is unreachable — the `ssh`, `rsync`, or version probe connection fails.
+- `up --remote` and the remote follow-up commands (`status`/`stats`/`logs`/`pull --remote`) exit `3` when the login node is unreachable — the `ssh`, `rsync`, or version probe connection fails.
 
 ### Code 4 — lint findings
 

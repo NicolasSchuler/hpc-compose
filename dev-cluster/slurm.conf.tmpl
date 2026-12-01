@@ -6,7 +6,7 @@
 #   - proctrack/linuxproc + task/none avoid cgroup access, which is unreliable
 #     inside an unprivileged container (especially the macOS Podman/Docker VM).
 #   - accounting via slurmdbd+mariadb (bootstrapped in the same container by
-#     entrypoint.sh) so `sacct` works and `up`/`status`/`stats`/`score` can
+#     entrypoint.sh) so `sacct` works and `up`/`status`/`stats` can
 #     track jobs to a terminal state.
 ClusterName=hpc-compose-dev
 SlurmctldHost=hpc-compose-dev

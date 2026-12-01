@@ -223,70 +223,16 @@ effects = ["local-read", "local-write", "local-delete", "scheduler-cancel"]
 summary = "Cancel a tracked job, export by default, and reap tracked state."
 
 [[commands]]
-path = "experiment"
-authorization_tier = "automatic-read-only"
-effects = []
-summary = "Command group; a subcommand is required."
-
-[[commands]]
-path = "experiment bundle"
-authorization_tier = "scoped-local-mutation"
-effects = ["local-read", "local-write", "sensitive-output"]
-summary = "Write a reproducibility bundle that may contain scripts and resolved run metadata."
-
-[[commands]]
-path = "experiment note"
-authorization_tier = "scoped-local-mutation"
-effects = ["local-read", "local-write"]
-summary = "Append a note to a tracked run record."
-
-[[commands]]
-path = "experiment show"
-authorization_tier = "automatic-read-only"
-effects = ["local-read", "scheduler-read", "sensitive-output"]
-summary = "Aggregate status, score, artifact metadata, and provenance for one run."
-
-[[commands]]
-path = "experiment tag"
-authorization_tier = "scoped-local-mutation"
-effects = ["local-read", "local-write"]
-summary = "Add or remove tags on a tracked run record."
-
-[[commands]]
 path = "explain"
 authorization_tier = "automatic-read-only"
 effects = ["local-read"]
 summary = "Map generated script provenance without echoing the complete script."
 
 [[commands]]
-path = "germinate"
-authorization_tier = "explicit-quota"
-effects = ["local-read", "local-write", "executes-user-code", "network-or-ssh", "scheduler-read", "scheduler-submit", "polls"]
-summary = "Submit and measure a canary allocation."
-
-[[commands.overrides]]
-flags = ["--dry-run"]
-authorization_tier = "scoped-local-mutation"
-remove_effects = ["executes-user-code", "network-or-ssh", "scheduler-read", "scheduler-submit", "scheduler-cancel", "polls"]
-add_effects = ["sensitive-output"]
-description = "Skips preparation and submission but writes an owner-only canary script to the explicit or default path."
-
-[[commands.overrides]]
-flags = ["--script-out"]
-authorization_tier = "scoped-local-mutation"
-add_effects = ["local-write"]
-description = "Writes the rendered canary script to the requested path."
-
-[[commands]]
 path = "inspect"
 authorization_tier = "automatic-read-only"
 effects = ["local-read"]
 summary = "Show normalized topology, resources, mounts, and dependencies."
-
-[[commands.overrides]]
-flags = ["--rightsize"]
-add_effects = ["scheduler-read"]
-description = "Reads tracked post-run metrics and scheduler accounting for right-sizing."
 
 [[commands]]
 path = "jobs"
@@ -501,17 +447,6 @@ effects = ["local-read"]
 summary = "Print an embedded authoring or command-output JSON Schema."
 
 [[commands]]
-path = "score"
-authorization_tier = "automatic-read-only"
-effects = ["local-read", "scheduler-read"]
-summary = "Compute a post-run score from tracked metrics and scheduler accounting."
-
-[[commands.overrides]]
-flags = ["--remote"]
-add_effects = ["network-or-ssh"]
-description = "Delegates the read over SSH."
-
-[[commands]]
 path = "shell"
 authorization_tier = "explicit-quota"
 effects = ["executes-user-code", "scheduler-submit", "polls", "sensitive-output"]
@@ -538,60 +473,6 @@ summary = "Read tracked submission and scheduler state."
 flags = ["--remote"]
 add_effects = ["network-or-ssh"]
 description = "Delegates the read over SSH."
-
-[[commands]]
-path = "sweep"
-authorization_tier = "automatic-read-only"
-effects = []
-summary = "Command group; a subcommand is required."
-
-[[commands]]
-path = "sweep list"
-authorization_tier = "automatic-read-only"
-effects = ["local-read"]
-summary = "List persisted sweep manifests."
-
-[[commands]]
-path = "sweep observe"
-authorization_tier = "scoped-local-mutation"
-effects = ["local-read", "local-write", "scheduler-read"]
-summary = "Parse terminal objectives and write them back to the sweep manifest."
-
-[[commands.overrides]]
-flags = ["--watch", "--stop-when"]
-authorization_tier = "explicit-destructive"
-add_effects = ["scheduler-cancel", "polls"]
-description = "Polls until a condition matches and then cancels remaining trials."
-
-[[commands]]
-path = "sweep results"
-authorization_tier = "automatic-read-only"
-effects = ["local-read", "scheduler-read"]
-summary = "Tabulate sweep results without changing the manifest."
-
-[[commands]]
-path = "sweep status"
-authorization_tier = "automatic-read-only"
-effects = ["local-read", "scheduler-read"]
-summary = "Read scheduler and tracked state for sweep trials."
-
-[[commands]]
-path = "sweep stop"
-authorization_tier = "explicit-destructive"
-effects = ["local-read", "local-write", "scheduler-read", "scheduler-cancel"]
-summary = "Cancel non-terminal trials and record the stop."
-
-[[commands]]
-path = "sweep submit"
-authorization_tier = "explicit-quota"
-effects = ["local-read", "local-write", "executes-user-code", "network-or-ssh", "scheduler-read", "scheduler-submit"]
-summary = "Prepare, render, submit, and persist all sweep trials, including resume submissions."
-
-[[commands.overrides]]
-flags = ["--dry-run"]
-authorization_tier = "automatic-read-only"
-remove_effects = ["local-write", "executes-user-code", "network-or-ssh", "scheduler-read", "scheduler-submit", "scheduler-cancel", "polls"]
-description = "Validates and prints expanded trials without writing scripts or submitting jobs."
 
 [[commands]]
 path = "test"
