@@ -279,47 +279,6 @@ pub struct WatchSettings {
     pub mouse: Option<bool>,
 }
 
-/// `[lint]` rule selection, ruff-style. Selectors name a catalog entry
-/// (`AP-C03`), a mechanism node (`M1`, `M1.2`, `M1.2.4`), a script element
-/// (`AP-B`), a consequence (`F1`-`F8`), a detectability tier (`T1`-`T5`), a
-/// legacy code (`HPC009`) or `ALL`. The most specific matching selector
-/// decides; on a tie, ignore wins.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
-pub struct LintSettings {
-    /// Rules to report; every rule when unset.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub select: Option<Vec<String>>,
-    /// Rules to report in addition to `select`.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub extend_select: Vec<String>,
-    /// Rules never to report.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub ignore: Vec<String>,
-    /// Severity overrides by selector.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub severity: BTreeMap<String, RuleSeverity>,
-    /// Rules to ignore for one service's findings, by service name.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub per_service_ignores: BTreeMap<String, Vec<String>>,
-}
-
-impl LintSettings {
-    fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
-/// Severity a `[lint.severity]` override assigns.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum RuleSeverity {
-    /// Report the finding as a warning.
-    Warning,
-    /// Report the finding as an error.
-    Error,
-}
-
 /// `.hpc-compose/settings.toml` root schema.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -342,9 +301,6 @@ pub struct Settings {
     /// Default watch/replay TUI preferences.
     #[serde(default)]
     pub watch: WatchSettings,
-    /// Repo-level lint rule selection and ignore configuration.
-    #[serde(default, skip_serializing_if = "LintSettings::is_empty")]
-    pub lint: LintSettings,
 }
 
 impl Default for Settings {
@@ -356,7 +312,6 @@ impl Default for Settings {
             profiles: BTreeMap::new(),
             resource_profiles: BTreeMap::new(),
             watch: WatchSettings::default(),
-            lint: LintSettings::default(),
         }
     }
 }
@@ -489,9 +444,6 @@ pub struct ResolvedContext {
     /// Watch/replay TUI display defaults from settings.
     #[serde(default)]
     pub watch: WatchSettings,
-    /// Lint rule selection from settings.
-    #[serde(default)]
-    pub lint: LintSettings,
 }
 
 impl ResolvedContext {
@@ -854,11 +806,6 @@ fn resolve_inner(
             .settings
             .as_ref()
             .map(|settings| settings.watch.clone())
-            .unwrap_or_default(),
-        lint: selected
-            .settings
-            .as_ref()
-            .map(|settings| settings.lint.clone())
             .unwrap_or_default(),
     })
 }

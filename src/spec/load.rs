@@ -5,12 +5,12 @@ use anyhow::{Context, Result};
 
 use super::compose::{ComposeSpec, SecretSpec};
 use super::interpolate::{
-    LiteralSensitiveValue, collect_referenced_variables_from_value, interpolate_optional_string,
-    interpolation_vars, literal_sensitive_values, track_missing_default_usage,
+    collect_referenced_variables_from_value, interpolate_optional_string, interpolation_vars,
+    track_missing_default_usage,
 };
 use super::parse::{
     load_raw_spec, load_raw_spec_from_str, load_resolved_authoring_value,
-    load_resolved_authoring_value_from_str, load_standalone_raw_spec_from_str,
+    load_standalone_raw_spec_from_str,
 };
 use super::sweep::SweepConfig;
 use crate::spec_error::mark_spec_validation_error;
@@ -69,32 +69,6 @@ pub fn referenced_variables(
     let mut referenced = BTreeSet::new();
     collect_referenced_variables_from_value(&value, vars, &mut referenced, &mut Vec::new())?;
     Ok(referenced)
-}
-
-/// Lists sensitive-named environment entries written as literals in the
-/// uninterpolated, `extends`-resolved spec at `path`. Values that reference a
-/// variable (`${HF_TOKEN}`, a `secrets:` entry), point to a file, or are too
-/// short to be a credential are skipped, as are names that point to one
-/// (`*_FILE`, `*_PATH`, `*_DIR`).
-///
-/// # Errors
-///
-/// Returns an error when the spec or an `extends` target cannot be read.
-pub fn literal_sensitive_environment(path: &Path) -> Result<Vec<LiteralSensitiveValue>> {
-    literal_sensitive_values(load_resolved_authoring_value(path)?)
-}
-
-/// [`literal_sensitive_environment`] for an unsaved document: `text` is the
-/// root spec's content; `extends` targets are still read relative to `path`.
-///
-/// # Errors
-///
-/// Returns an error when the text or an `extends` target cannot be read.
-pub fn literal_sensitive_environment_from_str(
-    path: &Path,
-    text: &str,
-) -> Result<Vec<LiteralSensitiveValue>> {
-    literal_sensitive_values(load_resolved_authoring_value_from_str(path, text)?)
 }
 
 impl ComposeSpec {

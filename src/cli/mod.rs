@@ -23,17 +23,6 @@ pub enum OutputFormat {
     Json,
 }
 
-/// How `scan` reads a script.
-#[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]
-pub enum ScanKindArg {
-    /// A batch script when it has `#SBATCH` lines, otherwise a driver.
-    Auto,
-    /// A batch script submitted with sbatch.
-    Batch,
-    /// A script run on a login node that submits or watches jobs.
-    Driver,
-}
-
 #[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]
 pub enum FeedbackKind {
     Bug,

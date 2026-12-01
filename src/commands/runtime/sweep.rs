@@ -37,7 +37,6 @@ pub(crate) use crate::output::{
     SweepListOutput, SweepStatsOutput, SweepStopOutput, SweepSubmitOutput,
 };
 use crate::progress::{PrepareProgress, ProgressReporter};
-use crate::rules::RuleSelection;
 use crate::term;
 use crate::time_util::unix_timestamp_now;
 
@@ -535,12 +534,7 @@ fn validate_sweep_trial_plan(
         );
     }
     crate::diagnostics::emit_report_notices(
-        &load::run_static_preflight(
-            &runtime_plan,
-            cluster_profile.as_ref(),
-            true,
-            &RuleSelection::from_settings(&context.lint)?,
-        ),
+        &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), true),
         !quiet,
     );
     render_script_with_options(
@@ -593,8 +587,6 @@ fn submit_sweep_trial(
         );
     }
 
-    let rules = RuleSelection::from_settings(&context.lint)?;
-
     if !no_preflight {
         let report = progress.run_checked_result(
             format!("Running preflight checks for {}", trial.trial_id),
@@ -615,7 +607,6 @@ fn submit_sweep_trial(
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
                         cluster_profile: cluster_profile.clone(),
                     },
-                    &rules,
                 ))
             },
             |report| report.has_errors(),
@@ -634,7 +625,7 @@ fn submit_sweep_trial(
         }
     } else {
         crate::diagnostics::emit_report_notices(
-            &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), true, &rules),
+            &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), true),
             !quiet,
         );
     }

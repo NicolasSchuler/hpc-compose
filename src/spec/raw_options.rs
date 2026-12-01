@@ -682,34 +682,6 @@ pub(crate) fn raw_options_are_opaque(submit_args: &[String], extra_srun_args: &[
     )
 }
 
-/// Whether the raw `submit_args` directives contain the long option `flag`
-/// (for example `--exclusive`, with or without a value). Malformed directives
-/// count as not containing it; validation reports them separately.
-pub(crate) fn submit_args_contain_option(submit_args: &[String], flag: &str) -> bool {
-    let field = "x-slurm.submit_args";
-    let mut found = false;
-    let _ = submit_tokens(submit_args, field).and_then(|tokens| {
-        inspect_options(&tokens, field, false, |_, option, _| {
-            found |= option == flag;
-            Ok(())
-        })
-    });
-    found
-}
-
-/// The full sbatch long option that `flag` names or uniquely abbreviates
-/// (`--part` -> `--partition`), as Slurm's getopt_long resolves it.
-pub(crate) fn complete_sbatch_option(flag: &str) -> Option<&'static str> {
-    if let Some(name) = SBATCH_LONG_OPTIONS.iter().find(|name| **name == flag) {
-        return Some(name);
-    }
-    let mut matches = SBATCH_LONG_OPTIONS
-        .iter()
-        .filter(|name| name.starts_with(flag));
-    let first = matches.next()?;
-    matches.next().is_none().then_some(*first)
-}
-
 /// One option lexed from raw `submit_args` or `extra_srun_args`, with its
 /// value when it takes one.
 #[derive(Debug, Clone, PartialEq, Eq)]

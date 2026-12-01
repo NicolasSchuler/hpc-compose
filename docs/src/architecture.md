@@ -13,14 +13,14 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 - `context`: resolve `.hpc-compose/settings.toml`, profiles, env files, interpolation variables, and binary overrides
 - `cluster`: strictly discover/load the nearest upward cluster profile for authoring and runtime callers (a malformed nearest profile blocks ancestor fallback), and generate/apply best-effort capability profiles from `doctor cluster-report`; weather deliberately warns and continues on an invalid discovered profile, while completion lookup fails quietly
 - `domain`: privately own small pure shared policies for service identity, mounts, safe ASCII identifiers, artifact filename tokens, registries, rendezvous names, human scheduler IDs, sensitive env-name detection, and Hugging Face / staged-input vocabulary
-- `findings`: privately own pure finding, limitation, rule-info, and static-analysis result models shared across linting, static analysis, rule selection, and diagnostic reports
+- `findings`: privately own pure finding, limitation, and static-analysis result models shared across linting and diagnostic reports
 - `dotenv`: privately own the path-free dotenv grammar shared by context and spec interpolation
 - `memory`: privately own shared memory parsing and binary-byte display policies
 - `path_util`: privately own path defaults, lexical repository-root lookup, normalization helpers, and shared-storage diagnostics
 - `shell_quote`: privately own byte-stable executable and display shell-quoting policies
 - `diagnostics`: own flat and grouped diagnostic reports, contextual-warning classification, and compatibility-stable notice types without depending on `lint`, `cluster`, or `preflight`
 - `diagnostics::presentation`: privately own report text styling, generic CLI error adaptation, per-thread notice formatting and stderr emission, and tracing setup
-- `preflight`: check login-node prerequisites and cluster policy issues; re-export the shared report model for compatibility without pulling in `lint`, `rules`, `static_analysis`, or `submission_environment`
+- `preflight`: check login-node prerequisites and cluster policy issues; re-export the shared report model for compatibility without pulling in `lint` or `submission_environment`
 - `preflight::shared_fs_probe`: privately own active shared-filesystem target selection, Slurm submission/cancellation, probe scripts, deadlines, and result parsing
 - `readiness_analysis`: privately own pure readiness locality classification, effective probe defaults, and static TCP/HTTP endpoint derivation
 - `readiness_util`: own host-side readiness probe description and execution
@@ -73,7 +73,7 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 
 ## Known retained boundaries
 
-- `tests/architecture_contracts.rs` (wired into `project_contracts`) enforces the top-level module DAG so only the `commands`/`output` cycle remains, core/leaf modules stay quarantined from temporary analysis modules (`shell_scan`, `rules`, `static_analysis`), `spec`/`planner`/`diagnostics`/`context`/`preflight` layering does not regress, and `src/spec/`, `src/render/`, `src/prepare/`, `src/cache/`, and `src/job/` submodules each form strict internal acyclic DAGs without facade back-edges.
+- `tests/architecture_contracts.rs` (wired into `project_contracts`) enforces the top-level module DAG so only the `commands`/`output` cycle remains, `spec`/`planner`/`diagnostics`/`context`/`preflight` layering does not regress, and `src/spec/`, `src/render/`, `src/prepare/`, `src/cache/`, and `src/job/` submodules each form strict internal acyclic DAGs without facade back-edges.
 - Seven schema-registered execution/result models remain command-owned: sweep status, observe, results, and score; doctor MPI and fabric smoke; and runtime smoke-test output. Their fields still drive scheduling, rollups, or command failure. Moving only their declarations would put execution policy in presentation; split a neutral result model first if a future behavior-backed refactor justifies it.
 - `output` still contains three compatibility-sensitive seams beyond pure formatting: inspect time-limit advisories, watch outcome-to-result handling, and failed-service state observation. Commands such as examples, weather, workspace, and sweep also retain presentation where exact writer fixtures or neutral result models are absent. Move these one characterized family at a time rather than relocating untyped filesystem reads, error ordering, ranking, or CSV policy mechanically.
 - Parent-module compatibility reexports are not treated as implementation-policy ownership. Public `job` reexports preserve the library API, `commands::runtime` remains the crate-private family facade used by the centralized router and sibling handlers, and the CLI command catalog imports its cohesive help-text catalog. Dependency reviews should distinguish these facade edges from nominal-type and call edges before proposing a cycle break.

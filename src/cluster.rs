@@ -267,10 +267,6 @@ pub struct SlurmPolicyProfile {
 /// One cluster-profile compatibility warning.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ClusterValidationWarning {
-    /// Catalog entry the warning detects (for example `AP-A22`); the former
-    /// umbrella code was `HPC900`.
-    #[serde(skip)]
-    pub rule: &'static str,
     pub message: String,
     pub remediation: Option<String>,
 }
@@ -340,7 +336,6 @@ impl ClusterProfile {
         };
         if !available {
             warnings.push(ClusterValidationWarning {
-                rule: "AP-J03",
                 message: format!(
                     "cluster profile does not report runtime.backend={} as available",
                     backend.as_str()
@@ -365,7 +360,6 @@ impl ClusterProfile {
             .find(|partition| partition.name == requested_partition)
         else {
             warnings.push(ClusterValidationWarning {
-                rule: "AP-A22",
                 message: format!(
                     "x-slurm.partition='{requested_partition}' is not present in the cluster profile"
                 ),
@@ -380,7 +374,6 @@ impl ClusterProfile {
             && !partition_state_looks_available(state)
         {
             warnings.push(ClusterValidationWarning {
-                rule: "AP-A26",
                 message: format!(
                     "partition '{requested_partition}' is reported as state '{state}'"
                 ),
@@ -397,7 +390,6 @@ impl ClusterProfile {
             && requested_seconds > max_seconds
         {
             warnings.push(ClusterValidationWarning {
-                rule: "AP-A20",
                 message: format!(
                     "x-slurm.time='{requested}' exceeds partition '{requested_partition}' max_time='{max_time}'"
                 ),
@@ -407,7 +399,6 @@ impl ClusterProfile {
 
         if plan_requests_gpu(plan) && !partition_supports_gpu(partition) {
             warnings.push(ClusterValidationWarning {
-                rule: "AP-A29",
                 message: format!(
                     "partition '{requested_partition}' does not report GPU GRES, but the plan requests GPUs"
                 ),
@@ -419,7 +410,6 @@ impl ClusterProfile {
             && !constraint_matches_features(constraint, &partition.features)
         {
             warnings.push(ClusterValidationWarning {
-                rule: "AP-A22",
                 message: format!(
                     "x-slurm.constraint='{constraint}' was not found in partition '{requested_partition}' features"
                 ),
@@ -436,7 +426,6 @@ impl ClusterProfile {
                 .any(|known| known == "ALL" || known == qos)
         {
             warnings.push(ClusterValidationWarning {
-                rule: "AP-A22",
                 message: format!("x-slurm.qos='{qos}' is not present in the cluster profile"),
                 remediation: Some(
                     "Choose an available QOS for the target account/partition.".to_string(),
@@ -456,7 +445,6 @@ impl ClusterProfile {
             let requested = mpi.mpi_type.as_srun_value();
             if !self.mpi_types.iter().any(|known| known == requested) {
                 warnings.push(ClusterValidationWarning {
-                    rule: "AP-D04",
                     message: format!(
                         "service '{}' requests MPI type '{requested}', but the cluster profile does not list it",
                         service.name
@@ -474,7 +462,6 @@ impl ClusterProfile {
         let cache = plan.cache_dir.display().to_string();
         if !self.path_under_shared_candidate(&cache) {
             warnings.push(ClusterValidationWarning {
-                rule: "AP-I06",
                 message: format!(
                     "x-slurm.cache_dir '{}' is not under a shared path recorded in the cluster profile",
                     plan.cache_dir.display()
@@ -487,7 +474,6 @@ impl ClusterProfile {
             && !self.path_under_shared_candidate(&scratch.base)
         {
             warnings.push(ClusterValidationWarning {
-                rule: "AP-I06",
                 message: format!(
                     "x-slurm.scratch.base '{}' is marked shared but is not under a shared path recorded in the cluster profile",
                     scratch.base

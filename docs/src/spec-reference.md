@@ -230,7 +230,7 @@ Rules:
 
 ## Settings and lint commands
 
-CLI behavior for the settings-aware commands (`--profile`, `--settings-file`, `setup`, `context`, `validate --strict-env`, `lint`, `schema`) including lint rule selection and auto-fix, lives in [CLI Reference](cli-reference.md): see [Settings-aware commands](cli-reference.md#settings-aware-commands) and [Lint rules](cli-reference.md#lint-rules). The rule table is in [Lint Rules](lint-rules.md). This page describes only the YAML these commands operate on.
+CLI behavior for the settings-aware commands (`--profile`, `--settings-file`, `setup`, `context`, `validate --strict-env`, `lint`, `schema`), including lint auto-fix, lives in [CLI Reference](cli-reference.md): see [Settings-aware commands](cli-reference.md#settings-aware-commands) and [Lint rules](cli-reference.md#lint-rules). The rule table is in [Lint Rules](lint-rules.md). This page describes only the YAML these commands operate on.
 
 ## `x-slurm`
 

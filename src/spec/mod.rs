@@ -27,10 +27,8 @@ pub use effective::{
 };
 pub use env::{EnvFileSpec, EnvironmentSpec, ModuleEnvSpec, SoftwareEnvConfig, SpackEnvSpec};
 pub use healthcheck::{HealthcheckDuration, HealthcheckSpec, HealthcheckTest, ReadinessSpec};
-pub use interpolate::LiteralSensitiveValue;
 pub(crate) use load::missing_defaulted_variables_from_str_at_path;
 pub use load::{
-    literal_sensitive_environment, literal_sensitive_environment_from_str,
     missing_defaulted_variables, missing_defaulted_variables_from_str, referenced_variables,
 };
 pub use mpi::{HostMpiConfig, MpiConfig, MpiImplementation, MpiLauncher, MpiProfile, MpiType};
@@ -38,10 +36,7 @@ pub use observability::{
     EmailNotifyConfig, MetricsCollector, MetricsConfig, NotifyConfig, NotifyEvent, WatchdogAction,
     WatchdogConfig, WatchdogResourceConfig,
 };
-pub(crate) use raw_options::{
-    RawOption, complete_sbatch_option, raw_options, raw_options_are_opaque,
-    submit_args_contain_option,
-};
+pub(crate) use raw_options::{raw_options, raw_options_are_opaque};
 pub use rendezvous::{RendezvousClientConfig, RendezvousRegisterConfig, ServiceRendezvousConfig};
 pub use service::{
     CommandSpec, DependencyCondition, DependsOnConditionSpec, DependsOnSpec, PrepareSpec,

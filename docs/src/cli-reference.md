@@ -11,7 +11,7 @@ Jump to the section that documents each command group:
 | `new` / `init`, `examples`, `docs`, `evolve`, `setup`, `context`, `lsp`, `completions` | [Authoring and Setup](#authoring-and-setup) |
 | `--profile`, `--settings-file`, `setup`, `context`, `validate --strict-env`, `lint`, `lsp`, `schema`, `feedback` | [Settings-aware commands](#settings-aware-commands) |
 | `plan`, `validate`, `lint`, `lsp`, `config`, `schema`, `inspect`, `preflight`, `doctor`, `weather`, `prepare`, `render`, `explain`, `up`, `test`, `dev`, `tmux`, `germinate`, `sweep`, `when`, `alloc`, `run`, `shell`, `notebook` | [Plan and Run](#plan-and-run) |
-| `lint` finding codes (`AP-*`, legacy `HPC001`-`HPC900`) | [Lint Rules](lint-rules.md) |
+| `lint` finding codes (`HPC001`–`HPC014`, `HPC900`) | [Lint Rules](lint-rules.md) |
 | `debug`, `status`, `ps`, `watch`, `replay`, `checkpoints`, `logs`, `inspect --rightsize`, `stats`, `score`, `diff`, `artifacts`, `reach`, `pull`, `experiment`, `cancel`, `down`, `jobs`, `clean`, `rendezvous` | [Tracked Runtime](#tracked-runtime) |
 | `cache list`, `cache inspect`, `cache prune` | [Cache Maintenance](#cache-maintenance) |
 | `workspace status`, `workspace allocate`, `workspace extend`, `workspace release` | [Workspace Lifecycle](#workspace-lifecycle) |
@@ -161,7 +161,6 @@ LSP's default UTF-16 positions, including lines containing emoji.
 | `plan` | Validate and preview the static runtime plan | Recommended before every first run. `--show-script` prints the generated launcher to stdout without writing a file (add `--annotate` to interleave provenance comments mapping script lines back to spec fields); `--explain` adds actionable cache, resume, preflight, and next-command hints. |
 | `validate` | Check YAML shape and field validation | Add `--strict-env` when interpolation fallbacks should fail. |
 | `lint` | Run stricter opinionated static checks | Flags risky-but-valid specs such as weak dependency readiness, unusual memory/CPU ratios, ignored services that can write shared paths, node-local cache or volume paths, and implicit `depends_on` conditions. Warnings fail by default; add `--allow-warnings` to make warning-only results successful. Pass `--fix` to apply auto-fixable findings in place (preview with `--fix --dry-run`). |
-| `scan` | Check plain Slurm scripts for catalog anti-patterns | Reads batch scripts (with `#SBATCH` lines) or driver scripts that submit and watch jobs, and reports catalog findings with their line (`--kind auto\|batch\|driver`). The scripts are read, never run. Specs do not need it: `lint` runs the same analysis over their command, setup, hook and prepare text. JSON gives every checked rule's outcome per script: `detected`, `not_detected`, or `undetermined` when the script runs code the scan does not read (a sourced file other than an environment activation, `eval`, a wrapper script, a command in a variable, or, for rules about the launched program, an interpreted program such as `python train.py`) that could hold what the rule looks for or bring in the problem. Script templates (placeholders such as `<%= %>`, `{{ }}`) leave their directive rules undetermined. `--select`/`--ignore` work as in `lint`. |
 | `lsp` | Publish editor/agent diagnostics over stdio | Diagnostics-only Language Server. It advertises full-document text sync, handles open/change/save/close, and clears diagnostics when documents are valid or closed. No hover, completion, code actions, editor extension, Slurm, SSH, network, prepare, or render side effects. |
 | `config` | Show the fully interpolated effective config | Use `--format json` when you need stable machine-readable snapshots or resume diffs. `config --variables` reports only interpolation variables referenced by the compose file and redacts sensitive-looking names unless `--show-values` is passed. |
 | `schema` | Print the checked-in JSON Schema | Use it for editor integration and authoring tools. Defaults to the compose schema; pass `--kind settings` for the `settings.toml` authoring schema. The compose schema is also published with the docs site for YAML Language Server and SchemaStore consumption. JSON Schema remains useful for shape and key completion; `hpc-compose lsp` provides real semantic diagnostics from Rust validation, planning, lint rules, and cluster-profile warnings. |
@@ -263,38 +262,7 @@ hpc-compose notebook --kind jupyter --format json
 
 ### Lint rules
 
-`hpc-compose lint` emits stable finding codes after validation and planning succeed. Warning-level findings fail the command by default; pass `--allow-warnings` to downgrade them to advisory so a warning-only run still succeeds.
-
-Finding codes are entries of the Slurm job-script anti-pattern catalog, for
-example `AP-F25`; the earlier `HPC` codes remain valid as aliases. Each finding
-names its catalog entry, failure mechanism, consequences, best practice and
-benign cases. [Lint Rules](lint-rules.md) lists every rule with its trigger,
-recommendation, and the commands that report it.
-
-#### Rule selection
-
-Select rules ruff-style in the `[lint]` table of `.hpc-compose/settings.toml`
-or with `lint --select`/`--ignore` (comma-separated). A selector names a catalog
-entry (`AP-C03`), a mechanism node (`M1`, `M1.2`, `M1.2.4`), a script element
-(`AP-B`), a consequence (`F1`–`F8`), a detectability tier (`T1`–`T5`), a legacy
-code (`HPC009`) or `ALL`. The most specific matching selector decides; on a tie,
-an ignore wins. `--select` replaces `select`, and `--ignore` adds to `ignore`.
-The language server, `preflight`, and the static notices that launch and
-submit commands print apply the same settings. A finding raised to `error`
-blocks preflight, and with it the launch.
-
-```toml
-[lint]
-select = ["ALL"]                 # the default
-ignore = ["AP-C03", "M6.2"]
-extend_select = []
-
-[lint.severity]
-"AP-B06" = "error"
-
-[lint.per_service_ignores]
-sidecar = ["AP-D29"]
-```
+`hpc-compose lint` emits stable `HPC` finding codes after validation and planning succeed. Warning-level findings fail the command by default; pass `--allow-warnings` to downgrade them to advisory so a warning-only run still succeeds. [Lint Rules](lint-rules.md) lists every rule (`HPC001`–`HPC014` and `HPC900`) with its trigger, recommendation, and the commands that report it.
 
 #### What static resource checks establish
 
@@ -339,7 +307,7 @@ For example, a service with inherited tasks can report:
 ```json
 {
   "code": "inherited_task_count",
-  "rule": "AP-D22",
+  "rule": "HPC010",
   "service": "worker",
   "field": "services.worker.x-slurm.ntasks",
   "scope": "total",

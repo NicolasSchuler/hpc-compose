@@ -83,10 +83,9 @@ fn lcs_table(a: &[&str], b: &[&str]) -> Vec<Vec<usize>> {
 }
 
 /// Output-contract version of [`LintOutput`].
-pub(crate) const LINT_SCHEMA_VERSION: u32 = 2;
+pub(crate) const LINT_SCHEMA_VERSION: u32 = 1;
 
-/// `lint --format json`. Version 2: `code` holds the catalog ID (`AP-C03`)
-/// and `legacy_code` the former `HPC` code, where one exists.
+/// `lint --format json`.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(crate) struct LintOutput {
     pub(crate) schema_version: u32,
@@ -101,26 +100,6 @@ pub(crate) struct LintOutput {
     pub(crate) limitation_details: Vec<AnalysisLimitation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) applied_fixes: Vec<AppliedFix>,
-}
-
-/// `scan` output: catalog findings per script.
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-pub(crate) struct ScanOutput {
-    pub(crate) schema_version: u32,
-    pub(crate) passed: bool,
-    pub(crate) finding_count: usize,
-    pub(crate) scripts: Vec<ScanScriptOutput>,
-}
-
-/// One scanned script.
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-pub(crate) struct ScanScriptOutput {
-    pub(crate) path: PathBuf,
-    pub(crate) kind: hpc_compose::shell_scan::ScriptKind,
-    /// Every rule checked for this kind of script (after rule selection) and
-    /// its outcome; undetermined outcomes are not negatives.
-    pub(crate) rules: Vec<hpc_compose::shell_scan::RuleResult>,
-    pub(crate) findings: Vec<LintFinding>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]

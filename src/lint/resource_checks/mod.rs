@@ -75,9 +75,6 @@ pub(crate) fn analyze(runtime: &RuntimePlan, profile: Option<&ClusterProfile>) -
         );
         check_sleep_readiness(runtime, service, &mut result.findings);
     }
-    // Catalog-coded spec checks share this pass, so lint, the language server,
-    // preflight and `up` report the same findings.
-    crate::rules::checks::check(runtime, &mut result.findings);
     result.limitations = limitations
         .summaries
         .into_iter()

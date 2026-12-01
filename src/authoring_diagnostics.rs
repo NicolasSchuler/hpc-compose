@@ -569,10 +569,8 @@ fn diagnose_document_inner(
         ))
     })?;
 
-    // Settings were validated when they were loaded; the default selects all.
-    let selection = crate::rules::RuleSelection::from_settings(&context.lint).unwrap_or_default();
-    let findings = lint_plan(&plan, &runtime_plan, cluster_profile.as_ref(), text);
-    Ok(crate::lint::select_findings(findings, &selection)
+    let findings = lint_plan(&plan, &runtime_plan, cluster_profile.as_ref());
+    Ok(findings
         .into_iter()
         .map(|finding| {
             let field = finding.field.clone();
@@ -980,31 +978,13 @@ services:
 
         let finding = diagnostics
             .iter()
-            .find(|diagnostic| diagnostic.code.as_deref() == Some("AP-F25"))
-            .expect("AP-F25 (HPC001)");
+            .find(|diagnostic| diagnostic.code.as_deref() == Some("HPC001"))
+            .expect("HPC001");
         assert_eq!(
             finding.field.as_deref(),
             Some("services.app.depends_on.api")
         );
         assert_eq!(finding.range.start_line, 6);
-    }
-
-    #[test]
-    fn literal_secrets_follow_the_editor_buffer() {
-        let tmp = tempfile::tempdir().expect("tmpdir");
-        let path = tmp.path().join("compose.yaml");
-        let saved = "services:\n  app:\n    image: alpine\n    environment:\n      API_TOKEN: abcdef0123456789abcdef\n";
-        std::fs::write(&path, saved).expect("write spec");
-        let secret = |text: &str| {
-            diagnose_document(&path, text, &options(tmp.path()))
-                .iter()
-                .any(|diagnostic| diagnostic.code.as_deref() == Some("AP-J29"))
-        };
-        assert!(secret(saved));
-        // The unsaved buffer, not the file on disk, decides.
-        assert!(!secret("services:\n  app:\n    image: alpine\n"));
-        std::fs::write(&path, "services:\n  app:\n    image: alpine\n").expect("write spec");
-        assert!(secret(saved));
     }
 
     #[test]
@@ -1192,7 +1172,7 @@ services:
             );
             let finding = diagnostics
                 .iter()
-                .find(|diagnostic| diagnostic.code.as_deref() == Some("AP-D27"))
+                .find(|diagnostic| diagnostic.code.as_deref() == Some("HPC012"))
                 .unwrap_or_else(|| panic!("missing HPC012: {diagnostics:?}"));
             assert_eq!(finding.field.as_deref(), Some(field));
             assert_range_text(&text, finding.range, expected);
@@ -1234,7 +1214,7 @@ services:
             );
             let finding = diagnostics
                 .iter()
-                .find(|diagnostic| diagnostic.code.as_deref() == Some("AP-D27"))
+                .find(|diagnostic| diagnostic.code.as_deref() == Some("HPC012"))
                 .unwrap_or_else(|| panic!("missing HPC012: {diagnostics:?}"));
             assert_eq!(
                 finding.field.as_deref(),

@@ -427,43 +427,6 @@ fn top_level_modules_only_retain_commands_output_cycle() {
 }
 
 #[test]
-fn core_and_leaf_modules_do_not_depend_on_temporary_analysis_modules() {
-    let (_modules, graph) = build_module_graph();
-    let temp_modules = ["shell_scan", "rules", "static_analysis"];
-    let quarantined = [
-        "domain",
-        "findings",
-        "diagnostics",
-        "spec",
-        "context",
-        "planner",
-        "runtime_plan",
-        "cache",
-        "prepare",
-        "render",
-        "preflight",
-        "cluster",
-        "job",
-        "launch_environment",
-        "mpi_util",
-        "readiness_analysis",
-        "rendezvous",
-        "tracked_paths",
-        "dotenv",
-        "memory",
-        "path_util",
-        "shell_quote",
-        "secure_io",
-        "spec_error",
-        "suggest",
-        "time_util",
-    ];
-    for module in quarantined {
-        assert_no_edges(&graph, module, &temp_modules);
-    }
-}
-
-#[test]
 fn core_pipeline_layering_is_enforced() {
     let (_modules, graph) = build_module_graph();
 
@@ -522,21 +485,9 @@ fn core_pipeline_layering_is_enforced() {
     assert_no_edges(
         &graph,
         "context",
-        &[
-            "rules",
-            "lint",
-            "static_analysis",
-            "planner",
-            "runtime_plan",
-            "cache",
-            "preflight",
-        ],
+        &["lint", "planner", "runtime_plan", "cache", "preflight"],
     );
-    assert_no_edges(
-        &graph,
-        "preflight",
-        &["lint", "rules", "static_analysis", "submission_environment"],
-    );
+    assert_no_edges(&graph, "preflight", &["lint", "submission_environment"]);
 }
 
 fn discover_submodules(dir: &Path) -> BTreeSet<String> {

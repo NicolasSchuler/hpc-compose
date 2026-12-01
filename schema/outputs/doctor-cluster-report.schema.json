@@ -510,19 +510,8 @@
       "description": "One stable lint finding emitted by `hpc-compose lint`.",
       "type": "object",
       "properties": {
-        "catalog": {
-          "description": "Catalog context (name, mechanism, consequences, best practice) for\ncatalog-coded rules.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RuleInfo"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "code": {
-          "description": "Stable rule code: the catalog entry the finding detects (`AP-B05`), or\nan `HPC` code for rules without a catalog entry.",
+          "description": "Stable native rule code (for example `HPC001` or `HPC900`).",
           "type": "string"
         },
         "field": {
@@ -541,13 +530,6 @@
             {
               "type": "null"
             }
-          ]
-        },
-        "legacy_code": {
-          "description": "The code the finding had before catalog coding (`HPC009`), kept for\nconsumers and selectors that use it.",
-          "type": [
-            "string",
-            "null"
           ]
         },
         "level": {
@@ -857,49 +839,6 @@
         "actionable_warnings",
         "contextual_warnings",
         "passed_checks"
-      ]
-    },
-    "RuleInfo": {
-      "description": "Catalog context attached to a finding so it can be read without the source.",
-      "type": "object",
-      "properties": {
-        "benign": {
-          "description": "When the pattern is benign, if the sources say so.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "consequences": {
-          "description": "Consequence codes.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "mechanism": {
-          "description": "Mechanism group, for example `M1.2.1`.",
-          "type": "string"
-        },
-        "mechanism_name": {
-          "description": "Name of the mechanism group.",
-          "type": "string"
-        },
-        "name": {
-          "description": "Catalog name of the anti-pattern.",
-          "type": "string"
-        },
-        "practice": {
-          "description": "The catalog's best practice.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "name",
-        "mechanism",
-        "mechanism_name",
-        "consequences",
-        "practice"
       ]
     },
     "RuntimeAvailability": {

@@ -1,8 +1,12 @@
 //! Opinionated static lint checks for hpc-compose specs.
 
+mod resource_checks;
+
 use crate::cluster::ClusterProfile;
 use crate::domain::{MountParts, split_mount_parts};
-pub(crate) use crate::findings::{AnalysisLimitation, LintFinding, LintLevel, SuggestedFix};
+pub(crate) use crate::findings::{
+    AnalysisLimitation, LintFinding, LintLevel, StaticAnalysis, SuggestedFix,
+};
 use crate::memory::{format_binary_bytes, parse_slurm_memory_request_bytes};
 use crate::path_util::{cache_path_policy_issue, is_node_local_path};
 use crate::planner::{ImageSource, Plan};
@@ -12,16 +16,14 @@ use crate::spec::{DependencyCondition, ScratchScope, ServiceFailureMode};
 const LOW_MEMORY_PER_CPU_BYTES: u64 = 512 * 1_024 * 1_024;
 const HIGH_MEMORY_PER_CPU_BYTES: u64 = 512 * 1_024 * 1_024 * 1_024;
 
-/// Runs opinionated static lint checks over a validated runtime plan whose
-/// spec text is `authored` (an editor buffer, possibly unsaved).
+/// Runs opinionated static lint checks over a validated runtime plan.
 #[must_use]
 pub(crate) fn lint_plan(
     plan: &Plan,
     runtime_plan: &RuntimePlan,
     cluster_profile: Option<&ClusterProfile>,
-    authored: &str,
 ) -> Vec<LintFinding> {
-    analyze_plan_with_text(plan, runtime_plan, cluster_profile, Some(authored)).findings
+    analyze_plan(plan, runtime_plan, cluster_profile).findings
 }
 
 /// Runs lint and the shared static checks, preserving non-failing limitations.
@@ -29,20 +31,41 @@ pub(crate) fn analyze_plan(
     plan: &Plan,
     runtime_plan: &RuntimePlan,
     cluster_profile: Option<&ClusterProfile>,
-) -> crate::static_analysis::StaticAnalysis {
-    analyze_plan_with_text(plan, runtime_plan, cluster_profile, None)
+) -> StaticAnalysis {
+    let mut analysis = resource_checks::analyze(runtime_plan, cluster_profile);
+    let findings = &mut analysis.findings;
+    lint_dependency_readiness(plan, findings);
+    lint_implicit_dependency_condition(plan, findings);
+    lint_memory_cpu_ratio(plan, findings);
+    lint_bare_memory_units(plan, runtime_plan, findings);
+    lint_ignore_shared_writes(plan, runtime_plan, cluster_profile, findings);
+    lint_cache_path_policy(runtime_plan, findings);
+    lint_node_local_volumes(runtime_plan, findings);
+    lint_image_reproducibility(runtime_plan, findings);
+    if let Some(profile) = cluster_profile {
+        for warning in profile.validate_runtime_plan(runtime_plan) {
+            findings.push(LintFinding {
+                level: LintLevel::Warning,
+                code: "HPC900".to_string(),
+                message: warning.message,
+                service: None,
+                field: None,
+                recommendation: warning.remediation,
+                fix: None,
+            });
+        }
+    }
+    analysis
 }
 
 /// Runs host-independent static analysis (plus optional submission-environment
-/// overrides) and applies the caller's rule selection, returning a report.
+/// overrides), returning a report.
 pub(crate) fn run_static_report(
     plan: &RuntimePlan,
     profile: Option<&ClusterProfile>,
     inspect_submission_environment: bool,
-    rules: &crate::rules::RuleSelection,
 ) -> crate::diagnostics::Report {
-    let mut analysis = crate::static_analysis::analyze(plan, profile);
-    apply_rule_codes_to_analysis(&mut analysis);
+    let analysis = resource_checks::analyze(plan, profile);
     let mut report = crate::diagnostics::Report {
         static_findings: analysis.findings,
         limitations: analysis.limitations,
@@ -56,161 +79,9 @@ pub(crate) fn run_static_report(
                 "Submission environment: resource overrides can change the allocation; static budget comparisons describe the YAML configuration.".to_string(),
             );
         }
-        report.static_findings.extend(apply_rule_codes(overrides));
+        report.static_findings.extend(overrides);
     }
-    report.static_findings = select_findings(std::mem::take(&mut report.static_findings), rules);
     report
-}
-
-/// [`analyze_plan`]; `authored` is the spec text when it is not the file on
-/// disk.
-fn analyze_plan_with_text(
-    plan: &Plan,
-    runtime_plan: &RuntimePlan,
-    cluster_profile: Option<&ClusterProfile>,
-    authored: Option<&str>,
-) -> crate::static_analysis::StaticAnalysis {
-    let mut analysis = crate::static_analysis::analyze(runtime_plan, cluster_profile);
-    let findings = &mut analysis.findings;
-    lint_dependency_readiness(plan, findings);
-    lint_implicit_dependency_condition(plan, findings);
-    lint_memory_cpu_ratio(plan, findings);
-    lint_bare_memory_units(plan, runtime_plan, findings);
-    lint_ignore_shared_writes(plan, runtime_plan, cluster_profile, findings);
-    lint_cache_path_policy(runtime_plan, findings);
-    lint_node_local_volumes(runtime_plan, findings);
-    lint_image_reproducibility(runtime_plan, findings);
-    lint_literal_secrets(plan, authored, findings);
-    lint_mutable_queued_inputs(plan, findings);
-    if let Some(profile) = cluster_profile {
-        for warning in profile.validate_runtime_plan(runtime_plan) {
-            findings.push(LintFinding {
-                level: LintLevel::Warning,
-                code: warning.rule.to_string(),
-                legacy_code: Some("HPC900".to_string()),
-                message: warning.message,
-                service: None,
-                field: None,
-                recommendation: warning.remediation,
-                fix: None,
-                catalog: None,
-            });
-        }
-    }
-    apply_rule_codes_to_analysis(&mut analysis);
-    analysis
-}
-
-/// AP-J29: a credential written literally into the spec, where it is not
-/// redacted and travels with every copy of the file. Reads the authored
-/// (uninterpolated) document, `authored` or else the file, so specs without
-/// a readable document are skipped.
-fn lint_literal_secrets(plan: &Plan, authored: Option<&str>, findings: &mut Vec<LintFinding>) {
-    let entries = match authored {
-        Some(text) => crate::spec::literal_sensitive_environment_from_str(&plan.spec_path, text),
-        None => crate::spec::literal_sensitive_environment(&plan.spec_path),
-    };
-    let Ok(entries) = entries else {
-        return;
-    };
-    for entry in entries {
-        findings.push(LintFinding::warning(
-            "AP-J29",
-            format!(
-                "{} looks like a credential written literally into the spec",
-                entry.field
-            ),
-            entry.service,
-            Some(entry.field),
-            format!(
-                "Declare it under secrets: (file: or env:) and reference it as ${{{}}}, so it stays out of the spec and is redacted in output.",
-                entry.name
-            ),
-        ));
-    }
-}
-
-/// AP-A36: an array or dependent job can start long after submission, and
-/// it reads files from the project tree, which may have been edited by then.
-fn lint_mutable_queued_inputs(plan: &Plan, findings: &mut Vec<LintFinding>) {
-    let delayed = if plan.slurm.array.is_some() {
-        "x-slurm.array"
-    } else if plan.slurm.after_job.is_some() {
-        "x-slurm.after_job"
-    } else {
-        return;
-    };
-    for service in &plan.ordered_services {
-        let Some(volume) = service.volumes.iter().find(|volume| {
-            let host = volume.split(':').next().unwrap_or("");
-            std::path::Path::new(host).starts_with(&plan.project_dir)
-        }) else {
-            continue;
-        };
-        findings.push(LintFinding::warning(
-            "AP-A36",
-            format!(
-                "service '{}' mounts {} from the project tree, but {delayed} lets the job start after later edits to those files",
-                service.name,
-                volume.split(':').next().unwrap_or(volume)
-            ),
-            Some(service.name.clone()),
-            Some(format!("services.{}.volumes", service.name)),
-            "Keep the files unchanged until every task has started, or mount a per-submission copy (for example a tagged checkout).",
-        ));
-    }
-}
-
-/// Drops the findings a rule selection disables and applies its severity
-/// overrides.
-pub(crate) fn select_findings(
-    findings: Vec<LintFinding>,
-    selection: &crate::rules::RuleSelection,
-) -> Vec<LintFinding> {
-    findings
-        .into_iter()
-        .filter_map(|mut finding| {
-            let key = crate::rules::FindingKey {
-                code: &finding.code,
-                legacy_code: finding.legacy_code.as_deref(),
-            };
-            if !selection.is_enabled(&key, finding.service.as_deref()) {
-                return None;
-            }
-            let level = selection.level(&key, finding.level);
-            finding.level = level;
-            Some(finding)
-        })
-        .collect()
-}
-
-/// Codes an analysis's findings and limitation details by catalog entry.
-pub(crate) fn apply_rule_codes_to_analysis(analysis: &mut crate::static_analysis::StaticAnalysis) {
-    analysis.findings = apply_rule_codes(std::mem::take(&mut analysis.findings));
-    for detail in &mut analysis.limitation_details {
-        if let Some(canonical) = crate::rules::canonical_code(&detail.rule) {
-            detail.rule = canonical.to_string();
-        }
-    }
-}
-
-/// Codes findings by catalog entry: legacy `HPC` codes that stand for one
-/// entry become that entry's code (keeping the legacy code), and every
-/// catalog-coded finding gets the catalog's context.
-pub(crate) fn apply_rule_codes(findings: Vec<LintFinding>) -> Vec<LintFinding> {
-    findings
-        .into_iter()
-        .map(|mut finding| {
-            if let Some(canonical) = crate::rules::canonical_code(&finding.code) {
-                finding.legacy_code =
-                    Some(std::mem::replace(&mut finding.code, canonical.to_string()));
-            }
-            if finding.catalog.is_none() {
-                finding.catalog = crate::rules::rule_info(&finding.code);
-            }
-            finding
-        })
-        .collect()
 }
 
 fn lint_dependency_readiness(plan: &Plan, findings: &mut Vec<LintFinding>) {
@@ -867,7 +738,7 @@ services:
                 .contains(&"--nodes=2".into())
         );
         let mut findings = Vec::new();
-        crate::static_analysis::lint_task_geometry(&runtime, &mut findings);
+        resource_checks::lint_task_geometry(&runtime, &mut findings);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].code, "HPC008");
         assert_eq!(findings[0].service.as_deref(), Some("worker"));

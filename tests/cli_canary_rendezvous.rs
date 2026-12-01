@@ -61,8 +61,7 @@ services:
         .lines()
         .map(|line| serde_json::from_str(line).expect("JSON notice"))
         .collect();
-    // Catalog codes of the former HPC012 and HPC014.
-    for code in ["AP-D27", "AP-A11"] {
+    for code in ["HPC012", "HPC014"] {
         assert_eq!(
             notices
                 .iter()
@@ -72,7 +71,7 @@ services:
         );
     }
     assert!(notices.iter().any(|notice| {
-        notice["code"] == "AP-D27"
+        notice["code"] == "HPC012"
             && notice["message"]
                 .as_str()
                 .is_some_and(|message| message.contains("cpus_per_task=1"))

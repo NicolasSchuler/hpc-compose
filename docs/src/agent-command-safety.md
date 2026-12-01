@@ -100,7 +100,6 @@ Global `--offline` removes network/SSH and scheduler effects, but it does not ma
 | `hpc-compose rendezvous resolve` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose replay` | `automatic-read-only` | `local-read`, `polls`, `sensitive-output` | — |
 | `hpc-compose run` | `explicit-quota` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `polls`, `sensitive-output` | `--local`: tier `explicit-runtime-or-external-mutation`, removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel`<br>`--script-out`: tier `scoped-local-mutation`, adds `local-write` |
-| `hpc-compose scan` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose schema` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose score` | `automatic-read-only` | `local-read`, `scheduler-read` | `--remote`: adds `network-or-ssh` |
 | `hpc-compose setup` | `scoped-local-mutation` | `local-read`, `local-write`, `sensitive-output` | — |

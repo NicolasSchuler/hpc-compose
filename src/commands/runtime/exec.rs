@@ -46,7 +46,6 @@ use crate::domain::extract_human_sbatch_job_id;
 use crate::output;
 pub(crate) use crate::output::runtime::NotebookDryRunOutput;
 use crate::progress::{PrepareProgress, ProgressReporter};
-use crate::rules::RuleSelection;
 use crate::{term, watch_ui};
 use hpc_compose::cli::OutputFormat;
 
@@ -74,7 +73,6 @@ pub(crate) fn alloc(
     let submit_dir = env::current_dir().context("failed to determine submit working directory")?;
     let progress = ProgressReporter::new(!quiet);
     let cluster_profile = load_discovered_cluster_profile(&context)?;
-    let rules = RuleSelection::from_settings(&context.lint)?;
 
     if !no_preflight {
         let report = progress.run_checked_result(
@@ -97,7 +95,6 @@ pub(crate) fn alloc(
                         cluster_profile: cluster_profile.clone(),
                     },
                     false,
-                    &rules,
                 ))
             },
             |report| report.has_errors(),
@@ -115,7 +112,7 @@ pub(crate) fn alloc(
         }
     } else {
         crate::diagnostics::emit_report_notices(
-            &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), false, &rules),
+            &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), false),
             !quiet,
         );
     }
@@ -204,7 +201,6 @@ pub(crate) fn run_service(
     ensure_batch_submission_supported(&runtime_plan, true, false)?;
 
     let cluster_profile = load_discovered_cluster_profile(&context)?;
-    let rules = RuleSelection::from_settings(&context.lint)?;
 
     if !no_preflight {
         let report = progress.run_checked_result(
@@ -230,7 +226,6 @@ pub(crate) fn run_service(
                         cluster_profile: cluster_profile.clone(),
                     },
                     active_allocation_job_id.is_none(),
-                    &rules,
                 ))
             },
             |report| report.has_errors(),
@@ -252,7 +247,6 @@ pub(crate) fn run_service(
                 &runtime_plan,
                 cluster_profile.as_ref(),
                 active_allocation_job_id.is_none(),
-                &rules,
             ),
             !quiet,
         );
@@ -493,7 +487,6 @@ pub(crate) fn run_ephemeral(
     } else {
         load_discovered_cluster_profile(&context)?
     };
-    let rules = RuleSelection::from_settings(&context.lint)?;
 
     if !no_preflight {
         let report = progress.run_checked_result(
@@ -515,7 +508,6 @@ pub(crate) fn run_ephemeral(
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
                         cluster_profile: cluster_profile.clone(),
                     },
-                    &rules,
                 ))
             },
             |report| report.has_errors(),
@@ -533,7 +525,7 @@ pub(crate) fn run_ephemeral(
         }
     } else {
         crate::diagnostics::emit_report_notices(
-            &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), !local, &rules),
+            &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), !local),
             !quiet,
         );
     }
@@ -890,7 +882,6 @@ pub(crate) fn notebook(
     };
 
     let progress = ProgressReporter::new(!quiet && !json_mode);
-    let rules = RuleSelection::from_settings(&context.lint)?;
     // --dry-run is a static preview: skip host probes and image preparation so
     // it works without a runtime backend or network access.
     if !dry_run && !no_preflight {
@@ -913,7 +904,6 @@ pub(crate) fn notebook(
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
                         cluster_profile: cluster_profile.clone(),
                     },
-                    &rules,
                 ))
             },
             |report| report.has_errors(),
@@ -931,7 +921,7 @@ pub(crate) fn notebook(
         }
     } else {
         crate::diagnostics::emit_report_notices(
-            &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), !local, &rules),
+            &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), !local),
             !quiet,
         );
     }

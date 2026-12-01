@@ -159,12 +159,8 @@ impl Report {
 
 fn finding_message(finding: &LintFinding) -> String {
     match &finding.field {
-        Some(field) => format!(
-            "{}: {} (field: {field})",
-            finding.display_code(),
-            finding.message
-        ),
-        None => format!("{}: {}", finding.display_code(), finding.message),
+        Some(field) => format!("{}: {} (field: {field})", finding.code, finding.message),
+        None => format!("{}: {}", finding.code, finding.message),
     }
 }
 

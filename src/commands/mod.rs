@@ -302,7 +302,6 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         },
         Commands::Validate { .. }
         | Commands::Lint { .. }
-        | Commands::Scan { .. }
         | Commands::Lsp { .. }
         | Commands::Render { .. }
         | Commands::Explain { .. }
@@ -350,31 +349,12 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             spec::validate(context, strict_env, options.quiet, format)
         }
-        Commands::Scan {
-            scripts,
-            kind,
-            allow_warnings,
-            select,
-            ignore,
-            format,
-        } => spec::scan(
-            &scripts,
-            kind,
-            spec::ScanOptions {
-                allow_warnings,
-                select,
-                ignore,
-            },
-            format,
-        ),
         Commands::Lint {
             file,
             strict_env,
             allow_warnings,
             fix,
             dry_run,
-            select,
-            ignore,
             format,
         } => {
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
@@ -385,8 +365,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     allow_warnings,
                     fix,
                     dry_run,
-                    select,
-                    ignore,
                 },
                 format,
                 options.verbose > 0,

@@ -99,8 +99,7 @@ fn static_notice_counts(output: &std::process::Output) -> BTreeMap<String, usize
         let notice: Value = serde_json::from_str(line)
             .unwrap_or_else(|error| panic!("stderr must contain JSON notices: {error}: {line}"));
         if let Some(code) = notice["code"].as_str()
-            // Catalog codes of the former HPC010-HPC014 static checks.
-            && matches!(code, "AP-D22" | "AP-E26" | "AP-D27" | "AP-F25" | "AP-A11")
+            && matches!(code, "HPC010" | "HPC011" | "HPC012" | "HPC013" | "HPC014")
         {
             assert_eq!(notice["level"], "warning");
             *counts.entry(code.to_string()).or_default() += 1;
@@ -7079,7 +7078,7 @@ fn notebook_dry_run_format_json_emits_json_preview() {
     assert_eq!(payload["kind"], "jupyter");
     assert_eq!(payload["script_path"], script_out.display().to_string());
     assert!(payload["cache_dir"].as_str().is_some());
-    assert_eq!(static_notice_counts(&output).get("AP-A11"), Some(&1));
+    assert_eq!(static_notice_counts(&output).get("HPC014"), Some(&1));
     assert!(
         script_out.exists(),
         "dry-run json should still write the launcher script"
@@ -10684,7 +10683,7 @@ fn lint_and_up_dry_run_emit_static_advisories_without_tool_or_state_writes() {
             .or_default() += 1;
     }
     assert_eq!(expected_counts.len(), 4, "{payload}");
-    expected_counts.insert("AP-A11".to_string(), 1);
+    expected_counts.insert("HPC014".to_string(), 1);
 
     for no_preflight in [false, true] {
         let script_out = tmpdir.path().join(format!("preview-{no_preflight}.sbatch"));
@@ -10773,7 +10772,7 @@ fn up_static_advisories_preserve_launch_requests_and_are_not_duplicated_by_prefl
                 .entry(finding["code"].as_str().expect("code").to_string())
                 .or_default() += 1;
         }
-        expected_counts.insert("AP-A11".to_string(), 1);
+        expected_counts.insert("HPC014".to_string(), 1);
         let mut args = vec![
             "up",
             "--detach",

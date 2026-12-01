@@ -224,10 +224,10 @@ services:
             finding["recommendation"]
         );
         let (field, line, character) = match finding["code"].as_str().expect("code") {
-            "AP-D22" => ("services.second.x-slurm.cpus_per_task", 28, 6),
-            "AP-E26" => ("services.second.x-slurm.gpus", 29, 6),
-            "AP-D27" => ("services.first.environment.OMP_NUM_THREADS", 12, 29),
-            "AP-F25" => ("services.second.depends_on.first.condition", 25, 8),
+            "HPC010" => ("services.second.x-slurm.cpus_per_task", 28, 6),
+            "HPC011" => ("services.second.x-slurm.gpus", 29, 6),
+            "HPC012" => ("services.first.environment.OMP_NUM_THREADS", 12, 29),
+            "HPC013" => ("services.second.depends_on.first.condition", 25, 8),
             other => panic!("unexpected static finding: {other}"),
         };
         assert_eq!(finding["field"], field);
@@ -237,7 +237,7 @@ services:
             "{diagnostic}"
         );
         assert_eq!(diagnostic["range"]["end"]["line"], line, "{diagnostic}");
-        let end_character = if finding["code"] == "AP-D27" {
+        let end_character = if finding["code"] == "HPC012" {
             character + "'OMP_NUM_THREADS=4'".encode_utf16().count()
         } else {
             static_spec

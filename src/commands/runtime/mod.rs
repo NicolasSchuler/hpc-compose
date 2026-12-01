@@ -12,29 +12,6 @@ use anyhow::{Context, Result, bail};
 use hpc_compose::cli::{HoldOnExit, OutputFormat, WatchMode};
 use hpc_compose::context::ResolvedContext;
 
-/// Static analysis when `--no-preflight` skips the host and cluster checks:
-/// findings the rule settings grade as errors still block the launch.
-fn static_gate(
-    report: &crate::diagnostics::Report,
-    output_format: OutputFormat,
-    quiet: bool,
-    action: &str,
-) -> Result<()> {
-    if !report.has_errors() {
-        crate::diagnostics::emit_report_notices(report, !quiet);
-        return Ok(());
-    }
-    if output_format == OutputFormat::Text {
-        output::print_report(report, false);
-    } else {
-        crate::diagnostics::emit_report_notices(report, true);
-    }
-    Err(crate::exit::EnvironmentError::new(format!(
-        "static analysis failed; fix the reported errors before {action}"
-    ))
-    .into())
-}
-
 #[cfg(test)]
 use hpc_compose::job::build_submission_record_with_backend;
 use hpc_compose::job::{
@@ -66,7 +43,6 @@ use crate::domain::{extract_human_sbatch_job_id, service_step_name, service_toke
 use crate::output;
 pub(crate) use crate::output::runtime::WhenSubmitOutput;
 use crate::progress::{PrepareProgress, ProgressReporter};
-use crate::rules::RuleSelection;
 use crate::tracked_paths::{
     ALLOCATION_DIR_NAME, LEGACY_ACTIVE_ALLOCATION_NODELIST_FILE_NAME, METADATA_DIR_NAME,
     log_file_name_for_service,
@@ -1220,8 +1196,6 @@ where
         provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
     };
 
-    let rules = RuleSelection::from_settings(&context.lint)?;
-
     if !no_preflight {
         let report = progress.run_checked_result(
             "Running preflight checks",
@@ -1242,7 +1216,6 @@ where
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
                         cluster_profile: None,
                     },
-                    &rules,
                 ))
             },
             |report| report.has_errors(),
@@ -1259,12 +1232,10 @@ where
             .into());
         }
     } else {
-        static_gate(
-            &load::run_static_preflight(&runtime_plan, None, false, &rules),
-            output_format,
-            quiet,
-            "local launch",
-        )?;
+        crate::diagnostics::emit_report_notices(
+            &load::run_static_preflight(&runtime_plan, None, false),
+            !quiet,
+        );
     }
 
     if !skip_prepare {
@@ -1670,7 +1641,6 @@ where
     ensure_batch_submission_supported(&runtime_plan, watch, false)?;
 
     let cluster_profile = load_discovered_cluster_profile(context)?;
-    let rules = RuleSelection::from_settings(&context.lint)?;
     if !no_preflight {
         let report = progress.run_checked_result(
             "Running preflight checks",
@@ -1691,7 +1661,6 @@ where
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
                         cluster_profile: cluster_profile.clone(),
                     },
-                    &rules,
                 ))
             },
             |report| report.has_errors(),
@@ -1708,12 +1677,10 @@ where
             .into());
         }
     } else {
-        static_gate(
-            &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), true, &rules),
-            output_format,
-            quiet,
-            "conditional submission",
-        )?;
+        crate::diagnostics::emit_report_notices(
+            &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), true),
+            !quiet,
+        );
     }
 
     if !skip_prepare {
@@ -1972,7 +1939,6 @@ pub(crate) fn launch(
     } else {
         load_discovered_cluster_profile(&context)?
     };
-    let rules = RuleSelection::from_settings(&context.lint)?;
 
     if !dry_run && !no_preflight {
         let report = progress.run_checked_result(
@@ -1994,7 +1960,6 @@ pub(crate) fn launch(
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
                         cluster_profile: cluster_profile.clone(),
                     },
-                    &rules,
                 ))
             },
             |report| report.has_errors(),
@@ -2011,12 +1976,10 @@ pub(crate) fn launch(
             .into());
         }
     } else {
-        static_gate(
-            &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), !local, &rules),
-            output_format,
-            quiet,
-            "submitting",
-        )?;
+        crate::diagnostics::emit_report_notices(
+            &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), !local),
+            !quiet,
+        );
     }
 
     if !dry_run && !skip_prepare {

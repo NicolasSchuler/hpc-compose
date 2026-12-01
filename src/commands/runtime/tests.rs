@@ -104,7 +104,6 @@ fn context_for(compose: &Path, cwd: &Path) -> ResolvedContext {
         interpolation_vars: BTreeMap::new(),
         interpolation_var_sources: BTreeMap::new(),
         watch: Default::default(),
-        lint: Default::default(),
     }
 }
 

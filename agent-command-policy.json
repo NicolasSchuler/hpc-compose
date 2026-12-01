@@ -977,14 +977,6 @@
       ]
     },
     {
-      "path": "scan",
-      "authorization_tier": "automatic-read-only",
-      "effects": [
-        "local-read"
-      ],
-      "summary": "Check plain Slurm batch or driver scripts for catalog anti-patterns without running them."
-    },
-    {
       "path": "schema",
       "authorization_tier": "automatic-read-only",
       "effects": [

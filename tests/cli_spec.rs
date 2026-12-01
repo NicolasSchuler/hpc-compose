@@ -835,8 +835,7 @@ fn lint_static_resource_findings_are_advisory_and_never_auto_fixed() {
             Some(if allow_warnings { 0 } else { 4 })
         );
         let payload: Value = serde_json::from_str(&stdout_text(&output)).expect("lint JSON");
-        // Version 2: catalog IDs in `code`, the former HPC codes in `legacy_code`.
-        assert_eq!(payload["schema_version"], Value::from(2));
+        assert_eq!(payload["schema_version"], Value::from(1));
         assert_eq!(payload["passed"], allow_warnings);
         assert_eq!(payload["error_count"], 0);
         assert_eq!(payload["fixable_count"], 0);
@@ -848,14 +847,6 @@ fn lint_static_resource_findings_are_advisory_and_never_auto_fixed() {
             .collect();
         assert_eq!(
             codes,
-            BTreeSet::from(["AP-D22", "AP-D27", "AP-E26", "AP-F25"])
-        );
-        let legacy_codes: BTreeSet<_> = findings
-            .iter()
-            .map(|finding| finding["legacy_code"].as_str().expect("legacy code"))
-            .collect();
-        assert_eq!(
-            legacy_codes,
             BTreeSet::from(["HPC010", "HPC011", "HPC012", "HPC013"])
         );
         for finding in findings {
@@ -952,14 +943,14 @@ services:
         .as_array()
         .expect("scoped limitations");
     assert!(details.iter().any(|detail| {
-        detail["rule"] == "AP-D22"
+        detail["rule"] == "HPC010"
             && detail["code"] == "missing_cpu_request"
             && detail["service"] == "first"
             && detail["field"] == "services.first.x-slurm.cpus_per_task"
             && detail["scope"] == "total_and_per_node"
     }));
     assert!(details.iter().any(|detail| {
-        detail["rule"] == "AP-D27"
+        detail["rule"] == "HPC012"
             && detail["code"] == "non_scalar_openmp_threads"
             && detail["field"] == "services.first.environment.OMP_NUM_THREADS"
     }));
@@ -969,7 +960,7 @@ services:
         &["-v", "lint", "-f", compose.to_str().expect("path")],
     );
     assert_success(&verbose);
-    assert!(stdout_text(&verbose).contains("[AP-D22 / missing_cpu_request]"));
+    assert!(stdout_text(&verbose).contains("[HPC010 / missing_cpu_request]"));
     assert!(stdout_text(&verbose).contains("services.first.x-slurm.cpus_per_task"));
     assert_eq!(
         fs::read_to_string(&compose).expect("unchanged source"),
@@ -1039,7 +1030,7 @@ fn preflight_static_findings_match_lint_and_strict_treats_them_as_warnings() {
             .expect("static findings");
         let plan_findings: Vec<_> = findings
             .iter()
-            .filter(|finding| finding["legacy_code"] != "HPC014")
+            .filter(|finding| finding["code"] != "HPC014")
             .cloned()
             .collect();
         assert_eq!(
@@ -1047,8 +1038,7 @@ fn preflight_static_findings_match_lint_and_strict_treats_them_as_warnings() {
             *lint["findings"].as_array().expect("lint findings")
         );
         assert!(findings.iter().any(|finding| {
-            finding["code"] == "AP-A11"
-                && finding["legacy_code"] == "HPC014"
+            finding["code"] == "HPC014"
                 && finding["message"]
                     .as_str()
                     .is_some_and(|message| message.contains("SBATCH_GPUS"))
@@ -1274,7 +1264,7 @@ fn lint_fix_dry_run_preserves_exact_stdout() {
     assert_eq!(dry.status.code(), Some(4));
     assert_eq!(
         stdout_text(&dry),
-        "WARN AP-F25 (HPC001) service=app: service 'app' depends on 'redis' with service_started; this waits for launch, not the upstream readiness probe\n  rule: Dispatching work to an in-job service before it is confirmed ready (M4.1.4 Auxiliary services and helper processes; F1)\n  field: services.app.depends_on.redis\n  recommendation: Use service_healthy to wait for the upstream readiness probe, or keep service_started if launch ordering alone is intentional. Use service_completed_successfully for one-shot dependencies.\n  practice: Start the service, verify that it is running and exposes the expected interface (readiness query), and only then launch dependent tasks; health-check it periodically.\nWARN HPC006 service=app: service 'app' depends on 'redis' without an explicit condition; it currently resolves to 'service_started'\n  field: services.app.depends_on.redis\n  recommendation: Make the condition explicit so author intent is unambiguous. `lint --fix` writes the current default for you.\nLimitations: 2 categories of undetermined comparisons, not counted as passed; use -v or --format json for details.\n\nProposed changes (--dry-run):\n--- lint --fix (proposed)\n+++ lint --fix (proposed)\nx-slurm:\n  time: '00:10:00'\nservices:\n  app:\n    image: redis:7\n    depends_on:\n-      - redis\n+      redis:\n+        condition: service_started\n  redis:\n    image: redis:7\n    readiness:\n      type: sleep\n      seconds: 1\n"
+        "WARN HPC001 service=app: service 'app' depends on 'redis' with service_started; this waits for launch, not the upstream readiness probe\n  field: services.app.depends_on.redis\n  recommendation: Use service_healthy to wait for the upstream readiness probe, or keep service_started if launch ordering alone is intentional. Use service_completed_successfully for one-shot dependencies.\nWARN HPC006 service=app: service 'app' depends on 'redis' without an explicit condition; it currently resolves to 'service_started'\n  field: services.app.depends_on.redis\n  recommendation: Make the condition explicit so author intent is unambiguous. `lint --fix` writes the current default for you.\nLimitations: 2 categories of undetermined comparisons, not counted as passed; use -v or --format json for details.\n\nProposed changes (--dry-run):\n--- lint --fix (proposed)\n+++ lint --fix (proposed)\nx-slurm:\n  time: '00:10:00'\nservices:\n  app:\n    image: redis:7\n    depends_on:\n-      - redis\n+      redis:\n+        condition: service_started\n  redis:\n    image: redis:7\n    readiness:\n      type: sleep\n      seconds: 1\n"
     );
 }
 
@@ -1373,7 +1363,7 @@ fn lint_explains_service_started_with_and_without_upstream_readiness() {
             .as_array()
             .expect("findings")
             .iter()
-            .find(|finding| finding["legacy_code"] == "HPC001")
+            .find(|finding| finding["code"] == "HPC001")
             .expect("HPC001 for service_started");
         assert!(finding["message"].as_str().unwrap().contains(expected));
         let recommendation = finding["recommendation"].as_str().unwrap();
@@ -3475,7 +3465,7 @@ fn schema_unknown_output_preserves_exact_registry_order_diagnostic() {
             "  │ fabric-smoke, doctor-readiness, doctor-cluster-report, docs, feedback,\n",
             "  │ diagnostic-notice, experiment, experiment-bundle, experiment-tag,\n",
             "  │ experiment-note, germinate, when, test, pull, reach, notebook-dry-run,\n",
-            "  │ notebook, debug, rendezvous-register, explain, lint, scan, plan, context,\n",
+            "  │ notebook, debug, rendezvous-register, explain, lint, plan, context,\n",
             "  │ workspace-status, workspace-allocate, workspace-extend, workspace-release,\n",
             "  │ lessons-list, lessons-describe, examples-list, examples-recommend, vars,\n",
             "  │ init-list\n",
@@ -4215,16 +4205,6 @@ fn settings_schema_definition_keys_match_exhaustive_catalog() {
             "watchSettings",
             &["sort", "wrap", "refresh_ms", "metrics_refresh_ms", "mouse"],
         ),
-        (
-            "lintSettings",
-            &[
-                "select",
-                "extend_select",
-                "ignore",
-                "severity",
-                "per_service_ignores",
-            ],
-        ),
     ];
 
     for (def_name, expected_keys) in catalog {
@@ -4739,389 +4719,4 @@ fn rendered_script_unchanged_by_staged_input_cache() {
         !after_script.contains("hf://"),
         "no staged-input URI may leak into the rendered script"
     );
-}
-
-#[test]
-fn lint_rule_selection_follows_flags_and_settings() {
-    let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let compose = write_compose(
-        tmpdir.path(),
-        "compose.yaml",
-        r#"
-services:
-  app:
-    image: redis:7
-    environment:
-      PATH: /opt/app/bin
-  sidecar:
-    image: redis:7
-    environment:
-      LD_PRELOAD: /opt/libmon.so
-"#,
-    );
-    let codes = |args: &[&str]| -> BTreeSet<String> {
-        let mut command = vec![
-            "lint",
-            "-f",
-            compose.to_str().expect("path"),
-            "--allow-warnings",
-            "--format",
-            "json",
-        ];
-        command.extend_from_slice(args);
-        let output = run_cli(tmpdir.path(), &command);
-        assert_success(&output);
-        let payload: Value = serde_json::from_str(&stdout_text(&output)).expect("lint json");
-        payload["findings"]
-            .as_array()
-            .expect("findings")
-            .iter()
-            .map(|finding| finding["code"].as_str().expect("code").to_string())
-            .collect()
-    };
-    // Missing time limit (AP-C03, mechanism M1.2.1), replaced PATH (AP-H09)
-    // and a process-wide preload (AP-H53).
-    let all = codes(&[]);
-    for code in ["AP-C03", "AP-H09", "AP-H53"] {
-        assert!(all.contains(code), "{code}: {all:?}");
-    }
-    assert_eq!(
-        codes(&["--select", "AP-C03"]),
-        BTreeSet::from(["AP-C03".to_string()])
-    );
-    assert!(!codes(&["--ignore", "M1"]).contains("AP-C03"));
-    assert_eq!(
-        codes(&["--select", "AP-H", "--ignore", "AP-H53"]),
-        BTreeSet::from(["AP-H09".to_string()])
-    );
-
-    let settings = tmpdir.path().join(".hpc-compose/settings.toml");
-    fs::create_dir_all(settings.parent().expect("settings dir")).expect("settings dir");
-    fs::write(
-        &settings,
-        "version = 1\n\n[lint]\nignore = [\"AP-C03\"]\n\n[lint.per_service_ignores]\nsidecar = [\"AP-H53\"]\n\n[lint.severity]\n\"AP-H09\" = \"error\"\n",
-    )
-    .expect("settings");
-    let lint = run_cli(
-        tmpdir.path(),
-        &[
-            "lint",
-            "-f",
-            compose.to_str().expect("path"),
-            "--format",
-            "json",
-        ],
-    );
-    let payload: Value = serde_json::from_str(&stdout_text(&lint)).expect("lint json");
-    let findings = payload["findings"].as_array().expect("findings");
-    assert!(
-        findings
-            .iter()
-            .all(|finding| finding["code"] != "AP-C03" && finding["code"] != "AP-H53")
-    );
-    let path_finding = findings
-        .iter()
-        .find(|finding| finding["code"] == "AP-H09")
-        .expect("AP-H09");
-    assert_eq!(path_finding["level"], "error");
-    assert_eq!(payload["error_count"], 1);
-
-    fs::write(&settings, "version = 1\n\n[lint]\nignore = [\"AP-Z99\"]\n").expect("settings");
-    let invalid = run_cli(
-        tmpdir.path(),
-        &["lint", "-f", compose.to_str().expect("path")],
-    );
-    assert_failure(&invalid);
-    assert!(
-        stderr_text(&invalid).contains("unknown rule selector"),
-        "{}",
-        stderr_text(&invalid)
-    );
-}
-
-#[test]
-fn preflight_static_findings_follow_project_lint_settings() {
-    let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let cache_root = safe_cache_dir();
-    let compose = write_compose(
-        tmpdir.path(),
-        "compose.yaml",
-        &format!(
-            "runtime:\n  backend: host\nx-slurm:\n  cache_dir: {}\nservices:\n  app:\n    command: /bin/true\n",
-            cache_root.path().display()
-        ),
-    );
-    let srun = write_fake_srun(tmpdir.path());
-    let sbatch = write_fake_sbatch(tmpdir.path());
-    let preflight = |strict: bool| {
-        let mut args = vec![
-            "preflight",
-            "-f",
-            compose.to_str().expect("path"),
-            "--format",
-            "json",
-            "--srun-bin",
-            srun.to_str().expect("path"),
-            "--sbatch-bin",
-            sbatch.to_str().expect("path"),
-        ];
-        if strict {
-            args.push("--strict");
-        }
-        let output = run_cli_with_env(
-            tmpdir.path(),
-            &args,
-            &[("HOME", tmpdir.path().to_str().expect("temporary home"))],
-        );
-        let payload: Value = serde_json::from_str(&stdout_text(&output)).expect("preflight JSON");
-        (output, payload)
-    };
-    let static_codes = |payload: &Value| -> Vec<String> {
-        payload["static_findings"]
-            .as_array()
-            .map(|findings| {
-                findings
-                    .iter()
-                    .map(|finding| finding["code"].as_str().expect("code").to_string())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-
-    let (output, payload) = preflight(true);
-    assert_failure(&output);
-    assert_eq!(static_codes(&payload), ["AP-C03"]);
-
-    let settings = tmpdir.path().join(".hpc-compose/settings.toml");
-    fs::create_dir_all(settings.parent().expect("settings dir")).expect("settings dir");
-    fs::write(&settings, "version = 1\n\n[lint]\nignore = [\"M1.2\"]\n").expect("settings");
-    let (output, payload) = preflight(true);
-    assert_success(&output);
-    assert!(static_codes(&payload).is_empty(), "{payload}");
-
-    fs::write(
-        &settings,
-        "version = 1\n\n[lint.severity]\n\"AP-C03\" = \"error\"\n",
-    )
-    .expect("settings");
-    let (output, payload) = preflight(false);
-    assert_failure(&output);
-    assert_eq!(payload["summary"]["blockers"], 1, "{payload}");
-    assert!(
-        payload["blockers"][0]["message"]
-            .as_str()
-            .expect("blocker message")
-            .starts_with("AP-C03: x-slurm.time is not set"),
-        "{payload}"
-    );
-
-    // --no-preflight skips host checks, not findings graded as errors.
-    let submit = run_cli_with_env(
-        tmpdir.path(),
-        &[
-            "up",
-            "--detach",
-            "--no-preflight",
-            "--skip-prepare",
-            "-f",
-            compose.to_str().expect("path"),
-            "--srun-bin",
-            srun.to_str().expect("path"),
-            "--sbatch-bin",
-            sbatch.to_str().expect("path"),
-        ],
-        &[("HOME", tmpdir.path().to_str().expect("temporary home"))],
-    );
-    assert_failure(&submit);
-    let stderr = stderr_text(&submit);
-    assert!(stderr.contains("static analysis failed"), "{stderr}");
-    assert!(!stdout_text(&submit).contains("Submitted batch job"));
-}
-
-#[test]
-fn lint_warns_on_credentials_written_literally_into_the_spec() {
-    // AP-J29: literal sensitive values are flagged; secrets references, file
-    // pointers and short placeholder values are not.
-    let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let cache_root = safe_cache_dir();
-    let compose = write_compose(
-        tmpdir.path(),
-        "secrets.yaml",
-        &format!(
-            r#"runtime:
-  backend: host
-x-slurm:
-  time: '00:10:00'
-  cache_dir: {}
-secrets:
-  hf_token:
-    env: HF_TOKEN_SOURCE
-x-env:
-  env:
-    WANDB_API_KEY: 0123456789abcdef0123
-services:
-  app:
-    command: /bin/true
-    environment:
-      HF_TOKEN: hf_abcdefghijklmnopqrstuvwxyz
-      GITHUB_TOKEN: "${{hf_token}}"
-      GOOGLE_APPLICATION_CREDENTIALS: /secure/key.json
-      HF_TOKEN_FILE: secret-file-name
-      AUTH_MODE: none
-"#,
-            cache_root.path().display()
-        ),
-    );
-    let output = run_cli_with_env(
-        tmpdir.path(),
-        &[
-            "lint",
-            "-f",
-            compose.to_str().expect("path"),
-            "--format",
-            "json",
-        ],
-        &[("HF_TOKEN_SOURCE", "hf_from_env_value")],
-    );
-    let payload: Value = serde_json::from_str(&stdout_text(&output)).expect("lint JSON");
-    let fields: BTreeSet<_> = payload["findings"]
-        .as_array()
-        .expect("findings")
-        .iter()
-        .filter(|finding| finding["code"] == "AP-J29")
-        .map(|finding| finding["field"].as_str().expect("field").to_string())
-        .collect();
-    assert_eq!(
-        fields,
-        BTreeSet::from([
-            "services.app.environment.HF_TOKEN".to_string(),
-            "x-env.env.WANDB_API_KEY".to_string(),
-        ]),
-        "{}",
-        stdout_text(&output)
-    );
-}
-
-#[test]
-fn lint_warns_when_queued_jobs_read_project_files() {
-    // AP-A36: an array task may start after the project files it mounts have
-    // been edited.
-    let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let cache_root = safe_cache_dir();
-    fs::create_dir_all(tmpdir.path().join("src")).expect("src dir");
-    let body = |array: &str| {
-        format!(
-            r#"x-slurm:
-  time: '00:10:00'
-  cache_dir: {}
-{array}services:
-  app:
-    image: redis:7
-    command: /bin/true
-    volumes:
-      - ./src:/work/src:ro
-"#,
-            cache_root.path().display()
-        )
-    };
-    let lint_codes = |name: &str, text: &str| {
-        let compose = write_compose(tmpdir.path(), name, text);
-        let output = run_cli(
-            tmpdir.path(),
-            &[
-                "lint",
-                "-f",
-                compose.to_str().expect("path"),
-                "--format",
-                "json",
-            ],
-        );
-        let payload: Value = serde_json::from_str(&stdout_text(&output)).expect("lint JSON");
-        payload["findings"]
-            .as_array()
-            .expect("findings")
-            .iter()
-            .map(|finding| finding["code"].as_str().expect("code").to_string())
-            .collect::<Vec<_>>()
-    };
-    assert!(lint_codes("array.yaml", &body("  array: 0-3\n")).contains(&"AP-A36".to_string()));
-    assert!(!lint_codes("plain.yaml", &body("")).contains(&"AP-A36".to_string()));
-}
-
-#[test]
-fn scan_reports_catalog_findings_in_plain_scripts() {
-    let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let batch = tmpdir.path().join("job.sh");
-    fs::write(
-        &batch,
-        "#!/bin/bash\n#SBATCH --nodes=1\nset -euo pipefail\nmodule load gcc/13.2\nsrun ./a &\n",
-    )
-    .expect("batch script");
-    let driver = tmpdir.path().join("submit.sh");
-    fs::write(&driver, "for f in *.in; do\n  sbatch job.sh \"$f\"\ndone\n").expect("driver");
-    let output = run_cli(
-        tmpdir.path(),
-        &[
-            "scan",
-            "--format",
-            "json",
-            batch.to_str().expect("path"),
-            driver.to_str().expect("path"),
-        ],
-    );
-    assert_eq!(output.status.code(), Some(4), "{}", stderr_text(&output));
-    let payload: Value = serde_json::from_str(&stdout_text(&output)).expect("scan JSON");
-    let scripts = payload["scripts"].as_array().expect("scripts");
-    assert_eq!(scripts[0]["kind"], "batch");
-    assert_eq!(scripts[1]["kind"], "driver");
-    let codes = |index: usize| {
-        scripts[index]["findings"]
-            .as_array()
-            .expect("findings")
-            .iter()
-            .map(|finding| finding["code"].as_str().expect("code").to_string())
-            .collect::<BTreeSet<_>>()
-    };
-    assert_eq!(
-        codes(0),
-        BTreeSet::from([
-            "AP-B01".to_string(),
-            "AP-C03".to_string(),
-            "AP-F01".to_string()
-        ])
-    );
-    assert_eq!(
-        codes(1),
-        BTreeSet::from(["AP-G01".to_string(), "AP-G02".to_string()])
-    );
-    let first = &scripts[0]["findings"][0];
-    assert!(first["catalog"]["practice"].is_string(), "{first}");
-    assert!(
-        first["field"]
-            .as_str()
-            .is_some_and(|field| field.starts_with("line "))
-    );
-    let rules = scripts[1]["rules"].as_array().expect("rule outcomes");
-    assert!(
-        rules
-            .iter()
-            .any(|rule| rule["code"] == "AP-G19" && rule["outcome"] == "not_detected")
-    );
-    assert!(
-        rules
-            .iter()
-            .any(|rule| rule["code"] == "AP-G01" && rule["outcome"] == "detected")
-    );
-
-    let quiet = run_cli(
-        tmpdir.path(),
-        &[
-            "scan",
-            "--ignore",
-            "AP-B01,AP-C03,AP-F01",
-            batch.to_str().expect("path"),
-        ],
-    );
-    assert_success(&quiet);
-    assert!(stdout_text(&quiet).contains("no findings"));
 }

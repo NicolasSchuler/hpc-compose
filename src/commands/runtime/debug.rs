@@ -11,7 +11,6 @@ use super::{load_discovered_cluster_profile, resolve_tracked_record};
 use crate::commands::load;
 use crate::output;
 pub(crate) use crate::output::runtime::{DebugLogTail, DebugReport, DebugSummary};
-use crate::rules::RuleSelection;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn debug(
@@ -55,7 +54,6 @@ pub(crate) fn debug(
         let runtime_plan =
             load::load_runtime_plan(load::LoadRequest::from_context(preflight_context))?;
         let cluster_profile = load_discovered_cluster_profile(preflight_context)?;
-        let rules = RuleSelection::from_settings(&preflight_context.lint)?;
         let report = load::run_preflight_checks(
             &runtime_plan,
             &PreflightOptions {
@@ -72,7 +70,6 @@ pub(crate) fn debug(
                 fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
                 cluster_profile,
             },
-            &rules,
         );
         preflight_failed = report.has_errors();
         if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {

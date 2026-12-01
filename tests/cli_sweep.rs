@@ -204,14 +204,14 @@ services:
         assert_eq!(
             notices
                 .iter()
-                .filter(|notice| notice["code"] == "AP-D27")
+                .filter(|notice| notice["code"] == "HPC012")
                 .count(),
             1
         );
         assert_eq!(
             notices
                 .iter()
-                .filter(|notice| notice["code"] == "AP-A11")
+                .filter(|notice| notice["code"] == "HPC014")
                 .count(),
             2
         );

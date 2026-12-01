@@ -6,8 +6,7 @@ use clap_complete::Shell;
 use super::help::*;
 use super::{
     ColorPolicy, CsvOutputFormat, DependencyOutputFormat, ExamplesOutputFormat, FeedbackKind,
-    HoldOnExit, OutputFormat, RemoteInstallMode, ScanKindArg, SchemaKind, StatsOutputFormat,
-    WatchMode,
+    HoldOnExit, OutputFormat, RemoteInstallMode, SchemaKind, StatsOutputFormat, WatchMode,
 };
 
 #[derive(Debug, Parser)]
@@ -233,35 +232,6 @@ pub enum Commands {
         format: Option<OutputFormat>,
     },
     #[command(
-        display_order = 407,
-        about = "Check plain Slurm batch or driver scripts for catalog anti-patterns",
-        long_about = "Read plain shell scripts (an sbatch batch script with #SBATCH lines, or a driver script that submits and watches jobs) and report the job-script anti-patterns the catalog describes, coded like lint findings (AP-F01). The scripts are read lexically and never executed; hpc-compose specs are checked with lint, which runs the same analysis over their command, setup, hook and prepare text. JSON output gives, per script, every checked rule's outcome: detected, not_detected, or undetermined when the script runs code the scan cannot read (a sourced file, eval, a wrapper script, a command in a variable)."
-    )]
-    Scan {
-        #[arg(value_name = "SCRIPT", required = true, help = "Scripts to check")]
-        scripts: Vec<PathBuf>,
-        #[arg(long, value_enum, default_value_t = ScanKindArg::Auto, help = "How to read the scripts")]
-        kind: ScanKindArg,
-        #[arg(long, help = "Exit successfully when findings are present")]
-        allow_warnings: bool,
-        #[arg(
-            long,
-            value_name = "SELECTOR",
-            value_delimiter = ',',
-            help = "Report only these rules (catalog id, mechanism node, element, consequence, tier, or ALL)"
-        )]
-        select: Vec<String>,
-        #[arg(
-            long,
-            value_name = "SELECTOR",
-            value_delimiter = ',',
-            help = "Do not report these rules"
-        )]
-        ignore: Vec<String>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
-    },
-    #[command(
         display_order = 405,
         about = "Run opinionated static lint checks on a compose spec",
         long_about = "Run stricter static checks on a validated compose specification. Lint reports risky dependencies, conflicting declared resource requests, and explicit thread settings without probing the host or cluster. Use --verbose or --format json to inspect analysis limitations; an unknown result is not a passed check.",
@@ -291,20 +261,6 @@ pub enum Commands {
             help = "With --fix, print a unified diff of the proposed changes without writing"
         )]
         dry_run: bool,
-        #[arg(
-            long,
-            value_name = "SELECTOR",
-            value_delimiter = ',',
-            help = "Report only these rules (catalog id such as AP-C03, mechanism node such as M1.2, element such as AP-C, consequence F1-F8, tier T1-T5, legacy code, or ALL); replaces [lint].select"
-        )]
-        select: Vec<String>,
-        #[arg(
-            long,
-            value_name = "SELECTOR",
-            value_delimiter = ',',
-            help = "Do not report these rules; adds to [lint].ignore"
-        )]
-        ignore: Vec<String>,
         #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
         format: Option<OutputFormat>,
     },

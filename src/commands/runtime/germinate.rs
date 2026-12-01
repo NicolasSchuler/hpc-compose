@@ -28,7 +28,6 @@ use crate::commands::load;
 use crate::output;
 pub(crate) use crate::output::runtime::GerminateOutput;
 use crate::progress::{PrepareProgress, ProgressReporter};
-use crate::rules::RuleSelection;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn germinate(
@@ -91,7 +90,6 @@ pub(crate) fn germinate(
     let submit_dir = env::current_dir().context("failed to determine submit working directory")?;
     let progress = ProgressReporter::new(!quiet && output_format == OutputFormat::Text);
     let cluster_profile = load_discovered_cluster_profile(&context)?;
-    let rules = RuleSelection::from_settings(&context.lint)?;
 
     if !dry_run && !no_preflight {
         let report = progress.run_checked_result(
@@ -113,7 +111,6 @@ pub(crate) fn germinate(
                         fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
                         cluster_profile: cluster_profile.clone(),
                     },
-                    &rules,
                 ))
             },
             |report| report.has_errors(),
@@ -131,7 +128,7 @@ pub(crate) fn germinate(
         }
     } else {
         crate::diagnostics::emit_report_notices(
-            &load::run_static_preflight(&canary_plan, cluster_profile.as_ref(), true, &rules),
+            &load::run_static_preflight(&canary_plan, cluster_profile.as_ref(), true),
             !quiet,
         );
     }

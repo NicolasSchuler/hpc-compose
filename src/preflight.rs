@@ -17,7 +17,7 @@ use crate::diagnostics::{
 use crate::domain::{MountParts, registry_host_for_remote, split_mount_parts};
 use crate::mpi_util::{advertised_mpi_types, preferred_mpi_type_description};
 use crate::path_util::{cache_path_policy_issue, runtime_root_policy_issue};
-use crate::planner::ImageSource;
+use crate::planner::{ExecutionSpec, ImageSource};
 use crate::process_probe;
 use crate::readiness_analysis::readiness_uses_implicit_localhost;
 use crate::runtime_plan::RuntimePlan;
@@ -248,7 +248,24 @@ fn check_distributed_launch_hints(
         if service.placement.nodes <= 1 {
             continue;
         }
-        // Missing or fixed rendezvous points are lint findings (AP-D46).
+        let command_text = execution_text(&service.execution);
+        if !command_text.contains("HPC_COMPOSE_DIST_RDZV_ENDPOINT")
+            && !command_text.contains("HPC_COMPOSE_DIST_MASTER_ADDR")
+            && !command_text.contains("HPC_COMPOSE_DIST_MASTER_PORT")
+            && !command_text.contains("HPC_COMPOSE_DIST_HOSTFILE")
+        {
+            report.items.push(Item {
+                level: Level::Warn,
+                message: format!(
+                    "multi-node service '{}' does not reference generated distributed rendezvous env",
+                    service.name
+                ),
+                remediation: Some(
+                    "Use HPC_COMPOSE_DIST_MASTER_ADDR/PORT, HPC_COMPOSE_DIST_RDZV_ENDPOINT, or HPC_COMPOSE_DIST_HOSTFILE in the launcher command."
+                        .to_string(),
+                ),
+            });
+        }
         if let Some(profile) = cluster_profile
             && profile_has_fabric_recommendations(profile)
             && !service_has_any_env_prefix(service, &["NCCL_", "UCX_", "FI_"])
@@ -296,6 +313,14 @@ fn profile_has_fabric_recommendations(profile: &ClusterProfile) -> bool {
     }) || !profile.network.nccl_env.is_empty()
         || !profile.network.ucx_env.is_empty()
         || !profile.network.ofi_env.is_empty()
+}
+
+fn execution_text(execution: &ExecutionSpec) -> String {
+    match execution {
+        ExecutionSpec::ImageDefault => String::new(),
+        ExecutionSpec::Shell(command) => command.clone(),
+        ExecutionSpec::Exec(argv) => argv.join(" "),
+    }
 }
 
 fn service_has_any_env_prefix(
@@ -1601,6 +1626,23 @@ mod tests {
         assert!(profile_mpi_type_remediation(MpiProfile::Openmpi).contains("pmix"));
         assert!(profile_mpi_type_remediation(MpiProfile::Mpich).contains("pmi2"));
         assert!(profile_mpi_type_remediation(MpiProfile::IntelMpi).contains("I_MPI_PMI_LIBRARY"));
+    }
+
+    #[test]
+    fn execution_text_renders_each_execution_shape() {
+        assert_eq!(execution_text(&ExecutionSpec::ImageDefault), "");
+        assert_eq!(
+            execution_text(&ExecutionSpec::Shell("echo hi".into())),
+            "echo hi"
+        );
+        assert_eq!(
+            execution_text(&ExecutionSpec::Exec(vec![
+                "python".into(),
+                "-m".into(),
+                "train".into()
+            ])),
+            "python -m train"
+        );
     }
 
     #[test]
