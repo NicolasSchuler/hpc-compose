@@ -391,7 +391,8 @@ fn watch_local_submission(
     }
 }
 
-pub(crate) fn selected_service_logs(
+/// Resolve the ordered service log paths selected for a tracked submission.
+pub fn selected_service_logs(
     record: &SubmissionRecord,
     service: Option<&str>,
 ) -> Result<Vec<(String, PathBuf)>> {

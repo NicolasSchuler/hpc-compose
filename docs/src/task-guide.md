@@ -49,7 +49,7 @@ authorization.
 | Finite unattended run | `up` or `test --submit` | Normal production path; submission consumes quota. |
 | Iterate inside one allocation | `alloc`, then `run SERVICE -- ...` | The held allocation continues consuming resources while idle. |
 | JupyterLab or VS Code | `notebook` | Tracked interactive job; requires an explicit stop/cancel plan. |
-| Local hot reload before Slurm | `dev` / `tmux` | Single-host development, not evidence of cluster compatibility. |
+| Local hot reload before Slurm | `dev` / `logs --tmux` | Single-host development, not evidence of cluster compatibility. |
 
 Promote a successful notebook into a reproducible batch spec with `notebook
 promote`; promotion itself is static authoring. See [Notebook](notebook.md) and
@@ -70,7 +70,7 @@ Arrays can consume many allocations. Dry-run and check the task range first; aut
 | --- | --- | --- |
 | Login node | static checks, preflight, prepare, submission, and tracked operations | Do not run sustained application compute directly on the login node. |
 | Laptop to remote login node | `up --remote` after settings identify the login host | Stages the repository and delegates; it does not allocate site storage or accounts. |
-| Local runtime | `up --local`, `test --local`, `dev`, or `tmux` on a supported Linux host | Single-host evidence only; not a distributed Slurm substitute. |
+| Local runtime | `up --local`, `test --local`, or `dev` on a supported Linux host | Single-host evidence only; not a distributed Slurm substitute. |
 | Local Slurm dev cluster | `test --submit --dev-cluster` from a source checkout | Real local `sbatch`, but fake/local hardware and host backend do not prove a production site. |
 
 Cluster profiles are advisory policy. Site workspace allocation, storage

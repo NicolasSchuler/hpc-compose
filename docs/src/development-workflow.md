@@ -1,6 +1,6 @@
 # Develop and Smoke-Test Locally
 
-`test`, `dev`, and `tmux` are the local-development command layer. They reuse the same prepare, render, local supervisor, runtime state, and tracking paths as `up`, so a run started by one command remains visible to `status`, `ps`, `logs`, `stats`, `watch`, and `debug`.
+`test` and `dev` are the local-development command layer. They reuse the same prepare, render, local supervisor, runtime state, and tracking paths as `up`, so a run started by one command remains visible to `status`, `ps`, `logs`, `stats`, `watch`, and `debug`.
 
 ## Smoke-Test Specs
 
@@ -62,19 +62,19 @@ By default, Ctrl-C stops the local supervisor. Add `--keep-running` when you wan
 
 ## Tmux Dashboard
 
-`tmux` is a log dashboard, not a process supervisor:
+`logs --tmux` is a log dashboard for any tracked local or Slurm run whose service logs are locally accessible:
 
 ```bash
-hpc-compose tmux -f compose.yaml
-hpc-compose tmux -f compose.yaml --job-id local-123
-hpc-compose tmux -f compose.yaml --session demo --no-attach
+hpc-compose logs --tmux -f compose.yaml
+hpc-compose logs --tmux -f compose.yaml --job-id local-123
+hpc-compose logs --tmux -f compose.yaml --service app --session demo --no-attach
 ```
 
-Without `--job-id`, it launches a new local run. With `--job-id`, it attaches to an existing tracked local run. Each pane tails one service log with `tail -F`, and pane titles use service names. Use `--no-attach` when running from a non-interactive terminal or CI smoke check.
+It attaches panes to the latest tracked run (or `--job-id`), never launches a new job on its own, tails each selected service log with `tail -F`, and names each pane after the service. Use `--no-attach` when running from a non-interactive terminal or CI smoke check.
 
 ## Shared Local Constraints
 
-`up --local`, `test --local`, `dev`, and `tmux` share the same current constraints:
+`up --local`, `test --local`, and `dev` share the same current constraints:
 
 - Linux hosts only
 - `runtime.backend: pyxis` or `runtime.backend: apptainer`
@@ -91,8 +91,8 @@ Use these commands to author and debug single-host launch behavior on Linux. Use
 The source-mounted app in `examples/dev-python-app.yaml` is intentionally long-running, so it is a good `dev` target:
 
 ```bash
-hpc-compose dev -f examples/dev-python-app.yaml
-hpc-compose tmux -f examples/dev-python-app.yaml --no-attach
+hpc-compose dev -f examples/dev-python-app.yaml --keep-running
+hpc-compose logs --tmux -f examples/dev-python-app.yaml --no-attach
 ```
 
 The companion `examples/dev-python-smoke.yaml` keeps the same mounted source pattern but uses a finite command:

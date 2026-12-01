@@ -239,7 +239,6 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         Commands::Up { dry_run, .. } => (!*dry_run).then_some("real up submission or local launch"),
         Commands::Test { .. } => Some("test launches and submissions"),
         Commands::Dev { .. } => Some("development launches"),
-        Commands::Tmux { .. } => Some("tmux launches"),
         Commands::Alloc { .. } => Some("Slurm allocation"),
         Commands::Status { .. } => Some("Slurm scheduler status queries"),
         Commands::Stats { .. } => Some("Slurm scheduler/accounting statistics queries"),
@@ -824,42 +823,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 tui,
             )
         }
-        Commands::Tmux {
-            launch,
-            job_id,
-            session,
-            tmux_bin,
-            no_attach,
-            lines,
-            script_out,
-        } => {
-            let context = resolve_ctx(
-                options,
-                launch.file,
-                &[
-                    ("--enroot-bin", &launch.enroot_bin),
-                    ("--apptainer-bin", &launch.apptainer_bin),
-                    ("--singularity-bin", &launch.singularity_bin),
-                    ("--huggingface-cli-bin", &launch.huggingface_cli_bin),
-                ],
-            )?;
-            runtime::tmux(
-                context,
-                job_id,
-                session,
-                tmux_bin,
-                no_attach,
-                lines,
-                script_out,
-                runtime::PrepareFlags {
-                    keep_failed_prep: launch.keep_failed_prep,
-                    skip_prepare: launch.skip_prepare,
-                    force_rebuild: launch.force_rebuild,
-                    no_preflight: launch.no_preflight,
-                },
-                options.quiet,
-            )
-        }
         Commands::Alloc {
             launch,
             mut command,
@@ -1007,6 +970,10 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             grep,
             since,
             lines,
+            tmux,
+            session,
+            no_attach,
+            tmux_bin,
             remote,
         } => {
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
@@ -1014,7 +981,21 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             {
                 result
             } else {
-                runtime::logs(context, job_id, service, follow, lines, grep, since)
+                runtime::logs(
+                    context,
+                    job_id,
+                    service,
+                    follow,
+                    lines,
+                    grep,
+                    since,
+                    tmux.then_some(runtime::LogsTmuxOptions {
+                        session,
+                        no_attach,
+                        tmux_bin,
+                        quiet: options.quiet,
+                    }),
+                )
             }
         }
         Commands::Ps {

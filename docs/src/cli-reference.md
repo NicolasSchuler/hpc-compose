@@ -10,7 +10,7 @@ Jump to the section that documents each command group:
 | --- | --- |
 | `context`, `completions` | [Authoring and Setup](#authoring-and-setup) |
 | `--profile`, `--settings-file`, `context`, `validate --strict-env`, `lint`, `schema` | [Settings-aware commands](#settings-aware-commands) |
-| `plan`, `validate`, `lint`, `config`, `schema`, `inspect`, `preflight`, `doctor`, `prepare`, `render`, `explain`, `up`, `test`, `dev`, `tmux`, `alloc`, `run`, `shell`, `notebook` | [Plan and Run](#plan-and-run) |
+| `plan`, `validate`, `lint`, `config`, `schema`, `inspect`, `preflight`, `doctor`, `prepare`, `render`, `explain`, `up`, `test`, `dev`, `alloc`, `run`, `shell`, `notebook` | [Plan and Run](#plan-and-run) |
 | `lint` finding codes (`HPC001`–`HPC014`, `HPC900`) | [Lint Rules](lint-rules.md) |
 | `debug`, `status`, `ps`, `watch`, `logs`, `stats`, `diff`, `artifacts`, `reach`, `pull`, `cancel`, `down`, `jobs`, `clean` | [Tracked Runtime](#tracked-runtime) |
 | `cache list`, `cache inspect`, `cache prune` | [Cache Maintenance](#cache-maintenance) |
@@ -115,7 +115,6 @@ Use these commands and global flags when you want the project-local settings fil
 | `up` | Run the one-command launch/watch/logs workflow | Preferred normal run on a real cluster. Uses a spec-scoped `.hpc-compose/locks/*.up.lock` to prevent concurrent `up` races. |
 | `test` | Smoke-test a finite spec end to end | Requires explicit `--local` or `--submit`; every service must start, pass configured readiness, and complete successfully. |
 | `dev` | Run local hot-reload mode | Watches bind-mounted source directories and restarts affected services through the local supervisor. |
-| `tmux` | Open a multi-pane local service log dashboard | Tails one tracked local service log per pane; tmux does not own service processes. |
 | `alloc` | Open an interactive Slurm allocation for iterative service runs | Uses top-level `x-slurm` allocation settings, exports `HPC_COMPOSE_*`, and lets `run SERVICE -- CMD` reuse the active allocation. |
 | `run` | Launch a one-off command | Service mode uses an existing compose service. Image mode uses `--image IMAGE -- CMD` and builds an ephemeral one-service plan. |
 | `shell` | Open an interactive Pyxis shell | Thin wrapper around `srun --pty --container-image=<image> bash -l`. |
@@ -163,7 +162,6 @@ hpc-compose up --detach --format json --print-endpoints -f compose.yaml
 hpc-compose test --local -f compose.yaml
 hpc-compose test --submit --time 00:01:00 -f compose.yaml
 hpc-compose dev -f examples/dev-python-app.yaml
-hpc-compose tmux -f examples/dev-python-app.yaml --no-attach
 hpc-compose alloc -f compose.yaml
 hpc-compose run app -- python -m smoke_test
 hpc-compose run --image docker://python:3.12 --resources cpu-small -- python -V
@@ -306,11 +304,11 @@ Commands that interact with Slurm or container runtimes accept `--<tool>-bin <PA
 | `--scontrol-bin` | `scontrol` | `alloc`, `test`, `preflight`, `debug`, `doctor` |
 | `--scancel-bin` | `scancel` | `test`, `cancel`, `down`, `preflight` |
 | `--sstat-bin` | `sstat` | `stats` |
-| `--enroot-bin` | `enroot` | `up`, `alloc`, `test`, `dev`, `tmux`, `run`, `notebook`, `prepare`, `preflight`, `debug`, `doctor` |
-| `--apptainer-bin` | `apptainer` | `up`, `alloc`, `test`, `dev`, `tmux`, `run`, `notebook`, `prepare`, `preflight`, `debug`, `doctor` |
-| `--singularity-bin` | `singularity` | `up`, `alloc`, `test`, `dev`, `tmux`, `run`, `notebook`, `prepare`, `preflight`, `debug`, `doctor` |
-| `--huggingface-cli-bin` | `huggingface-cli` | `up`, `alloc`, `test`, `dev`, `tmux`, `run`, `notebook`, `prepare` |
-| `--tmux-bin` | `tmux` | `tmux` |
+| `--enroot-bin` | `enroot` | `up`, `alloc`, `test`, `dev`, `run`, `notebook`, `prepare`, `preflight`, `debug`, `doctor` |
+| `--apptainer-bin` | `apptainer` | `up`, `alloc`, `test`, `dev`, `run`, `notebook`, `prepare`, `preflight`, `debug`, `doctor` |
+| `--singularity-bin` | `singularity` | `up`, `alloc`, `test`, `dev`, `run`, `notebook`, `prepare`, `preflight`, `debug`, `doctor` |
+| `--huggingface-cli-bin` | `huggingface-cli` | `up`, `alloc`, `test`, `dev`, `run`, `notebook`, `prepare` |
+| `--tmux-bin` | `tmux` | `logs` |
 | `--ws-find-bin` | `ws_find` | `workspace status`, `workspace allocate`, `workspace extend`, `workspace release` |
 | `--ws-allocate-bin` | `ws_allocate` | `workspace status`, `workspace allocate`, `workspace extend`, `workspace release` |
 | `--ws-extend-bin` | `ws_extend` | `workspace status`, `workspace allocate`, `workspace extend`, `workspace release` |
@@ -355,7 +353,7 @@ In local mode the batch script also exports `HPC_COMPOSE_BACKEND_OVERRIDE=local`
 
 ### Development Workflow
 
-`test`, `dev`, and `tmux` are intentionally small workflows layered over the same render/prepare/tracking machinery as `up`. See [Development Workflow](development-workflow.md) for the smoke-test guide, hot-reload behavior, and local-mode constraints.
+`test` and `dev` are intentionally small workflows layered over the same render/prepare/tracking machinery as `up`. See [Development Workflow](development-workflow.md) for the smoke-test guide, hot-reload behavior, and local-mode constraints.
 
 `test` is for finite smoke specs:
 
@@ -401,25 +399,6 @@ Useful `dev` options:
 | `--debounce-ms <N>` | Coalesce rapid file changes before requesting a restart. |
 | `--keep-running` | Leave the local supervisor alive when the watch loop exits. |
 | `--tui` | Open the live watch TUI while file-watching restarts services in the background. |
-
-`tmux` opens a log dashboard for local runs:
-
-```bash
-hpc-compose tmux -f compose.yaml
-hpc-compose tmux -f compose.yaml --job-id local-123
-hpc-compose tmux -f compose.yaml --session demo --no-attach
-```
-
-When `--job-id` is omitted, `tmux` launches a new local run first. Each pane runs `tail -F` against one tracked service log and uses the service name as the pane title.
-
-Useful `tmux` options:
-
-| Option | Use it for |
-| --- | --- |
-| `--job-id <ID>` | Attach the dashboard to an existing tracked local run. |
-| `--session <NAME>` | Choose the tmux session name instead of `hpc-compose-<job-id>`. |
-| `--no-attach` | Create/update the dashboard without requiring an interactive terminal. |
-| `--lines <N>` | Set the initial `tail -n` history for each pane. |
 
 ### `run` and `shell`
 
@@ -513,7 +492,7 @@ hpc-compose status -f compose.yaml --format json
 | `ps` | Show a stable per-service runtime snapshot | Useful when you want a point-in-time view instead of the live TUI. |
 | `watch` | Reconnect to the live watch UI | Falls back to line-oriented output on non-interactive terminals. |
 | `reach` | Print the SSH tunnel to reach a tracked service from a laptop | Resolves the compute node from tracked status and the port from the service's TCP/HTTP readiness, then prints an `ssh -L` command (with `ControlMaster` multiplexing so an OTP login node prompts once) or runs it in the foreground with `--open`. Pass `--port` for services without TCP/HTTP readiness; `--format json` emits `{service, job_id, compute_node, login_host, local_port, remote_port, url, ssh_command}`. |
-| `logs` | Print tracked service logs | Add `--follow`, `--grep <pattern>`, or coarse `--since <duration>` as needed. |
+| `logs` | Print tracked service logs or open a tmux dashboard | Add `--follow`, `--grep <pattern>`, or coarse `--since <duration>` as needed; use `--tmux` (with optional `--session <NAME>`, `--no-attach`, `--tmux-bin <PATH>`, and `--service <SERVICE>`) to tail tracked service logs in local tmux panes. |
 | `stats` | Report tracked runtime metrics, step stats, and optional accounting | Supports `--accounting`, `--format json`, `--format jsonl`, and `--format csv`. |
 | `diff` | Compare two tracked job submissions, an N-way matrix of several runs, or the current spec against a past run | Pairwise: two positional job ids, compact text by default, `--format json` for full detail. N-way matrix: `--jobs a,b,c` compares an explicit list, showing one column per run and one row per field that differs in at least one run (fields identical across all runs are collapsed); pick `--matrix-format text\|csv\|json` (CSV emits `section,field,<job_id>...` for spreadsheets). Pre-submit: `--against-spec` compares the current compose file's effective config (interpolated and profile-merged, so an env-var change shows up even when the file is untouched) against the snapshot recorded on a tracked run (`--job-id <ID>`, default: the latest tracked run); `--fail-on-change` exits non-zero when anything differs, for scripted gates. Secret values are redacted on both sides, so a changed secret does not appear as a change. |
 | `artifacts` | Export tracked artifact bundles after a run | Use `--bundle <name>` and `--tarball` when needed. |

@@ -39,7 +39,7 @@ mod watchdog;
 #[cfg(test)]
 use artifacts::{copy_path_recursive, remove_existing_destination, resolve_export_dir};
 #[cfg(test)]
-use logs::{read_new_lines, selected_service_logs};
+use logs::read_new_lines;
 #[cfg(test)]
 use model::SUBMISSION_SCHEMA_VERSION;
 #[cfg(test)]
@@ -70,7 +70,7 @@ pub use diff::{
 pub use history::submission_history_advice;
 pub use logs::{
     LogPrintOptions, WatchOutcome, parse_log_since_duration, parse_queue_warn_after_duration,
-    print_logs, wait_for_job_start, watch_submission,
+    print_logs, selected_service_logs, wait_for_job_start, watch_submission,
 };
 pub(crate) use logs::{poll_interval as logs_poll_interval, tail_lines};
 pub use metrics_probe::{

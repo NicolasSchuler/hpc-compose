@@ -576,7 +576,7 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
             .contains("no tracked submission metadata exists")
     );
 
-    let logs_err = logs(context.clone(), None, None, false, 10, None, None)
+    let logs_err = logs(context.clone(), None, None, false, 10, None, None, None)
         .expect_err("logs should require a tracked submission");
     assert!(
         logs_err
@@ -1172,6 +1172,7 @@ fn runtime_wrappers_cover_success_paths_with_local_tracking() {
         Some("api".into()),
         false,
         10,
+        None,
         None,
         None,
     )

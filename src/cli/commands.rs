@@ -72,7 +72,7 @@ pub struct Cli {
 }
 
 /// Common runtime launch flags shared across `up`, `test`, `dev`,
-/// `tmux`, `alloc`, and `run`.
+/// `alloc`, and `run`.
 #[derive(Debug, clap::Args)]
 pub struct RuntimeLaunchArgs {
     #[arg(
@@ -999,51 +999,6 @@ pub enum Commands {
         tui: bool,
     },
     #[command(
-        display_order = 116,
-        about = "Open a tmux pane dashboard for local service logs",
-        long_about = "Launch or attach to a tracked local run and create one tmux pane per service, each tailing that service's log. tmux is a log dashboard; the existing local supervisor still owns service processes.",
-        after_help = TMUX_HELP
-    )]
-    Tmux {
-        #[command(flatten)]
-        launch: RuntimeLaunchArgs,
-        #[arg(
-            long,
-            value_name = "JOB_ID",
-            help = "Tracked local job id to attach to instead of launching a new local run"
-        )]
-        job_id: Option<String>,
-        #[arg(
-            long,
-            value_name = "NAME",
-            help = "tmux session name; defaults to hpc-compose-<job-id>"
-        )]
-        session: Option<String>,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "tmux",
-            help_heading = "Tool overrides",
-            help = "Path to the tmux executable"
-        )]
-        tmux_bin: String,
-        #[arg(long, help = "Create or update the tmux session without attaching")]
-        no_attach: bool,
-        #[arg(
-            long,
-            value_name = "LINES",
-            default_value_t = 100,
-            help = "Number of existing log lines each pane should show before following"
-        )]
-        lines: usize,
-        #[arg(
-            long,
-            value_name = "OUTPUT",
-            help = "Write the rendered local launcher script to this path when launching"
-        )]
-        script_out: Option<PathBuf>,
-    },
-    #[command(
         display_order = 115,
         about = "Open an interactive Slurm allocation for iterative service runs",
         long_about = "Request one Slurm allocation using the compose file's top-level x-slurm settings, prepare images, export HPC_COMPOSE_* allocation metadata, and open a login shell or run the command after --.",
@@ -1343,8 +1298,8 @@ pub enum Commands {
     },
     #[command(
         display_order = 230,
-        about = "Print tracked service logs",
-        long_about = "Print tracked service logs from a previous run. Follow mode tails appended log data as it appears.",
+        about = "Print tracked service logs or open a tmux pane dashboard",
+        long_about = "Print tracked service logs from a previous run. Follow mode tails appended log data as it appears, and --tmux opens one local tmux pane per tracked service log.",
         after_help = LOGS_HELP
     )]
     Logs {
@@ -1388,6 +1343,33 @@ pub enum Commands {
             help = "Number of trailing log lines to show before follow mode begins"
         )]
         lines: usize,
+        #[arg(
+            long,
+            conflicts_with_all = ["remote", "follow", "grep", "since"],
+            help = "Open a local tmux pane dashboard tailing tracked service logs"
+        )]
+        tmux: bool,
+        #[arg(
+            long,
+            value_name = "NAME",
+            requires = "tmux",
+            help = "tmux session name; defaults to hpc-compose-<job-id>"
+        )]
+        session: Option<String>,
+        #[arg(
+            long,
+            requires = "tmux",
+            help = "Create or update the tmux session without attaching"
+        )]
+        no_attach: bool,
+        #[arg(
+            long,
+            value_name = "PATH",
+            requires = "tmux",
+            help_heading = "Tool overrides",
+            help = "Path to the tmux executable (defaults to tmux)"
+        )]
+        tmux_bin: Option<String>,
         #[command(flatten)]
         remote: RemoteArgs,
     },

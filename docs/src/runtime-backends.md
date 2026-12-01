@@ -65,7 +65,7 @@ services:
 
 ## Local Mode
 
-`up --local`, `test --local`, `dev`, and `tmux` are intentionally narrow:
+`up --local`, `test --local`, and `dev` are intentionally narrow:
 
 - Linux only
 - `runtime.backend: pyxis` or `runtime.backend: apptainer`
@@ -75,7 +75,7 @@ services:
 - no service-level MPI
 - no Slurm arrays or scheduler dependencies
 
-Use local mode to inspect and debug a single-host Pyxis/Enroot or Apptainer launch path. `dev` adds file-change restart requests to the local supervisor, and `tmux` tails tracked local service logs in panes. Neither command changes the process-supervision model, and local mode is not a replacement for Slurm distributed execution. macOS is supported for authoring commands and the source-checkout dev-cluster smoke path, not for real local runtime execution.
+Use local mode to inspect and debug a single-host Pyxis/Enroot or Apptainer launch path. `dev` adds file-change restart requests to the local supervisor, and `logs --tmux` tails tracked service logs in local panes. Neither command changes the process-supervision model, and local mode is not a replacement for Slurm distributed execution. macOS is supported for authoring commands and the source-checkout dev-cluster smoke path, not for real local runtime execution.
 
 ## Host Runtime Notes
 

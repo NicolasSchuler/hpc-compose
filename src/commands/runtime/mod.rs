@@ -76,7 +76,7 @@ pub(crate) use reach::*;
 pub(crate) use remote::*;
 
 /// Bundle of the four preparation-related flags shared across the runtime
-/// launch command family (`up`, `test`, `dev`, `tmux`,
+/// launch command family (`up`, `test`, `dev`,
 /// `alloc`, `run`, and the internal `launch`/prepare helpers).
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PrepareFlags {

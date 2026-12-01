@@ -50,7 +50,7 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 - `manpages`: own generated section-1 manpage rendering and checks
 - `commands::load`: provide `LoadRequest`, single-pass `load_submission_inputs`, `prepare_options`, and compose-parent cluster-profile discovery shared across command families
 - `commands/spec`: own spec-rooted schema, validation, planning, rendering, explanation, inspection, config/context, prepare, and preflight handlers
-- `commands/runtime`: submission, tracked-run, and local-development commands such as `up`, `run`, `alloc`, `debug`, `status`, `ps`, `watch`, `stats`, `logs`, `artifacts`, `down`, `cancel`, `clean`, `dev`, `tmux`, `test`, `notebook`, `pull`, and `reach`
+- `commands/runtime`: submission, tracked-run, and local-development commands such as `up`, `run`, `alloc`, `debug`, `status`, `ps`, `watch`, `stats`, `logs`, `artifacts`, `down`, `cancel`, `clean`, `dev`, `test`, `notebook`, `pull`, and `reach`
 - `commands/cache`: cache inspection and pruning; private `commands::cache::inspect_report` owns fallible cache-inspect filesystem queries and report assembly
 - `commands/doctor`, `commands/workspace`: the `doctor` and `workspace` command families
 - `commands/completions`: dynamic and static shell completion generation

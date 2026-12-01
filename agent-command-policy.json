@@ -449,6 +449,17 @@
             "network-or-ssh"
           ],
           "description": "Delegates the read over SSH."
+        },
+        {
+          "flags": [
+            "--tmux"
+          ],
+          "authorization_tier": "scoped-local-mutation",
+          "add_effects": [
+            "local-write",
+            "polls"
+          ],
+          "description": "Creates or attaches a local tmux session tailing tracked service logs."
         }
       ]
     },
@@ -790,19 +801,6 @@
           "description": "Submits, signals, requeues, and observes a synthetic preemption drill."
         }
       ]
-    },
-    {
-      "path": "tmux",
-      "authorization_tier": "explicit-runtime-or-external-mutation",
-      "effects": [
-        "local-read",
-        "local-write",
-        "executes-user-code",
-        "network-or-ssh",
-        "polls",
-        "sensitive-output"
-      ],
-      "summary": "Launch or attach a local workload log dashboard in tmux."
     },
     {
       "path": "up",

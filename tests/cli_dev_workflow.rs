@@ -899,7 +899,8 @@ esac
     let output = run_cli(
         tmpdir.path(),
         &[
-            "tmux",
+            "logs",
+            "--tmux",
             "-f",
             compose.to_str().expect("path"),
             "--job-id",
@@ -923,7 +924,7 @@ esac
 }
 
 #[test]
-fn tmux_rejects_slurm_record_before_invoking_tmux() {
+fn logs_tmux_supports_tracked_slurm_records() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let local_image = tmpdir.path().join("local.sqsh");
     fs::write(&local_image, "sqsh").expect("image");
@@ -946,6 +947,10 @@ fn tmux_rejects_slurm_record_before_invoking_tmux() {
         SubmissionBackend::Slurm,
     )
     .expect("record");
+    for log_path in record.service_logs.values() {
+        fs::create_dir_all(log_path.parent().expect("log parent")).expect("log dir");
+        fs::write(log_path, "slurm ready\n").expect("log");
+    }
     write_submission_record(&record).expect("write record");
 
     let tmux_log = tmpdir.path().join("tmux.log");
@@ -953,7 +958,18 @@ fn tmux_rejects_slurm_record_before_invoking_tmux() {
     write_script(
         &tmux,
         &format!(
-            "#!/bin/bash\nset -euo pipefail\nprintf '%s\\n' \"$*\" >> '{}'\nexit 0\n",
+            r#"#!/bin/bash
+set -euo pipefail
+printf '%s\n' "$*" >> '{}'
+case "${{1:-}}" in
+  -V)
+    echo "tmux 3.4"
+    ;;
+  has-session)
+    exit 1
+    ;;
+esac
+"#,
             tmux_log.display()
         ),
     );
@@ -961,7 +977,8 @@ fn tmux_rejects_slurm_record_before_invoking_tmux() {
     let output = run_cli(
         tmpdir.path(),
         &[
-            "tmux",
+            "logs",
+            "--tmux",
             "-f",
             compose.to_str().expect("path"),
             "--job-id",
@@ -971,9 +988,11 @@ fn tmux_rejects_slurm_record_before_invoking_tmux() {
             "--no-attach",
         ],
     );
-    assert_failure(&output);
-    assert!(stderr_text(&output).contains("tmux only supports tracked local jobs"));
-    assert!(!tmux_log.exists());
+    assert_success(&output);
+    let calls = fs::read_to_string(tmux_log).expect("tmux log");
+    assert!(calls.contains("new-session"));
+    assert!(calls.contains("tail -n 100 -F"));
+    assert!(calls.contains("app"));
 }
 
 #[test]
@@ -1041,7 +1060,8 @@ esac
     let output = run_cli(
         tmpdir.path(),
         &[
-            "tmux",
+            "logs",
+            "--tmux",
             "-f",
             compose.to_str().expect("path"),
             "--job-id",
@@ -1094,7 +1114,8 @@ fn tmux_missing_binary_reports_actionable_error() {
     let output = run_cli(
         tmpdir.path(),
         &[
-            "tmux",
+            "logs",
+            "--tmux",
             "-f",
             compose.to_str().expect("path"),
             "--job-id",
@@ -1106,4 +1127,114 @@ fn tmux_missing_binary_reports_actionable_error() {
     );
     assert_failure(&output);
     assert!(stderr_text(&output).contains("failed to execute tmux binary"));
+}
+
+#[test]
+fn logs_tmux_service_filters_to_single_pane() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let local_image = tmpdir.path().join("local.sqsh");
+    fs::write(&local_image, "sqsh").expect("image");
+    let compose = write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        &format!(
+            r#"
+x-slurm:
+  cache_dir: {}
+services:
+  api:
+    image: {}
+    command: /bin/true
+  worker:
+    image: {}
+    command: /bin/true
+"#,
+            tmpdir.path().join("cache").display(),
+            local_image.display(),
+            local_image.display()
+        ),
+    );
+    let plan = runtime_plan(&compose);
+    let record = build_submission_record_with_backend(
+        &compose,
+        tmpdir.path(),
+        &tmpdir.path().join("local.sh"),
+        &plan,
+        "local-test-svc",
+        SubmissionBackend::Local,
+    )
+    .expect("record");
+    for log_path in record.service_logs.values() {
+        fs::create_dir_all(log_path.parent().expect("log parent")).expect("log dir");
+        fs::write(log_path, "ready\n").expect("log");
+    }
+    write_submission_record(&record).expect("write record");
+
+    let tmux_log = tmpdir.path().join("tmux-svc.log");
+    let tmux = tmpdir.path().join("tmux-svc");
+    write_script(
+        &tmux,
+        &format!(
+            r#"#!/bin/bash
+set -euo pipefail
+printf '%s\n' "$*" >> '{}'
+case "${{1:-}}" in
+  -V)
+    echo "tmux 3.4"
+    ;;
+  has-session)
+    exit 1
+    ;;
+esac
+"#,
+            tmux_log.display()
+        ),
+    );
+
+    let output = run_cli(
+        tmpdir.path(),
+        &[
+            "logs",
+            "--tmux",
+            "--service",
+            "api",
+            "--session",
+            "custom",
+            "--no-attach",
+            "--tmux-bin",
+            tmux.to_str().expect("path"),
+            "-f",
+            compose.to_str().expect("path"),
+        ],
+    );
+    assert_success(&output);
+    assert!(stdout_text(&output).contains("tmux session: custom"));
+    let calls = fs::read_to_string(tmux_log).expect("tmux log");
+    assert!(calls.contains("new-session -d -s custom"));
+    assert!(calls.contains("select-pane -t custom:0.0 -T api"));
+    assert!(!calls.contains("split-window"));
+    assert!(!calls.contains("worker"));
+}
+
+#[test]
+fn logs_tmux_flag_conflicts_and_requirements() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    for args in [
+        &["logs", "--tmux", "--follow"][..],
+        &["logs", "--tmux", "--remote=host"],
+        &["logs", "--tmux", "--grep", "err"],
+        &["logs", "--tmux", "--since", "5m"],
+        &["logs", "--session", "demo"],
+        &["logs", "--no-attach"],
+        &["logs", "--tmux-bin", "/bin/true"],
+    ] {
+        let output = run_cli(tmpdir.path(), args);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "expected clap usage failure for {args:?}, got stdout={:?} stderr={:?}",
+            stdout_text(&output),
+            stderr_text(&output)
+        );
+    }
 }

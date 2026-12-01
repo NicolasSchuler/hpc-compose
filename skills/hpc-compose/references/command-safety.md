@@ -20,7 +20,7 @@ Requires authorization for the named local write scope.
 
 Requires explicit authorization before executing workload code or changing an external non-scheduler resource.
 
-`dev`, `prepare`, `test`, `tmux`, `workspace allocate`, `workspace extend`.
+`dev`, `prepare`, `test`, `workspace allocate`, `workspace extend`.
 
 ## 4. `explicit-quota`
 
@@ -55,6 +55,7 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `lint` | `--dry-run` | `automatic-read-only` | adds `sensitive-output`; removes `local-write` | With --fix, prints a proposed diff without writing. |
 | `logs` | `--follow` | unchanged | adds `polls` | Continues reading appended log data until interrupted. |
 | `logs` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the read over SSH. |
+| `logs` | `--tmux` | `scoped-local-mutation` | adds `local-write`, `polls` | Creates or attaches a local tmux session tailing tracked service logs. |
 | `notebook` | `--dry-run` | `scoped-local-mutation` | removes `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls` | Skips preparation and submission but writes an owner-only notebook script to the explicit or default path. |
 | `notebook` | `--local` | `explicit-runtime-or-external-mutation` | removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel` | Runs the interactive service through the local supervisor instead of Slurm. |
 | `notebook` | `--script-out` | `scoped-local-mutation` | adds `local-write` | Writes the rendered script to the requested path. |

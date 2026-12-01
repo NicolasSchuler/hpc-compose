@@ -305,7 +305,7 @@ def render_human_safety(policy: dict[str, object]) -> bytes:
             "- `preflight --fs-probes`, `doctor mpi-smoke --submit`, and `doctor fabric-smoke --submit` consume a small allocation.",
             "- `test --preemption` submits, signals, and requeues a job and therefore uses the destructive tier.",
             "- `workspace allocate` and `workspace extend` mutate external site storage; `workspace release`, cache pruning, cleanup, and cancellation are destructive.",
-            "- Local runtime modes (`up --local`, `run --local`, `notebook --local`, `dev`, `tmux`, and `test --local`) execute workload code and are never automatic read-only operations.",
+            "- Local runtime modes (`up --local`, `run --local`, `notebook --local`, `dev`, and `test --local`) execute workload code and are never automatic read-only operations.",
             "",
             "## Related Docs",
             "",

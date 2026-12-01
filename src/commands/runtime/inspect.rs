@@ -329,6 +329,14 @@ pub(crate) fn diff_matrix(
     Ok(())
 }
 
+pub(crate) struct LogsTmuxOptions {
+    pub(crate) session: Option<String>,
+    pub(crate) no_attach: bool,
+    pub(crate) tmux_bin: Option<String>,
+    pub(crate) quiet: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn logs(
     context: ResolvedContext,
     job_id: Option<String>,
@@ -337,9 +345,25 @@ pub(crate) fn logs(
     lines: usize,
     grep: Option<String>,
     since: Option<String>,
+    tmux: Option<LogsTmuxOptions>,
 ) -> Result<()> {
     let record = resolve_tracked_record(&context, job_id.as_deref())?
         .with_context(|| tracked_job_hint(job_id.as_deref()))?;
+    if let Some(tmux_opts) = tmux {
+        let tmux_bin = tmux_opts.tmux_bin.as_deref().unwrap_or("tmux");
+        let session_name = super::dev::open_tmux_dashboard(
+            &record,
+            service.as_deref(),
+            tmux_bin,
+            tmux_opts.session,
+            tmux_opts.no_attach,
+            lines,
+        )?;
+        if tmux_opts.no_attach && !tmux_opts.quiet {
+            println!("tmux session: {session_name}");
+        }
+        return Ok(());
+    }
     let since_seconds = since.as_deref().map(parse_log_since_duration).transpose()?;
     print_logs(
         &record,

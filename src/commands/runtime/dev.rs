@@ -10,15 +10,15 @@ use anyhow::{Context, Result, bail};
 use hpc_compose::cli::{HoldOnExit, OutputFormat};
 use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::{
-    SchedulerOptions, SubmissionBackend, SubmissionRecord, build_status_snapshot,
-    runtime_job_root_for_record,
+    SchedulerOptions, SubmissionRecord, build_status_snapshot, runtime_job_root_for_record,
+    selected_service_logs,
 };
 use hpc_compose::runtime_plan::RuntimePlan;
 
 use super::{
     DEV_SHUTDOWN_REQUESTED, PrepareFlags, acquire_up_invocation_lock, kill_pid,
     prepare_local_launch, print_local_launch_outcome, read_local_supervisor_pid,
-    resolve_tracked_record, start_prepared_local_launch,
+    start_prepared_local_launch,
 };
 use crate::watch_ui;
 
@@ -434,22 +434,17 @@ pub(crate) fn tmux_tail_command(path: &Path, lines: usize) -> String {
     format!("tail -n {lines} -F {}", shell_quote_for_tmux_command(path))
 }
 
-fn open_tmux_dashboard(
+pub(crate) fn open_tmux_dashboard(
     record: &SubmissionRecord,
+    service: Option<&str>,
     tmux_bin: &str,
     session: Option<String>,
     no_attach: bool,
     lines: usize,
 ) -> Result<String> {
-    if record.backend != SubmissionBackend::Local {
-        bail!(
-            "tmux only supports tracked local jobs; job {} uses {:?}",
-            record.job_id,
-            record.backend
-        );
-    }
     ensure_tmux_available(tmux_bin)?;
-    if record.service_logs.is_empty() {
+    let selected = selected_service_logs(record, service)?;
+    if selected.is_empty() {
         bail!(
             "tracked job {} does not contain any service logs",
             record.job_id
@@ -457,7 +452,7 @@ fn open_tmux_dashboard(
     }
     let session_name = session.unwrap_or_else(|| format!("hpc-compose-{}", record.job_id));
     if !tmux_session_exists(tmux_bin, &session_name) {
-        let mut services = record.service_logs.iter();
+        let mut services = selected.iter();
         let (first_service, first_log) = services.next().expect("checked non-empty");
         let first_cmd = tmux_tail_command(first_log, lines);
         run_tmux(
@@ -482,7 +477,7 @@ fn open_tmux_dashboard(
                 first_service,
             ],
         )?;
-        for (service, log_path) in services {
+        for (service_name, log_path) in services {
             let command = tmux_tail_command(log_path, lines);
             let pane_id = run_tmux_capture(
                 tmux_bin,
@@ -502,7 +497,10 @@ fn open_tmux_dashboard(
             } else {
                 pane_id
             };
-            run_tmux(tmux_bin, &["select-pane", "-t", &target, "-T", service])?;
+            run_tmux(
+                tmux_bin,
+                &["select-pane", "-t", &target, "-T", service_name],
+            )?;
         }
         run_tmux(
             tmux_bin,
@@ -510,46 +508,13 @@ fn open_tmux_dashboard(
         )?;
     }
     if !no_attach {
-        run_tmux(tmux_bin, &["attach-session", "-t", &session_name])?;
+        let status = Command::new(tmux_bin)
+            .args(["attach-session", "-t", &session_name])
+            .status()
+            .with_context(|| format!("failed to execute tmux binary '{tmux_bin}'"))?;
+        if !status.success() {
+            bail!("tmux attach-session failed with exit status {status}");
+        }
     }
     Ok(session_name)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn tmux(
-    context: ResolvedContext,
-    job_id: Option<String>,
-    session: Option<String>,
-    tmux_bin: String,
-    no_attach: bool,
-    lines: usize,
-    script_out: Option<PathBuf>,
-    flags: PrepareFlags,
-    quiet: bool,
-) -> Result<()> {
-    let record = if let Some(job_id) = job_id {
-        resolve_tracked_record(&context, Some(&job_id))?
-            .with_context(|| format!("tracked job '{job_id}' was not found"))?
-    } else {
-        let _up_lock = acquire_up_invocation_lock(&context.compose_file.value)?;
-        let prepared = prepare_local_launch(
-            &context,
-            script_out,
-            flags,
-            OutputFormat::Text,
-            quiet,
-            false,
-            |_| Ok(()),
-        )?;
-        let outcome = start_prepared_local_launch(&prepared)?;
-        if !quiet {
-            print_local_launch_outcome(&context, &prepared, &outcome)?;
-        }
-        outcome.record
-    };
-    let session_name = open_tmux_dashboard(&record, &tmux_bin, session, no_attach, lines)?;
-    if no_attach && !quiet {
-        println!("tmux session: {session_name}");
-    }
-    Ok(())
 }

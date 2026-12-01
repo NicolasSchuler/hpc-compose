@@ -275,6 +275,12 @@ flags = ["--remote"]
 add_effects = ["network-or-ssh"]
 description = "Delegates the read over SSH."
 
+[[commands.overrides]]
+flags = ["--tmux"]
+authorization_tier = "scoped-local-mutation"
+add_effects = ["local-write", "polls"]
+description = "Creates or attaches a local tmux session tailing tracked service logs."
+
 [[commands]]
 path = "notebook"
 authorization_tier = "explicit-quota"
@@ -449,12 +455,6 @@ flags = ["--preemption"]
 authorization_tier = "explicit-destructive"
 add_effects = ["scheduler-read", "scheduler-submit", "scheduler-cancel"]
 description = "Submits, signals, requeues, and observes a synthetic preemption drill."
-
-[[commands]]
-path = "tmux"
-authorization_tier = "explicit-runtime-or-external-mutation"
-effects = ["local-read", "local-write", "executes-user-code", "network-or-ssh", "polls", "sensitive-output"]
-summary = "Launch or attach a local workload log dashboard in tmux."
 
 [[commands]]
 path = "up"

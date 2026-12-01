@@ -15,7 +15,7 @@ pub(super) const WORKFLOW_GROUPS: &[(&str, &str, &[&str])] = &[
     (
         "Develop/Test",
         "iterate and smoke-test on a single host",
-        &["test", "dev", "tmux", "notebook"],
+        &["test", "dev", "notebook"],
     ),
     (
         "Observe/Debug",
@@ -222,14 +222,6 @@ Examples:
 
 Local dev mode watches bind-mounted source directories and asks the local supervisor to restart affected services.";
 
-pub(super) const TMUX_HELP: &str = "\
-Examples:
-  hpc-compose tmux -f compose.yaml
-  hpc-compose tmux -f compose.yaml --job-id local-123
-  hpc-compose tmux -f compose.yaml --session demo --no-attach
-
-tmux panes tail service logs; the local supervisor still owns process launch and restarts.";
-
 pub(super) const ALLOC_HELP: &str = "\
 Examples:
   hpc-compose alloc -f compose.yaml
@@ -272,7 +264,11 @@ Examples:
   hpc-compose logs -f compose.yaml
   hpc-compose logs -f compose.yaml --service app --follow
   hpc-compose logs -f compose.yaml --grep 'error|oom' --since 30m
-  hpc-compose logs -f compose.yaml --job-id 12345 --lines 200";
+  hpc-compose logs -f compose.yaml --job-id 12345 --lines 200
+  hpc-compose logs -f compose.yaml --tmux
+  hpc-compose logs -f compose.yaml --tmux --service app --session demo --no-attach
+
+With --tmux, panes tail tracked service logs without managing service processes.";
 
 pub(super) const PS_HELP: &str = "\
 Examples:
@@ -785,7 +781,7 @@ mod tests {
         // signal surface with issue-template links.
         // Bumped 52 -> 53 for `lsp`, a diagnostics-only editor/agent authoring
         // surface that must be launched as a long-lived stdio server.
-        const MAX_TOP_LEVEL_COMMANDS: usize = 37;
+        const MAX_TOP_LEVEL_COMMANDS: usize = 36;
         let count = real_top_level_commands().len();
         assert!(
             count <= MAX_TOP_LEVEL_COMMANDS,

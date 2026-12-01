@@ -66,7 +66,7 @@ Global `--offline` removes network/SSH and scheduler effects, but it does not ma
 | `hpc-compose jobs` | `automatic-read-only` | None | — |
 | `hpc-compose jobs list` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose lint` | `automatic-read-only` | `local-read` | `--fix`: tier `scoped-local-mutation`, adds `local-write`<br>`--dry-run`: tier `automatic-read-only`, adds `sensitive-output`, removes `local-write` |
-| `hpc-compose logs` | `automatic-read-only` | `local-read`, `sensitive-output` | `--follow`: adds `polls`<br>`--remote`: adds `network-or-ssh` |
+| `hpc-compose logs` | `automatic-read-only` | `local-read`, `sensitive-output` | `--follow`: adds `polls`<br>`--remote`: adds `network-or-ssh`<br>`--tmux`: tier `scoped-local-mutation`, adds `local-write`, `polls` |
 | `hpc-compose notebook` | `explicit-quota` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `polls`, `sensitive-output` | `--dry-run`: tier `scoped-local-mutation`, removes `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls`<br>`--local`: tier `explicit-runtime-or-external-mutation`, removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel`<br>`--script-out`: tier `scoped-local-mutation`, adds `local-write` |
 | `hpc-compose notebook promote` | `scoped-local-mutation` | `local-read`, `local-write` | — |
 | `hpc-compose plan` | `automatic-read-only` | `local-read` | `--show-script`: adds `sensitive-output` |
@@ -82,7 +82,6 @@ Global `--offline` removes network/SSH and scheduler effects, but it does not ma
 | `hpc-compose stats` | `automatic-read-only` | `local-read`, `scheduler-read` | `--remote`: adds `network-or-ssh` |
 | `hpc-compose status` | `automatic-read-only` | `local-read`, `scheduler-read` | `--remote`: adds `network-or-ssh` |
 | `hpc-compose test` | `explicit-runtime-or-external-mutation` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `polls`, `sensitive-output` | `--submit`: tier `explicit-quota`, adds `scheduler-read`, `scheduler-submit`<br>`--preemption`: tier `explicit-destructive`, adds `scheduler-read`, `scheduler-submit`, `scheduler-cancel` |
-| `hpc-compose tmux` | `explicit-runtime-or-external-mutation` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `polls`, `sensitive-output` | — |
 | `hpc-compose up` | `explicit-quota` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `polls`, `sensitive-output` | `--dry-run`: tier `scoped-local-mutation`, removes `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls`<br>`--resume-diff-only`: tier `automatic-read-only`, removes `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls`<br>`--local`: tier `explicit-runtime-or-external-mutation`, removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel`<br>`--script-out`: tier `scoped-local-mutation`, adds `local-write` |
 | `hpc-compose validate` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose watch` | `automatic-read-only` | `local-read`, `scheduler-read`, `polls`, `sensitive-output` | — |
@@ -97,7 +96,7 @@ Global `--offline` removes network/SSH and scheduler effects, but it does not ma
 - `preflight --fs-probes`, `doctor mpi-smoke --submit`, and `doctor fabric-smoke --submit` consume a small allocation.
 - `test --preemption` submits, signals, and requeues a job and therefore uses the destructive tier.
 - `workspace allocate` and `workspace extend` mutate external site storage; `workspace release`, cache pruning, cleanup, and cancellation are destructive.
-- Local runtime modes (`up --local`, `run --local`, `notebook --local`, `dev`, `tmux`, and `test --local`) execute workload code and are never automatic read-only operations.
+- Local runtime modes (`up --local`, `run --local`, `notebook --local`, `dev`, and `test --local`) execute workload code and are never automatic read-only operations.
 
 ## Related Docs
 
