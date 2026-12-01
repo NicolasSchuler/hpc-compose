@@ -9,24 +9,17 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Changed
 
-- `inspect --rightsize` proposes increases: after a run that ended
-  `OUT_OF_MEMORY` or `TIMEOUT`, and after a completed run that used 90% or
-  more of its memory or time. Multi-task and multi-service jobs can now get a
-  memory reduction from a per-node upper bound (each service's per-task peak
-  times its tasks per node). A canary, which ran under reduced limits, gets no
-  increase, and `mem: 0` gets no margin advice. GPU reductions use the
-  sampler's own rows: an idle device counts as idle when every busy device
-  runs one of the job's processes. Failure hints point to `inspect --rightsize`
-  again.
+- **Breaking:** Streamlined the CLI around the core single-allocation lifecycle (36 visible top-level commands):
+  - Folded the top-level `tmux` dashboard command into `logs --tmux`.
+  - Removed experimental, meta, and ancillary commands (`lsp`, `evolve`, `docs`, `examples`, `new`, `setup`, `feedback`, `germinate`, `score`, `inspect --rightsize`, `sweep`, `experiment`, `rendezvous`, `checkpoints`, `weather`, `when`, `replay`) as well as the temporary SLR static-analysis/scan modules (archived at git tag `archive/slr-2026`).
+- Refactored core library boundaries into a strict acyclic top-level module DAG by eliminating the `commands <-> output` cycle (moving smoke-test and cache-inspect presentation DTOs into `output::{doctor,runtime,cache}`), decomposing `planner`, `preflight`, `cluster`, and `commands/runtime` into layered acyclic submodules, and promoting `job::stats` into a top-level consumer.
 - `up` warns when a configuration of four or more nodes or eight or more GPUs
   has never completed and never had a canary, and when the last run of the
   unchanged configuration failed.
 - `status --array` lists the tasks that did not complete as an
-  `x-slurm.array` value (`rerun_array`), and `sweep observe --scaling` names
-  the efficiency knee (`knee_axis`).
+  `x-slurm.array` value (`rerun_array`).
 - The batch output starts with the allocation (job ID, nodes, CPUs, GPUs) and
   ends with each service's wall time and exit code.
-
 - Generated service steps get three defaults, each overridden by a value the
   spec or the cluster profile's distributed environment sets for the same name: `OMP_NUM_THREADS` equal to the step's
   `cpus_per_task` when it is above 1 (not for torchrun, deepspeed, accelerate
@@ -60,6 +53,27 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Fixed
 
+- `parse_slurm_time_limit` now parses explicit zero-day time limits (`0-HH`,
+  `0-HH:MM`) as hours instead of minutes/seconds.
+- Relative `--settings-file` paths now resolve against the resolved request
+  working directory (`request.cwd`) before checking existence.
+- Cluster PMI-2 library discovery preserves `LD_LIBRARY_PATH` and `srun`-adjacent
+  search-path precedence instead of lexicographically sorting system directories first.
+- Rendered metrics sampling restores the shell's `nullglob` option rather than
+  leaking `shopt -s nullglob` into the rest of the batch script.
+- `lint --fix` recognizes inline flow-mapping `depends_on` entries
+  (`redis: {condition: service_started}`) as already explicit.
+- `clean --deep` validates that `<cache_dir>/runtime` is not a symlink and every
+  target lies directly under `<cache_dir>/runtime/<job_id>` before deletion,
+  uses symlink-safe size traversal, and avoids overflow on large `--age` values.
+- `diff --jobs` preserves dotted service names in matrix rows and surfaces
+  `provenance.source_content_hash` differences.
+- `watch` now threads custom `--sstat-bin` overrides into live step telemetry,
+  `debug` uses bounded tail reading on service logs, `notebook --format json`
+  suppresses human prepare progress lines, `run --image` recognizes
+  `--huggingface-cli-bin` as taking a value, `test` duration errors cite the
+  actual flag (`--timeout` / `--preemption-grace`), and shell completions match
+  the current CLI flags.
 - `x-slurm.signal` with `shell: batch` now reaches the service step: the
   forwarding trap signalled the launch subshell, which died, orphaned `srun`
   and failed the job instead of letting it checkpoint. Teardown now also stops
@@ -73,14 +87,15 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   own value on every Slurm version: Slurm 22.05–23.02 stopped passing it to
   `srun`, so those steps ran on one CPU.
 - `HPC002` divides the per-node `x-slurm.mem` by the CPUs requested per node
-  instead of by the whole allocation, and skips `mem: 0`. `inspect --rightsize`
-  and `score` read a bare `x-slurm.mem` as megabytes, as Slurm does.
+  instead of by the whole allocation, and skips `mem: 0`.
 - OOM and timeout summaries name `x-slurm.mem`/`x-slurm.time` and point to
-  `stats --accounting`; `inspect --rightsize` gives no advice for failed runs.
+  `stats --accounting`.
 - `HPC010`/`HPC011` messages say that generated `--overlap` steps share CPUs and
   GPUs instead of claiming Slurm serializes them.
 - `HPC014` also reports `SBATCH_ACCOUNT`, `SBATCH_PARTITION`, `SBATCH_QOS`,
   `SBATCH_TIMELIMIT` and `SBATCH_RESERVATION` overrides.
+- Removed redundant `package.homepage` from `Cargo.toml` and unused license
+  allowances from `deny.toml`.
 
 ## [0.2.4] - 2026-08-30
 

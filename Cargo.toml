@@ -8,7 +8,6 @@ autotests = false
 default-run = "hpc-compose"
 license = "MIT"
 repository = "https://github.com/NicolasSchuler/hpc-compose"
-homepage = "https://github.com/NicolasSchuler/hpc-compose"
 documentation = "https://nicolasschuler.github.io/hpc-compose/"
 readme = "README.md"
 description = "Compose-like specs for single-allocation Slurm jobs across HPC runtime backends"

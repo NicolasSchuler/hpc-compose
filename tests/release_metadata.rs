@@ -627,7 +627,12 @@ fn linux_package_metadata_matches_release_layout() {
     let package = manifest["package"].as_table().expect("[package] table");
     let package_name = package["name"].as_str().expect("package.name");
     let package_license = package["license"].as_str().expect("package.license");
-    let package_homepage = package["homepage"].as_str().expect("package.homepage");
+    let package_repository = package["repository"].as_str().expect("package.repository");
+    assert_eq!(
+        package.get("homepage"),
+        None,
+        "package.homepage should stay omitted when identical to package.repository"
+    );
     let package_description = package["description"]
         .as_str()
         .expect("package.description");
@@ -676,7 +681,7 @@ fn linux_package_metadata_matches_release_layout() {
     assert_eq!(
         rpm.get("url"),
         None,
-        "rpm metadata should reuse package.homepage"
+        "rpm metadata should reuse package.repository"
     );
     assert_eq!(
         rpm.get("summary").and_then(Value::as_str),
@@ -710,7 +715,7 @@ fn linux_package_metadata_matches_release_layout() {
     assert_eq!(package_name, "hpc-compose");
     assert_eq!(package_license, "MIT");
     assert_eq!(
-        package_homepage,
+        package_repository,
         "https://github.com/NicolasSchuler/hpc-compose"
     );
 }
