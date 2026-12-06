@@ -164,6 +164,7 @@ pub(super) fn run_capture(bin: &str, args: &[&str], diagnostics: &mut Report) ->
         Ok(output) if output.status.success() => {
             diagnostics.items.push(Item {
                 level: Level::Ok,
+                contextual: false,
                 message: format!("captured {} {}", bin, args.join(" ")),
                 remediation: None,
             });
@@ -174,6 +175,7 @@ pub(super) fn run_capture(bin: &str, args: &[&str], diagnostics: &mut Report) ->
         Ok(output) => {
             diagnostics.items.push(Item {
                 level: Level::Warn,
+                contextual: false,
                 message: format!(
                     "{} {} exited with status {}",
                     bin,
@@ -187,6 +189,7 @@ pub(super) fn run_capture(bin: &str, args: &[&str], diagnostics: &mut Report) ->
         Err(err) => {
             diagnostics.items.push(Item {
                 level: Level::Warn,
+                contextual: false,
                 message: format!("failed to run {} {}: {err}", bin, args.join(" ")),
                 remediation: Some(
                     "Install the Slurm client tool or edit the generated cluster profile manually."

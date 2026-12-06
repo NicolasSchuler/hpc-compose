@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use hpc_compose::cli::{DependencyOutputFormat, OutputFormat, SchemaKind};
@@ -23,8 +23,9 @@ use crate::output::spec::{
     ContextOutput, ContextRuntimePaths, ExplainEntry, ExplainOutput, LintOutput, PlanHint,
     PlanOutput,
 };
+use crate::output::table::{Cell, Column, Shrink, Table};
 use crate::output::{self, common as output_common, spec as output_spec};
-use crate::progress::{PrepareProgress, ProgressReporter};
+use crate::progress::{FsProbeProgress, PrepareProgress, ProgressReporter};
 
 pub(crate) fn schema(kind: Option<SchemaKind>, output: Option<String>) -> Result<()> {
     if let Some(command) = output {
@@ -188,7 +189,13 @@ pub(crate) fn lint(
         )?;
         applied_fixes = applied;
         if dry_run {
-            dry_run_diff = Some(output_spec::unified_diff(&original_text, &new_text));
+            let file_label = diff_file_label(&context.compose_file.value, &context.cwd);
+            dry_run_diff = Some(output_spec::unified_diff(
+                &original_text,
+                &new_text,
+                &file_label,
+                &term::StyleContext::stdout(),
+            ));
         } else {
             crate::secure_io::write_atomic_preserving_mode(
                 &context.compose_file.value,
@@ -257,11 +264,15 @@ pub(crate) fn lint(
 
     match output_common::resolve_output_format(format) {
         OutputFormat::Text => {
-            print_lint_findings(&displayed_findings, passed);
+            print_lint_findings(&displayed_findings, passed, !fix);
             if !limitations.is_empty() {
                 println!(
-                    "Limitations: {} categories of undetermined comparisons, not counted as passed; use -v or --format json for details.",
-                    limitations.len()
+                    "Limitations: {} of undetermined comparisons, not counted as passed; use -v or --format json for details.",
+                    if limitations.len() == 1 {
+                        "1 category".to_string()
+                    } else {
+                        format!("{} categories", limitations.len())
+                    }
                 );
                 if verbose {
                     for limitation in &limitations {
@@ -272,7 +283,13 @@ pub(crate) fn lint(
                     }
                 }
             }
-            print_fix_summary(fix, dry_run, &applied_fixes, dry_run_diff.as_deref());
+            print_fix_summary(
+                fix,
+                dry_run,
+                &applied_fixes,
+                dry_run_diff.as_deref(),
+                &output::command_context_args(&context, &context.compose_file.value),
+            );
         }
         OutputFormat::Json => {
             println!(
@@ -296,18 +313,60 @@ pub(crate) fn lint(
 
     if !passed {
         // Lint findings failed the gate: exit 4 so CI can distinguish advisory
-        // findings from a spec error (2) or a generic failure (1).
-        return Err(crate::exit::LintFindingsError::new(warning_count, error_count).into());
+        // findings from a spec error (2) or a generic failure (1). The
+        // findings are already on stdout, so only the summary line follows.
+        return Err(crate::exit::already_reported(
+            crate::exit::LintFindingsError::new(warning_count, error_count),
+        ));
     }
     Ok(())
 }
 
-fn print_fix_summary(fix: bool, dry_run: bool, applied: &[AppliedFix], diff: Option<&str>) {
+/// What Ctrl-C during `preflight --fs-probes` did to the probe job, taken
+/// from the probe's own report line: it says "canceled submitted job N" only
+/// when `scancel` succeeded, and otherwise names the `scancel N` to run. When
+/// no probe job had been confirmed yet, nothing was cancelled.
+fn fs_probe_interrupt_detail(report: &hpc_compose::diagnostics::Report) -> String {
+    report
+        .items
+        .iter()
+        .rev()
+        .find(|item| item.message.contains("submitted job "))
+        .map(|item| item.message.clone())
+        .unwrap_or_else(|| {
+            "no probe job was confirmed when Ctrl-C arrived, so nothing was cancelled; check `squeue --me` for a leftover probe job and cancel it with `scancel <id>`; probe directories may be left in place".to_string()
+        })
+}
+
+/// Names the compose file in `lint --fix --dry-run` diff headers: relative to
+/// the working directory when the file lives under it (so the patch applies
+/// with `git apply` from there), otherwise the path as given. Both sides are
+/// canonicalized as a fallback because macOS reports temp directories under
+/// both `/var` and `/private/var`.
+fn diff_file_label(compose_file: &Path, cwd: &Path) -> String {
+    if let Ok(relative) = compose_file.strip_prefix(cwd) {
+        return relative.display().to_string();
+    }
+    if let (Ok(file), Ok(base)) = (compose_file.canonicalize(), cwd.canonicalize())
+        && let Ok(relative) = file.strip_prefix(&base)
+    {
+        return relative.display().to_string();
+    }
+    compose_file.display().to_string()
+}
+
+fn print_fix_summary(
+    fix: bool,
+    dry_run: bool,
+    applied: &[AppliedFix],
+    diff: Option<&str>,
+    command_context: &str,
+) {
     if !fix {
         return;
     }
     if dry_run {
-        if let Some(diff) = diff {
+        if let Some(diff) = diff.filter(|diff| !diff.is_empty()) {
             println!();
             println!(
                 "{}",
@@ -318,12 +377,17 @@ fn print_fix_summary(fix: bool, dry_run: bool, applied: &[AppliedFix], diff: Opt
             println!();
             println!(
                 "{}",
-                term::styled_success("lint --fix: no changes proposed")
+                term::styled_success("lint --fix: no auto-fixable findings; nothing to change")
             );
         }
         return;
     }
     if applied.is_empty() {
+        println!();
+        println!(
+            "{}",
+            term::styled_success("lint --fix: no auto-fixable findings; nothing to change")
+        );
         return;
     }
     println!();
@@ -339,11 +403,15 @@ fn print_fix_summary(fix: bool, dry_run: bool, applied: &[AppliedFix], diff: Opt
     }
     println!(
         "{}",
-        term::styled_dim("re-run `hpc-compose lint -f <file>` to confirm remaining findings")
+        term::styled_dim(&format!(
+            "re-run `hpc-compose lint{command_context}` to confirm remaining findings"
+        ))
     );
 }
 
-fn print_lint_findings(findings: &[LintFinding], passed: bool) {
+/// Prints lint findings, marking auto-fixable ones `[fixable]`, then a totals
+/// line such as `lint: 2 warnings (1 fixable with --fix)`.
+fn print_lint_findings(findings: &[LintFinding], passed: bool, suggest_fix: bool) {
     if findings.is_empty() {
         println!("{}", term::styled_success("spec passed lint"));
         return;
@@ -354,10 +422,18 @@ fn print_lint_findings(findings: &[LintFinding], passed: bool) {
             LintLevel::Error => term::styled_error("ERROR"),
         };
         let code = &finding.code;
-        if let Some(service) = finding.service.as_deref() {
-            println!("{level} {code} service={service}: {}", finding.message);
+        let fixable = if finding.fix.is_some() {
+            format!(" {}", term::styled_dim("[fixable]"))
         } else {
-            println!("{level} {code}: {}", finding.message);
+            String::new()
+        };
+        if let Some(service) = finding.service.as_deref() {
+            println!(
+                "{level} {code}{fixable} service={service}: {}",
+                finding.message
+            );
+        } else {
+            println!("{level} {code}{fixable}: {}", finding.message);
         }
         if let Some(field) = finding.field.as_deref() {
             println!("  field: {field}");
@@ -366,12 +442,51 @@ fn print_lint_findings(findings: &[LintFinding], passed: bool) {
             println!("  recommendation: {recommendation}");
         }
     }
+    let totals = lint_totals_line(findings, suggest_fix);
     if passed {
         println!(
             "{}",
-            term::styled_success("lint passed with allowed warnings")
+            term::styled_success(&format!("{totals}; passed with --allow-warnings"))
         );
+    } else {
+        println!("{totals}");
     }
+}
+
+/// `lint: 1 error, 2 warnings (1 fixable with --fix)`; zero counts are left
+/// out, and the fixable note only appears when `--fix` was not requested.
+fn lint_totals_line(findings: &[LintFinding], suggest_fix: bool) -> String {
+    let count = |level: LintLevel| {
+        findings
+            .iter()
+            .filter(|finding| finding.level == level)
+            .count()
+    };
+    let plural = |count: usize, noun: &str| {
+        if count == 1 {
+            format!("1 {noun}")
+        } else {
+            format!("{count} {noun}s")
+        }
+    };
+    let mut parts = Vec::new();
+    let errors = count(LintLevel::Error);
+    let warnings = count(LintLevel::Warning);
+    if errors > 0 {
+        parts.push(plural(errors, "error"));
+    }
+    if warnings > 0 {
+        parts.push(plural(warnings, "warning"));
+    }
+    let mut line = format!("lint: {}", parts.join(", "));
+    let fixable = findings
+        .iter()
+        .filter(|finding| finding.fix.is_some())
+        .count();
+    if suggest_fix && fixable > 0 {
+        line.push_str(&format!(" ({fixable} fixable with --fix)"));
+    }
+    line
 }
 
 pub(crate) fn render(
@@ -436,6 +551,7 @@ pub(crate) fn plan(
     annotate: bool,
     explain: bool,
     format: Option<OutputFormat>,
+    quiet: bool,
 ) -> Result<()> {
     let (plan, runtime_plan) =
         load::load_plan_and_runtime(load::LoadRequest::from_context(&context))?;
@@ -477,11 +593,8 @@ pub(crate) fn plan(
     } else {
         None
     };
-    let explanations = build_plan_hints(
-        &runtime_plan,
-        &cluster_warnings,
-        &output::command_context_args(&context, &context.compose_file.value),
-    );
+    let command_context = output::command_context_args(&context, &context.compose_file.value);
+    let explanations = build_plan_hints(&runtime_plan, &cluster_warnings, &command_context);
 
     // Every output path must redact resolved secret values, mirroring `inspect`.
     // Only the rendered script (`--show-script`, `script` field) is exempt: it is
@@ -518,6 +631,8 @@ pub(crate) fn plan(
             }
             if explain {
                 print_plan_hints(&explanations);
+            } else if !quiet {
+                output::print_next_steps(&plan_next_commands(&command_context));
             }
         }
         OutputFormat::Json => {
@@ -628,6 +743,15 @@ fn cache_looks_home_local(path: &std::path::Path) -> bool {
         .is_some_and(|home| path.starts_with(home))
 }
 
+/// The `Next:` block after a plain `plan`: preview the submission, then run it.
+/// (`plan --explain` prints the fuller hint list instead.)
+fn plan_next_commands(command_context: &str) -> Vec<String> {
+    vec![
+        format!("hpc-compose up --dry-run{command_context}"),
+        format!("hpc-compose up{command_context} # submits one Slurm job and may consume quota"),
+    ]
+}
+
 fn print_plan_hints(hints: &[PlanHint]) {
     if hints.is_empty() {
         return;
@@ -721,7 +845,9 @@ pub(crate) fn explain(
         .collect();
 
     match output_common::resolve_output_format(format) {
-        OutputFormat::Text => print_explain_entries(&entries, echo_lines),
+        OutputFormat::Text => {
+            print_explain_entries(&entries, echo_lines).context("failed to write explain output")?
+        }
         OutputFormat::Json => {
             println!(
                 "{}",
@@ -758,13 +884,19 @@ fn select_spans_for_field<'a>(
     let mut sources: Vec<_> = spans.iter().map(|span| span.source.as_str()).collect();
     sources.sort_unstable();
     sources.dedup();
-    bail!(
-        "no rendered lines map to spec field '{field}'; available sources:\n  {}",
-        sources.join("\n  ")
+    // The suffix adds the nearest-match suggestion (and lists short source
+    // maps inline); long maps are listed one per line below.
+    let mut message = format!(
+        "no rendered lines map to spec field '{field}'{}",
+        crate::suggest::suggestion_suffix(field, &sources)
     );
+    if sources.len() > 8 {
+        message.push_str(&format!("; available sources:\n  {}", sources.join("\n  ")));
+    }
+    bail!("{message}");
 }
 
-fn print_explain_entries(entries: &[ExplainEntry], echo_lines: bool) {
+fn print_explain_entries(entries: &[ExplainEntry], echo_lines: bool) -> std::io::Result<()> {
     if echo_lines {
         for (index, entry) in entries.iter().enumerate() {
             if index > 0 {
@@ -789,32 +921,21 @@ fn print_explain_entries(entries: &[ExplainEntry], echo_lines: bool) {
                 println!("  {:>5}  {text}", entry.start_line + offset);
             }
         }
-        return;
+        return Ok(());
     }
-    let lines_width = entries
-        .iter()
-        .map(|entry| format_line_range(entry.start_line, entry.end_line).len())
-        .chain(std::iter::once("LINES".len()))
-        .max()
-        .unwrap_or(0);
-    let source_width = entries
-        .iter()
-        .map(|entry| entry.source.len())
-        .chain(std::iter::once("SOURCE".len()))
-        .max()
-        .unwrap_or(0);
-    println!(
-        "{:<lines_width$}  {:<source_width$}  SECTION",
-        "LINES", "SOURCE"
-    );
+    let mut table = Table::new(vec![
+        Column::new("lines"),
+        Column::new("source").shrink(Shrink::Middle),
+        Column::new("section"),
+    ]);
     for entry in entries {
-        println!(
-            "{:<lines_width$}  {:<source_width$}  {}",
-            format_line_range(entry.start_line, entry.end_line),
-            entry.source,
-            entry.section.as_deref().unwrap_or("-")
-        );
+        table.push_row(vec![
+            Cell::plain(format_line_range(entry.start_line, entry.end_line)),
+            Cell::plain(entry.source.clone()),
+            Cell::optional(entry.section.clone()),
+        ]);
     }
+    table.write(&mut std::io::stdout(), &term::StyleContext::stdout())
 }
 
 fn format_line_range(start_line: usize, end_line: usize) -> String {
@@ -834,6 +955,9 @@ pub(crate) fn prepare(
 ) -> Result<()> {
     let output_format = output_common::resolve_output_format(format);
     let runtime_plan = load::load_runtime_plan(load::LoadRequest::from_context(&context))?;
+    // Ctrl-C stops the running import/build, releases its build lock, and
+    // removes staging files before exiting 130.
+    let _interrupt_guard = crate::interrupt::InterruptGuard::install();
     let prepare_progress =
         PrepareProgress::new(&runtime_plan, !quiet && output_format == OutputFormat::Text);
     let summary = prepare_progress.run("Preparing runtime artifacts", || {
@@ -843,7 +967,6 @@ pub(crate) fn prepare(
             &prepare_progress,
         )
     })?;
-    prepare_progress.finish_from_summary(&summary);
     match output_format {
         OutputFormat::Text if !quiet => {
             output_spec::print_prepare_summary(&summary);
@@ -876,34 +999,49 @@ pub(crate) fn preflight(
     let progress = ProgressReporter::new(!quiet && output_format == OutputFormat::Text);
     let runtime_plan = load::load_runtime_plan(load::LoadRequest::from_context(&context))?;
     let cluster_profile = load_discovered_cluster_profile(&context)?;
-    let report = progress.run_checked_result(
-        "Running preflight checks",
-        || {
-            Ok::<_, anyhow::Error>(load::run_preflight_checks(
-                &runtime_plan,
-                &PreflightOptions {
-                    enroot_bin: context.binaries.enroot.value.clone(),
-                    apptainer_bin: context.binaries.apptainer.value.clone(),
-                    singularity_bin: context.binaries.singularity.value.clone(),
-                    sbatch_bin: context.binaries.sbatch.value.clone(),
-                    scancel_bin: context.binaries.scancel.value.clone(),
-                    srun_bin: context.binaries.srun.value.clone(),
-                    scontrol_bin: context.binaries.scontrol.value.clone(),
-                    require_submit_tools: true,
-                    skip_prepare: false,
-                    fs_probes,
-                    fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
-                    cluster_profile,
-                },
-            ))
-        },
-        |report| report.has_errors(),
-    )?;
+    let preflight_options = PreflightOptions {
+        enroot_bin: context.binaries.enroot.value.clone(),
+        apptainer_bin: context.binaries.apptainer.value.clone(),
+        singularity_bin: context.binaries.singularity.value.clone(),
+        sbatch_bin: context.binaries.sbatch.value.clone(),
+        scancel_bin: context.binaries.scancel.value.clone(),
+        srun_bin: context.binaries.srun.value.clone(),
+        scontrol_bin: context.binaries.scontrol.value.clone(),
+        require_submit_tools: true,
+        skip_prepare: false,
+        fs_probes,
+        fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
+        cluster_profile,
+    };
+    // Active probes submit Slurm jobs: Ctrl-C cancels the running probe job
+    // instead of leaving it queued.
+    let _interrupt_guard = fs_probes.then(crate::interrupt::InterruptGuard::install);
+    let step = progress.start("Running preflight checks");
+    let fs_probe_progress = FsProbeProgress::new(&step, preflight_options.fs_probe_timeout);
+    let report = load::run_preflight_checks_reporting_fs_probes(
+        &runtime_plan,
+        &preflight_options,
+        &fs_probe_progress,
+    );
+    drop(fs_probe_progress);
+    if crate::interrupt::is_interrupted() {
+        step.fail();
+        return Err(crate::interrupt::InterruptedError::new(
+            "preflight --fs-probes",
+            fs_probe_interrupt_detail(&report),
+        )
+        .into());
+    }
+    if report.has_errors() {
+        step.fail();
+    } else {
+        step.checked();
+    }
     match output_format {
         OutputFormat::Text
             if !quiet || report.has_errors() || (strict && report.has_warnings()) =>
         {
-            output_spec::print_report(&report, verbose)
+            output_spec::print_report_stdout("Preflight", &report, verbose)
         }
         OutputFormat::Text => {}
         OutputFormat::Json => {
@@ -917,11 +1055,16 @@ pub(crate) fn preflight(
         }
     }
     if report.has_errors() {
-        // The environment is not ready for a run: exit 3.
-        return Err(crate::exit::EnvironmentError::new("preflight failed").into());
+        // The environment is not ready for a run: exit 3. The report above
+        // (or the JSON on stdout) already names every blocker.
+        return Err(crate::exit::already_reported(
+            crate::exit::EnvironmentError::new("preflight failed"),
+        ));
     }
     if strict && report.has_warnings() {
-        return Err(crate::exit::EnvironmentError::new("preflight reported warnings").into());
+        return Err(crate::exit::already_reported(
+            crate::exit::EnvironmentError::new("preflight reported warnings (--strict)"),
+        ));
     }
     // Reached only on a clean pass; point at the run.
     if output_format == OutputFormat::Text && !quiet {
@@ -1031,7 +1174,8 @@ pub(crate) fn config(
             show_values,
         );
         match output_format {
-            OutputFormat::Text => output_spec::print_interpolation_vars(&vars, &sources),
+            OutputFormat::Text => output_spec::print_interpolation_vars(&vars, &sources)
+                .context("failed to write variables output")?,
             OutputFormat::Json => {
                 println!(
                     "{}",
@@ -1455,6 +1599,35 @@ mod tests {
         let needle = format!("  \"{field}\": {indented}");
         assert!(document.contains(&needle), "missing nested field {field}");
         document.replacen(&needle, &format!("  \"{field}\": \"{marker}\""), 1)
+    }
+
+    #[test]
+    fn fs_probe_interrupt_detail_reports_the_actual_cancellation_outcome() {
+        use hpc_compose::diagnostics::{Item, Report};
+
+        let probe_failure = |message: &str| Item::error(message.to_string(), "rerun");
+        let report = |items: Vec<Item>| Report {
+            items,
+            ..Report::default()
+        };
+
+        let cancelled = fs_probe_interrupt_detail(&report(vec![probe_failure(
+            "shared filesystem probe failed for cache directory '/c': interrupted while waiting for probe job 9; canceled submitted job 9; probe files left at /c/p",
+        )]));
+        assert!(
+            cancelled.contains("canceled submitted job 9"),
+            "{cancelled}"
+        );
+
+        let failed = fs_probe_interrupt_detail(&report(vec![probe_failure(
+            "shared filesystem probe failed for cache directory '/c': interrupted while waiting for probe job 9; failed to cancel submitted job 9: scancel exited with exit status: 1; cancel it manually with `scancel 9`; probe files left at /c/p",
+        )]));
+        assert!(!failed.contains("canceled submitted job"), "{failed}");
+        assert!(failed.contains("`scancel 9`"), "{failed}");
+
+        let none = fs_probe_interrupt_detail(&report(vec![Item::ok("sbatch available")]));
+        assert!(none.contains("nothing was cancelled"), "{none}");
+        assert!(none.contains("squeue --me"), "{none}");
     }
 
     fn fixture_binaries() -> ResolvedBinaries {

@@ -84,19 +84,16 @@ Watch a tracked job in a live terminal UI. See hpc\-compose\-watch(1).
 Diagnose the latest tracked run. See hpc\-compose\-debug(1).
 .TP
 \fBcancel\fR
-Cancel a tracked Slurm job. See hpc\-compose\-cancel(1).
+Stop a tracked job but keep its metadata and logs. See hpc\-compose\-cancel(1).
 .TP
 \fBdown\fR
-Cancel a tracked job and clean tracked state. See hpc\-compose\-down(1).
+Stop a tracked job, export artifacts, and remove tracked state. See hpc\-compose\-down(1).
 .TP
 \fBrun\fR
 Run a one\-off command in one service environment. See hpc\-compose\-run(1).
 .TP
 \fBshell\fR
 Open an interactive shell in a Slurm container. See hpc\-compose\-shell(1).
-.TP
-\fBnotebook\fR
-Launch a tracked JupyterLab or VS Code notebook server. See hpc\-compose\-notebook(1).
 .TP
 \fBcache\fR
 Inspect and prune cached image artifacts. See hpc\-compose\-cache(1).
@@ -118,12 +115,18 @@ Print the SSH tunnel to reach a tracked service from a laptop. See hpc\-compose\
 .TP
 \fBcompletions\fR
 Generate shell completions. See hpc\-compose\-completions(1).
+.TP
+\fBnotebook\fR
+Launch a tracked JupyterLab or VS Code notebook server. See hpc\-compose\-notebook(1).
 .SH OPTIONS
+.TP
+\fB-f\fR, \fB--file\fR \fIFILE\fR
+Compose specification file to read. When omitted, hpc\-compose uses the active context compose file, then ./compose.yaml, then ./compose.yml. Accepted before or after the subcommand; HPC_COMPOSE_FILE sets a default that an explicit \-f/\-\-file overrides. Environment: HPC_COMPOSE_FILE.
 .TP
 \fB--color\fR \fIWHEN\fR
 Controls colored output. Default: auto. Possible values: auto, always, never.
 .TP
-\fB--quiet\fR
+\fB-q\fR, \fB--quiet\fR
 Suppress progress indicators and non\-essential labels.
 .TP
 \fB-v\fR, \fB--verbose\fR
@@ -133,13 +136,13 @@ Increase diagnostic verbosity; repeat for debug\-level logs.
 Enable debug\-level diagnostics (equivalent to \-vv unless RUST_LOG is set).
 .TP
 \fB--profile\fR \fINAME\fR
-Profile name to load from .hpc\-compose/settings.toml.
+Profile name to load from .hpc\-compose/settings.toml. Environment: HPC_COMPOSE_PROFILE.
 .TP
 \fB--settings\-file\fR \fIPATH\fR
-Explicit settings file path; defaults to upward search for .hpc\-compose/settings.toml.
+Explicit settings file path; defaults to upward search for .hpc\-compose/settings.toml. Environment: HPC_COMPOSE_SETTINGS_FILE.
 .TP
 \fB--offline\fR
-Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels.
+Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels. Static authoring commands and explicit dry\-run previews keep working. HPC_COMPOSE_OFFLINE accepts 1/true/yes/on (0, false, no, off, or empty disable it). Environment: HPC_COMPOSE_OFFLINE.
 .TP
 \fB-h\fR, \fB--help\fR
 Print help (see a summary with '\-h').
@@ -148,8 +151,8 @@ Print help (see a summary with '\-h').
 Print version.
 .SH FILES
 .TP
-\fBcompose.yaml\fR
-Fallback compose specification file when \-f or \-\-file is omitted and the active context does not provide one.
+\fBcompose.yaml, compose.yml\fR
+Compose specification files tried in that order when \-f/\-\-file and HPC_COMPOSE_FILE are unset and the active context does not provide one.
 .TP
 \fB<compose\-file\-dir>/hpc\-compose.sbatch\fR
 Default rendered batch script path written by up or run when \-\-script\-out is not set.
@@ -160,6 +163,18 @@ Default runtime root: tracked job metadata plus per\-job logs, metrics, state.js
 \fB~/.cache/hpc\-compose\fR
 Default cache root for imported and prepared image artifacts when x\-slurm.cache_dir is unset.
 .SH ENVIRONMENT
+.TP
+\fBHPC_COMPOSE_FILE\fR
+Default compose specification file, equivalent to \-f/\-\-file. An explicit \-f/\-\-file wins, and an empty value counts as unset. notebook and run \-\-image ignore it because they synthesize their own spec.
+.TP
+\fBHPC_COMPOSE_PROFILE\fR
+Default settings profile, equivalent to \-\-profile. An empty value counts as unset.
+.TP
+\fBHPC_COMPOSE_SETTINGS_FILE\fR
+Default settings file path, equivalent to \-\-settings\-file. An empty value counts as unset.
+.TP
+\fBHPC_COMPOSE_OFFLINE\fR
+Enables \-\-offline when set to 1, true, yes, or on; 0, false, no, off, or an empty value leave it disabled.
 .TP
 \fBHOME\fR
 Used to resolve the default cache path and default configuration locations.
@@ -193,17 +208,21 @@ A generic failure with no more specific category: an unexpected error, local I/O
 A usage error (an invalid flag or argument combination) or an invalid spec. clap also exits 2 for parse\-level usage errors such as an unknown flag or a missing argument.
 .TP
 \fB3\fR
-A preflight or environment\-readiness failure, including an unreachable cluster. Emitted by preflight, doctor, and the reachability checks in up \-\-remote and the remote follow\-up commands.
+A preflight or environment\-readiness failure, including an unreachable cluster. Emitted when preflight or doctor finds blockers, and by the reachability checks in up \-\-remote and the remote follow\-up commands.
 .TP
 \fB4\fR
 Lint findings are present and failed the configured gate. Pass lint \-\-allow\-warnings to treat warning\-level findings as advisory.
+.TP
+\fB130\fR
+Interrupted by Ctrl\-C (SIGINT). Long\-running phases release their locks and staging files before exiting; a second Ctrl\-C terminates immediately.
 .TP
 \fBchild status\fR
 For direct\-execution commands (run, alloc, shell, notebook, reach) the executed child process's exit status is propagated verbatim, so scripts and CI can distinguish, for example, a test runner's exit code 2 from 5. A propagated status may coincide with a reserved code above.
 .SH EXAMPLES
 .nf
+hpc\-compose plan
+hpc\-compose up \-\-dry\-run
 hpc\-compose up \-f compose.yaml
-hpc\-compose plan \-f compose.yaml
 hpc\-compose debug \-f compose.yaml \-\-preflight
 hpc\-compose validate \-f compose.yaml
 hpc\-compose inspect \-\-verbose \-f compose.yaml

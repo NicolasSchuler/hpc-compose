@@ -149,10 +149,10 @@ The three roots above are written by `hpc-compose` itself. They are **not** the 
 When you submit from a laptop with `hpc-compose up --remote`, the project is first staged to a per-project directory on the login node:
 
 ```text
-~/.hpc-compose-remote/<project>/      # rsync'd copy of your settings base on the login node
+~/.hpc-compose-remote/<project>-<hash>/   # rsync'd copy of your settings base on the login node
 ```
 
-The staged root is the **settings base**: the directory that contains `.hpc-compose/settings.toml`. Keep that file at the repo root so your whole source tree is staged. If your compose file sits in a subdirectory with no repo-root settings file, only that subdirectory is staged and the rest of your tree is hidden from the job (`hpc-compose` warns when it stages only a subdir). The stage includes project settings (`.hpc-compose/settings.toml`, `.hpc-compose/cluster.toml`) but excludes tracked job/runtime state. See [Submit From Your Laptop With `up --remote`](runbook.md#5b-submit-from-your-laptop-with-up---remote).
+`<hash>` is a short digest of the local project path, so two local projects with the same directory name never share (or delete each other's) remote stage. The staged root is the **settings base**: the directory that contains `.hpc-compose/settings.toml`. Keep that file at the repo root so your whole source tree is staged. If your compose file sits in a subdirectory with no repo-root settings file, only that subdirectory is staged and the rest of your tree is hidden from the job (`hpc-compose` warns when it stages only a subdir). The stage includes project settings (`.hpc-compose/settings.toml`, `.hpc-compose/cluster.toml`) but excludes tracked job/runtime state. See [Submit From Your Laptop With `up --remote`](runbook.md#5b-submit-from-your-laptop-with-up---remote).
 
 Staging copies your **repo**. It does **not** allocate cluster workspaces (for example `ws_allocate`) or create site storage directories. You must create cache, dataset, checkpoint, and other site storage paths yourself before the run — a missing host bind-mount or storage directory blocks preflight.
 

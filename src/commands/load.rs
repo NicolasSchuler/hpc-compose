@@ -156,12 +156,26 @@ pub(crate) fn run_preflight_with_static(
     options: &crate::preflight::Options,
     inspect_submission_environment: bool,
 ) -> crate::diagnostics::Report {
+    run_preflight_with_static_reporting(
+        plan,
+        options,
+        inspect_submission_environment,
+        &crate::preflight::NoopFsProbeReporter,
+    )
+}
+
+fn run_preflight_with_static_reporting(
+    plan: &RuntimePlan,
+    options: &crate::preflight::Options,
+    inspect_submission_environment: bool,
+    fs_probe_reporter: &dyn crate::preflight::FsProbeReporter,
+) -> crate::diagnostics::Report {
     let mut report = run_static_preflight(
         plan,
         options.cluster_profile.as_ref(),
         inspect_submission_environment,
     );
-    let host = crate::preflight::run(plan, options);
+    let host = crate::preflight::run_with_fs_probe_reporter(plan, options, fs_probe_reporter);
     report.items = host.items;
     report
 }
@@ -171,4 +185,13 @@ pub(crate) fn run_preflight_checks(
     options: &crate::preflight::Options,
 ) -> crate::diagnostics::Report {
     run_preflight_with_static(plan, options, options.require_submit_tools)
+}
+
+/// [`run_preflight_checks`], reporting `--fs-probes` progress to `reporter`.
+pub(crate) fn run_preflight_checks_reporting_fs_probes(
+    plan: &RuntimePlan,
+    options: &crate::preflight::Options,
+    reporter: &dyn crate::preflight::FsProbeReporter,
+) -> crate::diagnostics::Report {
+    run_preflight_with_static_reporting(plan, options, options.require_submit_tools, reporter)
 }

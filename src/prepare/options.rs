@@ -128,6 +128,20 @@ pub trait PrepareReporter {
     /// Best-effort byte count written to the current target artifact, polled
     /// while the tool runs. May stay at 0 for tools that write via temp+rename.
     fn step_bytes(&self, service: &str, bytes: u64) {}
+    /// The service's runtime artifact was built (imported or prepared) during
+    /// this run and is ready. No further events follow for `service`, so a
+    /// later failure belongs to another service.
+    fn step_completed(&self, service: &str) {}
+    /// The service's runtime artifact was already committed in the cache and is
+    /// reused without running the image tool.
+    fn step_reused(&self, service: &str) {}
+    /// A one-off informational note for `service` that should stay visible
+    /// (retry notices, "first import may take several minutes" hints) rather
+    /// than being overwritten like streamed tool output.
+    fn step_notice(&self, service: &str, message: &str) {}
+    /// Periodic liveness tick from the subprocess poll loop (about every
+    /// 200 ms), so renderers without a live spinner can emit heartbeats.
+    fn tick(&self) {}
 }
 
 /// A [`PrepareReporter`] that ignores every event. Use for non-interactive

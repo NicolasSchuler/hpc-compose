@@ -3,8 +3,11 @@
 #![allow(missing_docs)]
 
 use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
 
-use clap::{ColorChoice, CommandFactory, FromArgMatches, ValueEnum};
+use clap::builder::styling::{AnsiColor, Styles};
+use clap::parser::ValueSource;
+use clap::{Arg, ColorChoice, CommandFactory, FromArgMatches, ValueEnum};
 
 mod commands;
 mod help;
@@ -12,8 +15,19 @@ mod help;
 pub use crate::term::ColorPolicy;
 pub use commands::{
     CacheCommands, Cli, Commands, CompletionValueKind, DoctorCommands, JobsCommands,
-    NotebookCommands, RuntimeLaunchArgs, WorkspaceCommands, WorkspaceToolArgs,
+    NotebookCommands, RemoteArgs, RuntimeLaunchArgs, WorkspaceCommands, WorkspaceToolArgs,
 };
+
+/// ANSI-16 help palette so styled help follows the terminal theme. Clap strips
+/// the escapes when `--color never`, `NO_COLOR`, or a non-TTY disables color.
+pub const HELP_STYLES: Styles = Styles::styled()
+    .header(AnsiColor::Green.on_default().bold())
+    .usage(AnsiColor::Green.on_default().bold())
+    .literal(AnsiColor::Cyan.on_default().bold())
+    .placeholder(AnsiColor::Cyan.on_default())
+    .error(AnsiColor::Red.on_default().bold())
+    .valid(AnsiColor::Green.on_default())
+    .invalid(AnsiColor::Yellow.on_default());
 pub use help::examples_for_path;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]
@@ -107,16 +121,59 @@ pub fn init_early_presentation(raw_args: &[OsString]) -> ColorPolicy {
 
 /// Parses the supplied process arguments after applying their explicit color
 /// policy to Clap itself.
+///
+/// A bare `hpc-compose` prints the short `Start here:` help to stdout and exits
+/// 0 instead of clap's missing-subcommand usage error, so a first run teaches
+/// the tool. (Clap's own `arg_required_else_help` cannot cover this alone: a
+/// set `HPC_COMPOSE_*` environment default counts as a supplied argument.)
 pub fn parse_cli_from(raw_args: &[OsString]) -> Cli {
     let policy = init_early_presentation(raw_args);
-    let matches = Cli::command()
-        .color(match policy {
-            ColorPolicy::Auto => ColorChoice::Auto,
-            ColorPolicy::Always => ColorChoice::Always,
-            ColorPolicy::Never => ColorChoice::Never,
-        })
-        .get_matches_from(raw_args);
-    Cli::from_arg_matches(&matches).expect("Clap matches must construct the derived CLI")
+    let mut command = ignore_empty_env_defaults(build_cli_command(), |name| {
+        std::env::var_os(name).is_some_and(|value| value.is_empty())
+    })
+    .color(match policy {
+        ColorPolicy::Auto => ColorChoice::Auto,
+        ColorPolicy::Always => ColorChoice::Always,
+        ColorPolicy::Never => ColorChoice::Never,
+    });
+    if raw_args.len() <= 1 {
+        let _ = command.print_help();
+        std::process::exit(0);
+    }
+    let matches = command
+        .try_get_matches_from_mut(raw_args)
+        .unwrap_or_else(|err| err.exit());
+    let mut cli =
+        Cli::from_arg_matches(&matches).expect("Clap matches must construct the derived CLI");
+    cli.file_from_env = matches.value_source("file") == Some(ValueSource::EnvVariable);
+    cli
+}
+
+/// Global options whose environment default is ignored while the variable is
+/// set but empty, keyed by Clap argument id. `export HPC_COMPOSE_FILE=` then
+/// behaves like an unset variable instead of an empty path or profile name.
+/// `HPC_COMPOSE_OFFLINE` is absent because its falsey parser already reads an
+/// empty value as "off".
+const EMPTY_MEANS_UNSET_ENV_DEFAULTS: &[(&str, &str)] = &[
+    ("file", "HPC_COMPOSE_FILE"),
+    ("profile", "HPC_COMPOSE_PROFILE"),
+    ("settings_file", "HPC_COMPOSE_SETTINGS_FILE"),
+];
+
+/// Drops the environment binding of every [`EMPTY_MEANS_UNSET_ENV_DEFAULTS`]
+/// option whose variable `is_set_but_empty` reports. Clap captures environment
+/// values when the argument is defined and would otherwise feed `""` to the
+/// value parser. Explicit empty flags (`--file ""`) are still rejected.
+fn ignore_empty_env_defaults(
+    mut command: clap::Command,
+    is_set_but_empty: impl Fn(&str) -> bool,
+) -> clap::Command {
+    for (id, variable) in EMPTY_MEANS_UNSET_ENV_DEFAULTS {
+        if is_set_but_empty(variable) {
+            command = command.mut_arg(*id, |arg| arg.env(None::<&'static str>));
+        }
+    }
+    command
 }
 
 fn color_policy_from_raw_args(raw_args: &[OsString]) -> ColorPolicy {
@@ -156,10 +213,32 @@ fn parse_early_color_value(value: &str) -> Option<ColorPolicy> {
     }
 }
 
-/// Builds the Clap command tree used by the binary and manpage generator.
+/// Builds the Clap command tree used by the binary, completion generator, and
+/// manpage generator: the derived [`Cli`] plus the styled root help layout (the
+/// short `Start here:` guide for `-h`, the described workflow groups and exit
+/// codes for `--help`).
 #[must_use]
 pub fn build_cli_command() -> clap::Command {
-    Cli::command()
+    let command = Cli::command().styles(HELP_STYLES);
+    let long_help = help::top_level_long_help(&command, &HELP_STYLES);
+    command
+        .help_template(help::root_help_template(&HELP_STYLES))
+        .after_help(help::top_level_short_help(&HELP_STYLES))
+        .after_long_help(long_help)
+        // `notebook` synthesizes its own spec and rejects -f. A hidden,
+        // non-global arg with the same id stops clap from propagating the
+        // global -f/--file into notebook's help while still parsing a stray
+        // `notebook -f X` so dispatch can reject it with a clear message.
+        .mut_subcommand("notebook", |notebook| {
+            notebook.arg(
+                Arg::new("file")
+                    .short('f')
+                    .long("file")
+                    .value_name("FILE")
+                    .value_parser(clap::value_parser!(PathBuf))
+                    .hide(true),
+            )
+        })
 }
 
 #[cfg(test)]
@@ -190,6 +269,41 @@ mod tests {
             color_policy_from_raw_args(&args(&["hpc-compose", "--help"])),
             ColorPolicy::Auto
         );
+    }
+
+    #[test]
+    fn empty_environment_defaults_drop_only_their_own_env_binding() {
+        let env_of = |command: &clap::Command, id: &str| {
+            command
+                .get_arguments()
+                .find(|arg| arg.get_id() == id)
+                .and_then(|arg| arg.get_env().map(|name| name.to_os_string()))
+        };
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                let untouched = ignore_empty_env_defaults(build_cli_command(), |_| false);
+                for (id, variable) in EMPTY_MEANS_UNSET_ENV_DEFAULTS {
+                    assert_eq!(env_of(&untouched, id), Some(OsString::from(variable)));
+                }
+
+                let cleared = ignore_empty_env_defaults(build_cli_command(), |name| {
+                    name == "HPC_COMPOSE_FILE" || name == "HPC_COMPOSE_PROFILE"
+                });
+                assert_eq!(env_of(&cleared, "file"), None);
+                assert_eq!(env_of(&cleared, "profile"), None);
+                assert_eq!(
+                    env_of(&cleared, "settings_file"),
+                    Some(OsString::from("HPC_COMPOSE_SETTINGS_FILE"))
+                );
+                assert_eq!(
+                    env_of(&cleared, "offline"),
+                    Some(OsString::from("HPC_COMPOSE_OFFLINE"))
+                );
+            })
+            .expect("spawn cli builder thread")
+            .join()
+            .expect("cli builder thread panicked");
     }
 
     #[test]

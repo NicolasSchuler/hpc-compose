@@ -26,7 +26,11 @@ pub fn apply_resource_profile_defaults(
         return Ok(());
     };
     let profile = profiles.get(&name).with_context(|| {
-        format!("x-slurm.resources references undefined resource profile '{name}'")
+        let candidates = profiles.keys().map(String::as_str).collect::<Vec<_>>();
+        format!(
+            "x-slurm.resources references undefined resource profile '{name}'{}",
+            crate::suggest::suggestion_suffix(&name, &candidates)
+        )
     })?;
 
     apply_string_default(&mut slurm.partition, &profile.partition);

@@ -11,9 +11,6 @@ hpc\-compose preflight [OPTIONS]
 Check static spec findings, recognized SBATCH resource environment overrides, and prerequisites on the submission host: required binaries, cache path safety, local mounts, selected runtime backend availability, Slurm availability, and any discovered cluster profile. Use \-\-verbose or \-\-format json to inspect analysis limitations, which do not count as warnings or passed checks.
 .SH OPTIONS
 .TP
-\fB-f\fR, \fB--file\fR \fIFILE\fR
-Compose specification file to read; if omitted, use the active context compose file or fall back to compose.yaml.
-.TP
 \fB--strict\fR
 Treat warnings as failures.
 .TP
@@ -44,10 +41,13 @@ Path to the apptainer executable. Default: apptainer.
 \fB--singularity\-bin\fR \fIPATH\fR
 Path to the singularity executable. Default: singularity.
 .TP
+\fB-f\fR, \fB--file\fR \fIFILE\fR
+Compose specification file to read. When omitted, hpc\-compose uses the active context compose file, then ./compose.yaml, then ./compose.yml. Accepted before or after the subcommand; HPC_COMPOSE_FILE sets a default that an explicit \-f/\-\-file overrides. Environment: HPC_COMPOSE_FILE.
+.TP
 \fB--color\fR \fIWHEN\fR
 Controls colored output. Default: auto. Possible values: auto, always, never.
 .TP
-\fB--quiet\fR
+\fB-q\fR, \fB--quiet\fR
 Suppress progress indicators and non\-essential labels.
 .TP
 \fB-v\fR, \fB--verbose\fR
@@ -57,13 +57,13 @@ Increase diagnostic verbosity; repeat for debug\-level logs.
 Enable debug\-level diagnostics (equivalent to \-vv unless RUST_LOG is set).
 .TP
 \fB--profile\fR \fINAME\fR
-Profile name to load from .hpc\-compose/settings.toml.
+Profile name to load from .hpc\-compose/settings.toml. Environment: HPC_COMPOSE_PROFILE.
 .TP
 \fB--settings\-file\fR \fIPATH\fR
-Explicit settings file path; defaults to upward search for .hpc\-compose/settings.toml.
+Explicit settings file path; defaults to upward search for .hpc\-compose/settings.toml. Environment: HPC_COMPOSE_SETTINGS_FILE.
 .TP
 \fB--offline\fR
-Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels.
+Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels. Static authoring commands and explicit dry\-run previews keep working. HPC_COMPOSE_OFFLINE accepts 1/true/yes/on (0, false, no, off, or empty disable it). Environment: HPC_COMPOSE_OFFLINE.
 .TP
 \fB-h\fR, \fB--help\fR
 Print help (see a summary with '\-h').

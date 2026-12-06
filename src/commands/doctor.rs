@@ -1,9 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -15,7 +17,7 @@ use hpc_compose::cluster::{
 use hpc_compose::context::{ResolvedBinaries, ResolvedContext};
 use hpc_compose::diagnostics::{Item, Level, Report};
 use hpc_compose::planner::ExecutionSpec;
-use hpc_compose::prepare::prepare_runtime_plan;
+use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
 use hpc_compose::process_probe;
 use hpc_compose::readiness_util::{
     ReadinessProbeDescription, ReadinessProbeResult, describe_readiness_probe, run_readiness_probe,
@@ -24,33 +26,70 @@ use hpc_compose::render::{
     RenderOptions, display_srun_command_for_backend, render_script_with_options,
 };
 use hpc_compose::runtime_plan::{RuntimePlan, RuntimeService, build_runtime_plan};
-use hpc_compose::spec::{MpiProfile, ServiceFailurePolicy, SlurmConfig};
+use hpc_compose::spec::{MpiProfile, RuntimeBackend, ServiceFailurePolicy, SlurmConfig};
 
 use crate::commands::load::{self, load_discovered_cluster_profile};
+use crate::interrupt::{InterruptGuard, InterruptedError};
 use crate::mpi_util::{advertised_mpi_types, preferred_mpi_type_description, resolved_rank_count};
 use crate::output;
 use crate::output::doctor::{
     ClusterReportJsonOutput, FabricSmokeJsonOutput, MpiSmokeJsonOutput, MpiSmokeSubmitResult,
     ReadinessDoctorOutput, SmokeCheckRecord, SmokeCheckStatus,
 };
+use crate::progress::{CountedProgress, PrepareProgress, WaitProgress};
 use crate::tracked_paths::log_file_name_for_service;
 
 static SMOKE_SCRIPT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// What `doctor` checks against: the binaries to probe and, when a compose
+/// file was given, the cache directory and container backend it requires.
+pub(crate) struct DoctorTarget<'a> {
+    pub binaries: &'a ResolvedBinaries,
+    /// The spec's `x-slurm.cache_dir`; `None` checks the default cache path.
+    pub cache_dir: Option<&'a Path>,
+    /// The spec's container backend; `None` accepts any usable backend.
+    pub backend: Option<RuntimeBackend>,
+    /// `-f`/`--profile` arguments to repeat in the `Next:` hint.
+    pub command_context: Option<String>,
+}
+
+impl<'a> DoctorTarget<'a> {
+    /// A spec-free check of the environment `binaries` describe.
+    pub(crate) fn binaries_only(binaries: &'a ResolvedBinaries) -> Self {
+        Self {
+            binaries,
+            cache_dir: None,
+            backend: None,
+            command_context: None,
+        }
+    }
+}
+
+/// How `doctor` runs and reports.
+pub(crate) struct DoctorOptions {
+    pub cluster_report: bool,
+    pub cluster_report_out: Option<PathBuf>,
+    pub quiet: bool,
+    /// List passed checks (`-v`) instead of only counting them.
+    pub verbose: bool,
+}
+
 pub(crate) fn doctor(
     format: Option<OutputFormat>,
-    binaries: &ResolvedBinaries,
-    active_cache_dir: Option<&Path>,
-    cluster_report: bool,
-    cluster_report_out: Option<PathBuf>,
+    target: DoctorTarget<'_>,
+    options: DoctorOptions,
 ) -> Result<()> {
     let output_format = output::resolve_output_format(format);
-    if cluster_report {
-        return doctor_cluster_report(output_format, binaries, cluster_report_out);
+    if options.cluster_report {
+        return doctor_cluster_report(output_format, target.binaries, options.cluster_report_out);
     }
-    let report = run_doctor(binaries, active_cache_dir);
+    let outcome = run_doctor(
+        &target,
+        !options.quiet && output_format == OutputFormat::Text,
+    );
+    let report = &outcome.report;
     match output_format {
-        OutputFormat::Text => print_doctor_report(&report),
+        OutputFormat::Text => print_doctor_report(&outcome, &target, &options),
         OutputFormat::Json => {
             println!(
                 "{}",
@@ -60,6 +99,20 @@ pub(crate) fn doctor(
                 .map_err(|e| anyhow::anyhow!("failed to serialize doctor report: {e}"))?
             );
         }
+    }
+    let blockers = report.grouped().summary.blockers;
+    if blockers > 0 {
+        // The report above names every blocker and its fix: exit 3.
+        return Err(crate::exit::already_reported(
+            crate::exit::EnvironmentError::new(format!(
+                "doctor found {}",
+                if blockers == 1 {
+                    "1 blocker".to_string()
+                } else {
+                    format!("{blockers} blockers")
+                }
+            )),
+        ));
     }
     Ok(())
 }
@@ -74,7 +127,10 @@ pub(crate) fn doctor_mpi_smoke(
     quiet: bool,
 ) -> Result<()> {
     if submit && timeout_seconds == 0 {
-        bail!("doctor mpi-smoke --timeout must be at least 1s when --submit is used");
+        return Err(crate::exit::UsageError::new(
+            "doctor mpi-smoke --timeout must be at least 1s when --submit is used",
+        )
+        .into());
     }
     let output_format = output::resolve_output_format(format);
     let plan = load::load_plan(load::LoadRequest::from_context(&context))?;
@@ -115,12 +171,14 @@ pub(crate) fn doctor_mpi_smoke(
         .as_ref()
         .map(|host_mpi| host_mpi.bind_paths.clone())
         .unwrap_or_default();
-    let host_mpi_env = mpi
-        .host_mpi
-        .as_ref()
-        .map(|host_mpi| host_mpi.env.to_pairs())
-        .transpose()?
-        .unwrap_or_default();
+    let host_mpi_env = redacted_host_mpi_env(
+        mpi.host_mpi
+            .as_ref()
+            .map(|host_mpi| host_mpi.env.to_pairs())
+            .transpose()?
+            .unwrap_or_default(),
+        &context.secret_values(),
+    );
     let rendered_srun =
         display_srun_command_for_backend(smoke_service, smoke_plan.runtime.backend).join(" ");
     let script = render_script_with_options(
@@ -142,16 +200,23 @@ pub(crate) fn doctor_mpi_smoke(
     }
 
     let submit_result = if submit {
-        prepare_runtime_plan(&smoke_plan, &load::prepare_options(&context, false, false))?;
+        let show_progress = !quiet && output_format == OutputFormat::Text;
+        let _interrupt_guard = InterruptGuard::install();
+        prepare_smoke_images(&context, &smoke_plan, show_progress)?;
         let script_file = match wrote_script.clone() {
             Some(path) => SmokeScriptFile::Explicit(path),
             None => SmokeScriptFile::temporary("mpi", &script)?,
         };
+        let timeout = Duration::from_secs(timeout_seconds);
+        let wait = WaitProgress::new(show_progress, "MPI smoke probe", Some(timeout));
         let mut result = run_sbatch_wait(
             &context.binaries.sbatch.value,
+            &context.binaries.scancel.value,
             script_file.path(),
-            Duration::from_secs(timeout_seconds),
+            timeout,
+            &wait,
         )?;
+        wait.finish(result.success);
         result.service_log =
             read_smoke_service_log(&context.cwd, &result.stdout, service.name.as_str())?;
         Some(result)
@@ -268,7 +333,10 @@ pub(crate) fn doctor_fabric_smoke(
         quiet,
     } = options;
     if submit && timeout_seconds == 0 {
-        bail!("doctor fabric-smoke --timeout must be at least 1s when --submit is used");
+        return Err(crate::exit::UsageError::new(
+            "doctor fabric-smoke --timeout must be at least 1s when --submit is used",
+        )
+        .into());
     }
     let selected_checks = FabricCheckSelection::parse(checks.as_deref())?;
     let output_format = output::resolve_output_format(format);
@@ -316,12 +384,14 @@ pub(crate) fn doctor_fabric_smoke(
         .as_ref()
         .map(|host_mpi| host_mpi.bind_paths.clone())
         .unwrap_or_default();
-    let host_mpi_env = mpi
-        .host_mpi
-        .as_ref()
-        .map(|host_mpi| host_mpi.env.to_pairs())
-        .transpose()?
-        .unwrap_or_default();
+    let host_mpi_env = redacted_host_mpi_env(
+        mpi.host_mpi
+            .as_ref()
+            .map(|host_mpi| host_mpi.env.to_pairs())
+            .transpose()?
+            .unwrap_or_default(),
+        &context.secret_values(),
+    );
     let rendered_srun =
         display_srun_command_for_backend(smoke_service, smoke_plan.runtime.backend).join(" ");
     let script = render_script_with_options(
@@ -343,16 +413,23 @@ pub(crate) fn doctor_fabric_smoke(
     }
 
     let submit_result = if submit {
-        prepare_runtime_plan(&smoke_plan, &load::prepare_options(&context, false, false))?;
+        let show_progress = !quiet && output_format == OutputFormat::Text;
+        let _interrupt_guard = InterruptGuard::install();
+        prepare_smoke_images(&context, &smoke_plan, show_progress)?;
         let script_file = match wrote_script.clone() {
             Some(path) => SmokeScriptFile::Explicit(path),
             None => SmokeScriptFile::temporary("fabric", &script)?,
         };
+        let timeout = Duration::from_secs(timeout_seconds);
+        let wait = WaitProgress::new(show_progress, "fabric smoke probe", Some(timeout));
         let mut result = run_sbatch_wait(
             &context.binaries.sbatch.value,
+            &context.binaries.scancel.value,
             script_file.path(),
-            Duration::from_secs(timeout_seconds),
+            timeout,
+            &wait,
         )?;
+        wait.finish(result.success);
         result.service_log =
             read_smoke_service_log(&context.cwd, &result.stdout, service.name.as_str())?;
         result.checks = result
@@ -654,7 +731,7 @@ fn doctor_cluster_report(
                 println!("cluster profile: {}", out_path.display());
                 print_cluster_profile_summary(&generated.profile);
                 if generated.diagnostics.has_warnings() {
-                    output::print_report(&generated.diagnostics, false);
+                    output::print_report("Cluster report", &generated.diagnostics, false);
                 }
             }
         }
@@ -831,25 +908,73 @@ impl ResolvedFabricChecks {
     }
 }
 
-fn run_doctor(binaries: &ResolvedBinaries, active_cache_dir: Option<&Path>) -> Report {
+/// Prepares the smoke plan's images under live per-image progress, so a
+/// first-time import before `--submit` is visibly working rather than silent.
+fn prepare_smoke_images(
+    context: &ResolvedContext,
+    smoke_plan: &RuntimePlan,
+    show_progress: bool,
+) -> Result<()> {
+    let progress = PrepareProgress::new(smoke_plan, show_progress);
+    progress.run("Preparing probe image", || {
+        prepare_runtime_plan_with_reporter(
+            smoke_plan,
+            &load::prepare_options(context, false, false),
+            &progress,
+        )
+    })?;
+    Ok(())
+}
+
+/// The `doctor` report plus a shell-completion tip shown after it (missing
+/// completions are a convenience, never a warning).
+struct DoctorOutcome {
+    report: Report,
+    completion_tip: Option<String>,
+}
+
+fn run_doctor(target: &DoctorTarget<'_>, show_progress: bool) -> DoctorOutcome {
+    let binaries = target.binaries;
+    let progress = CountedProgress::new(show_progress, "Checking environment", 5);
     let mut items = Vec::new();
 
-    check_slurm(&mut items, binaries);
-    check_enroot(&mut items, binaries.enroot.value.as_str());
-    check_optional_runtime(&mut items, "apptainer", binaries.apptainer.value.as_str());
-    check_optional_runtime(
-        &mut items,
-        "singularity",
-        binaries.singularity.value.as_str(),
-    );
-    check_pyxis(&mut items, binaries.srun.value.as_str());
-    check_gpu(&mut items);
-    check_cache_dir(&mut items, active_cache_dir);
-    check_completions(&mut items);
+    progress.start_item("Slurm");
+    let srun_found = check_slurm(&mut items, binaries);
 
-    Report {
-        items,
-        ..Report::default()
+    progress.start_item("container runtimes");
+    let runtimes = ContainerRuntimes {
+        enroot: run_capture(binaries.enroot.value.as_str(), &["version"]),
+        pyxis: srun_found.then(|| pyxis_available(binaries.srun.value.as_str())),
+        apptainer: runtime_version(binaries.apptainer.value.as_str()),
+        singularity: runtime_version(binaries.singularity.value.as_str()),
+    };
+    check_container_runtimes(&mut items, &runtimes, target.backend);
+
+    progress.start_item("GPU");
+    check_gpu(&mut items);
+
+    progress.start_item("cache directory");
+    check_cache_dir(&mut items, &resolve_doctor_cache_dir(target.cache_dir));
+
+    progress.start_item("shell completions");
+    let completion_tip = match installed_completions() {
+        Some(location) => {
+            items.push(Item::ok(format!(
+                "shell completions: installed ({location})"
+            )));
+            None
+        }
+        None => Some(completion_tip(env::var("SHELL").ok().as_deref())),
+    };
+    let has_blockers = items.iter().any(|item| item.level == Level::Error);
+    progress.finish(!has_blockers);
+
+    DoctorOutcome {
+        report: Report {
+            items,
+            ..Report::default()
+        },
+        completion_tip,
     }
 }
 
@@ -871,21 +996,14 @@ fn print_cluster_profile_summary(profile: &ClusterProfile) {
 }
 
 /// Builds a "service not found" message that lists the available services and a
-/// nearest-match suggestion, reusing [`crate::suggest::nearest_default`].
+/// nearest-match suggestion via [`crate::suggest::unknown_name_in`].
 fn service_not_found_message(plan: &RuntimePlan, name: &str, location: &str) -> String {
     let available: Vec<&str> = plan
         .ordered_services
         .iter()
         .map(|service| service.name.as_str())
         .collect();
-    let mut message = format!("service '{name}' was not found in {location}");
-    if let Some(suggestion) = crate::suggest::nearest_default(name, &available) {
-        message.push_str(&format!("; did you mean '{suggestion}'?"));
-    }
-    if !available.is_empty() {
-        message.push_str(&format!(" (available: {})", available.join(", ")));
-    }
-    message
+    crate::suggest::unknown_name_in("service", name, location, &available)
 }
 
 fn select_mpi_service<'a>(
@@ -1371,41 +1489,235 @@ impl Drop for SmokeScriptFile {
     }
 }
 
+/// Redacts `x-slurm.mpi.host_mpi.env` values before they are printed in text
+/// or JSON doctor output: sensitive-looking keys and values matching a resolved
+/// secret become `<redacted>`, while the declared order is preserved.
+fn redacted_host_mpi_env(
+    pairs: Vec<(String, String)>,
+    secret_values: &BTreeSet<String>,
+) -> Vec<(String, String)> {
+    let map = pairs.iter().cloned().collect::<BTreeMap<_, _>>();
+    let redacted = crate::redaction::redact_env_map(&map, secret_values, false);
+    pairs
+        .into_iter()
+        .map(|(key, value)| {
+            let value = redacted.get(&key).cloned().unwrap_or(value);
+            (key, value)
+        })
+        .collect()
+}
+
+/// How long the interrupt and timeout paths wait for the stdout/stderr reader
+/// threads after killing sbatch. A grandchild that inherited the pipes can keep
+/// them open indefinitely, so the join is bounded; only complete lines read by
+/// then are trusted for the job id.
+const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How an `sbatch --wait` probe stopped.
+enum SbatchWaitEnd {
+    Exited(std::process::ExitStatus),
+    TimedOut(std::process::ExitStatus),
+    Interrupted,
+}
+
+/// Runs `sbatch --wait` for a probe job, reporting the job id as soon as
+/// sbatch prints it and a countdown to `timeout`. stdout/stderr are drained on
+/// reader threads. On timeout or Ctrl-C the waiting sbatch is killed and
+/// reaped, the readers are drained (bounded by [`PIPE_DRAIN_TIMEOUT`]), and
+/// only then is the probe job cancelled, so the id is read from the most
+/// complete output available. Ctrl-C returns an interrupted error naming what
+/// was cleaned up, including when sbatch itself already exited from the same
+/// Ctrl-C.
 fn run_sbatch_wait(
     sbatch_bin: &str,
+    scancel_bin: &str,
     script_path: &Path,
     timeout: Duration,
+    progress: &WaitProgress,
+) -> Result<MpiSmokeSubmitResult> {
+    run_sbatch_wait_until(
+        sbatch_bin,
+        scancel_bin,
+        script_path,
+        timeout,
+        progress,
+        crate::interrupt::is_interrupted,
+    )
+}
+
+/// [`run_sbatch_wait`] with the Ctrl-C check injected, so tests can fire the
+/// interrupt at a precise point of the fake sbatch's output.
+fn run_sbatch_wait_until(
+    sbatch_bin: &str,
+    scancel_bin: &str,
+    script_path: &Path,
+    timeout: Duration,
+    progress: &WaitProgress,
+    interrupted: impl Fn() -> bool,
 ) -> Result<MpiSmokeSubmitResult> {
     let mut child = spawn_sbatch_wait(sbatch_bin, script_path)?;
+    let stdout = spawn_pipe_reader(child.stdout.take());
+    let stderr = spawn_pipe_reader(child.stderr.take());
     let start = Instant::now();
-    loop {
-        if child.try_wait()?.is_some() {
-            let output = child.wait_with_output()?;
-            return Ok(MpiSmokeSubmitResult {
-                success: output.status.success(),
-                status: output.status.code(),
-                stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-                stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-                service_log: None,
-                checks: Vec::new(),
-                timed_out: false,
-            });
+    let mut reported_job = false;
+    progress.set_phase("submitting");
+    let end = loop {
+        if let Some(status) = child.try_wait()? {
+            // sbatch shares the terminal's process group, so the same Ctrl-C
+            // that set the flag usually kills it first.
+            if interrupted() {
+                break SbatchWaitEnd::Interrupted;
+            }
+            break SbatchWaitEnd::Exited(status);
+        }
+        if !reported_job && let Some(job_id) = parse_submitted_job_id(&stdout.snapshot(), false) {
+            progress.println(&format!("    submitted probe job {job_id}"));
+            progress.set_phase(format!("job {job_id} running"));
+            reported_job = true;
+        }
+        if interrupted() {
+            let _ = child.kill();
+            let _ = child.wait();
+            break SbatchWaitEnd::Interrupted;
         }
         if start.elapsed() >= timeout {
             let _ = child.kill();
-            let output = child.wait_with_output()?;
-            return Ok(MpiSmokeSubmitResult {
-                success: false,
-                status: output.status.code(),
-                stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-                stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-                service_log: None,
-                checks: Vec::new(),
-                timed_out: true,
-            });
+            break SbatchWaitEnd::TimedOut(child.wait()?);
         }
+        progress.tick();
         std::thread::sleep(Duration::from_millis(100));
+    };
+    let (status, timed_out) = match end {
+        SbatchWaitEnd::Exited(status) => (status, false),
+        SbatchWaitEnd::Interrupted => {
+            let deadline = Instant::now() + PIPE_DRAIN_TIMEOUT;
+            let (stdout, stdout_complete) = stdout.finish_by(deadline);
+            let _ = stderr.finish_by(deadline);
+            let note = cancel_timed_out_probe(scancel_bin, &stdout, stdout_complete, "interrupted");
+            progress.finish(false);
+            return Err(InterruptedError::new("doctor probe", note).into());
+        }
+        SbatchWaitEnd::TimedOut(status) => (status, true),
+    };
+    let (stdout, stderr) = if timed_out {
+        let deadline = Instant::now() + PIPE_DRAIN_TIMEOUT;
+        let (stdout, stdout_complete) = stdout.finish_by(deadline);
+        let (mut stderr, _) = stderr.finish_by(deadline);
+        let note = cancel_timed_out_probe(scancel_bin, &stdout, stdout_complete, "timed out");
+        if !stderr.is_empty() && !stderr.ends_with('\n') {
+            stderr.push('\n');
+        }
+        stderr.push_str(&note);
+        stderr.push('\n');
+        (stdout, stderr)
+    } else {
+        (stdout.finish(), stderr.finish())
+    };
+    Ok(MpiSmokeSubmitResult {
+        success: !timed_out && status.success(),
+        status: status.code(),
+        stdout,
+        stderr,
+        service_log: None,
+        checks: Vec::new(),
+        timed_out,
+    })
+}
+
+/// Cancels the probe job of an `sbatch --wait` that `reason` ("timed out",
+/// "interrupted") stopped, returning a note for the result's stderr. Best
+/// effort: a missing job id or a failed `scancel` is reported, never raised, so
+/// the timeout or interruption itself stays the error. Without a confirmed job
+/// id nothing is cancelled: guessing could hit an unrelated job.
+fn cancel_timed_out_probe(
+    scancel_bin: &str,
+    sbatch_stdout: &str,
+    stdout_complete: bool,
+    reason: &str,
+) -> String {
+    let Some(job_id) = parse_submitted_job_id(sbatch_stdout, stdout_complete) else {
+        return format!(
+            "{reason} before sbatch reported a job id; nothing was cancelled. Check `squeue --me` for a leftover probe job and cancel it with `scancel <id>`"
+        );
+    };
+    match Command::new(scancel_bin)
+        .arg(job_id)
+        .stdin(Stdio::null())
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            format!("{reason}; cancelled probe job {job_id} with {scancel_bin}")
+        }
+        Ok(output) => format!(
+            "{reason}; failed to cancel probe job {job_id} with {scancel_bin}: {}; cancel it manually with `scancel {job_id}`",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+        Err(err) => format!(
+            "{reason}; failed to run {scancel_bin} for probe job {job_id}: {err}; cancel it manually with `scancel {job_id}`"
+        ),
     }
+}
+
+/// Drains a child pipe on a background thread, exposing what has been read so
+/// far (to capture the job id before killing sbatch) and the full output once
+/// the pipe closes.
+struct PipeReader {
+    buffer: Arc<Mutex<Vec<u8>>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PipeReader {
+    fn snapshot(&self) -> String {
+        let buffer = self
+            .buffer
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        String::from_utf8_lossy(&buffer).to_string()
+    }
+
+    fn finish(mut self) -> String {
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        self.snapshot()
+    }
+
+    /// Joins the reader if it reaches EOF before `deadline`; otherwise leaves
+    /// it detached. Returns what was read and whether the pipe reached EOF
+    /// (only then may an unterminated final line be trusted).
+    fn finish_by(mut self, deadline: Instant) -> (String, bool) {
+        let Some(handle) = self.handle.take() else {
+            return (self.snapshot(), true);
+        };
+        while !handle.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let complete = handle.is_finished();
+        if complete {
+            let _ = handle.join();
+        }
+        (self.snapshot(), complete)
+    }
+}
+
+fn spawn_pipe_reader(pipe: Option<impl Read + Send + 'static>) -> PipeReader {
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let handle = pipe.map(|mut pipe| {
+        let buffer = Arc::clone(&buffer);
+        std::thread::spawn(move || {
+            let mut chunk = [0_u8; 4096];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => buffer
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .extend_from_slice(&chunk[..read]),
+                }
+            }
+        })
+    });
+    PipeReader { buffer, handle }
 }
 
 fn spawn_sbatch_wait(sbatch_bin: &str, script_path: &Path) -> Result<Child> {
@@ -1439,7 +1751,7 @@ fn read_smoke_service_log(
     sbatch_stdout: &str,
     service_name: &str,
 ) -> Result<Option<String>> {
-    let Some(job_id) = parse_submitted_job_id(sbatch_stdout) else {
+    let Some(job_id) = parse_submitted_job_id(sbatch_stdout, true) else {
         return Ok(None);
     };
     let path =
@@ -1452,181 +1764,259 @@ fn read_smoke_service_log(
     }
 }
 
-fn parse_submitted_job_id(output: &str) -> Option<&str> {
-    output
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .windows(4)
-        .find_map(|window| {
-            (window[0] == "Submitted" && window[1] == "batch" && window[2] == "job")
-                .then(|| window.get(3).copied())
-                .flatten()
-        })
-        .or_else(|| {
-            output
-                .split_whitespace()
-                .find(|token| token.chars().all(|ch| ch.is_ascii_digit()))
-        })
+/// Extracts the job id sbatch acknowledged: a line that is exactly
+/// `Submitted batch job <digits>` (optionally followed by `on cluster <name>`)
+/// or the `--parsable` form `<digits>` / `<digits>;<cluster>`. Only complete
+/// lines count: every newline-terminated line, plus the final unterminated
+/// line when `output_complete` says the stream reached EOF. A partial line
+/// such as `Submitted batch job 12` (with `345` still in flight) or a number in
+/// unrelated output is never taken for a job id.
+fn parse_submitted_job_id(output: &str, output_complete: bool) -> Option<&str> {
+    let complete = if output_complete {
+        output
+    } else {
+        &output[..output.rfind('\n')?]
+    };
+    complete.lines().find_map(submitted_job_id_from_line)
 }
 
-fn check_slurm(items: &mut Vec<Item>, binaries: &ResolvedBinaries) {
-    let sbatch_out = run_capture(binaries.sbatch.value.as_str(), &["--version"]);
-    match sbatch_out {
-        Some(version) => items.push(Item {
-            level: Level::Ok,
-            message: format!("sbatch: {version}"),
-            remediation: None,
-        }),
-        None => items.push(Item {
-            level: Level::Error,
-            message: "sbatch not found".into(),
-            remediation: Some("Install Slurm workload manager".into()),
-        }),
-    }
-
-    let srun_out = run_capture(binaries.srun.value.as_str(), &["--version"]);
-    match srun_out {
-        Some(version) => items.push(Item {
-            level: Level::Ok,
-            message: format!("srun: {version}"),
-            remediation: None,
-        }),
-        None => items.push(Item {
-            level: Level::Error,
-            message: "srun not found".into(),
-            remediation: Some("Install Slurm workload manager".into()),
-        }),
-    }
-
-    let squeue_out = run_capture(binaries.squeue.value.as_str(), &["--version"]);
-    match squeue_out {
-        Some(version) => items.push(Item {
-            level: Level::Ok,
-            message: format!("squeue: {version}"),
-            remediation: None,
-        }),
-        None => items.push(Item {
-            level: Level::Warn,
-            message: "squeue not found".into(),
-            remediation: Some("squeue is needed for live status and watch".into()),
-        }),
-    }
-
-    let sacct_out = run_capture(binaries.sacct.value.as_str(), &["--version"]);
-    match sacct_out {
-        Some(version) => items.push(Item {
-            level: Level::Ok,
-            message: format!("sacct: {version}"),
-            remediation: None,
-        }),
-        None => items.push(Item {
-            level: Level::Warn,
-            message: "sacct not found".into(),
-            remediation: Some("sacct is needed for post-job status and stats".into()),
-        }),
-    }
-
-    let scancel_out = run_capture(binaries.scancel.value.as_str(), &["--version"]);
-    match scancel_out {
-        Some(version) => items.push(Item {
-            level: Level::Ok,
-            message: format!("scancel: {version}"),
-            remediation: None,
-        }),
-        None => items.push(Item {
-            level: Level::Warn,
-            message: "scancel not found".into(),
-            remediation: Some("scancel is needed for the cancel/down commands".into()),
-        }),
-    }
-}
-
-fn check_enroot(items: &mut Vec<Item>, enroot_bin: &str) {
-    let version = run_capture(enroot_bin, &["version"]);
-    match version {
-        Some(v) => items.push(Item {
-            level: Level::Ok,
-            message: format!("enroot: {v}"),
-            remediation: None,
-        }),
-        None => items.push(Item {
-            level: Level::Error,
-            message: "enroot not found".into(),
-            remediation: Some("Install Enroot and ensure 'enroot' is on PATH".into()),
-        }),
-    }
-}
-
-fn check_optional_runtime(items: &mut Vec<Item>, name: &str, runtime_bin: &str) {
-    let version =
-        run_capture(runtime_bin, &["--version"]).or_else(|| run_capture(runtime_bin, &["version"]));
-    match version {
-        Some(v) => items.push(Item {
-            level: Level::Ok,
-            message: format!("{name}: {v}"),
-            remediation: None,
-        }),
-        None => items.push(Item {
-            level: Level::Warn,
-            message: format!("{name} not found"),
-            remediation: Some(format!("Only needed when using runtime.backend={name}")),
-        }),
-    }
-}
-
-fn check_pyxis(items: &mut Vec<Item>, srun_bin: &str) {
-    match process_probe::capture(srun_bin, &["--help"], "srun") {
-        Ok(output) => {
-            let text = String::from_utf8_lossy(&output.stdout).to_string()
-                + &String::from_utf8_lossy(&output.stderr);
-            if text.contains("--container-image") {
-                items.push(Item {
-                    level: Level::Ok,
-                    message: "Pyxis: available".into(),
-                    remediation: None,
-                });
-            } else {
-                items.push(Item {
-                    level: Level::Error,
-                    message:
-                        "Pyxis not available (srun --help does not advertise --container-image)"
-                            .into(),
-                    remediation: Some("Install or enable the Pyxis Slurm plugin".into()),
-                });
-            }
+fn submitted_job_id_from_line(line: &str) -> Option<&str> {
+    let is_job_id = |token: &str| !token.is_empty() && token.bytes().all(|b| b.is_ascii_digit());
+    let line = line.trim();
+    let tokens = line.split_whitespace().collect::<Vec<_>>();
+    match tokens.as_slice() {
+        ["Submitted", "batch", "job", id]
+        | ["Submitted", "batch", "job", id, "on", "cluster", _]
+            if is_job_id(id) =>
+        {
+            Some(id)
         }
-        Err(_) => items.push(Item {
-            level: Level::Error,
-            message: "Pyxis not available (failed to run srun --help)".into(),
-            remediation: Some("Install or enable the Pyxis Slurm plugin".into()),
-        }),
+        [parsable] => {
+            let id = parsable.split_once(';').map_or(*parsable, |(id, _)| id);
+            is_job_id(id).then_some(id)
+        }
+        _ => None,
     }
 }
 
+/// User-level advice for a missing Slurm client command.
+const SLURM_MISSING_FIX: &str = "Run hpc-compose on a cluster login node; if Slurm is installed there, load it (for example `module load slurm`) or add it to PATH, or ask your site support.";
+
+/// Records the Slurm client commands. Returns whether `srun` is usable, which
+/// the Pyxis probe needs.
+fn check_slurm(items: &mut Vec<Item>, binaries: &ResolvedBinaries) -> bool {
+    let commands: [(&str, &str, Option<&str>); 5] = [
+        ("sbatch", binaries.sbatch.value.as_str(), None),
+        ("srun", binaries.srun.value.as_str(), None),
+        (
+            "squeue",
+            binaries.squeue.value.as_str(),
+            Some("needed for status and watch"),
+        ),
+        (
+            "sacct",
+            binaries.sacct.value.as_str(),
+            Some("needed for status and stats after a job ends"),
+        ),
+        (
+            "scancel",
+            binaries.scancel.value.as_str(),
+            Some("needed for cancel and down"),
+        ),
+    ];
+    let mut srun_found = false;
+    for (name, bin, optional_use) in commands {
+        match run_capture(bin, &["--version"]) {
+            Some(version) => {
+                srun_found |= name == "srun";
+                items.push(Item::ok(format!("{name}: {version}")));
+            }
+            None => match optional_use {
+                None => items.push(Item::error(format!("{name} not found"), SLURM_MISSING_FIX)),
+                Some(use_) => items.push(Item::warn(
+                    format!("{name} not found ({use_})"),
+                    SLURM_MISSING_FIX,
+                )),
+            },
+        }
+    }
+    srun_found
+}
+
+/// Probe results for the container runtimes `x-runtime.backend` can select.
+struct ContainerRuntimes {
+    enroot: Option<String>,
+    /// `None` when `srun` itself is missing, so Pyxis could not be probed.
+    pyxis: Option<bool>,
+    apptainer: Option<String>,
+    singularity: Option<String>,
+}
+
+impl ContainerRuntimes {
+    fn usable(&self, backend: RuntimeBackend) -> bool {
+        match backend {
+            RuntimeBackend::Pyxis => self.enroot.is_some() && self.pyxis == Some(true),
+            RuntimeBackend::Apptainer => self.apptainer.is_some(),
+            RuntimeBackend::Singularity => self.singularity.is_some(),
+            RuntimeBackend::Host => true,
+        }
+    }
+
+    /// The container backends usable here, in preference order.
+    fn usable_backends(&self) -> Vec<RuntimeBackend> {
+        [
+            RuntimeBackend::Pyxis,
+            RuntimeBackend::Apptainer,
+            RuntimeBackend::Singularity,
+        ]
+        .into_iter()
+        .filter(|backend| self.usable(*backend))
+        .collect()
+    }
+}
+
+/// Container backends are alternatives: only one has to work. A missing
+/// runtime blocks only when no backend is usable, or when the compose file
+/// selects that backend; otherwise it is expected on this node.
+fn check_container_runtimes(
+    items: &mut Vec<Item>,
+    runtimes: &ContainerRuntimes,
+    requested: Option<RuntimeBackend>,
+) {
+    let usable = runtimes.usable_backends();
+    let usable_names = usable
+        .iter()
+        .map(|backend| backend.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    // User-level advice for a missing `backend`; `None` asks for any runtime.
+    let alternatives_fix = |backend: Option<RuntimeBackend>| {
+        match backend {
+        Some(backend) if !usable.is_empty() => format!(
+            "Load it (for example `module load {}`) or ask your site support, or switch x-runtime.backend to {usable_names}, which is available here.",
+            backend_module_hint(backend)
+        ),
+        Some(backend) => format!(
+            "Load it (for example `module load {}`; module names vary by site), check PATH, or ask your site support which container runtime they provide. x-runtime.backend=host runs without containers.",
+            backend_module_hint(backend)
+        ),
+        None => "Load a container runtime (for example `module load apptainer`; module names vary by site), check PATH, or ask your site support which runtime they provide. x-runtime.backend=host runs without containers.".to_string(),
+    }
+    };
+    // Severity for a missing piece of `backend`.
+    let missing = |backend: RuntimeBackend, message: String| -> Item {
+        if requested == Some(backend) {
+            return Item::error(
+                format!(
+                    "{message}; the compose file selects x-runtime.backend={}",
+                    backend.as_str()
+                ),
+                alternatives_fix(Some(backend)),
+            );
+        }
+        let context = match requested {
+            // The fix is given once, on the "no container runtime is usable"
+            // blocker below, instead of repeating it for every backend.
+            None if usable.is_empty() => {
+                return Item {
+                    remediation: None,
+                    ..Item::contextual(message, String::new())
+                };
+            }
+            None => format!("{usable_names} is available here"),
+            Some(RuntimeBackend::Host) => "this compose file runs without containers".to_string(),
+            Some(selected) => format!(
+                "the compose file selects x-runtime.backend={}",
+                selected.as_str()
+            ),
+        };
+        Item::contextual(
+            format!(
+                "{message} (only needed for x-runtime.backend={}; {context})",
+                backend.as_str()
+            ),
+            format!(
+                "Nothing to do unless you switch to x-runtime.backend={}.",
+                backend.as_str()
+            ),
+        )
+    };
+
+    match &runtimes.enroot {
+        Some(version) => items.push(Item::ok(format!("enroot: {version}"))),
+        None => items.push(missing(RuntimeBackend::Pyxis, "enroot not found".into())),
+    }
+    match runtimes.pyxis {
+        Some(true) => items.push(Item::ok("Pyxis: available")),
+        Some(false) => items.push(missing(
+            RuntimeBackend::Pyxis,
+            "Pyxis not available (srun --help does not advertise --container-image)".into(),
+        )),
+        None => items.push(missing(
+            RuntimeBackend::Pyxis,
+            "Pyxis not checked (srun not found)".into(),
+        )),
+    }
+    for (backend, version) in [
+        (RuntimeBackend::Apptainer, &runtimes.apptainer),
+        (RuntimeBackend::Singularity, &runtimes.singularity),
+    ] {
+        match version {
+            Some(version) => items.push(Item::ok(format!("{}: {version}", backend.as_str()))),
+            None => items.push(missing(backend, format!("{} not found", backend.as_str()))),
+        }
+    }
+    if requested.is_none() && usable.is_empty() {
+        items.push(Item::error(
+            "no container runtime is usable: Enroot+Pyxis, Apptainer, and Singularity were all not found",
+            alternatives_fix(None),
+        ));
+    }
+}
+
+/// The module name users typically load for a backend.
+fn backend_module_hint(backend: RuntimeBackend) -> &'static str {
+    match backend {
+        RuntimeBackend::Pyxis => "enroot",
+        RuntimeBackend::Apptainer => "apptainer",
+        RuntimeBackend::Singularity => "singularity",
+        RuntimeBackend::Host => "",
+    }
+}
+
+fn runtime_version(runtime_bin: &str) -> Option<String> {
+    run_capture(runtime_bin, &["--version"]).or_else(|| run_capture(runtime_bin, &["version"]))
+}
+
+fn pyxis_available(srun_bin: &str) -> bool {
+    process_probe::capture(srun_bin, &["--help"], "srun").is_ok_and(|output| {
+        String::from_utf8_lossy(&output.stdout).contains("--container-image")
+            || String::from_utf8_lossy(&output.stderr).contains("--container-image")
+    })
+}
+
+/// GPU tools are absent on most login nodes by design; their absence is
+/// contextual, never a blocker.
 fn check_gpu(items: &mut Vec<Item>) {
-    let output = process_probe::capture("nvidia-smi", &["-L"], "nvidia-smi");
-    match output {
+    match process_probe::capture("nvidia-smi", &["-L"], "nvidia-smi") {
         Ok(out) if out.status.success() => {
             let count = String::from_utf8_lossy(&out.stdout)
                 .lines()
                 .filter(|l| l.contains("GPU"))
                 .count();
-            items.push(Item {
-                level: Level::Ok,
-                message: format!("GPU: {count} device(s) detected"),
-                remediation: None,
-            });
+            items.push(Item::ok(format!("GPU: {count} device(s) detected")));
         }
-        _ => items.push(Item {
-            level: Level::Warn,
-            message: "nvidia-smi not available".into(),
-            remediation: Some("GPU metrics collection requires nvidia-smi".into()),
-        }),
+        _ => items.push(Item::contextual(
+            "nvidia-smi not found on this node (none needed on a login node; GPU metrics run on compute nodes)",
+            "To check GPUs, run `nvidia-smi` inside a GPU allocation (for example `srun --gres=gpu:1 nvidia-smi`).",
+        )),
     }
 }
 
-fn check_cache_dir(items: &mut Vec<Item>, active_cache_dir: Option<&Path>) {
-    let cache_dir = active_cache_dir.map(Path::to_path_buf).unwrap_or_else(|| {
+/// The cache directory doctor checks: the spec's `x-slurm.cache_dir`, or the
+/// default `$XDG_CACHE_HOME/hpc-compose` (`~/.cache/hpc-compose`).
+fn resolve_doctor_cache_dir(active_cache_dir: Option<&Path>) -> PathBuf {
+    active_cache_dir.map(Path::to_path_buf).unwrap_or_else(|| {
         env::var("XDG_CACHE_HOME")
             .map(PathBuf::from)
             .ok()
@@ -1637,65 +2027,198 @@ fn check_cache_dir(items: &mut Vec<Item>, active_cache_dir: Option<&Path>) {
             })
             .unwrap_or_else(|| PathBuf::from("/tmp"))
             .join("hpc-compose")
-    });
+    })
+}
 
-    if let Err(e) = std::fs::create_dir_all(&cache_dir) {
-        items.push(Item {
-            level: Level::Error,
-            message: format!("cache dir {}: cannot create ({e})", cache_dir.display()),
-            remediation: Some("Ensure the cache directory path is writable".into()),
-        });
+/// Checks the cache directory without touching disk: an existing directory
+/// must be writable; a missing one must have a writable existing ancestor
+/// (`prepare` creates it later). The search for that ancestor only climbs past
+/// components that do not exist: an ancestor that exists but is not a
+/// directory, or one that cannot be inspected (for example permission
+/// denied), is a blocker because `prepare` could not create the cache there.
+fn check_cache_dir(items: &mut Vec<Item>, cache_dir: &Path) {
+    const FIX: &str = "Set x-slurm.cache_dir to a writable shared path (visible from login and compute nodes), or fix its permissions.";
+    let missing = match fs::metadata(cache_dir) {
+        Ok(metadata) if metadata.is_dir() => {
+            if dir_is_writable(cache_dir) {
+                items.push(Item::ok(format!(
+                    "cache dir: {} (writable)",
+                    cache_dir.display()
+                )));
+            } else {
+                items.push(Item::error(
+                    format!("cache dir {} is not writable", cache_dir.display()),
+                    FIX,
+                ));
+            }
+            return;
+        }
+        Ok(_) => {
+            items.push(Item::error(
+                format!(
+                    "cache dir {} exists but is not a directory",
+                    cache_dir.display()
+                ),
+                FIX,
+            ));
+            return;
+        }
+        Err(err) => err,
+    };
+    if !cache_path_is_absent(&missing) {
+        items.push(Item::error(
+            format!(
+                "cache dir {} cannot be inspected: {missing}",
+                cache_dir.display()
+            ),
+            FIX,
+        ));
         return;
     }
-
-    let probe = cache_dir.join(".doctor-probe");
-    match std::fs::write(&probe, b"test") {
-        Ok(()) => {
-            let _ = std::fs::remove_file(&probe);
-            items.push(Item {
-                level: Level::Ok,
-                message: format!("cache dir: {} (writable)", cache_dir.display()),
-                remediation: None,
-            });
+    let mut ancestor = cache_dir;
+    loop {
+        let Some(parent) = ancestor.parent() else {
+            items.push(Item::error(
+                format!(
+                    "cache dir {} has no existing parent directory",
+                    cache_dir.display()
+                ),
+                FIX,
+            ));
+            return;
+        };
+        ancestor = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        match fs::metadata(ancestor) {
+            Ok(metadata) if metadata.is_dir() => {
+                if dir_is_writable(ancestor) {
+                    items.push(Item::ok(format!(
+                        "cache dir: {} does not exist yet; would create it ({} is writable)",
+                        cache_dir.display(),
+                        ancestor.display()
+                    )));
+                } else {
+                    items.push(Item::error(
+                        format!(
+                            "cache dir {} does not exist and {} is not writable",
+                            cache_dir.display(),
+                            ancestor.display()
+                        ),
+                        FIX,
+                    ));
+                }
+                return;
+            }
+            Ok(_) => {
+                items.push(Item::error(
+                    format!(
+                        "cache dir {} cannot be created: {} exists but is not a directory",
+                        cache_dir.display(),
+                        ancestor.display()
+                    ),
+                    FIX,
+                ));
+                return;
+            }
+            Err(err) if cache_path_is_absent(&err) => {}
+            Err(err) => {
+                items.push(Item::error(
+                    format!(
+                        "cache dir {} cannot be created: cannot inspect {}: {err}",
+                        cache_dir.display(),
+                        ancestor.display()
+                    ),
+                    FIX,
+                ));
+                return;
+            }
         }
-        Err(e) => items.push(Item {
-            level: Level::Error,
-            message: format!("cache dir {}: not writable ({e})", cache_dir.display()),
-            remediation: Some("Ensure the cache directory is writable".into()),
-        }),
+        if ancestor == Path::new(".") {
+            items.push(Item::error(
+                format!(
+                    "cache dir {} has no existing parent directory",
+                    cache_dir.display()
+                ),
+                FIX,
+            ));
+            return;
+        }
     }
 }
 
-fn check_completions(items: &mut Vec<Item>) {
-    let home = env::var("HOME").ok().map(PathBuf::from);
-    let Some(home) = home else {
-        return;
+/// Whether a metadata error only means "this path does not exist", so the
+/// ancestor search may keep climbing. `NotADirectory` (a file somewhere above)
+/// also climbs, which then reports that file as the blocker by name.
+fn cache_path_is_absent(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
+}
+
+/// Whether the current user may create entries in `dir`, checked with
+/// `access(2)` so `doctor` never writes to disk.
+fn dir_is_writable(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
     };
+    // SAFETY: `path` is a valid NUL-terminated string that outlives the call,
+    // and access(2) only reads it.
+    unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+}
 
-    let shell_rcs = [(home.join(".bashrc"), "bash"), (home.join(".zshrc"), "zsh")];
+/// Where hpc-compose completions are installed, if anywhere: a zsh function
+/// file on `~/.zfunc` or `$FPATH`, the fish or bash-completion user
+/// directories, or a shell rc file that sources `hpc-compose completions`.
+fn installed_completions() -> Option<String> {
+    let home = env::var_os("HOME").map(PathBuf::from)?;
+    let config_home = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"));
+    let data_home = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/share"));
+    let mut files = vec![
+        home.join(".zfunc/_hpc-compose"),
+        config_home.join("fish/completions/hpc-compose.fish"),
+        data_home.join("bash-completion/completions/hpc-compose"),
+    ];
+    if let Some(fpath) = env::var_os("FPATH") {
+        files.extend(env::split_paths(&fpath).map(|dir| dir.join("_hpc-compose")));
+    }
+    if let Some(file) = files.iter().find(|file| file.is_file()) {
+        return Some(file.display().to_string());
+    }
+    [".bashrc", ".zshrc"]
+        .into_iter()
+        .map(|rc| home.join(rc))
+        .find(|rc| {
+            fs::read_to_string(rc)
+                .is_ok_and(|contents| contents.contains("hpc-compose completions"))
+        })
+        .map(|rc| rc.display().to_string())
+}
 
-    let mut found = false;
-    for (rc_path, shell) in &shell_rcs {
-        if let Ok(contents) = std::fs::read_to_string(rc_path)
-            && contents.contains("hpc-compose")
-        {
-            items.push(Item {
-                level: Level::Ok,
-                message: format!("shell completions: found in {shell} config"),
-                remediation: None,
-            });
-            found = true;
-            break;
+/// A one-line tip for enabling completions in the user's shell.
+fn completion_tip(shell: Option<&str>) -> String {
+    let shell = shell
+        .and_then(|shell| Path::new(shell).file_name())
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let how = match shell {
+        "zsh" => {
+            "run `hpc-compose completions zsh > ~/.zfunc/_hpc-compose` (with ~/.zfunc on your fpath)"
         }
-    }
-
-    if !found {
-        items.push(Item {
-            level: Level::Warn,
-            message: "shell completions: not found".into(),
-            remediation: Some("Run 'hpc-compose completions bash >> ~/.bashrc' or 'hpc-compose completions zsh >> ~/.zshrc'".into()),
-        });
-    }
+        "fish" => {
+            "run `hpc-compose completions fish > ~/.config/fish/completions/hpc-compose.fish`"
+        }
+        _ => "add `source <(hpc-compose completions bash)` to ~/.bashrc",
+    };
+    format!("enable shell completions: {how}")
 }
 
 fn run_capture(bin: &str, args: &[&str]) -> Option<String> {
@@ -1711,36 +2234,29 @@ fn run_capture(bin: &str, args: &[&str]) -> Option<String> {
     }
 }
 
-fn print_doctor_report(report: &Report) {
-    if crate::platform::is_macos() {
-        println!("  macOS detected: this is an authoring-only platform.");
-        println!("    Slurm/Enroot runtime tools are expected to be absent here; run runtime");
-        println!(
-            "    commands (up/doctor/preflight) from a Linux Slurm login node. See the Support Matrix."
-        );
+fn print_doctor_report(
+    outcome: &DoctorOutcome,
+    target: &DoctorTarget<'_>,
+    options: &DoctorOptions,
+) {
+    let report = &outcome.report;
+    output::print_report_stdout("Doctor", report, options.verbose);
+    if options.quiet {
+        return;
     }
-    let grouped = report.grouped();
-    for item in &grouped.passed_checks {
-        println!("  {} {}", crate::term::symbol_ok(), item.message);
+    let style = hpc_compose::term::StyleContext::stdout();
+    if let Some(tip) = &outcome.completion_tip {
+        println!("{} {tip}", style.muted("Tip:"));
     }
-    for item in &grouped.actionable_warnings {
-        println!("  {} {}", crate::term::styled_warning("WARN"), item.message);
-        if let Some(ref remediation) = item.remediation {
-            println!("    remediation: {remediation}");
-        }
-    }
-    for item in &grouped.blockers {
-        println!("  {} {}", crate::term::styled_error("FAIL"), item.message);
-        if let Some(ref remediation) = item.remediation {
-            println!("    remediation: {remediation}");
-        }
-    }
-    println!(
-        "\nSummary: {} passed, {} warnings, {} errors",
-        grouped.summary.passed_checks,
-        grouped.summary.actionable_warnings,
-        grouped.summary.blockers
-    );
+    let command_context = target.command_context.as_deref().unwrap_or_default();
+    let next = if report.has_errors() {
+        format!("hpc-compose doctor{command_context}   # after fixing the blockers above")
+    } else {
+        format!(
+            "hpc-compose preflight{command_context}   # check a compose file against this environment"
+        )
+    };
+    output::print_next_steps(&[next]);
 }
 
 #[cfg(test)]
@@ -1750,6 +2266,7 @@ mod tests {
 
     use super::*;
     use hpc_compose::context::{ResolvedValue, ValueSource};
+    use hpc_compose::diagnostics::Level;
     use hpc_compose::planner::{ImageSource, ServicePlacement};
     use hpc_compose::spec::{MpiConfig, MpiLauncher, MpiType, RuntimeConfig, ServiceSlurmConfig};
 
@@ -1942,7 +2459,7 @@ mod tests {
             select_mpi_service(&no_mpi, Some("missing"))
                 .expect_err("missing")
                 .to_string()
-                .contains("was not found")
+                .contains("service 'missing' not found in the compose plan (available: plain)")
         );
         assert!(
             select_mpi_service(&no_mpi, Some("plain"))
@@ -1996,20 +2513,24 @@ mod tests {
         );
         let result = run_sbatch_wait(
             success.to_str().expect("success path"),
+            "/definitely/missing-scancel",
             &script,
             Duration::from_secs(5),
+            &WaitProgress::new(false, "probe", None),
         )
         .expect("success sbatch");
         assert!(result.success);
         assert_eq!(result.status, Some(0));
-        assert_eq!(parse_submitted_job_id(&result.stdout), Some("12345"));
+        assert_eq!(parse_submitted_job_id(&result.stdout, true), Some("12345"));
 
         let failure = tmpdir.path().join("sbatch-failure");
         write_executable(&failure, "#!/bin/sh\nprintf 'boom\\n' >&2\nexit 9\n");
         let result = run_sbatch_wait(
             failure.to_str().expect("failure path"),
+            "/definitely/missing-scancel",
             &script,
             Duration::from_secs(5),
+            &WaitProgress::new(false, "probe", None),
         )
         .expect("failed sbatch");
         assert!(!result.success);
@@ -2020,8 +2541,10 @@ mod tests {
         write_executable(&slow, "#!/bin/sh\nsleep 2\n");
         let result = run_sbatch_wait(
             slow.to_str().expect("slow path"),
+            "/definitely/missing-scancel",
             &script,
             Duration::from_millis(100),
+            &WaitProgress::new(false, "probe", None),
         )
         .expect("timeout sbatch");
         assert!(!result.success);
@@ -2029,13 +2552,260 @@ mod tests {
     }
 
     #[test]
-    fn smoke_result_parsing_text_and_logs_cover_edge_cases() {
+    fn submitted_job_id_parsing_accepts_only_complete_acknowledgement_lines() {
+        // Legacy sbatch acknowledgement, with or without a cluster suffix.
         assert_eq!(
-            parse_submitted_job_id("Submitted batch job 987\n"),
+            parse_submitted_job_id("Submitted batch job 987\n", false),
             Some("987")
         );
-        assert_eq!(parse_submitted_job_id("queued 654 status ok"), Some("654"));
-        assert_eq!(parse_submitted_job_id("no numeric id"), None);
+        assert_eq!(
+            parse_submitted_job_id("Submitted batch job 55 on cluster alpha\n", false),
+            Some("55")
+        );
+        // `--parsable` output: the id, optionally with `;cluster`.
+        assert_eq!(parse_submitted_job_id("4711\n", false), Some("4711"));
+        assert_eq!(parse_submitted_job_id("4711;alpha\n", false), Some("4711"));
+        // A partial line may still grow (`12` -> `12345`): only trusted at EOF.
+        assert_eq!(
+            parse_submitted_job_id("Submitted batch job 12", false),
+            None
+        );
+        assert_eq!(
+            parse_submitted_job_id("Submitted batch job 12", true),
+            Some("12")
+        );
+        // Numbers in unrelated output are never job ids.
+        assert_eq!(parse_submitted_job_id("queued 654 status ok\n", true), None);
+        assert_eq!(
+            parse_submitted_job_id("sbatch: error: QOSMaxSubmitJobPerUserLimit 64\n", true),
+            None
+        );
+        assert_eq!(
+            parse_submitted_job_id("Submitted batch job abc\n", true),
+            None
+        );
+        assert_eq!(
+            parse_submitted_job_id("warning: partition busy\nSubmitted batch job 31\n", false),
+            Some("31")
+        );
+    }
+
+    #[test]
+    fn sbatch_wait_interrupt_drains_output_then_cancels_the_acknowledged_job() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let script = tmpdir.path().join("job.sbatch");
+        fs::write(&script, "#!/bin/sh\n").expect("script");
+        let marker = tmpdir.path().join("acknowledged");
+        let scancel_log = tmpdir.path().join("scancel.log");
+        let scancel = tmpdir.path().join("scancel");
+        write_executable(
+            &scancel,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+                scancel_log.display()
+            ),
+        );
+        // One sbatch keeps waiting; the other already exited from the same
+        // Ctrl-C (the shared process group) before the loop saw the flag.
+        for (name, tail) in [("waiting", "exec sleep 30"), ("exited", "exit 130")] {
+            let _ = fs::remove_file(&marker);
+            let _ = fs::remove_file(&scancel_log);
+            let sbatch = tmpdir.path().join(format!("sbatch-{name}"));
+            write_executable(
+                &sbatch,
+                &format!(
+                    "#!/bin/sh\nprintf 'Submitted batch job 4343\\n'\n: > '{}'\n{tail}\n",
+                    marker.display()
+                ),
+            );
+            let started = Instant::now();
+            let err = run_sbatch_wait_until(
+                sbatch.to_str().expect("sbatch path"),
+                scancel.to_str().expect("scancel path"),
+                &script,
+                Duration::from_secs(20),
+                &WaitProgress::new(false, "probe", None),
+                || marker.exists(),
+            )
+            .expect_err("Ctrl-C must surface as an interrupted error");
+            assert!(started.elapsed() < Duration::from_secs(10), "{name}");
+            let interrupted = err
+                .downcast_ref::<InterruptedError>()
+                .unwrap_or_else(|| panic!("{name}: expected InterruptedError, got {err:#}"));
+            assert!(
+                interrupted.detail.contains("cancelled probe job 4343"),
+                "{name}: {}",
+                interrupted.detail
+            );
+            assert_eq!(
+                fs::read_to_string(&scancel_log)
+                    .expect("scancel log")
+                    .trim(),
+                "4343",
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn sbatch_wait_interrupt_without_job_id_skips_scancel_and_points_at_squeue() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let script = tmpdir.path().join("job.sbatch");
+        fs::write(&script, "#!/bin/sh\n").expect("script");
+        let sbatch = tmpdir.path().join("sbatch-silent");
+        // The id line is still partial (no newline) when Ctrl-C arrives.
+        write_executable(
+            &sbatch,
+            "#!/bin/sh\nprintf 'Submitted batch job 9'\nexec sleep 30\n",
+        );
+        let scancel_log = tmpdir.path().join("scancel.log");
+        let scancel = tmpdir.path().join("scancel");
+        write_executable(
+            &scancel,
+            &format!("#!/bin/sh\n: > '{}'\n", scancel_log.display()),
+        );
+        let err = run_sbatch_wait_until(
+            sbatch.to_str().expect("sbatch path"),
+            scancel.to_str().expect("scancel path"),
+            &script,
+            Duration::from_secs(20),
+            &WaitProgress::new(false, "probe", None),
+            || true,
+        )
+        .expect_err("interrupted");
+        let interrupted = err.downcast_ref::<InterruptedError>().expect("interrupted");
+        assert!(
+            interrupted.detail.contains("squeue --me"),
+            "{}",
+            interrupted.detail
+        );
+        assert!(!scancel_log.exists(), "no job id means no scancel guess");
+    }
+
+    #[test]
+    fn sbatch_wait_timeout_bounds_the_pipe_drain_when_a_grandchild_holds_stdout() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let script = tmpdir.path().join("job.sbatch");
+        fs::write(&script, "#!/bin/sh\n").expect("script");
+        let sbatch = tmpdir.path().join("sbatch-grandchild");
+        // The background sleep inherits stdout and keeps the pipe open after
+        // sbatch itself is killed.
+        write_executable(
+            &sbatch,
+            "#!/bin/sh\nprintf 'Submitted batch job 77\\n'\nsleep 8 &\nexec sleep 30\n",
+        );
+        let scancel_log = tmpdir.path().join("scancel.log");
+        let scancel = tmpdir.path().join("scancel");
+        write_executable(
+            &scancel,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+                scancel_log.display()
+            ),
+        );
+        let started = Instant::now();
+        let result = run_sbatch_wait(
+            sbatch.to_str().expect("sbatch path"),
+            scancel.to_str().expect("scancel path"),
+            &script,
+            Duration::from_millis(300),
+            &WaitProgress::new(false, "probe", None),
+        )
+        .expect("timed out sbatch");
+        assert!(
+            started.elapsed() < Duration::from_secs(6),
+            "the drain must not wait for the grandchild: {:?}",
+            started.elapsed()
+        );
+        assert!(result.timed_out);
+        assert_eq!(
+            fs::read_to_string(&scancel_log)
+                .expect("scancel log")
+                .trim(),
+            "77"
+        );
+    }
+
+    #[test]
+    fn sbatch_wait_timeout_cancels_the_submitted_probe_job() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let script = tmpdir.path().join("job.sbatch");
+        fs::write(&script, "#!/bin/sh\n").expect("script");
+        // `sbatch --wait` prints the job id at submission, then blocks.
+        let sbatch = tmpdir.path().join("sbatch-wait");
+        write_executable(
+            &sbatch,
+            "#!/bin/sh\nprintf 'Submitted batch job 4242\\n'\nexec sleep 30\n",
+        );
+        let scancel_log = tmpdir.path().join("scancel.log");
+        let scancel = tmpdir.path().join("scancel");
+        write_executable(
+            &scancel,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+                scancel_log.display()
+            ),
+        );
+
+        let started = Instant::now();
+        let result = run_sbatch_wait(
+            sbatch.to_str().expect("sbatch path"),
+            scancel.to_str().expect("scancel path"),
+            &script,
+            Duration::from_millis(500),
+            &WaitProgress::new(false, "probe", None),
+        )
+        .expect("timed out sbatch");
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "timeout must kill the waiting sbatch"
+        );
+        assert!(result.timed_out);
+        assert!(!result.success);
+        assert_eq!(parse_submitted_job_id(&result.stdout, true), Some("4242"));
+        assert_eq!(
+            fs::read_to_string(&scancel_log)
+                .expect("scancel log")
+                .trim(),
+            "4242",
+            "the submitted probe job must be cancelled on timeout"
+        );
+        assert!(
+            result.stderr.contains("cancelled probe job 4242"),
+            "stderr: {}",
+            result.stderr
+        );
+    }
+
+    #[test]
+    fn host_mpi_env_values_are_redacted_for_display() {
+        let mut secrets = BTreeSet::new();
+        secrets.insert("value-from-secret".to_string());
+        let redacted = redacted_host_mpi_env(
+            vec![
+                ("TOKEN".to_string(), "supersecret".to_string()),
+                ("MPI_HOME".to_string(), "/opt/mpi".to_string()),
+                ("BENIGN".to_string(), "value-from-secret".to_string()),
+            ],
+            &secrets,
+        );
+        assert_eq!(
+            redacted,
+            vec![
+                ("TOKEN".to_string(), "<redacted>".to_string()),
+                ("MPI_HOME".to_string(), "/opt/mpi".to_string()),
+                ("BENIGN".to_string(), "<redacted>".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn smoke_result_parsing_text_and_logs_cover_edge_cases() {
+        assert_eq!(
+            parse_submitted_job_id("Submitted batch job 987\n", false),
+            Some("987")
+        );
+        assert_eq!(parse_submitted_job_id("no numeric id", true), None);
         assert_eq!(
             advertised_mpi_types("MPI plugin types are: none, pmi2, pmix, pmix_v4"),
             vec!["none", "pmi2", "pmix", "pmix_v4"]
@@ -2264,6 +3034,260 @@ x-slurm:
         assert!(
             !created_path.exists(),
             "temporary script guard must clean up during error unwinding"
+        );
+    }
+
+    fn runtimes(apptainer: bool) -> ContainerRuntimes {
+        ContainerRuntimes {
+            enroot: None,
+            pyxis: Some(false),
+            apptainer: apptainer.then(|| "apptainer version 1.3.0".to_string()),
+            singularity: None,
+        }
+    }
+
+    fn runtime_items(runtimes: &ContainerRuntimes, requested: Option<RuntimeBackend>) -> Vec<Item> {
+        let mut items = Vec::new();
+        check_container_runtimes(&mut items, runtimes, requested);
+        items
+    }
+
+    fn errors(items: &[Item]) -> Vec<&str> {
+        items
+            .iter()
+            .filter(|item| item.level == Level::Error)
+            .map(|item| item.message.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn container_backends_are_alternatives_without_a_compose_file() {
+        let items = runtime_items(&runtimes(true), None);
+        assert!(errors(&items).is_empty(), "{items:?}");
+        let enroot = items
+            .iter()
+            .find(|item| item.message.starts_with("enroot not found"))
+            .expect("enroot item");
+        assert!(enroot.contextual);
+        assert_eq!(
+            enroot.message,
+            "enroot not found (only needed for x-runtime.backend=pyxis; apptainer is available here)"
+        );
+        assert!(
+            items
+                .iter()
+                .any(|item| item.level == Level::Ok && item.message.starts_with("apptainer: "))
+        );
+
+        let none_usable = runtime_items(&runtimes(false), None);
+        assert_eq!(
+            errors(&none_usable),
+            vec![
+                "no container runtime is usable: Enroot+Pyxis, Apptainer, and Singularity were all not found"
+            ]
+        );
+        // The shared fix is printed once, on the blocker, not per backend.
+        assert_eq!(
+            none_usable
+                .iter()
+                .filter(|item| item.remediation.is_some())
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn requested_backend_is_the_only_blocker_and_names_alternatives() {
+        let items = runtime_items(&runtimes(true), Some(RuntimeBackend::Pyxis));
+        assert_eq!(
+            errors(&items),
+            vec![
+                "enroot not found; the compose file selects x-runtime.backend=pyxis",
+                "Pyxis not available (srun --help does not advertise --container-image); the compose file selects x-runtime.backend=pyxis",
+            ]
+        );
+        let enroot = items
+            .iter()
+            .find(|item| item.message.starts_with("enroot not found"))
+            .expect("enroot item");
+        assert_eq!(
+            enroot.remediation.as_deref(),
+            Some(
+                "Load it (for example `module load enroot`) or ask your site support, or switch x-runtime.backend to apptainer, which is available here."
+            )
+        );
+
+        let none_usable = runtime_items(&runtimes(false), Some(RuntimeBackend::Pyxis));
+        let singularity = none_usable
+            .iter()
+            .find(|item| item.message.starts_with("singularity not found"))
+            .expect("singularity item");
+        assert!(singularity.contextual);
+        assert_eq!(
+            singularity.message,
+            "singularity not found (only needed for x-runtime.backend=singularity; the compose file selects x-runtime.backend=pyxis)"
+        );
+
+        let host = runtime_items(&runtimes(false), Some(RuntimeBackend::Host));
+        assert!(errors(&host).is_empty(), "{host:?}");
+        assert!(host.iter().all(
+            |item| item.level == Level::Ok || item.message.contains("runs without containers")
+        ));
+    }
+
+    #[test]
+    fn cache_dir_check_reports_would_create_without_touching_disk() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let missing = tmpdir.path().join("cache/hpc-compose");
+        let mut items = Vec::new();
+        check_cache_dir(&mut items, &missing);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].level, Level::Ok);
+        assert_eq!(
+            items[0].message,
+            format!(
+                "cache dir: {} does not exist yet; would create it ({} is writable)",
+                missing.display(),
+                tmpdir.path().display()
+            )
+        );
+        assert!(!missing.exists(), "doctor must not create the cache dir");
+        assert!(!tmpdir.path().join("cache").exists());
+
+        let mut existing = Vec::new();
+        check_cache_dir(&mut existing, tmpdir.path());
+        assert_eq!(
+            existing[0].message,
+            format!("cache dir: {} (writable)", tmpdir.path().display())
+        );
+
+        let file = tmpdir.path().join("not-a-dir");
+        fs::write(&file, "").expect("file");
+        let mut not_dir = Vec::new();
+        check_cache_dir(&mut not_dir, &file);
+        assert_eq!(not_dir[0].level, Level::Error);
+        assert!(
+            not_dir[0]
+                .message
+                .ends_with("exists but is not a directory")
+        );
+
+        // Root bypasses permission bits, so only check read-only parents as a user.
+        if unsafe { libc::geteuid() } != 0 {
+            let locked = tmpdir.path().join("locked");
+            fs::create_dir(&locked).expect("locked dir");
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).expect("chmod");
+            let mut blocked = Vec::new();
+            check_cache_dir(&mut blocked, &locked.join("cache"));
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("chmod back");
+            assert_eq!(blocked[0].level, Level::Error);
+            assert!(blocked[0].message.ends_with("is not writable"));
+        }
+    }
+
+    #[test]
+    fn cache_dir_check_blocks_on_file_or_unreadable_ancestors_instead_of_climbing() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        // A file in the middle of the path: prepare could never create the
+        // cache below it, even though the tmpdir above it is writable.
+        let file = tmpdir.path().join("plain-file");
+        fs::write(&file, "").expect("file");
+        let mut below_file = Vec::new();
+        check_cache_dir(&mut below_file, &file.join("sub/cache"));
+        assert_eq!(below_file.len(), 1);
+        assert_eq!(below_file[0].level, Level::Error, "{:?}", below_file[0]);
+        assert_eq!(
+            below_file[0].message,
+            format!(
+                "cache dir {} cannot be created: {} exists but is not a directory",
+                file.join("sub/cache").display(),
+                file.display()
+            )
+        );
+
+        // Root bypasses permission bits, so only check unsearchable parents as a user.
+        if unsafe { libc::geteuid() } != 0 {
+            let sealed = tmpdir.path().join("sealed");
+            fs::create_dir(&sealed).expect("sealed dir");
+            fs::set_permissions(&sealed, fs::Permissions::from_mode(0o000)).expect("chmod");
+            let mut denied = Vec::new();
+            check_cache_dir(&mut denied, &sealed.join("sub/cache"));
+            fs::set_permissions(&sealed, fs::Permissions::from_mode(0o755)).expect("chmod back");
+            assert_eq!(denied[0].level, Level::Error, "{:?}", denied[0]);
+            assert!(
+                denied[0].message.contains("cannot be inspected"),
+                "{}",
+                denied[0].message
+            );
+        }
+    }
+
+    #[test]
+    fn completion_detection_checks_user_install_paths_and_rc_files() {
+        let _env_guard = crate::test_support::env_lock().lock().expect("env lock");
+        let saved = ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "FPATH"]
+            .map(|key| (key, env::var_os(key)));
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let home = tmpdir.path().join("home");
+        fs::create_dir_all(&home).expect("home");
+        // SAFETY: serialized by the shared env lock and restored below.
+        unsafe {
+            env::set_var("HOME", &home);
+            env::remove_var("XDG_CONFIG_HOME");
+            env::remove_var("XDG_DATA_HOME");
+            env::set_var("FPATH", tmpdir.path().join("fpath"));
+        }
+
+        let none = installed_completions();
+
+        fs::write(
+            home.join(".bashrc"),
+            "source <(hpc-compose completions bash)\n",
+        )
+        .expect("rc");
+        let from_rc = installed_completions();
+
+        let fpath_dir = tmpdir.path().join("fpath");
+        fs::create_dir_all(&fpath_dir).expect("fpath dir");
+        fs::write(fpath_dir.join("_hpc-compose"), "#compdef hpc-compose\n").expect("zsh");
+        let from_fpath = installed_completions();
+
+        let fish = home.join(".config/fish/completions/hpc-compose.fish");
+        fs::create_dir_all(fish.parent().expect("parent")).expect("fish dir");
+        fs::write(&fish, "complete -c hpc-compose\n").expect("fish");
+        let from_fish = installed_completions();
+
+        for (key, value) in saved {
+            // SAFETY: serialized by the shared env lock.
+            unsafe {
+                match value {
+                    Some(value) => env::set_var(key, value),
+                    None => env::remove_var(key),
+                }
+            }
+        }
+
+        assert_eq!(none, None);
+        assert_eq!(from_rc, Some(home.join(".bashrc").display().to_string()));
+        assert_eq!(
+            from_fpath,
+            Some(fpath_dir.join("_hpc-compose").display().to_string())
+        );
+        assert_eq!(from_fish, Some(fish.display().to_string()));
+    }
+
+    #[test]
+    fn completion_tip_names_the_install_command_for_the_login_shell() {
+        assert!(
+            completion_tip(Some("/bin/zsh")).contains("completions zsh > ~/.zfunc/_hpc-compose")
+        );
+        assert!(
+            completion_tip(Some("/usr/bin/fish"))
+                .contains("~/.config/fish/completions/hpc-compose.fish")
+        );
+        assert_eq!(
+            completion_tip(None),
+            "enable shell completions: add `source <(hpc-compose completions bash)` to ~/.bashrc"
         );
     }
 }

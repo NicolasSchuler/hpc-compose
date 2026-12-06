@@ -546,8 +546,8 @@ fn rejects_service_x_slurm_partition_with_teaching_error() {
         "{help}"
     );
     assert!(help.contains("one partition/account/qos"), "{help}");
-    assert!(help.contains("heterogeneous job"), "{help}");
-    assert!(help.contains("Roadmap: hetjob"), "{help}");
+    assert!(help.contains("separate compose files"), "{help}");
+    assert!(!help.contains("hetjob"), "{help}");
 }
 
 #[test]
@@ -555,8 +555,8 @@ fn rejects_service_x_slurm_qos_with_teaching_error() {
     let help = expect_service_x_slurm_routing_help("qos");
     assert!(help.contains("service 'worker' sets x-slurm.qos"), "{help}");
     assert!(help.contains("one partition/account/qos"), "{help}");
-    assert!(help.contains("heterogeneous job"), "{help}");
-    assert!(help.contains("Roadmap: hetjob"), "{help}");
+    assert!(help.contains("separate compose files"), "{help}");
+    assert!(!help.contains("hetjob"), "{help}");
 }
 
 #[test]
@@ -567,8 +567,8 @@ fn rejects_service_x_slurm_account_with_teaching_error() {
         "{help}"
     );
     assert!(help.contains("one partition/account/qos"), "{help}");
-    assert!(help.contains("heterogeneous job"), "{help}");
-    assert!(help.contains("Roadmap: hetjob"), "{help}");
+    assert!(help.contains("separate compose files"), "{help}");
+    assert!(!help.contains("hetjob"), "{help}");
 }
 
 #[test]
@@ -840,19 +840,35 @@ fn spec_version_accepts_v1_and_rejects_mismatches() {
     );
     let err = ComposeSpec::load(&v2).expect_err("v2 should fail");
     let message = err.to_string();
-    assert!(message.contains("unsupported hpc-compose spec version '2'"));
-    assert!(message.contains("supports schema version 1 only"));
-    assert!(message.contains("v1 accepts both `services` and `steps`"));
-    assert!(message.contains("docs/src/docker-compose-migration.md"));
+    let help = err
+        .downcast_ref::<SpecError>()
+        .and_then(|error| error.help())
+        .expect("version help")
+        .to_string();
+    assert_eq!(
+        message,
+        "unsupported hpc-compose spec version '2'; this build supports version '1'"
+    );
+    // The migration help lives only in the diagnostic help, not twice.
+    assert!(help.contains("supports schema version 1 only"));
+    assert!(help.contains("v1 accepts both `services` and `steps`"));
+    assert!(
+        help.contains("https://nicolasschuler.github.io/hpc-compose/docker-compose-migration.html")
+    );
+    assert!(!message.contains("supports schema version 1 only"));
 
     let compose_version = write_spec(
         tmpdir.path(),
         "version: \"3.9\"\nservices:\n  app:\n    image: redis:7\n",
     );
     let err = ComposeSpec::load(&compose_version).expect_err("compose version should fail");
-    let message = err.to_string();
-    assert!(message.contains("Docker Compose version"));
-    assert!(message.contains("version: \"1\""));
+    let help = err
+        .downcast_ref::<SpecError>()
+        .and_then(|error| error.help())
+        .expect("version help")
+        .to_string();
+    assert!(help.contains("Docker Compose version"));
+    assert!(help.contains("version: \"1\""));
 
     for (body, expected_kind) in [
         (
@@ -871,8 +887,10 @@ fn spec_version_accepts_v1_and_rejects_mismatches() {
         let path = write_spec(tmpdir.path(), body);
         let err = ComposeSpec::load(&path).expect_err("invalid version shape");
         let message = err.to_string();
-        assert!(message.contains("top-level 'version' must be"));
-        assert!(message.contains(expected_kind));
+        assert_eq!(
+            message,
+            format!("top-level 'version' must be string \"1\" or integer 1, got {expected_kind}")
+        );
     }
 }
 

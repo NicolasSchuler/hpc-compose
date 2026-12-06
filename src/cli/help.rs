@@ -1,4 +1,12 @@
-pub(super) const FILE_ARG_HELP: &str = "Compose specification file to read; if omitted, use the active context compose file or fall back to compose.yaml";
+use std::fmt::Write as _;
+
+use clap::builder::StyledStr;
+use clap::builder::styling::Styles;
+
+pub(super) const FILE_ARG_HELP: &str =
+    "Compose spec file (default: active context, then ./compose.yaml or ./compose.yml)";
+
+pub(super) const FILE_ARG_LONG_HELP: &str = "Compose specification file to read. When omitted, hpc-compose uses the active context compose file, then ./compose.yaml, then ./compose.yml. Accepted before or after the subcommand; HPC_COMPOSE_FILE sets a default that an explicit -f/--file overrides.";
 
 /// Workflow groups shown under `hpc-compose --help`, in display order. This is
 /// the single source of truth for that listing: [`top_level_help`] renders the
@@ -58,53 +66,142 @@ pub(super) const WORKFLOW_GROUPS: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
-const TOP_LEVEL_HELP_PREAMBLE: &str = "\
-Start from an existing spec:
-  hpc-compose plan -f compose.yaml
-  hpc-compose up --dry-run -f compose.yaml  # static submission preview
-  hpc-compose up -f compose.yaml
+/// First commands to try, shown in both `-h` and `--help`.
+const START_HERE: &[(&str, &str)] = &[
+    (
+        "hpc-compose plan",
+        "Validate and preview without touching Slurm",
+    ),
+    (
+        "hpc-compose up --dry-run",
+        "Preview the allocation and batch script",
+    ),
+    (
+        "hpc-compose up",
+        "Submit, watch, and stream logs in one command",
+    ),
+    (
+        "hpc-compose debug --preflight",
+        "Diagnose the latest tracked run",
+    ),
+];
 
-`up` submits one Slurm job and may consume allocation quota; review the dry-run
-preview first when you are not ready to launch.
+const START_HERE_NOTE: &str = "\
+Commands read ./compose.yaml (or ./compose.yml) unless -f FILE or
+HPC_COMPOSE_FILE points elsewhere. `up` submits one Slurm job and may consume
+allocation quota; preview it with --dry-run first.";
 
-Debug failed run:
-  hpc-compose debug -f compose.yaml --preflight";
+/// Process exit codes summarized at the end of `--help`; the manpage EXIT
+/// STATUS section and docs/src/exit-codes.md carry the full descriptions.
+const EXIT_CODES: &[(&str, &str)] = &[
+    ("0", "success"),
+    ("1", "generic failure"),
+    ("2", "usage error or invalid spec"),
+    ("3", "preflight or environment failure"),
+    ("4", "lint findings failed the gate"),
+    ("130", "interrupted by Ctrl-C (SIGINT)"),
+];
+
+const SHORT_HELP_FOOTER: &str =
+    "Run `hpc-compose --help` for every command grouped by workflow, plus exit codes.";
 
 const TOP_LEVEL_HELP_FOOTER: &str = "Use `hpc-compose help <command>` for command details.";
 
-const AUTHORING_COMMAND_GUIDE: &str = "\
-Choose an authoring command:
-  validate / lint    Check legal YAML / flag risky but valid choices
-  config / context   Show effective YAML / settings, paths, and variable sources
-  plan / inspect     Preview execution / inspect normalized services and mounts
-  render / explain   Preview the batch script / trace script lines to YAML fields
-  preflight          Check prerequisites on the submission host
-  up --dry-run       Preview submission without launching a job";
-
-/// Renders the `Workflow groups:` block from [`WORKFLOW_GROUPS`]. Each group
-/// shows a one-line purpose so the listing answers "which area?" at a glance,
-/// then its commands; drill in with `hpc-compose help <command>` for per-command
-/// detail.
-fn workflow_groups_block() -> String {
-    let mut block = String::from("Workflow groups:");
-    for (label, description, names) in WORKFLOW_GROUPS {
-        let display_names = names.join(", ");
-        block.push_str(&format!(
-            "\n  {label}: {description}\n    {}",
-            display_names
-        ));
-    }
-    block
+fn push_heading(out: &mut StyledStr, styles: &Styles, text: &str) {
+    let header = styles.get_header();
+    let _ = write!(out, "{}{text}{}", header.render(), header.render_reset());
 }
 
-/// Builds the top-level `--help` epilogue (`after_help`). Generated rather than
-/// hand-maintained so the workflow-group listing stays in lockstep with the
-/// actual command set (guarded by `tests::workflow_groups_match_every_command_exactly_once`).
-pub(super) fn top_level_help() -> String {
-    format!(
-        "{TOP_LEVEL_HELP_PREAMBLE}\n\n{AUTHORING_COMMAND_GUIDE}\n\n{}\n\n{TOP_LEVEL_HELP_FOOTER}",
-        workflow_groups_block()
-    )
+/// Writes `  <literal><pad>  <description>` rows aligned on one column.
+fn push_rows(out: &mut StyledStr, styles: &Styles, rows: &[(&str, &str)], width: usize) {
+    let literal = styles.get_literal();
+    for (term, description) in rows {
+        let pad = width.saturating_sub(term.len());
+        let _ = write!(
+            out,
+            "\n  {}{term}{}{:pad$}  {description}",
+            literal.render(),
+            literal.render_reset(),
+            ""
+        );
+    }
+}
+
+fn push_start_here(out: &mut StyledStr, styles: &Styles) {
+    push_heading(out, styles, "Start here:");
+    let width = START_HERE
+        .iter()
+        .map(|(term, _)| term.len())
+        .max()
+        .unwrap_or(0);
+    push_rows(out, styles, START_HERE, width);
+    let _ = write!(out, "\n\n{START_HERE_NOTE}");
+}
+
+/// Root `-h` epilogue: just the `Start here:` guide and a pointer to `--help`.
+pub(super) fn top_level_short_help(styles: &Styles) -> StyledStr {
+    let mut out = StyledStr::new();
+    push_start_here(&mut out, styles);
+    let _ = write!(out, "\n\n{SHORT_HELP_FOOTER}");
+    out
+}
+
+/// Root `--help` epilogue: the `Start here:` guide, every command listed under
+/// its [`WORKFLOW_GROUPS`] entry with the one-line `about` clap already knows,
+/// and an exit-code summary. Generated from the live command tree so it cannot
+/// drift from the real command set (guarded by
+/// `tests::workflow_groups_match_every_command_exactly_once`).
+pub(super) fn top_level_long_help(cmd: &clap::Command, styles: &Styles) -> StyledStr {
+    let mut out = StyledStr::new();
+    push_start_here(&mut out, styles);
+
+    let width = WORKFLOW_GROUPS
+        .iter()
+        .flat_map(|(_, _, names)| names.iter())
+        .map(|name| name.len())
+        .max()
+        .unwrap_or(0);
+    for (label, description, names) in WORKFLOW_GROUPS {
+        out.push_str("\n\n");
+        push_heading(&mut out, styles, &format!("{label}: {description}"));
+        let rows: Vec<(&str, String)> = names
+            .iter()
+            .map(|name| {
+                let about = cmd
+                    .find_subcommand(name)
+                    .and_then(clap::Command::get_about)
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                (*name, about)
+            })
+            .collect();
+        let rows: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|(name, about)| (*name, about.as_str()))
+            .collect();
+        push_rows(&mut out, styles, &rows, width);
+    }
+
+    out.push_str("\n\n");
+    push_heading(&mut out, styles, "Exit codes:");
+    let code_width = EXIT_CODES
+        .iter()
+        .map(|(code, _)| code.len())
+        .max()
+        .unwrap_or(0);
+    push_rows(&mut out, styles, EXIT_CODES, code_width);
+    let _ = write!(out, "\n\n{TOP_LEVEL_HELP_FOOTER}");
+    out
+}
+
+/// Root help layout: the `Start here:` guide (or the grouped command listing
+/// with `--help`) comes before the global options, under a styled heading.
+pub(super) fn root_help_template(styles: &Styles) -> StyledStr {
+    let mut template = StyledStr::new();
+    template.push_str("{about-with-newline}\n{usage-heading} {usage}{after-help}\n\n");
+    push_heading(&mut template, styles, "Global options:");
+    template.push_str("\n{options}");
+    template
 }
 
 pub(super) const VALIDATE_HELP: &str = "\
@@ -196,11 +293,14 @@ Examples:
   hpc-compose up --watch-queue --queue-warn-after 15m -f compose.yaml
   hpc-compose up --watch-mode line -f compose.yaml
   hpc-compose up --hold-on-exit always -f compose.yaml
+  hpc-compose up --remote -f compose.yaml
 
 Flag constraints:
   --format requires --detach or --dry-run.
   --watch-queue cannot be combined with --detach, --dry-run, or --local.
-  --queue-warn-after requires --watch-queue.";
+  --queue-warn-after requires --watch-queue.
+  With --remote, rsync deletions on the login node are previewed and require
+  confirmation (or --yes in non-interactive shells).";
 
 pub(super) const TEST_HELP: &str = "\
 Examples:
@@ -234,6 +334,8 @@ Examples:
   hpc-compose status -f compose.yaml --array
   hpc-compose status -f compose.yaml --verify
   hpc-compose status -f compose.yaml --verify --format json
+  hpc-compose status --remote -f compose.yaml
+
 Use --verify to report contradictions between scheduler state, tracked runtime
 files, logs, checkpoints, and artifacts. It is read-only and suggests explicit
 next commands instead of repairing state automatically.";
@@ -249,7 +351,7 @@ pub(super) const DIFF_HELP: &str = "\
 Examples:
   hpc-compose diff 12345 12346 -f compose.yaml
   hpc-compose diff 12345 12346 --format json
-  hpc-compose diff --jobs 12345,12346,12347 --matrix-format json
+  hpc-compose diff --jobs 12345,12346,12347 --format csv
   hpc-compose diff --against-spec --job-id 12345 -f compose.yaml
   hpc-compose diff --against-spec --fail-on-change && hpc-compose up";
 
@@ -263,6 +365,8 @@ pub(super) const LOGS_HELP: &str = "\
 Examples:
   hpc-compose logs -f compose.yaml
   hpc-compose logs -f compose.yaml --service app --follow
+  hpc-compose logs app --follow
+  hpc-compose logs --remote -f compose.yaml app
   hpc-compose logs -f compose.yaml --grep 'error|oom' --since 30m
   hpc-compose logs -f compose.yaml --job-id 12345 --lines 200
   hpc-compose logs -f compose.yaml --tmux
@@ -282,35 +386,56 @@ Examples:
   hpc-compose watch -f compose.yaml --service app
   hpc-compose watch -f compose.yaml --job-id 12345 --lines 200
   hpc-compose watch -f compose.yaml --watch-mode line
-  hpc-compose watch -f compose.yaml --hold-on-exit always";
+  hpc-compose watch -f compose.yaml --hold-on-exit always
+  hpc-compose watch --remote -f compose.yaml
+
+With --remote, watch runs on the login node in line mode (the alternate-screen
+TUI cannot be relayed over SSH), so --watch-mode tui is rejected.";
 
 pub(super) const DEBUG_HELP: &str = "\
 Examples:
   hpc-compose debug -f compose.yaml
   hpc-compose debug -f compose.yaml --preflight
   hpc-compose debug -f compose.yaml --service app --lines 200
-  hpc-compose debug -f compose.yaml --format json";
+  hpc-compose debug -f compose.yaml --format json
+  hpc-compose debug --remote -f compose.yaml";
 
 pub(super) const CANCEL_HELP: &str = "\
 Examples:
   hpc-compose cancel -f compose.yaml
   hpc-compose cancel -f compose.yaml --job-id 12345
-  hpc-compose cancel -f compose.yaml --yes";
+  hpc-compose cancel -f compose.yaml --yes
+  hpc-compose cancel --remote -f compose.yaml
+
+cancel only stops the job: tracked metadata, logs, and runtime state are kept,
+so `hpc-compose logs`, `status`, `debug`, and `artifacts` still work afterwards.
+Run `hpc-compose down` to export artifacts and remove tracked state.
+A prompt appears when targeting the latest tracked job or a --job-id with no
+tracked metadata; pass --yes in scripts or other non-interactive shells.
+With --remote, the confirmation happens locally before the cancel is forwarded.";
 
 pub(super) const DOWN_HELP: &str = "\
 Examples:
   hpc-compose down -f compose.yaml
   hpc-compose down --job-id 12345
-  hpc-compose down --job-id 12345 --purge-cache --yes";
+  hpc-compose down --job-id 12345 --no-export
+  hpc-compose down --job-id 12345 --purge-cache --yes
+  hpc-compose down --remote -f compose.yaml
+
+down is destructive: it stops the job if still active, auto-exports collected
+artifacts to x-slurm.artifacts.export_dir (unless --no-export), and then deletes
+the tracked metadata, logs, and runtime state for that job. Use
+`hpc-compose cancel` to stop a job while keeping its logs and tracking.";
 
 pub(super) const RUN_HELP: &str = "\
 Examples:
   hpc-compose run -f compose.yaml app -- python -m pytest
   hpc-compose run -f compose.yaml app -- bash
-  hpc-compose alloc -f compose.yaml
-  hpc-compose run -f compose.yaml app -- python -m pytest
   hpc-compose run --image docker://python:3.12 -- python -V
-  hpc-compose run --image docker://python:3.12 --dataset /scratch/data --output ./results -- python infer.py";
+  hpc-compose run --image docker://python:3.12 --dataset /scratch/data --output ./results -- python infer.py
+
+In service mode the -- separator is required: everything after it is the
+command, and hpc-compose flags go before SERVICE.";
 
 pub(super) const SHELL_HELP: &str = "\
 Examples:
@@ -334,6 +459,7 @@ Examples:
   hpc-compose reach api -f compose.yaml
   hpc-compose reach api -f compose.yaml --format json
   hpc-compose reach jupyter --port 8888 --open
+  hpc-compose reach api --local-port 18080
 On an OTP/2FA login node, the printed ssh command reuses one authenticated
 connection (ControlMaster), so you enter the OTP only once.";
 
@@ -365,6 +491,7 @@ Examples:
 
 pub(super) const CACHE_PRUNE_HELP: &str = "\
 Examples:
+  hpc-compose cache prune --age 14 --dry-run
   hpc-compose --profile dev cache prune --age 14 --yes
   hpc-compose cache prune --all-unused -f compose.yaml --yes
   hpc-compose cache prune --age 7 --cache-dir '<shared-cache-dir>' --yes
@@ -409,7 +536,7 @@ workspace; run `hpc-compose down --job-id <id>` or `hpc-compose clean` first.";
 
 pub(super) const JOBS_HELP: &str = "\
 Examples:
-  hpc-compose jobs list
+  hpc-compose jobs
   hpc-compose jobs list --disk-usage
   hpc-compose jobs list --format json";
 
@@ -427,9 +554,20 @@ Examples:
   hpc-compose context --format json
   hpc-compose --profile dev context";
 
+pub(super) const DOCTOR_HELP: &str = "\
+Examples:
+  hpc-compose doctor
+  hpc-compose doctor cluster-report
+  hpc-compose doctor readiness -f compose.yaml --service api
+  hpc-compose doctor readiness -f compose.yaml --service api --run
+  hpc-compose doctor mpi-smoke -f compose.yaml --service trainer
+  hpc-compose doctor fabric-smoke -f compose.yaml --service trainer --checks auto
+
+Tool overrides such as --sbatch-bin are accepted before or after the subcommand.";
+
 pub(super) const COMPLETIONS_HELP: &str = "\
 Notes:
-  Bash, Zsh, and Fish completions include live values for local project state, such as compose services, resource profiles, cluster partitions/QOS, tracked job ids, and artifact bundles. PowerShell and Elvish use static command/flag completions.
+  Bash, Zsh, and Fish completions include live values for local project state, such as compose services, settings profiles, resource profiles, cluster partitions, tracked job ids, and artifact bundles. PowerShell and Elvish use static command/flag completions.
 
 Examples:
   hpc-compose completions bash
@@ -437,8 +575,9 @@ Examples:
   hpc-compose completions fish > ~/.config/fish/completions/hpc-compose.fish";
 
 const TOP_LEVEL_EXAMPLES: &[&str] = &[
+    "hpc-compose plan",
+    "hpc-compose up --dry-run",
     "hpc-compose up -f compose.yaml",
-    "hpc-compose plan -f compose.yaml",
     "hpc-compose debug -f compose.yaml --preflight",
     "hpc-compose validate -f compose.yaml",
     "hpc-compose inspect --verbose -f compose.yaml",
@@ -446,249 +585,12 @@ const TOP_LEVEL_EXAMPLES: &[&str] = &[
     "hpc-compose preflight -f compose.yaml",
 ];
 
-const VALIDATE_EXAMPLES: &[&str] = &[
-    "hpc-compose validate -f compose.yaml",
-    "hpc-compose validate -f compose.yaml --strict-env",
-    "hpc-compose validate -f compose.yaml --format json",
-];
-
-const LINT_EXAMPLES: &[&str] = &[
-    "hpc-compose lint -f compose.yaml",
-    "hpc-compose lint -f compose.yaml --allow-warnings",
-    "hpc-compose lint -f compose.yaml --format json",
-];
-
-const RENDER_EXAMPLES: &[&str] = &[
-    "hpc-compose render -f compose.yaml",
-    "hpc-compose render -f compose.yaml --output job.sbatch",
-    "hpc-compose render -f compose.yaml --format json",
-];
-
-const PREPARE_EXAMPLES: &[&str] = &[
-    "hpc-compose prepare -f compose.yaml",
-    "hpc-compose prepare -f compose.yaml --force-rebuild",
-    "hpc-compose prepare -f compose.yaml --format json",
-];
-
-const PREFLIGHT_EXAMPLES: &[&str] = &[
-    "hpc-compose preflight -f compose.yaml",
-    "hpc-compose preflight -f compose.yaml --strict",
-    "hpc-compose preflight -f compose.yaml --fs-probes",
-    "hpc-compose preflight -f compose.yaml --format json",
-];
-
-const INSPECT_EXAMPLES: &[&str] = &[
-    "hpc-compose inspect -f compose.yaml",
-    "hpc-compose inspect --verbose -f compose.yaml",
-    "hpc-compose inspect -f compose.yaml --format json",
-];
-
-const CONFIG_EXAMPLES: &[&str] = &[
-    "hpc-compose config -f compose.yaml",
-    "hpc-compose config -f compose.yaml --format json",
-    "hpc-compose config -f compose.yaml --variables",
-];
-
-const SCHEMA_EXAMPLES: &[&str] = &[
-    "hpc-compose schema",
-    "hpc-compose schema > hpc-compose.schema.json",
-];
-
-const PLAN_EXAMPLES: &[&str] = &[
-    "hpc-compose plan -f compose.yaml",
-    "hpc-compose plan --verbose -f compose.yaml",
-    "hpc-compose plan --explain -f compose.yaml",
-    "hpc-compose plan --show-script -f compose.yaml",
-    "hpc-compose plan -f compose.yaml --format json",
-];
-
-const UP_EXAMPLES: &[&str] = &[
-    "hpc-compose up -f compose.yaml",
-    "hpc-compose up --detach -f compose.yaml",
-    "hpc-compose up --detach --format json -f compose.yaml",
-    "hpc-compose up --detach --format json --print-endpoints -f compose.yaml",
-    "hpc-compose up --dry-run -f compose.yaml",
-    "hpc-compose up --watch-mode line -f compose.yaml",
-    "hpc-compose up --hold-on-exit always -f compose.yaml",
-];
-
-const STATUS_EXAMPLES: &[&str] = &[
-    "hpc-compose status -f compose.yaml",
-    "hpc-compose status -f compose.yaml --format json",
-];
-
-const STATS_EXAMPLES: &[&str] = &[
-    "hpc-compose stats -f compose.yaml",
-    "hpc-compose stats -f compose.yaml --format json",
-    "hpc-compose stats -f compose.yaml --format csv",
-];
-
-const ARTIFACTS_EXAMPLES: &[&str] = &[
-    "hpc-compose artifacts -f compose.yaml",
-    "hpc-compose artifacts -f compose.yaml --bundle checkpoints --tarball",
-    "hpc-compose artifacts -f compose.yaml --format json",
-];
-
-const LOGS_EXAMPLES: &[&str] = &[
-    "hpc-compose logs -f compose.yaml",
-    "hpc-compose logs -f compose.yaml --service app --follow",
-    "hpc-compose logs -f compose.yaml --job-id 12345 --lines 200",
-];
-
-const PS_EXAMPLES: &[&str] = &[
-    "hpc-compose ps -f compose.yaml",
-    "hpc-compose ps -f compose.yaml --job-id 12345",
-    "hpc-compose ps -f compose.yaml --format json",
-];
-
-const WATCH_EXAMPLES: &[&str] = &[
-    "hpc-compose watch -f compose.yaml",
-    "hpc-compose watch -f compose.yaml --service app",
-    "hpc-compose watch -f compose.yaml --job-id 12345 --lines 200",
-    "hpc-compose watch -f compose.yaml --watch-mode line",
-    "hpc-compose watch -f compose.yaml --hold-on-exit always",
-];
-
-const DEBUG_EXAMPLES: &[&str] = &[
-    "hpc-compose debug -f compose.yaml",
-    "hpc-compose debug -f compose.yaml --preflight",
-    "hpc-compose debug -f compose.yaml --service app --lines 200",
-    "hpc-compose debug -f compose.yaml --format json",
-];
-
-const CANCEL_EXAMPLES: &[&str] = &[
-    "hpc-compose cancel -f compose.yaml",
-    "hpc-compose cancel -f compose.yaml --job-id 12345",
-    "hpc-compose cancel -f compose.yaml --yes",
-];
-
-const DOWN_EXAMPLES: &[&str] = &[
-    "hpc-compose down -f compose.yaml",
-    "hpc-compose down --job-id 12345",
-    "hpc-compose down --job-id 12345 --purge-cache --yes",
-];
-
-const RUN_EXAMPLES: &[&str] = &[
-    "hpc-compose run -f compose.yaml app -- python -m pytest",
-    "hpc-compose run -f compose.yaml app -- bash",
-    "hpc-compose run --image docker://python:3.12 -- python -V",
-];
-
-const SHELL_EXAMPLES: &[&str] = &[
-    "hpc-compose shell --image docker://ubuntu:24.04",
-    "hpc-compose shell --image docker://nvidia/cuda:12.4.1-base-ubuntu22.04 --gpus 1",
-    "hpc-compose shell --image docker://python:3.12 --resources cpu-small",
-];
-
-const CACHE_EXAMPLES: &[&str] = &[
-    "hpc-compose cache list",
-    "hpc-compose cache inspect -f compose.yaml",
-    "hpc-compose cache prune --age 7 --yes",
-];
-
-const CACHE_LIST_EXAMPLES: &[&str] = &[
-    "hpc-compose cache list",
-    "hpc-compose cache list --cache-dir '<shared-cache-dir>'",
-    "hpc-compose cache list --format json",
-];
-
-const CACHE_INSPECT_EXAMPLES: &[&str] = &[
-    "hpc-compose cache inspect -f compose.yaml",
-    "hpc-compose cache inspect -f compose.yaml --service app",
-    "hpc-compose cache inspect -f compose.yaml --format json",
-];
-
-const CACHE_PRUNE_EXAMPLES: &[&str] = &[
-    "hpc-compose --profile dev cache prune --age 14 --yes",
-    "hpc-compose cache prune --all-unused -f compose.yaml --yes",
-    "hpc-compose cache prune --age 7 --cache-dir '<shared-cache-dir>' --yes",
-    "hpc-compose cache prune --age 7 --yes --format json",
-];
-
-const WORKSPACE_EXAMPLES: &[&str] = &[
-    "hpc-compose workspace status",
-    "hpc-compose workspace allocate",
-    "hpc-compose workspace extend --days 30",
-    "hpc-compose workspace release --yes",
-];
-
-const JOBS_EXAMPLES: &[&str] = &[
-    "hpc-compose jobs list",
-    "hpc-compose jobs list --disk-usage",
-    "hpc-compose jobs list --format json",
-];
-
-const CLEAN_EXAMPLES: &[&str] = &[
-    "hpc-compose clean --age 7 --yes",
-    "hpc-compose clean --all --dry-run",
-    "hpc-compose clean --all --yes --format json",
-];
-
-const CONTEXT_EXAMPLES: &[&str] = &[
-    "hpc-compose context",
-    "hpc-compose context --format json",
-    "hpc-compose --profile dev context",
-];
-
-const COMPLETIONS_EXAMPLES: &[&str] = &[
-    "hpc-compose completions bash",
-    "hpc-compose completions zsh > ~/.zfunc/_hpc-compose",
-    "hpc-compose completions fish > ~/.config/fish/completions/hpc-compose.fish",
-];
-
-const DOCTOR_EXAMPLES: &[&str] = &[
-    "hpc-compose doctor",
-    "hpc-compose doctor cluster-report",
-    "hpc-compose doctor readiness -f compose.yaml --service api",
-    "hpc-compose doctor readiness -f compose.yaml --service api --run",
-    "hpc-compose doctor mpi-smoke -f compose.yaml --service trainer",
-    "hpc-compose doctor fabric-smoke -f compose.yaml --service trainer --checks auto",
-];
-
+/// Curated man-page examples for command paths whose clap after-help has no
+/// `Examples:` block. Every other page reuses the examples shown by `--help`.
 #[must_use]
 pub fn examples_for_path(path: &[&str]) -> &'static [&'static str] {
     match path {
         [] => TOP_LEVEL_EXAMPLES,
-        ["validate"] => VALIDATE_EXAMPLES,
-        ["lint"] => LINT_EXAMPLES,
-        ["render"] => RENDER_EXAMPLES,
-        ["prepare"] => PREPARE_EXAMPLES,
-        ["preflight"] => PREFLIGHT_EXAMPLES,
-        ["inspect"] => INSPECT_EXAMPLES,
-        ["config"] => CONFIG_EXAMPLES,
-        ["schema"] => SCHEMA_EXAMPLES,
-        ["doctor"] => DOCTOR_EXAMPLES,
-        ["doctor", "cluster-report"] => DOCTOR_EXAMPLES,
-        ["doctor", "mpi-smoke"] => DOCTOR_EXAMPLES,
-        ["doctor", "fabric-smoke"] => DOCTOR_EXAMPLES,
-        ["doctor", "readiness"] => DOCTOR_EXAMPLES,
-        ["plan"] => PLAN_EXAMPLES,
-        ["up"] => UP_EXAMPLES,
-        ["status"] => STATUS_EXAMPLES,
-        ["stats"] => STATS_EXAMPLES,
-        ["artifacts"] => ARTIFACTS_EXAMPLES,
-        ["logs"] => LOGS_EXAMPLES,
-        ["ps"] => PS_EXAMPLES,
-        ["watch"] => WATCH_EXAMPLES,
-        ["debug"] => DEBUG_EXAMPLES,
-        ["cancel"] => CANCEL_EXAMPLES,
-        ["down"] => DOWN_EXAMPLES,
-        ["run"] => RUN_EXAMPLES,
-        ["shell"] => SHELL_EXAMPLES,
-        ["cache"] => CACHE_EXAMPLES,
-        ["cache", "list"] => CACHE_LIST_EXAMPLES,
-        ["cache", "inspect"] => CACHE_INSPECT_EXAMPLES,
-        ["cache", "prune"] => CACHE_PRUNE_EXAMPLES,
-        ["workspace"] => WORKSPACE_EXAMPLES,
-        ["workspace", "status"] => WORKSPACE_EXAMPLES,
-        ["workspace", "allocate"] => WORKSPACE_EXAMPLES,
-        ["workspace", "extend"] => WORKSPACE_EXAMPLES,
-        ["workspace", "release"] => WORKSPACE_EXAMPLES,
-        ["jobs"] => JOBS_EXAMPLES,
-        ["jobs", "list"] => JOBS_EXAMPLES,
-        ["clean"] => CLEAN_EXAMPLES,
-        ["context"] => CONTEXT_EXAMPLES,
-        ["completions"] => COMPLETIONS_EXAMPLES,
         _ => &[],
     }
 }
@@ -697,7 +599,7 @@ pub fn examples_for_path(path: &[&str]) -> &'static [&'static str] {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::WORKFLOW_GROUPS;
+    use super::{EXIT_CODES, WORKFLOW_GROUPS};
 
     /// Real, non-hidden top-level command names from the actual clap tree.
     /// Excludes clap's auto-generated `help` subcommand, which is not a workflow
@@ -771,14 +673,70 @@ mod tests {
         );
     }
 
-    /// The generated epilogue lists every group.
+    /// The long epilogue lists every group with each command's own `about`,
+    /// and the short epilogue stays a compact `Start here:` guide.
     #[test]
     fn top_level_help_lists_all_groups() {
-        let help = super::top_level_help();
-        for (label, _, _) in WORKFLOW_GROUPS {
+        let (long, short) = std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let cmd = crate::cli::build_cli_command();
+                let styles = crate::cli::HELP_STYLES;
+                (
+                    super::top_level_long_help(&cmd, &styles).to_string(),
+                    super::top_level_short_help(&styles).to_string(),
+                )
+            })
+            .expect("failed to spawn cli builder thread")
+            .join()
+            .expect("cli builder thread panicked");
+        for (label, description, _) in WORKFLOW_GROUPS {
             assert!(
-                help.contains(&format!("{label}:")),
+                long.contains(&format!("{label}: {description}")),
                 "help missing group '{label}'"
+            );
+        }
+        assert!(long.contains("  plan         Validate and preview a static execution plan"));
+        assert!(long.contains("  completions  Generate shell completions"));
+        assert!(long.contains("Exit codes:\n  0    success"));
+        assert!(long.contains("  4    lint findings failed the gate"));
+        assert!(long.contains("  130  interrupted by Ctrl-C (SIGINT)"));
+        assert!(short.starts_with("Start here:"));
+        assert!(!short.contains("Plan/Run:"));
+        assert!(!short.contains("Exit codes:"));
+        assert!(
+            !long.contains('\u{1b}'),
+            "styled help must render plain via Display"
+        );
+    }
+
+    /// The `--help` exit-code summary lists every first-party code in the
+    /// `hpc_compose::exit` catalog, including `130` for Ctrl-C.
+    #[test]
+    fn exit_code_summary_covers_the_first_party_catalog() {
+        use crate::exit::ExitCode;
+        let catalog = [
+            ExitCode::Success,
+            ExitCode::General,
+            ExitCode::Usage,
+            ExitCode::Environment,
+            ExitCode::Lint,
+            ExitCode::Interrupted,
+        ];
+        for code in catalog {
+            // Exhaustive on purpose: a new catalog entry must be listed above.
+            match code {
+                ExitCode::Success
+                | ExitCode::General
+                | ExitCode::Usage
+                | ExitCode::Environment
+                | ExitCode::Lint
+                | ExitCode::Interrupted => {}
+            }
+            let code = code.code().to_string();
+            assert!(
+                EXIT_CODES.iter().any(|(listed, _)| *listed == code),
+                "--help exit-code summary is missing {code}"
             );
         }
     }

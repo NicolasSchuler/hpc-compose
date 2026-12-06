@@ -76,6 +76,48 @@ image paths; allocation settings are under `slurm`. Its schema is `spec-inspect`
 and `config` to inspect effective YAML values. Both redact secret values before
 printing.
 
+## Errors and notices on stderr
+
+With `--format json`, stdout carries only the command's JSON result. Anything
+addressed to a person goes to stderr as newline-delimited JSON: one object per
+line, so a wrapper can read stderr line by line.
+
+Warnings and other notices use the `diagnostic-notice` schema
+(`hpc-compose schema --output diagnostic-notice`). `level` is `"warning"` for
+warnings and `"notice"` for informational notices:
+
+```json
+{"schema_version":1,"level":"warning","code":null,"message":"...","remediation":"..."}
+```
+
+A destructive command that stops because `--yes` is missing (stdin or stderr
+is not a terminal) first lists what it would have done, one notice per item
+with `code` `"destructive_action_preview"`, and then prints the usage error
+object.
+
+When the command fails, the last stderr line is one error object with the same
+fields plus the process exit code:
+
+```json
+{"schema_version":1,"level":"error","code":"hpc_compose::spec::unsupported_version","message":"unsupported hpc-compose spec version '2'; this build supports version '1'","remediation":"hpc-compose supports schema version 1 only. ...","exit_code":2}
+```
+
+* `level` is always `"error"`.
+* `code` is the spec diagnostic code (`hpc_compose::spec::...`) for an invalid
+  compose file. Otherwise it names the [exit-code](exit-codes.md) category:
+  `hpc_compose::usage` (2), `hpc_compose::environment` (3),
+  `hpc_compose::lint` (4), `hpc_compose::interrupted` (130), or
+  `hpc_compose::error` (1).
+* `remediation` is the suggested fix, or `null` when there is none.
+* `causes` lists the underlying errors, outermost first. It is omitted when
+  there are none.
+* `exit_code` equals the process exit status.
+
+A command that runs a child process on your behalf (`run`, `alloc`, `shell`,
+`notebook`, `reach`) passes the child's exit status through and writes no
+error object for it. The same additive versioning policy applies: new fields
+may appear, so ignore fields you do not read.
+
 ## Related Docs
 
 * [CLI Reference](cli-reference.md)

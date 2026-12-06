@@ -45,42 +45,53 @@ Verification findings are diagnostic only. The command does not remove tracked r
 
 ## Watch UI
 
-On an interactive terminal, `watch` and the default `up` follow mode open a live view with service state on the left and log output on the right. The UI automatically switches to a compact single-column view on narrow or short terminals. It keeps a detailed status view while the job runs and, by default, holds the final screen on failures so the failing service, final scheduler state, and next diagnostic commands stay visible.
+On an interactive terminal, `watch` and the default `up` follow mode open a live view. `run` streams line output by default; pass `--watch-mode tui` (or `--hold-on-exit`, which selects `auto`) to get the live view there. The header shows the spec, job ID, scheduler state with elapsed time, a walltime gauge, GPU/CPU/RSS telemetry when the sampler or Slurm reports it, and a one-line health banner (queued reason, failing services, or the remediation for a failed terminal state). A right-aligned badge shows how fresh the scheduler data is: `squeue ✓ 2s` when the last probe succeeded, `… 8s` while a slow probe is still running, and `✗ timeout` when it failed (`ok`, `..`, and `!!` on ASCII terminals). A failed probe or unreadable runtime state never closes the view: the last known state stays on screen with an error line in the footer.
+
+At 90 columns or wider the services table (state, service, node, uptime, restarts, exit code), the selected service's details, and per-node GPU bars sit to the left of the log pane; narrower terminals such as 80×24 stack the services above the logs. A queued job shows its pending reason, estimated start, and time waited instead of an empty log pane. Services without a readiness probe show a neutral `-` instead of an unhealthy marker. The view holds the final screen on failures by default so the failing service, final scheduler state, and next diagnostic commands stay visible.
 
 Keybindings:
 
 | Key | Action |
 | --- | --- |
-| `j`, `Down`, `Tab` | Move to the next service. |
-| `k`, `Up` | Move to the previous service. |
-| `g` / `G` | Jump to the first or last service. |
-| `/` | Filter services by name; press `Enter` to apply or `Esc` to cancel. |
-| `f` | Find within log content; matches are highlighted and counted in the log header. |
-| `Space` | Pause or resume log following. |
-| `PgUp` / `PgDn` | Scroll the visible log pane while paused. |
-| `End` | Return to live-follow mode at the newest log lines. |
-| `a` | Toggle between the selected service log and all tracked service logs. |
-| `w` | Toggle wrapping of long log lines (otherwise they are truncated). |
-| `o` | Cycle service ordering between spec order and triage (failed, then unhealthy, first). |
+| `Tab` | Switch focus between the services table and the log pane. |
+| `j` / `Down`, `k` / `Up` | Select the next or previous service; with the log pane focused, scroll the log one line. |
+| `g` / `G` | Jump to the first or last service; with the log pane focused, to the oldest or newest log line. |
+| `Enter` | Open a detail panel for the selected service (placement, ntasks, nodelist, restart policy, timings, assertions); `Esc` or `Enter` closes it. |
+| `/` | Filter services by name as you type; `Enter` keeps the filter and `Esc` restores the previous one. With the log pane focused, `/` finds in logs instead. |
+| `f` | Find within log content as you type; the view jumps to the newest match, matching lines get a `/` marker, and the log header counts them. |
+| `n` / `N` | Jump to the previous (older) or next (newer) match, wrapping around. |
+| `e` / `E` | Jump to the previous or next error line (`error`, `fatal`, `panic`, `traceback`). |
+| `Space` | Pause or resume log following. While paused the header shows `+N new` for lines that arrived meanwhile. |
+| `PgUp` / `PgDn` | Scroll the log pane by one visible page. |
+| `Home` / `End` | Jump to the oldest buffered line, or return to live follow. |
+| `a` | Toggle between the selected service log and all tracked service logs merged in arrival order. |
+| `w` | Toggle wrapping of long log lines (otherwise they are cut and marked with `›`). |
+| `z` | Zoom the focused pane to the full screen; the zoomed log drops the severity marker column so copied text is clean. |
+| `o` | Cycle service ordering between spec order and triage (failed, then failing readiness probes, first). |
 | `r` | Request a restart of the selected service (local supervised jobs; see note below). |
-| `Enter` | Open a detail panel for the selected service (placement, ntasks, nodelist, restart policy, timings, assertions); `Esc`/`Enter` closes and `j`/`k` switches service. |
-| `y` | Copy a ready-to-run `logs` command for the selected service to the system clipboard (OSC 52; works over SSH). |
-| `?` | Toggle in-UI help. |
-| `q` / `Ctrl-C` | Leave the watch view without cancelling the job. |
+| `R` | Refresh scheduler state now instead of waiting for the next poll. |
+| `d` / `l` / `s` | Show the exact `debug`, `logs`, or `stats` command in the footer and copy it to the clipboard (OSC 52; works over SSH). The last one is also printed after the view closes. |
+| `y` | Copy a ready-to-run `logs` command for the selected service to the clipboard. |
+| `L` | Open the selected service log in `$PAGER` (default `less -R +G`); quitting the pager returns to the live view. |
+| `m` | Toggle mouse capture: on, the wheel scrolls the log pane three lines per step; off, the terminal's own text selection works. |
+| `Ctrl-L` | Redraw the whole screen. |
+| `?` | Toggle the keybinding overlay. |
+| `Esc` | Close the help or detail overlay, then clear the search or filter, then leave zoom. |
+| `q` / `Ctrl-C` | Leave the watch view without cancelling the job (the footer says `q detach (job keeps running)`). In `dev --tui`, `q` stops the dev job unless `--keep-running` is set, and the footer says `q stop & quit`. |
 
-Log lines are colored by inferred severity: lines mentioning `error`/`fatal`/`panic` show in red and `warn`/`warning` in yellow (subject to the active color policy).
+Each log row carries a marker column: `E` for lines mentioning `error`/`fatal`/`panic`/`traceback`, `W` for `warn`/`warning` (colored subject to the active color policy). Logs keep their own ANSI colors, but other terminal control sequences (cursor movement, screen clears, clipboard writes) are removed. Progress bars that redraw with carriage returns, such as `tqdm` and PyTorch, show their latest state live, before the line ends with a newline. Each view keeps the newest 2000 lines; `L` opens the full file.
 
-Use `--hold-on-exit never|failure|always` on `up` or `watch` to control whether the final TUI stays open after a terminal scheduler state. When the view is held, press `d`, `l`, or `s` to print the exact `debug`, `logs`, or `stats` command after leaving the alternate screen.
+Use `--hold-on-exit never|failure|always` on `up` or `watch` to control whether the final TUI stays open after a terminal scheduler state. After the view closes, the last 20 log lines of the selected (or failing) service are printed to the terminal so they are not lost with the alternate screen.
 
-The `r` restart action writes a request consumed by the local supervisor, the same mechanism `hpc-compose dev` uses for file-watch reloads; it applies to local supervised jobs and is reported as unavailable for Slurm batch jobs. Run `hpc-compose dev --tui` to get this live view during a dev session: file-watching keeps reloading changed services in the background while the watch UI (including `r` for an on-demand restart) runs in the foreground. Without `--tui`, `dev` keeps its line-oriented output, which is friendlier for CI and logs.
+The `r` restart action writes a request consumed by the local supervisor, the same mechanism `hpc-compose dev` uses for file-watch reloads; it applies to local supervised jobs and is reported as unavailable for Slurm batch jobs. Run `hpc-compose dev --tui` to get this live view during a dev session: file-watching keeps reloading changed services in the background while the watch UI (including `r` for an on-demand restart) runs in the foreground. Without `--tui`, `dev` keeps its line-oriented output, which is friendlier for CI and logs: service output streams with `[service]` prefixes, and each reload names the changed files and the services it restarts (for example `dev reload: changed src/app.py -> restarting api, worker`). The watcher ignores `.hpc-compose`, the cache directory, version-control directories such as `.git`, `target`, and dependency and tool-cache directories such as `node_modules`, `.venv`, and `__pycache__`.
 
-The watch view repaints only the rows that change between refreshes, which keeps the display flicker-free and minimizes bytes sent over SSH. Two environment variables tune the live view:
+The watch view is flicker-free: every frame is written in one synchronized terminal update that repaints only the rows that changed, which also keeps the bytes sent over SSH small. Log files are tailed every 250 ms and runtime state is re-read every second. Slurm is polled every 5 seconds while the job runs, every 15 seconds while it is pending (30 seconds after two minutes in the queue), and not at all once a terminal state is confirmed. Telemetry follows the metrics cadence, but a job without sampler step data is never queried with `sstat` more often than every 30 seconds. Environment variables tune the live view:
 
 | Variable | Effect |
 | --- | --- |
-| `HPC_COMPOSE_WATCH_REFRESH_MS` | Scheduler/log refresh cadence in milliseconds (default 1000, clamped to 100–60000). |
-| `HPC_COMPOSE_WATCH_METRICS_REFRESH_MS` | Metrics refresh cadence in milliseconds (default 5000, clamped to 500–600000). |
-| `HPC_COMPOSE_WATCH_MOUSE` | Set to a non-zero value to enable mouse capture; the scroll wheel then drives the log pane. Off by default so native terminal text selection keeps working. |
+| `HPC_COMPOSE_WATCH_REFRESH_MS` | Fixed scheduler and runtime-state refresh interval in milliseconds, replacing the adaptive cadence above (clamped to 100–60000). Log tailing stays at 250 ms. |
+| `HPC_COMPOSE_WATCH_METRICS_REFRESH_MS` | Telemetry refresh interval in milliseconds (default 5000, clamped to 500–600000). |
+| `HPC_COMPOSE_WATCH_MOUSE` | Set to a non-zero value to start with mouse capture on (`m` toggles it live). Off by default so native terminal text selection keeps working. |
 | `HPC_COMPOSE_FORCE_WATCH_UI` | Force the alternate-screen watch UI even when terminal detection would normally fall back to line mode. Intended for debugging terminal detection. |
 | `HPC_COMPOSE_DISABLE_WATCH_UI` | Disable alternate-screen UI initialization and use line-mode fallback. Takes precedence over `HPC_COMPOSE_FORCE_WATCH_UI`; useful for automation with a controlling terminal. |
 
@@ -90,7 +101,7 @@ These display preferences can also be set per-project in `.hpc-compose/settings.
 [watch]
 sort = "triage"          # spec | triage
 wrap = true
-refresh_ms = 500         # 100–60000
+refresh_ms = 500         # 100–60000; omit for the adaptive cadence
 metrics_refresh_ms = 2000 # 500–600000
 mouse = false
 ```
@@ -104,7 +115,7 @@ the scheduler supplies them, even while the job remains pending. A pending
 reason explains what the scheduler is waiting for; it does not establish that
 the application has stalled.
 
-In `watch`, the service list follows keyboard selection when the services do not all fit. Compact layouts reserve room for the selected log and keyboard controls. Use line mode or `logs --lines 200` when a very small terminal cannot show enough context.
+In `watch`, the service list follows keyboard selection when the services do not all fit and shows how many are hidden (`(+N more)`). Below 20×7 the view only shows the size it needs and how to quit. Use line mode or `logs --lines 200` when a very small terminal cannot show enough context.
 
 ## Logs
 
@@ -120,7 +131,7 @@ Service names containing non-alphanumeric characters are encoded in log filename
 
 Each service log is bracketed by timestamped lifecycle markers so a run does not look stuck before it produces output. A `[hpc-compose] <ts> service <name>: container starting via srun …` line is written just before the container launch (which is where srun scheduling and the first-use image extract happen), and a `[hpc-compose] <ts> service <name>: command exited rc=<code>` line is written when the command finishes. The gap between the start marker and the command's own first line is the container-launch time, not a hang.
 
-Use `--grep <pattern>` to print only matching raw log lines across selected service logs. Use `--since <duration>` for coarse time-bounded initial output, for example `30s`, `15m`, `2h`, `1d`, or `1h30m`. Because service logs do not include line timestamps, `--since` filters by each log file's modification time rather than by individual line time. Follow mode still starts from the current end of each selected log and applies `--grep` to appended lines. Use `logs --tmux` (with optional `--service`, `--session`, `--no-attach`, and `--tmux-bin`) to open a local multi-pane `tmux` dashboard tailing the tracked service logs.
+Use `--grep <pattern>` to print only matching raw log lines across selected service logs. Use `--since <duration>` for coarse time-bounded initial output, for example `30s`, `15m`, `2h`, `1d`, or `1h30m`. Because service logs do not include line timestamps, `--since` filters by each log file's modification time rather than by individual line time. Follow mode still starts from the current end of each selected log and applies `--grep` to appended lines. Use `logs --tmux` (with optional `--service`, `--session`, `--no-attach`, and `--tmux-bin`) to open a local multi-pane `tmux` dashboard tailing the tracked service logs. Each pane's border shows its service name. Inside an existing tmux client the dashboard is opened with `switch-client` instead of a nested attach. Sessions are addressed with exact `=NAME` targets, so `hpc-compose-1` never matches `hpc-compose-12`. With `--no-attach`, the command prints the attach, detach, and kill commands for the session.
 
 ## Event Hooks
 
@@ -217,10 +228,10 @@ Use `hpc-compose diff <job-id-1> <job-id-2>` to compare two tracked submissions.
 
 To compare more than two runs at once, drop the positional job ids and pass `--jobs a,b,c` (an explicit comma-separated list of tracked job ids). The result is a matrix with one column per run and one row per field that differs in at least one run — fields identical across every run are collapsed and omitted, so the output stays focused on what actually changed. The same outcome, provenance, resource, and config sections as the pairwise diff are projected across all runs.
 
-Choose the output with `--matrix-format text|csv|json` (default `text`). `--matrix-format csv` emits a `section,field,<job_id>...` table for spreadsheets, while `--matrix-format json` serializes the full uncapped matrix (the text view caps the `config` section at 25 rows). This is a pure read-only projection over already-persisted records; like pairwise `diff`, it opens no connection and only probes the scheduler as much as `status` does.
+Choose the output with `--format text|csv|json` (default `text`; the older `--matrix-format` spelling still works). `--format csv` emits a `section,field,<job_id>...` table for spreadsheets, while `--format json` serializes the full uncapped matrix (the text view caps the `config` section at 25 rows). This is a pure read-only projection over already-persisted records; like pairwise `diff`, it opens no connection and only probes the scheduler as much as `status` does.
 
 ```bash
-hpc-compose diff --jobs 12345,12346,12347 --matrix-format json
+hpc-compose diff --jobs 12345,12346,12347 --format json
 ```
 
 ### Pre-Submit: What Changed Since a Run

@@ -12,9 +12,13 @@
 //! | 2    | usage or spec validation error                  |
 //! | 3    | preflight / environment not ready (unreachable) |
 //! | 4    | lint findings present                           |
+//! | 130  | interrupted by Ctrl-C (`SIGINT`)                 |
 //! | *n*  | a spawned child process's status, propagated    |
 //!
-//! Codes 1-4 are what `hpc-compose` emits for *its own* failures. Direct-execution
+//! Codes 1-4 and 130 are what `hpc-compose` emits for *its own* failures. 130 is
+//! the shell convention for `SIGINT` (128 + 2), so wrappers that already treat a
+//! Ctrl-C'd process as "interrupted" keep working after the CLI unwinds cleanly.
+//! Direct-execution
 //! commands (`run`, `alloc`, `shell`, `notebook`, and `reach`) instead execute a
 //! child on the user's behalf; that child's exit status is surfaced verbatim via
 //! [`crate::exit::ExitCodeError`] and may coincide with a reserved code, exactly as `env(1)`,
@@ -31,8 +35,17 @@
 //!   means the spec is invalid (code 2);
 //! - a [`crate::exit::UsageError`] means a command-level flag or argument combination is invalid → code 2;
 //! - a [`crate::exit::LintFindingsError`] means lint findings failed the gate → code 4;
-//! - an [`crate::exit::EnvironmentError`] means a preflight/reachability check failed → code 3;
+//! - an [`crate::exit::EnvironmentError`] means a preflight, `doctor`, or
+//!   reachability check found blockers → code 3;
+//! - a `crate::interrupt::InterruptedError` means the user pressed Ctrl-C → code 130;
 //! - anything else is an uncategorized failure → code 1.
+//!
+//! A command that has already printed its own detailed report (the lint gate,
+//! a preflight or `doctor` report with blockers, a declined confirmation)
+//! wraps its error with [`crate::exit::already_reported`]. The
+//! [`crate::exit::AlreadyReportedError`] marker keeps the typed error above
+//! intact for the exit code, and tells `main.rs` to print one short
+//! `error: <summary>` line instead of repeating the details.
 //!
 //! Clap already exits with code 2 for parse-level usage errors (unknown flags,
 //! missing arguments) before a command ever runs, which is why code 2 also means
@@ -56,6 +69,8 @@ pub enum ExitCode {
     Environment,
     /// Lint findings are present and failed the configured gate (`4`).
     Lint,
+    /// The user interrupted the command with Ctrl-C (`130`).
+    Interrupted,
 }
 
 impl ExitCode {
@@ -68,6 +83,7 @@ impl ExitCode {
             ExitCode::Usage => 2,
             ExitCode::Environment => 3,
             ExitCode::Lint => 4,
+            ExitCode::Interrupted => crate::interrupt::INTERRUPTED_EXIT_CODE,
         }
     }
 }
@@ -121,12 +137,9 @@ impl UsageError {
 
 /// Signals that `lint` found findings that fail the configured gate (errors, or
 /// warnings without `--allow-warnings`). Classified as [`ExitCode::Lint`]
-/// (code 4). The message matches the historical `lint` failure text so CI logs
-/// are unchanged.
+/// (code 4). The message names only the nonzero counts and mentions
+/// `--allow-warnings` only when warnings alone failed the gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error(
-    "lint found {warning_count} warning(s) and {error_count} error(s); pass --allow-warnings to allow warnings"
-)]
 pub struct LintFindingsError {
     /// The number of warning-level findings.
     pub warning_count: usize,
@@ -145,11 +158,69 @@ impl LintFindingsError {
     }
 }
 
+impl std::fmt::Display for LintFindingsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut counts = Vec::new();
+        if self.error_count > 0 {
+            counts.push(count_noun(self.error_count, "error"));
+        }
+        if self.warning_count > 0 || self.error_count == 0 {
+            counts.push(count_noun(self.warning_count, "warning"));
+        }
+        write!(f, "lint found {}", counts.join(" and "))?;
+        if self.error_count == 0 {
+            write!(f, "; pass --allow-warnings to allow warnings")?;
+        }
+        Ok(())
+    }
+}
+
+/// `1 warning`, `2 warnings`.
+fn count_noun(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("{count} {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+/// Marks a failure whose details the command already wrote for the user — lint
+/// findings, a preflight report, or a declined confirmation prompt. The CLI
+/// prints only this one-line summary instead of a second, redundant
+/// diagnostic. Attach it with [`already_reported`], which keeps the underlying
+/// typed error in the chain so the exit code is unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{0}")]
+pub struct AlreadyReportedError(String);
+
+/// Wraps `error` as [`AlreadyReportedError`] context carrying the same summary
+/// line. `downcast_ref` still finds the original error (for example a
+/// [`LintFindingsError`] or [`EnvironmentError`]), so [`exit_code_for`] keeps
+/// returning its code.
+pub fn already_reported(error: impl Into<anyhow::Error>) -> anyhow::Error {
+    let error = error.into();
+    let summary = error.to_string();
+    error.context(AlreadyReportedError(summary))
+}
+
+/// Returns `true` when the failure's details were already shown to the user.
+#[must_use]
+pub fn is_already_reported(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<AlreadyReportedError>().is_some()
+}
+
 /// Categorizes a first-party failure into the [`ExitCode`] catalog by walking
 /// the error chain. This ignores [`ExitCodeError`] child pass-through, which
 /// [`exit_code_for`] handles first; call [`exit_code_for`] for the final code.
 #[must_use]
 pub fn classify(error: &anyhow::Error) -> ExitCode {
+    // Ctrl-C wins over whatever partial failure the unwinding phase reported.
+    if error
+        .downcast_ref::<crate::interrupt::InterruptedError>()
+        .is_some()
+    {
+        return ExitCode::Interrupted;
+    }
     // An invalid spec is a usage/validation error. Specialized failures use
     // SpecError; generic parsing and validation failures are marked at the
     // ComposeSpec load boundary. Checked before Environment so a spec error
@@ -202,6 +273,18 @@ mod tests {
         assert_eq!(ExitCode::Usage.code(), 2);
         assert_eq!(ExitCode::Environment.code(), 3);
         assert_eq!(ExitCode::Lint.code(), 4);
+        assert_eq!(ExitCode::Interrupted.code(), 130);
+    }
+
+    #[test]
+    fn classify_maps_interrupted_error_to_130_through_context() {
+        let err = anyhow::Error::from(crate::interrupt::InterruptedError::new(
+            "queue wait",
+            "job keeps running",
+        ))
+        .context("while watching");
+        assert_eq!(classify(&err), ExitCode::Interrupted);
+        assert_eq!(exit_code_for(&err), 130);
     }
 
     #[test]
@@ -244,12 +327,40 @@ mod tests {
     }
 
     #[test]
-    fn lint_findings_error_matches_historical_message() {
-        let err = LintFindingsError::new(3, 1);
+    fn lint_findings_error_names_nonzero_counts_and_allow_warnings_only_for_warnings() {
         assert_eq!(
-            err.to_string(),
-            "lint found 3 warning(s) and 1 error(s); pass --allow-warnings to allow warnings"
+            LintFindingsError::new(3, 1).to_string(),
+            "lint found 1 error and 3 warnings"
         );
+        assert_eq!(
+            LintFindingsError::new(0, 2).to_string(),
+            "lint found 2 errors"
+        );
+        assert_eq!(
+            LintFindingsError::new(1, 0).to_string(),
+            "lint found 1 warning; pass --allow-warnings to allow warnings"
+        );
+        assert_eq!(
+            LintFindingsError::new(2, 0).to_string(),
+            "lint found 2 warnings; pass --allow-warnings to allow warnings"
+        );
+    }
+
+    #[test]
+    fn already_reported_keeps_the_summary_and_the_exit_code() {
+        let lint = already_reported(LintFindingsError::new(2, 0));
+        assert!(is_already_reported(&lint));
+        assert_eq!(
+            lint.to_string(),
+            "lint found 2 warnings; pass --allow-warnings to allow warnings"
+        );
+        assert_eq!(exit_code_for(&lint), 4);
+        let preflight = already_reported(EnvironmentError::new("preflight failed"));
+        assert_eq!(preflight.to_string(), "preflight failed");
+        assert_eq!(exit_code_for(&preflight), 3);
+        let declined = already_reported(anyhow::anyhow!("aborted: prune cache"));
+        assert_eq!(exit_code_for(&declined), 1);
+        assert!(!is_already_reported(&anyhow::anyhow!("plain failure")));
     }
 
     #[test]

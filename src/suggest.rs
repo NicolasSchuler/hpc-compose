@@ -45,6 +45,54 @@ pub(crate) fn nearest_default<'a>(target: &str, candidates: &[&'a str]) -> Optio
     nearest(target, candidates, default_max_distance(target))
 }
 
+/// Largest candidate list spelled out in full by [`unknown_name`]; longer lists
+/// are left to the suggestion alone so error lines stay readable.
+const MAX_LISTED_CANDIDATES: usize = 8;
+
+/// Formats the shared "unknown name" error sentence:
+/// `{kind} '{given}' not found; did you mean '{best}'? (available: a, b, c)`.
+///
+/// The suggestion appears only when a candidate is within the default edit
+/// distance, and the `available` list only when there are between one and
+/// eight candidates.
+#[must_use]
+pub(crate) fn unknown_name(kind: &str, given: &str, candidates: &[&str]) -> String {
+    format!(
+        "{kind} '{given}' not found{}",
+        suggestion_suffix(given, candidates)
+    )
+}
+
+/// Like [`unknown_name`], naming where the lookup happened:
+/// `{kind} '{given}' not found in {location}; did you mean ...`.
+#[must_use]
+pub(crate) fn unknown_name_in(
+    kind: &str,
+    given: &str,
+    location: &str,
+    candidates: &[&str],
+) -> String {
+    format!(
+        "{kind} '{given}' not found in {location}{}",
+        suggestion_suffix(given, candidates)
+    )
+}
+
+/// The tail every unknown-name message shares, for callers that keep their
+/// own lead-in: `; did you mean 'best'? (available: a, b, c)`, or an empty
+/// string when there is nothing to suggest or list.
+#[must_use]
+pub(crate) fn suggestion_suffix(given: &str, candidates: &[&str]) -> String {
+    let mut suffix = String::new();
+    if let Some(best) = nearest_default(given, candidates) {
+        suffix.push_str(&format!("; did you mean '{best}'?"));
+    }
+    if !candidates.is_empty() && candidates.len() <= MAX_LISTED_CANDIDATES {
+        suffix.push_str(&format!(" (available: {})", candidates.join(", ")));
+    }
+    suffix
+}
+
 /// Classic two-row Levenshtein edit distance over `char`s.
 fn levenshtein(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
@@ -120,6 +168,48 @@ mod tests {
             Some("depends_on")
         );
         assert_eq!(nearest_default("volums", &candidates), Some("volumes"));
+    }
+
+    #[test]
+    fn unknown_name_suggests_and_lists_small_candidate_sets() {
+        assert_eq!(
+            unknown_name("profile", "gpu-larg", &["cpu", "gpu-large"]),
+            "profile 'gpu-larg' not found; did you mean 'gpu-large'? (available: cpu, gpu-large)"
+        );
+        assert_eq!(
+            unknown_name("service", "zzz", &["api", "worker"]),
+            "service 'zzz' not found (available: api, worker)"
+        );
+        assert_eq!(
+            unknown_name("profile", "dev", &[]),
+            "profile 'dev' not found"
+        );
+        assert_eq!(
+            unknown_name_in("service", "wroker", "tracked job 42", &["api", "worker"]),
+            "service 'wroker' not found in tracked job 42; did you mean 'worker'? (available: api, worker)"
+        );
+    }
+
+    #[test]
+    fn suggestion_suffix_is_empty_without_candidates_or_a_close_match() {
+        assert_eq!(suggestion_suffix("qos", &[]), "");
+        assert_eq!(
+            suggestion_suffix("normall", &["normal", "long"]),
+            "; did you mean 'normal'? (available: normal, long)"
+        );
+    }
+
+    #[test]
+    fn unknown_name_omits_long_candidate_lists_but_keeps_the_suggestion() {
+        let candidates = ["a1", "b2", "c3", "d4", "e5", "f6", "g7", "h8", "partition"];
+        assert_eq!(
+            unknown_name("partition", "partiton", &candidates),
+            "partition 'partiton' not found; did you mean 'partition'?"
+        );
+        assert_eq!(
+            unknown_name("partition", "zzz", &candidates[..8]),
+            "partition 'zzz' not found (available: a1, b2, c3, d4, e5, f6, g7, h8)"
+        );
     }
 
     #[test]

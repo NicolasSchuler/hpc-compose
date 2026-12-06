@@ -326,6 +326,20 @@
             "null"
           ]
         },
+        "fix": {
+          "description": "The user-level remediation for `likely_cause`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "likely_cause": {
+          "description": "What the scheduler state, exit code, or pending reason most likely\nmeans (for example an out-of-memory kill). Omitted for healthy runs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "log_path": {
           "type": [
             "string",

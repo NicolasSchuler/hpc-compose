@@ -4,7 +4,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::commands::run_command;
+use crate::commands::{run_command, run_command_with_file};
+use crate::tracked_paths::log_file_name_for_service;
 use hpc_compose::cache::{CacheEntryKind, CacheEntryManifest};
 use hpc_compose::cli::{
     CacheCommands, Commands, HoldOnExit, OutputFormat, RemoteInstallMode, RuntimeLaunchArgs,
@@ -324,6 +325,34 @@ fn sample_step() -> StepStats {
     }
 }
 
+#[test]
+fn readiness_cell_reports_failed_only_for_a_failed_probe() {
+    let row = |configured: Option<bool>, healthy: Option<bool>| ServiceLogStatus {
+        readiness_configured: configured,
+        healthy,
+        ..sample_service_status(PathBuf::from("/tmp/svc.log"))
+    };
+    let cases = [
+        // (configured, healthy, terminal) -> expected cell
+        ((Some(true), Some(true), true), Cell::success("passed")),
+        ((Some(true), Some(false), true), Cell::danger("failed")),
+        // While the job runs, "not healthy yet" is still probing.
+        ((Some(true), Some(false), false), Cell::warning("waiting")),
+        // A finished job whose probe never reported has no evidence of failure.
+        ((Some(true), None, true), Cell::muted("unchecked")),
+        ((Some(true), None, false), Cell::warning("waiting")),
+        ((Some(false), Some(false), true), Cell::placeholder()),
+        ((None, None, true), Cell::placeholder()),
+    ];
+    for ((configured, healthy, terminal), expected) in cases {
+        assert_eq!(
+            readiness_cell(&row(configured, healthy), terminal),
+            expected,
+            "configured={configured:?} healthy={healthy:?} terminal={terminal}"
+        );
+    }
+}
+
 fn sample_service_status(path: PathBuf) -> ServiceLogStatus {
     ServiceLogStatus {
         service_name: "svc/name".into(),
@@ -394,6 +423,75 @@ fn sanitize_service_log_file_name_work() {
 }
 
 #[test]
+fn run_diagnosis_names_who_cancelled_the_job_from_the_attributed_state() {
+    let status = hpc_compose::job::SchedulerStatus {
+        state: "CANCELLED".into(),
+        source: hpc_compose::job::SchedulerSource::Sacct,
+        terminal: true,
+        failed: true,
+        detail: Some("CANCELLED by 0".into()),
+    };
+    let diagnosis =
+        diagnose_tracked_run(status.attributed_state(), &[], None).expect("cancel diagnosis");
+    assert!(
+        diagnosis.likely_cause.contains("cancelled by uid 0"),
+        "{}",
+        diagnosis.likely_cause
+    );
+
+    let mut out = Vec::new();
+    write_run_diagnosis(
+        &mut out,
+        &StyleContext::plain(),
+        status.attributed_state(),
+        &[],
+        None,
+        "777",
+        " -f compose.yaml",
+    )
+    .expect("diagnosis section");
+    let text = String::from_utf8(out).expect("utf8");
+    assert!(text.contains("cancelled by uid 0"), "{text}");
+}
+
+#[test]
+fn detach_summary_names_where_the_job_runs_and_keeps_the_command_context() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache = safe_cache_dir();
+    let compose = write_valid_compose(tmpdir.path(), cache.path());
+    let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("runtime plan");
+    let mut record = submission_record(tmpdir.path(), &plan, "12345");
+    let context = " -f 'specs/compose.yaml' --settings-file 'site.toml' --profile 'gpu'";
+
+    let slurm = detach_summary_lines(&StyleContext::plain(), &record, "PENDING", context);
+    assert!(
+        slurm[0].ends_with("job 12345 is still PENDING on the cluster"),
+        "{slurm:?}"
+    );
+    let target = format!("{context} --job-id 12345");
+    assert!(
+        slurm[1].ends_with(&format!("hpc-compose watch{target}")),
+        "{slurm:?}"
+    );
+    assert!(
+        slurm[2].ends_with(&format!("hpc-compose logs{target} --follow")),
+        "{slurm:?}"
+    );
+    assert!(
+        slurm[3].ends_with(&format!("hpc-compose cancel{target}")),
+        "{slurm:?}"
+    );
+
+    record.backend = hpc_compose::job::SubmissionBackend::Local;
+    let local = detach_summary_lines(&StyleContext::plain(), &record, "RUNNING", context);
+    assert!(
+        local[0].ends_with("job 12345 is still RUNNING locally"),
+        "{local:?}"
+    );
+    assert!(!local[0].contains("cluster"), "{local:?}");
+}
+
+#[test]
 fn finish_watch_requires_a_terminal_scheduler_result() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let cache = safe_cache_dir();
@@ -409,6 +507,7 @@ fn finish_watch_requires_a_terminal_scheduler_result() {
             failed: false,
             detail: None,
         }),
+        " -f compose.yaml",
     )
     .expect("completed watch");
 
@@ -421,6 +520,7 @@ fn finish_watch_requires_a_terminal_scheduler_result() {
             failed: false,
             detail: Some("scheduler tools were unavailable".into()),
         }),
+        " -f compose.yaml",
     )
     .expect_err("unknown watch should fail");
     assert!(err.to_string().contains("could not be tracked"));
@@ -691,11 +791,13 @@ fn print_helpers_cover_manifest_and_summary_paths() {
         services: Vec::new(),
     };
 
-    print_report(&Report::default(), false);
+    print_report("Preflight", &Report::default(), false);
     print_report(
+        "Preflight",
         &Report {
             items: vec![hpc_compose::diagnostics::Item {
                 level: hpc_compose::diagnostics::Level::Warn,
+                contextual: false,
                 message: "warn".into(),
                 remediation: None,
             }],
@@ -724,13 +826,18 @@ fn print_helpers_cover_manifest_and_summary_paths() {
     print_cache_inspect(&empty_report).expect("inspect filtered");
     print_prune_result(tmpdir.path(), &[]);
     print_prune_result(tmpdir.path(), std::slice::from_ref(&runtime_image));
-    print_submit_details(&plan, Path::new("/tmp/job.sbatch"), "no job id").expect("submit details");
-    print_submit_details(
-        &plan,
-        Path::new("/tmp/job.sbatch"),
-        "Submitted batch job 99999",
+    print_submit_result(
+        &SubmitResult {
+            plan: &plan,
+            script_path: Path::new("/tmp/job.sbatch"),
+            record: None,
+            tracked_metadata_path: None,
+            verb: "submitted",
+            command_context: "",
+        },
+        false,
     )
-    .expect("submit details with job id");
+    .expect("untracked submit result");
     assert_eq!(source_image_display(&service.source), "docker://redis:7");
     assert_eq!(
         source_image_display(&ImageSource::LocalSqsh(PathBuf::from("/tmp/local.sqsh"))),
@@ -795,12 +902,21 @@ fn stats_snapshot_surfaces_cpu_nodes_and_multi_node_summary() {
     };
 
     let mut stats_out = Vec::new();
-    write_stats_snapshot(&mut stats_out, &stats).expect("stats");
+    write_stats_snapshot(&mut stats_out, &StyleContext::plain(), &stats).expect("stats");
     let text = String::from_utf8(stats_out).expect("utf8");
-    assert!(text.contains("cpu snapshot: 2026-04-05T10:00:10Z"));
-    assert!(text.contains("cpu node node01: util=40.0% cores=64 load1=12.50"));
-    assert!(text.contains("cpu node node02: util=60.0% cores=32 load1=8.00"));
-    assert!(text.contains("cpu summary: nodes=2 mean_util=50.0% max_util=60.0% cores=96"));
+    let lines = normalized_lines(&text);
+    for expected in [
+        "CPU snapshot 2026-04-05T10:00:10Z",
+        "NODE UTIL CORES LOAD 1M",
+        "node01 40.0% 64 12.50",
+        "node02 60.0% 32 8.00",
+        "2 nodes mean util 50.0% max util 60.0% 96 cores",
+    ] {
+        assert!(
+            lines.iter().any(|line| line == expected),
+            "{expected}:\n{text}"
+        );
+    }
 
     let mut jsonl_out = Vec::new();
     write_stats_snapshot_jsonl(&mut jsonl_out, &stats).expect("jsonl");
@@ -924,41 +1040,80 @@ fn writer_helpers_cover_status_stats_artifacts_and_verbose_inspect() {
         resume_dir: Some(PathBuf::from("/shared/runs/demo")),
     };
     let mut status_out = Vec::new();
-    write_status_snapshot(&mut status_out, &status).expect("status");
+    write_status_snapshot(&mut status_out, &StyleContext::plain(), &status, None).expect("status");
     let status_text = String::from_utf8(status_out).expect("utf8");
     let status_plain = strip_ansi(&status_text);
-    assert!(status_plain.contains("Scheduler:"));
-    assert!(status_plain.contains("  state: COMPLETED (sacct)"));
-    assert!(status_plain.contains("Service outcomes:"));
+    assert_eq!(status_plain, status_text, "plain style must not emit ANSI");
     assert!(
-        status_plain.contains("┘\n  log  service"),
-        "the log path must start below the table: {status_plain}"
+        status_plain.starts_with("Job 12345  + COMPLETED  (sacct)  attempt 1\n"),
+        "{status_plain}"
     );
-    assert!(status_plain.contains("passed"));
-    assert!(status_plain.contains("  note: finished"));
-    assert!(status_plain.contains("  eligible time: 2026-04-06T10:00:00"));
-    assert!(status_plain.contains("  start time: 2026-04-06T10:05:00"));
-    assert!(status_plain.contains("Runtime:"));
-    let warning = "TELEMETRY DEGRADED: GPU covers batch node only (1/4)";
+    assert!(status_plain.contains("\nScheduler:\n"));
+    assert_eq!(kv_value(&status_plain, "note").as_deref(), Some("finished"));
+    assert_eq!(
+        kv_value(&status_plain, "eligible time").as_deref(),
+        Some("2026-04-06T10:00:00")
+    );
+    assert_eq!(
+        kv_value(&status_plain, "start time").as_deref(),
+        Some("2026-04-06T10:05:00")
+    );
+    let warning = "! TELEMETRY DEGRADED: GPU covers batch node only (1/4)";
     assert!(status_plain.contains(warning));
-    assert!(status_plain.find(warning) < status_plain.find("Runtime:"));
-    assert!(status_plain.contains("  attempt: 1"));
-    assert!(status_plain.contains("  is resume: yes"));
-    assert!(status_plain.contains("  resume dir: /shared/runs/demo"));
-    assert!(status_plain.contains("updated: 1m ago"));
-    assert!(status_plain.contains("updated: unknown"));
-    assert!(status_plain.contains(
-            "  state service 'svc/name': failure_policy=restart_on_failure restarts=1/3 window=1/3@60s last_exit=0"
-        ));
-    assert!(status_plain.contains(
-            "  assert service 'svc/name': status=failed exit_code=0 artifacts_contain=/hpc-compose/job/model/*.pt duration=7210/7200s"
-        ));
+    assert!(status_plain.find(warning) < status_plain.find("\nServices:\n"));
+    // Finished jobs keep the borderless services table.
+    let status_lines = normalized_lines(&status_plain);
     assert!(
-        status_plain.contains("    assertion: expected max_duration_seconds <= 7200, got 7210")
+        status_lines
+            .iter()
+            .any(|line| line == "SERVICE STATUS READY EXIT RESTARTS DURATION"),
+        "{status_plain}"
     );
-    assert!(status_plain.contains(
-            "  placement service 'svc/name': mode=distributed nodes=2 ntasks=4 ntasks_per_node=2 nodelist=node01 node02"
-        ));
+    assert!(
+        status_lines
+            .iter()
+            .any(|line| line == "svc/name ready passed 0 1/3 -"),
+        "{status_plain}"
+    );
+    assert_eq!(
+        kv_value(&status_plain, "failure policy").as_deref(),
+        Some("restart_on_failure, 1/3 failures in 60s window")
+    );
+    assert_eq!(
+        kv_value(&status_plain, "assertions").as_deref(),
+        Some(
+            "failed  exit_code=0 artifacts_contain=/hpc-compose/job/model/*.pt duration=7210/7200s"
+        )
+    );
+    assert!(
+        status_lines
+            .iter()
+            .any(|line| line == "x expected max_duration_seconds <= 7200, got 7210"),
+        "{status_plain}"
+    );
+    assert_eq!(
+        kv_value(&status_plain, "placement").as_deref(),
+        Some("distributed nodes=2 ntasks=4 ntasks_per_node=2 nodelist=node01 node02")
+    );
+    assert!(status_plain.contains("\nRuntime:\n"));
+    assert!(status_plain.find("\nServices:\n") < status_plain.find("\nRuntime:\n"));
+    assert!(
+        kv_value(&status_plain, "batch log")
+            .is_some_and(|value| value.ends_with("slurm-12345.out  (updated 1m ago)")),
+        "{status_plain}"
+    );
+    assert_eq!(kv_value(&status_plain, "resumed").as_deref(), Some("yes"));
+    assert_eq!(
+        kv_value(&status_plain, "resume dir").as_deref(),
+        Some("/shared/runs/demo")
+    );
+    assert!(status_plain.contains("\nLogs:\n"));
+    assert!(
+        status_lines
+            .iter()
+            .any(|line| line.starts_with("svc/name ") && line.ends_with("svc.log not created yet")),
+        "{status_plain}"
+    );
 
     status.verification = Some(StatusVerificationReport {
         schema_version: 1,
@@ -975,15 +1130,21 @@ fn writer_helpers_cover_status_stats_artifacts_and_verbose_inspect() {
         }],
     });
     let mut verify_out = Vec::new();
-    write_status_snapshot(&mut verify_out, &status).expect("status with verification");
+    write_status_snapshot(&mut verify_out, &StyleContext::plain(), &status, None)
+        .expect("status with verification");
     let verify_plain = strip_ansi(&String::from_utf8(verify_out).expect("utf8"));
-    assert!(verify_plain.contains("Verification:"));
-    assert!(verify_plain.contains("state: drift detected (errors: 1, warnings: 0)"));
+    assert!(verify_plain.contains("\nVerification:\n"));
+    assert_eq!(
+        kv_value(&verify_plain, "state").as_deref(),
+        Some("drift detected (errors: 1, warnings: 0)")
+    );
     assert!(
         verify_plain
             .contains("[error:failed] scheduler is terminal but runtime still appears active")
     );
+    assert!(verify_plain.contains("detail: service 'svc/name' status is running"));
     assert!(verify_plain.contains("next: Inspect the latest state.json and service logs"));
+    assert!(verify_plain.find("\nVerification:\n") < verify_plain.find("\nServices:\n"));
 
     let waiting = StatusSnapshot {
         record: record.clone(),
@@ -1014,14 +1175,20 @@ fn writer_helpers_cover_status_stats_artifacts_and_verbose_inspect() {
         resume_dir: None,
     };
     let mut waiting_out = Vec::new();
-    write_status_snapshot(&mut waiting_out, &waiting).expect("waiting");
+    write_status_snapshot(&mut waiting_out, &StyleContext::plain(), &waiting, None)
+        .expect("waiting");
     let waiting_text = String::from_utf8(waiting_out).expect("utf8");
     let waiting_plain = strip_ansi(&waiting_text);
-    assert!(waiting_plain.contains("  state: WAITING_FOR_ACCOUNTING (local-only)"));
+    // Pseudo states carry no glyph or color but still lead the verdict line.
     assert!(
-        waiting_plain
-            .contains("  note: job just disappeared from squeue and has not appeared in sacct yet")
+        waiting_plain.starts_with("Job 12345  WAITING_FOR_ACCOUNTING  (local-only)\n"),
+        "{waiting_plain}"
     );
+    assert_eq!(
+        kv_value(&waiting_plain, "note").as_deref(),
+        Some("job just disappeared from squeue and has not appeared in sacct yet")
+    );
+    assert!(waiting_plain.contains("\nServices:\n  no service state recorded yet\n"));
     assert!(!waiting_plain.contains("pending reason:"));
     assert!(!waiting_plain.contains("eligible time:"));
     assert!(!waiting_plain.contains("start time:"));
@@ -1125,20 +1292,57 @@ fn writer_helpers_cover_status_stats_artifacts_and_verbose_inspect() {
         resume_dir: Some(PathBuf::from("/shared/runs/demo")),
     };
     let mut stats_out = Vec::new();
-    write_stats_snapshot(&mut stats_out, &stats).expect("stats");
+    write_stats_snapshot(&mut stats_out, &StyleContext::plain(), &stats).expect("stats");
     let stats_text = String::from_utf8(stats_out).expect("utf8");
-    assert!(stats_text.contains("collector 'gpu': available"));
+    let stats_lines = normalized_lines(&stats_text);
+    let has_line =
+        |predicate: &dyn Fn(&str) -> bool| stats_lines.iter().any(|line| predicate(line));
+    assert!(
+        stats_text.starts_with("Job 12345  * RUNNING  (squeue)  attempt 1\n"),
+        "{stats_text}"
+    );
+    assert_eq!(
+        kv_value(&stats_text, "stats source").as_deref(),
+        Some("sampler+sstat")
+    );
+    assert_eq!(kv_value(&stats_text, "resumed").as_deref(), Some("yes"));
+    assert_eq!(
+        kv_value(&stats_text, "resume dir").as_deref(),
+        Some("/shared/runs/demo")
+    );
+    assert!(
+        has_line(&|line| line.starts_with("gpu available 2026-04-05T10:00:10Z")),
+        "{stats_text}"
+    );
+    assert!(
+        !has_line(&|line| line.starts_with("slurm ")),
+        "{stats_text}"
+    );
     assert!(stats_text.contains(warning));
-    assert!(stats_text.find(warning) < stats_text.find("gpu snapshot:"));
-    assert!(stats_text.contains("attempt: 1"));
-    assert!(stats_text.contains("is resume: yes"));
-    assert!(stats_text.contains("resume dir: /shared/runs/demo"));
-    assert!(!stats_text.contains("collector 'slurm'"));
-    assert!(stats_text.contains("gpu snapshot: 2026-04-05T10:00:10Z"));
-    assert!(stats_text.contains("gpu node node01"));
-    assert!(stats_text.contains("first failure: service=trainer"));
-    assert!(stats_text.contains("gpu process: pid=4242"));
-    assert!(stats_text.contains("gpu count: 1"));
+    assert!(stats_text.find(warning) < stats_text.find("GPU snapshot"));
+    assert!(has_line(&|line| line == "GPU snapshot 2026-04-05T10:00:10Z"));
+    assert!(
+        has_line(&|line| line == "node01 1 87.0% 4096 / 8192 MiB"),
+        "{stats_text}"
+    );
+    assert_eq!(kv_value(&stats_text, "service").as_deref(), Some("trainer"));
+    assert!(
+        has_line(&|line| line.starts_with("4242 python") && line.ends_with("2048 MiB")),
+        "{stats_text}"
+    );
+    assert!(
+        has_line(&|line| line.starts_with("STEP NTASKS AVE CPU AVE RSS MAX RSS GPUS GPU UTIL")),
+        "{stats_text}"
+    );
+    assert!(
+        has_line(&|line| line.starts_with("12345.0 1 00:00:03 128M 256M 1 87 4096M")),
+        "{stats_text}"
+    );
+    // Available stats keep the reason as plain context rather than a warning.
+    assert_eq!(
+        kv_value(&stats_text, "stats reason").as_deref(),
+        Some("ignored once available")
+    );
 
     let mut csv_out = Vec::new();
     write_stats_snapshot_csv(&mut csv_out, &stats).expect("csv");
@@ -1190,10 +1394,20 @@ fn writer_helpers_cover_status_stats_artifacts_and_verbose_inspect() {
         resume_dir: None,
     };
     let mut unavailable_out = Vec::new();
-    write_stats_snapshot(&mut unavailable_out, &unavailable_stats).expect("stats");
+    write_stats_snapshot(
+        &mut unavailable_out,
+        &StyleContext::plain(),
+        &unavailable_stats,
+    )
+    .expect("stats");
     let unavailable_text = String::from_utf8(unavailable_out).expect("utf8");
-    assert!(unavailable_text.contains("stats reason: job is pending"));
-    assert!(!unavailable_text.contains("step: "));
+    assert!(unavailable_text.starts_with("Job 12345  o PENDING  (squeue)\n"));
+    assert_eq!(
+        kv_value(&unavailable_text, "stats reason").as_deref(),
+        Some("job is pending")
+    );
+    assert!(!unavailable_text.contains("\nSteps:\n"));
+    assert!(!unavailable_text.contains("\nTelemetry:\n"));
 
     let mut unavailable_csv = Vec::new();
     write_stats_snapshot_csv(&mut unavailable_csv, &unavailable_stats).expect("csv");
@@ -1271,15 +1485,45 @@ fn writer_helpers_cover_status_stats_artifacts_and_verbose_inspect() {
         }],
     };
     let mut inspect_out = Vec::new();
-    write_plan_inspect_verbose(&mut inspect_out, &plan_model, &plan, None).expect("inspect");
+    write_plan_inspect_verbose(
+        &mut inspect_out,
+        &StyleContext::plain(),
+        &plan_model,
+        &plan,
+        None,
+    )
+    .expect("inspect");
     let inspect_text = String::from_utf8(inspect_out).expect("utf8");
-    assert!(inspect_text.contains("execution form: shell"));
-    assert!(inspect_text.contains("depends_on: db(service_healthy)"));
+    assert!(inspect_text.starts_with("Plan: demo\n"), "{inspect_text}");
+    assert!(inspect_text.contains("\nServices:\n"));
     assert!(
-        inspect_text
-            .contains("readiness: http http://127.0.0.1:8000/health (status 200 timeout 30s)")
+        inspect_text.contains("\nService svc/name\n"),
+        "{inspect_text}"
     );
-    assert!(inspect_text.contains("rebuild reason: prepare.mounts are present"));
+    for (key, value) in [
+        ("execution form", "shell"),
+        ("depends_on", "db(service_healthy)"),
+        (
+            "readiness",
+            "http http://127.0.0.1:8000/health (status 200 timeout 30s)",
+        ),
+        ("rebuild reason", "prepare.mounts are present"),
+        (
+            "reuse policy",
+            "rebuild on prepare because prepare.mounts are present",
+        ),
+        ("base cache state", "cache miss"),
+    ] {
+        assert_eq!(
+            kv_value(&inspect_text, key).as_deref(),
+            Some(value),
+            "{key}:\n{inspect_text}"
+        );
+    }
+    // Multi-line blocks stay indented under their service.
+    assert!(inspect_text.contains("\n  mounts:\n    - "));
+    assert!(inspect_text.contains("\n    - ./app:/workspace\n  environment:\n    - TOKEN\n"));
+    assert!(inspect_text.contains("  effective srun args:\n    srun \\\n"));
 }
 
 #[test]
@@ -1306,11 +1550,6 @@ fn service_step_geometry_preserves_exact_placement_mode_labels() {
 
 #[test]
 fn helper_functions_cover_remaining_formatting_paths() {
-    assert_eq!(display_stats_value(""), "unknown");
-    assert_eq!(display_stats_value("5"), "5");
-    assert_eq!(display_optional_stats_value(None), "unknown");
-    assert_eq!(display_optional_stats_value(Some("")), "unknown");
-    assert_eq!(display_optional_stats_value(Some("x")), "x");
     assert_eq!(
         execution_form_label(&ExecutionSpec::ImageDefault),
         "image-default"
@@ -1572,9 +1811,22 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
     };
 
     let mut inventory_text = Vec::new();
-    write_job_inventory_scan(&mut inventory_text, &scan, true).expect("write inventory text");
+    write_job_inventory_scan(&mut inventory_text, &StyleContext::plain(), &scan, true)
+        .expect("write inventory text");
     let inventory_text = String::from_utf8(inventory_text).expect("inventory UTF-8");
-    assert!(inventory_text.contains(" size=2.0 KiB\n"));
+    let inventory_lines = normalized_lines(&inventory_text);
+    assert!(
+        inventory_lines
+            .iter()
+            .any(|line| line.starts_with("JOB KIND COMPOSE AGE") && line.ends_with(" DISK")),
+        "{inventory_text}"
+    );
+    assert!(
+        inventory_lines
+            .iter()
+            .any(|line| line.contains("12345 ") && line.ends_with(" 2.0 KiB")),
+        "{inventory_text}"
+    );
 
     let mut cleanup_text = Vec::new();
     write_cleanup_report(&mut cleanup_text, &cleanup, true).expect("write cleanup text");
@@ -1592,7 +1844,7 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
         StatsOutputFormat::Json
     );
 
-    print_status_snapshot(&status).expect("print status snapshot");
+    print_status_snapshot(&status, Some(" -f compose.yaml")).expect("print status snapshot");
     print_stats_snapshot(&stats).expect("print stats snapshot");
     print_artifact_export_report(&artifact_report).expect("print artifact export report");
     print_plan_inspect_verbose_with_profile(&plan, &runtime, None).expect("print verbose inspect");
@@ -1628,34 +1880,42 @@ fn run_command_covers_success_and_error_arms() {
         "#!/bin/bash\nset -euo pipefail\necho 'denied' >&2\nexit 1\n",
     );
 
-    run_command(Commands::Validate {
-        file: Some(compose.clone()),
-        strict_env: false,
-        format: None,
-    })
+    run_command_with_file(
+        Commands::Validate {
+            strict_env: false,
+            format: None,
+        },
+        Some(compose.clone()),
+    )
     .expect("validate");
-    run_command(Commands::Render {
-        file: Some(compose.clone()),
-        output: None,
-        annotate: false,
-        format: None,
-    })
+    run_command_with_file(
+        Commands::Render {
+            output: None,
+            annotate: false,
+            format: None,
+        },
+        Some(compose.clone()),
+    )
     .expect("render stdout");
     let rendered = tmpdir.path().join("rendered.sbatch");
-    run_command(Commands::Render {
-        file: Some(compose.clone()),
-        output: Some(rendered.clone()),
-        annotate: false,
-        format: None,
-    })
+    run_command_with_file(
+        Commands::Render {
+            output: Some(rendered.clone()),
+            annotate: false,
+            format: None,
+        },
+        Some(compose.clone()),
+    )
     .expect("render file");
     assert!(rendered.exists());
-    let render_err = run_command(Commands::Render {
-        file: Some(compose.clone()),
-        output: Some(tmpdir.path().join("missing-parent/rendered.sbatch")),
-        annotate: false,
-        format: None,
-    })
+    let render_err = run_command_with_file(
+        Commands::Render {
+            output: Some(tmpdir.path().join("missing-parent/rendered.sbatch")),
+            annotate: false,
+            format: None,
+        },
+        Some(compose.clone()),
+    )
     .expect_err("render write failure");
     assert!(
         render_err
@@ -1663,163 +1923,180 @@ fn run_command_covers_success_and_error_arms() {
             .contains("failed to write rendered script")
     );
 
-    run_command(Commands::Prepare {
-        file: Some(compose.clone()),
-        enroot_bin: enroot.display().to_string(),
-        apptainer_bin: "apptainer".into(),
-        singularity_bin: "singularity".into(),
-        huggingface_cli_bin: "huggingface-cli".into(),
-        keep_failed_prep: false,
-        force_rebuild: true,
-        format: None,
-    })
-    .expect("prepare");
-
-    let err = run_command(Commands::Preflight {
-        file: Some(compose.clone()),
-        strict: true,
-        fs_probes: false,
-        format: None,
-        enroot_bin: enroot.display().to_string(),
-        apptainer_bin: "apptainer".into(),
-        singularity_bin: "singularity".into(),
-        sbatch_bin: sbatch_ok.display().to_string(),
-        scancel_bin: "scancel".into(),
-        srun_bin: srun.display().to_string(),
-        scontrol_bin: "scontrol".into(),
-    })
-    .expect_err("strict warnings");
-    assert!(err.to_string().contains("preflight reported warnings"));
-    run_command(Commands::Preflight {
-        file: Some(compose.clone()),
-        strict: false,
-        fs_probes: false,
-        format: None,
-        enroot_bin: enroot.display().to_string(),
-        apptainer_bin: "apptainer".into(),
-        singularity_bin: "singularity".into(),
-        sbatch_bin: sbatch_ok.display().to_string(),
-        scancel_bin: "scancel".into(),
-        srun_bin: srun.display().to_string(),
-        scontrol_bin: "scontrol".into(),
-    })
-    .expect("non-strict preflight");
-
-    run_command(Commands::Inspect {
-        file: Some(compose.clone()),
-        tree: false,
-        dependencies: false,
-        dependencies_format: hpc_compose::cli::DependencyOutputFormat::Text,
-        format: None,
-    })
-    .expect("inspect");
-
-    let err = run_command(Commands::Up {
-        launch: RuntimeLaunchArgs {
-            file: Some(compose.clone()),
+    run_command_with_file(
+        Commands::Prepare {
             enroot_bin: enroot.display().to_string(),
             apptainer_bin: "apptainer".into(),
             singularity_bin: "singularity".into(),
             huggingface_cli_bin: "huggingface-cli".into(),
             keep_failed_prep: false,
-            skip_prepare: true,
-            force_rebuild: false,
-            no_preflight: true,
+            force_rebuild: true,
+            format: None,
         },
-        prepare_verbose: false,
-        script_out: None,
-        sbatch_bin: sbatch_fail.display().to_string(),
-        srun_bin: srun.display().to_string(),
-        squeue_bin: "squeue".into(),
-        sacct_bin: "sacct".into(),
-        local: false,
-        allow_resume_changes: false,
-        resume_diff_only: false,
-        dry_run: false,
-        detach: true,
-        watch_queue: false,
-        queue_warn_after: None,
-        watch_mode: WatchMode::Auto,
-        hold_on_exit: HoldOnExit::Failure,
-        format: None,
-        print_endpoints: false,
-        metrics_interval: None,
-        no_metrics: false,
-        remote: None,
-        remote_install: RemoteInstallMode::Auto,
-    })
+        Some(compose.clone()),
+    )
+    .expect("prepare");
+
+    let err = run_command_with_file(
+        Commands::Preflight {
+            strict: true,
+            fs_probes: false,
+            format: None,
+            enroot_bin: enroot.display().to_string(),
+            apptainer_bin: "apptainer".into(),
+            singularity_bin: "singularity".into(),
+            sbatch_bin: sbatch_ok.display().to_string(),
+            scancel_bin: "scancel".into(),
+            srun_bin: srun.display().to_string(),
+            scontrol_bin: "scontrol".into(),
+        },
+        Some(compose.clone()),
+    )
+    .expect_err("strict warnings");
+    assert!(err.to_string().contains("preflight reported warnings"));
+    run_command_with_file(
+        Commands::Preflight {
+            strict: false,
+            fs_probes: false,
+            format: None,
+            enroot_bin: enroot.display().to_string(),
+            apptainer_bin: "apptainer".into(),
+            singularity_bin: "singularity".into(),
+            sbatch_bin: sbatch_ok.display().to_string(),
+            scancel_bin: "scancel".into(),
+            srun_bin: srun.display().to_string(),
+            scontrol_bin: "scontrol".into(),
+        },
+        Some(compose.clone()),
+    )
+    .expect("non-strict preflight");
+
+    run_command_with_file(
+        Commands::Inspect {
+            tree: false,
+            dependencies: false,
+            dependencies_format: hpc_compose::cli::DependencyOutputFormat::Text,
+            format: None,
+        },
+        Some(compose.clone()),
+    )
+    .expect("inspect");
+
+    let err = run_command_with_file(
+        Commands::Up {
+            launch: RuntimeLaunchArgs {
+                enroot_bin: enroot.display().to_string(),
+                apptainer_bin: "apptainer".into(),
+                singularity_bin: "singularity".into(),
+                huggingface_cli_bin: "huggingface-cli".into(),
+                keep_failed_prep: false,
+                skip_prepare: true,
+                force_rebuild: false,
+                no_preflight: true,
+            },
+            prepare_verbose: false,
+            script_out: None,
+            sbatch_bin: sbatch_fail.display().to_string(),
+            srun_bin: srun.display().to_string(),
+            squeue_bin: "squeue".into(),
+            sacct_bin: "sacct".into(),
+            local: false,
+            allow_resume_changes: false,
+            resume_diff_only: false,
+            dry_run: false,
+            detach: true,
+            watch_queue: false,
+            queue_warn_after: None,
+            watch_mode: WatchMode::Auto,
+            hold_on_exit: HoldOnExit::Failure,
+            format: None,
+            print_endpoints: false,
+            metrics_interval: None,
+            no_metrics: false,
+            yes: false,
+            remote: None,
+            remote_install: RemoteInstallMode::Auto,
+        },
+        Some(compose.clone()),
+    )
     .expect_err("sbatch fail");
     assert!(err.to_string().contains("sbatch failed"));
 
-    run_command(Commands::Up {
-        launch: RuntimeLaunchArgs {
-            file: Some(compose.clone()),
-            enroot_bin: enroot.display().to_string(),
-            apptainer_bin: "apptainer".into(),
-            singularity_bin: "singularity".into(),
-            huggingface_cli_bin: "huggingface-cli".into(),
-            keep_failed_prep: false,
-            skip_prepare: true,
-            force_rebuild: false,
-            no_preflight: false,
+    run_command_with_file(
+        Commands::Up {
+            launch: RuntimeLaunchArgs {
+                enroot_bin: enroot.display().to_string(),
+                apptainer_bin: "apptainer".into(),
+                singularity_bin: "singularity".into(),
+                huggingface_cli_bin: "huggingface-cli".into(),
+                keep_failed_prep: false,
+                skip_prepare: true,
+                force_rebuild: false,
+                no_preflight: false,
+            },
+            prepare_verbose: false,
+            script_out: Some(tmpdir.path().join("submit.sbatch")),
+            sbatch_bin: sbatch_ok.display().to_string(),
+            srun_bin: srun.display().to_string(),
+            squeue_bin: "squeue".into(),
+            sacct_bin: "sacct".into(),
+            local: false,
+            allow_resume_changes: false,
+            resume_diff_only: false,
+            dry_run: false,
+            detach: true,
+            watch_queue: false,
+            queue_warn_after: None,
+            watch_mode: WatchMode::Auto,
+            hold_on_exit: HoldOnExit::Failure,
+            format: None,
+            print_endpoints: false,
+            metrics_interval: None,
+            no_metrics: false,
+            yes: false,
+            remote: None,
+            remote_install: RemoteInstallMode::Auto,
         },
-        prepare_verbose: false,
-        script_out: Some(tmpdir.path().join("submit.sbatch")),
-        sbatch_bin: sbatch_ok.display().to_string(),
-        srun_bin: srun.display().to_string(),
-        squeue_bin: "squeue".into(),
-        sacct_bin: "sacct".into(),
-        local: false,
-        allow_resume_changes: false,
-        resume_diff_only: false,
-        dry_run: false,
-        detach: true,
-        watch_queue: false,
-        queue_warn_after: None,
-        watch_mode: WatchMode::Auto,
-        hold_on_exit: HoldOnExit::Failure,
-        format: None,
-        print_endpoints: false,
-        metrics_interval: None,
-        no_metrics: false,
-        remote: None,
-        remote_install: RemoteInstallMode::Auto,
-    })
+        Some(compose.clone()),
+    )
     .expect("submit");
-    run_command(Commands::Up {
-        launch: RuntimeLaunchArgs {
-            file: Some(compose.clone()),
-            enroot_bin: enroot.display().to_string(),
-            apptainer_bin: "apptainer".into(),
-            singularity_bin: "singularity".into(),
-            huggingface_cli_bin: "huggingface-cli".into(),
-            keep_failed_prep: false,
-            skip_prepare: true,
-            force_rebuild: false,
-            no_preflight: true,
+    run_command_with_file(
+        Commands::Up {
+            launch: RuntimeLaunchArgs {
+                enroot_bin: enroot.display().to_string(),
+                apptainer_bin: "apptainer".into(),
+                singularity_bin: "singularity".into(),
+                huggingface_cli_bin: "huggingface-cli".into(),
+                keep_failed_prep: false,
+                skip_prepare: true,
+                force_rebuild: false,
+                no_preflight: true,
+            },
+            prepare_verbose: false,
+            script_out: Some(tmpdir.path().join("submit-no-id.sbatch")),
+            sbatch_bin: no_id_sbatch.display().to_string(),
+            srun_bin: srun.display().to_string(),
+            squeue_bin: "squeue".into(),
+            sacct_bin: "sacct".into(),
+            local: false,
+            allow_resume_changes: false,
+            resume_diff_only: false,
+            dry_run: false,
+            detach: true,
+            watch_queue: false,
+            queue_warn_after: None,
+            watch_mode: WatchMode::Auto,
+            hold_on_exit: HoldOnExit::Failure,
+            format: None,
+            print_endpoints: false,
+            metrics_interval: None,
+            no_metrics: false,
+            yes: false,
+            remote: None,
+            remote_install: RemoteInstallMode::Auto,
         },
-        prepare_verbose: false,
-        script_out: Some(tmpdir.path().join("submit-no-id.sbatch")),
-        sbatch_bin: no_id_sbatch.display().to_string(),
-        srun_bin: srun.display().to_string(),
-        squeue_bin: "squeue".into(),
-        sacct_bin: "sacct".into(),
-        local: false,
-        allow_resume_changes: false,
-        resume_diff_only: false,
-        dry_run: false,
-        detach: true,
-        watch_queue: false,
-        queue_warn_after: None,
-        watch_mode: WatchMode::Auto,
-        hold_on_exit: HoldOnExit::Failure,
-        format: None,
-        print_endpoints: false,
-        metrics_interval: None,
-        no_metrics: false,
-        remote: None,
-        remote_install: RemoteInstallMode::Auto,
-    })
+        Some(compose.clone()),
+    )
     .expect("submit without id");
 
     run_command(Commands::Cache {
@@ -1836,83 +2113,115 @@ fn run_command_covers_success_and_error_arms() {
         },
     })
     .expect("cache list empty");
-    run_command(Commands::Cache {
-        command: CacheCommands::Inspect {
-            file: Some(compose.clone()),
-            service: Some("app".into()),
-            format: None,
+    run_command_with_file(
+        Commands::Cache {
+            command: CacheCommands::Inspect {
+                service: Some("app".into()),
+                format: None,
+            },
         },
-    })
+        Some(compose.clone()),
+    )
     .expect("cache inspect");
-    let err = run_command(Commands::Cache {
-        command: CacheCommands::Prune {
-            file: None,
-            cache_dir: Some(cache_dir.clone()),
-            age: None,
-            all_unused: true,
-            yes: false,
-            format: None,
+    let err = run_command_with_file(
+        Commands::Cache {
+            command: CacheCommands::Prune {
+                cache_dir: Some(cache_dir.clone()),
+                age: None,
+                all_unused: true,
+                dry_run: false,
+                yes: false,
+                format: None,
+            },
         },
-    })
+        None,
+    )
     .expect_err("missing file");
     assert!(err.to_string().contains("--all-unused requires -f/--file"));
-    let err = run_command(Commands::Cache {
-        command: CacheCommands::Prune {
-            file: Some(compose.clone()),
-            cache_dir: Some(cache_dir.clone()),
-            age: Some(7),
-            all_unused: true,
-            yes: false,
-            format: None,
+    let err = run_command_with_file(
+        Commands::Cache {
+            command: CacheCommands::Prune {
+                cache_dir: Some(cache_dir.clone()),
+                age: Some(7),
+                all_unused: true,
+                dry_run: false,
+                yes: false,
+                format: None,
+            },
         },
-    })
+        Some(compose.clone()),
+    )
     .expect_err("conflicting strategies");
     assert!(
         err.to_string()
             .contains("cache prune accepts only one strategy at a time")
     );
-    run_command(Commands::Cache {
-        command: CacheCommands::Prune {
-            file: None,
-            cache_dir: Some(cache_dir),
-            age: Some(999),
-            all_unused: false,
-            yes: true,
-            format: None,
+    run_command_with_file(
+        Commands::Cache {
+            command: CacheCommands::Prune {
+                cache_dir: Some(cache_dir),
+                age: Some(999),
+                all_unused: false,
+                dry_run: false,
+                yes: true,
+                format: None,
+            },
         },
-    })
+        None,
+    )
     .expect("prune age");
-    run_command(Commands::Cache {
-        command: CacheCommands::Prune {
-            file: Some(compose.clone()),
-            cache_dir: None,
-            age: None,
-            all_unused: true,
-            yes: true,
-            format: None,
+    run_command_with_file(
+        Commands::Cache {
+            command: CacheCommands::Prune {
+                cache_dir: None,
+                age: None,
+                all_unused: true,
+                dry_run: false,
+                yes: true,
+                format: None,
+            },
         },
-    })
+        Some(compose.clone()),
+    )
     .expect("prune all unused");
 
-    run_command(Commands::Cancel {
-        file: Some(compose.clone()),
-        job_id: Some("12345".into()),
-        scancel_bin: scancel_ok.display().to_string(),
-        purge_cache: false,
-        no_export: false,
-        yes: false,
-        format: None,
-    })
+    // 12345 has no tracked record for this compose file, so cancelling it
+    // needs explicit confirmation (a typo would otherwise scancel a stranger's
+    // job); without a terminal that is a usage error.
+    let untracked = run_command_with_file(
+        Commands::Cancel {
+            job_id: Some("12345".into()),
+            scancel_bin: scancel_ok.display().to_string(),
+            remote: hpc_compose::cli::RemoteArgs { remote: None },
+            yes: false,
+            format: None,
+        },
+        Some(compose.clone()),
+    )
+    .expect_err("untracked cancel requires --yes");
+    assert!(untracked.to_string().contains("requires --yes"));
+    assert_eq!(hpc_compose::exit::exit_code_for(&untracked), 2);
+    run_command_with_file(
+        Commands::Cancel {
+            job_id: Some("12345".into()),
+            scancel_bin: scancel_ok.display().to_string(),
+            remote: hpc_compose::cli::RemoteArgs { remote: None },
+            yes: true,
+            format: None,
+        },
+        Some(compose.clone()),
+    )
     .expect("cancel ok");
-    let cancel_err = run_command(Commands::Cancel {
-        file: Some(compose.clone()),
-        job_id: Some("12345".into()),
-        scancel_bin: scancel_fail.display().to_string(),
-        purge_cache: false,
-        no_export: false,
-        yes: false,
-        format: None,
-    })
+    let cancel_err = run_command_with_file(
+        Commands::Cancel {
+            job_id: Some("12345".into()),
+            scancel_bin: scancel_fail.display().to_string(),
+            remote: hpc_compose::cli::RemoteArgs { remote: None },
+            yes: true,
+            format: None,
+        },
+        Some(compose.clone()),
+    )
     .expect_err("cancel fail");
     assert!(
         cancel_err
@@ -2015,17 +2324,30 @@ fn write_status_snapshot_omits_window_for_non_restart_or_legacy_state() {
         resume_dir: None,
     };
     let mut status_out = Vec::new();
-    write_status_snapshot(&mut status_out, &status).expect("status");
+    write_status_snapshot(&mut status_out, &StyleContext::plain(), &status, None).expect("status");
     let status_text = String::from_utf8(status_out).expect("utf8");
+    let policies: Vec<String> = status_text
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("failure policy:"))
+        .map(|value| value.trim().to_string())
+        .collect();
+    // Neither a non-restart policy nor legacy state without window fields
+    // renders a restart window.
+    assert_eq!(policies, ["ignore", "restart_on_failure"], "{status_text}");
+    assert!(!status_text.contains("window"), "{status_text}");
+    let lines = normalized_lines(&status_text);
     assert!(
-        status_text
-            .contains("  state service 'ignore': failure_policy=ignore restarts=0/0 last_exit=42")
+        lines
+            .iter()
+            .any(|line| line.starts_with("ignore failed ") && line.contains(" 42 0 ")),
+        "{status_text}"
     );
-    assert!(status_text.contains(
-        "  state service 'legacy': failure_policy=restart_on_failure restarts=1/3 last_exit=17"
-    ));
-    assert!(!status_text.contains("window=0/0@0s"));
-    assert!(!status_text.contains("window=unknown/unknown@unknowns"));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("legacy failed ") && line.contains(" 17 1/3 ")),
+        "{status_text}"
+    );
 }
 
 #[test]
@@ -2058,7 +2380,13 @@ services:
     let plan = crate::commands::load::load_plan_from_path(&compose).expect("plan");
     let runtime_plan = hpc_compose::runtime_plan::build_runtime_plan(&plan);
     let mut out = Vec::new();
-    write_plan_inspect_tree(&mut out, &plan, &runtime_plan).expect("tree");
+    write_plan_inspect_tree(
+        &mut out,
+        &StyleContext::for_test(false, true),
+        &plan,
+        &runtime_plan,
+    )
+    .expect("tree");
     let text = String::from_utf8(out).expect("utf8");
     let lines: Vec<&str> = text.lines().collect();
 
@@ -2074,6 +2402,19 @@ services:
             .any(|line| line.starts_with("        └── ") && line.contains("grandchild")),
         "{text}"
     );
+
+    // ASCII terminals get same-width connectors, so indentation is identical.
+    let mut ascii = Vec::new();
+    write_plan_inspect_tree(&mut ascii, &StyleContext::plain(), &plan, &runtime_plan)
+        .expect("ascii tree");
+    let ascii = String::from_utf8(ascii).expect("utf8");
+    assert!(
+        ascii
+            .lines()
+            .any(|line| line.starts_with("        \\-- ") && line.contains("grandchild")),
+        "{ascii}"
+    );
+    assert!(ascii.is_ascii(), "{ascii}");
 }
 
 #[test]
@@ -2108,10 +2449,11 @@ fn csv_field_and_format_tres_map_quote_and_join() {
 }
 
 #[test]
-fn display_optional_f64_formats_to_six_decimals_or_dash() {
-    assert_eq!(display_optional_f64(None), "-");
-    assert_eq!(display_optional_f64(Some(1.5)), "1.500000");
-    assert_eq!(display_optional_f64(Some(0.0)), "0.000000");
+fn csv_floats_keep_six_decimals_while_text_uses_two() {
+    assert_eq!(format_optional_f64(None), None);
+    assert_eq!(format_optional_f64(Some(1.5)).as_deref(), Some("1.500000"));
+    assert_eq!(format_optional_f64(Some(0.0)).as_deref(), Some("0.000000"));
+    assert_eq!(format_decimal(1.5), "1.50");
 }
 
 #[test]
@@ -2536,4 +2878,332 @@ fn smoke_test_and_mpi_smoke_output_render_text_and_json_branches() {
     assert!(rendered.contains("service log:\nrank 0 failed\n"));
     assert!(rendered.contains("  mpi_ranks: passed (ok)\n"));
     assert!(rendered.contains("  fabric: skipped (not enabled)\n"));
+}
+
+#[test]
+fn ps_and_array_tables_end_with_a_newline() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let plan = RuntimePlan {
+        name: "demo".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: crate::spec::RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![runtime_service(
+            ImageSource::Remote("docker://redis:7".into()),
+            tmpdir.path().join("prepared.sqsh"),
+            None,
+        )],
+    };
+    let scheduler = SchedulerStatus {
+        state: "RUNNING".into(),
+        source: SchedulerSource::Squeue,
+        terminal: false,
+        failed: false,
+        detail: None,
+    };
+    let ps = hpc_compose::job::PsSnapshot {
+        record: submission_record(tmpdir.path(), &plan, "12345"),
+        scheduler,
+        queue_diagnostics: None,
+        log_dir: tmpdir.path().join(".hpc-compose/12345/logs"),
+        services: Vec::new(),
+        attempt: None,
+        is_resume: None,
+        resume_dir: None,
+    };
+    let mut out = Vec::new();
+    write_ps_snapshot(&mut out, &StyleContext::plain(), &ps, false, None).expect("ps");
+    let rendered = String::from_utf8(out).expect("utf8");
+    assert!(rendered.ends_with('\n'), "ps table must end with a newline");
+
+    let array = hpc_compose::job::ArrayStatusSnapshot {
+        available: true,
+        reason: None,
+        parent_job_id: "12345".into(),
+        filtered_task_id: None,
+        tasks: vec![hpc_compose::job::ArrayTaskStatus {
+            task_id: Some(0),
+            job_id_raw: "12345_0".into(),
+            state: "COMPLETED".into(),
+            exit_code: Some("0:0".into()),
+            elapsed_seconds: None,
+            elapsed: None,
+            reason: None,
+            source: SchedulerSource::Sacct,
+        }],
+        state_counts: BTreeMap::from([("COMPLETED".to_string(), 1)]),
+        rerun_array: None,
+    };
+    let mut out = Vec::new();
+    write_array_status(&mut out, &StyleContext::plain(), &array).expect("array");
+    let rendered = String::from_utf8(out).expect("utf8");
+    assert!(
+        rendered.ends_with('\n'),
+        "array table must end with a newline"
+    );
+}
+
+#[test]
+fn plan_inspect_reports_the_configured_runtime_backend() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let plan = RuntimePlan {
+        name: "demo".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: crate::spec::RuntimeConfig {
+            backend: crate::spec::RuntimeBackend::Apptainer,
+            ..crate::spec::RuntimeConfig::default()
+        },
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![runtime_service(
+            ImageSource::Remote("docker://redis:7".into()),
+            tmpdir.path().join("prepared.sif"),
+            None,
+        )],
+    };
+    let mut out = Vec::new();
+    write_plan_inspect(&mut out, &StyleContext::plain(), &plan).expect("inspect");
+    let rendered = String::from_utf8(out).expect("utf8");
+    assert_eq!(
+        kv_value(&rendered, "runtime").as_deref(),
+        Some("apptainer"),
+        "inspect must report the real backend:\n{rendered}"
+    );
+}
+
+/// Lines with runs of whitespace collapsed, so table assertions do not depend
+/// on column widths.
+fn normalized_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+/// Value of the first aligned `key:  value` line, with surrounding padding
+/// removed, so assertions do not depend on the key column width.
+fn kv_value(text: &str, key: &str) -> Option<String> {
+    let prefix = format!("{key}:");
+    text.lines().find_map(|line| {
+        line.trim_start()
+            .strip_prefix(&prefix)
+            .map(|value| value.trim().to_string())
+    })
+}
+
+#[test]
+fn submit_result_is_one_headline_with_aligned_paths() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache = safe_cache_dir();
+    let compose = write_valid_compose(tmpdir.path(), cache.path());
+    let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
+    let record = submission_record(tmpdir.path(), &plan, "12345");
+    let latest = tmpdir.path().join(".hpc-compose/latest.json");
+    let script = tmpdir.path().join("job.sbatch");
+    let tracked = SubmitResult {
+        plan: &plan,
+        script_path: &script,
+        record: Some(&record),
+        tracked_metadata_path: Some(&latest),
+        verb: "submitted",
+        command_context: "",
+    };
+    let render = |style: &StyleContext, result: &SubmitResult<'_>| {
+        let mut out = Vec::new();
+        write_submit_result(&mut out, style, result).expect("submit result");
+        String::from_utf8(out).expect("utf8")
+    };
+
+    let text = render(&StyleContext::plain(), &tracked);
+    assert!(
+        text.starts_with("+ Job 12345 submitted  (1 service)\n"),
+        "{text}"
+    );
+    assert_eq!(
+        kv_value(&text, "script"),
+        Some(script.display().to_string())
+    );
+    assert!(
+        kv_value(&text, "logs").is_some_and(|logs| logs.ends_with("/12345/logs/")),
+        "{text}"
+    );
+    assert_eq!(
+        kv_value(&text, "cache"),
+        Some(plan.cache_dir.display().to_string())
+    );
+    assert_eq!(kv_value(&text, "track"), Some(latest.display().to_string()));
+    // Slurm jobs log through sbatch; only local launches name a batch log.
+    assert!(kv_value(&text, "batch log").is_none(), "{text}");
+    assert!(!text.contains("Submitted batch job"));
+
+    let untracked = render(
+        &StyleContext::for_test(false, true),
+        &SubmitResult {
+            record: None,
+            tracked_metadata_path: None,
+            ..tracked
+        },
+    );
+    assert!(
+        untracked.starts_with("\u{2713} Job submitted  (1 service)\n"),
+        "{untracked}"
+    );
+    assert!(kv_value(&untracked, "logs").is_none());
+    assert!(kv_value(&untracked, "track").is_none());
+
+    let colored = render(&StyleContext::for_test(true, false), &tracked);
+    assert!(
+        colored.starts_with(
+            "\u{1b}[32m+\u{1b}[39m Job \u{1b}[1m12345\u{1b}[0m submitted  \u{1b}[2m(1 service)\u{1b}[0m\n"
+        ),
+        "{colored:?}"
+    );
+    assert_eq!(strip_ansi(&colored), text);
+}
+
+#[test]
+fn dry_run_result_names_the_skipped_step() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache = safe_cache_dir();
+    let compose = write_valid_compose(tmpdir.path(), cache.path());
+    let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
+    let script = tmpdir.path().join("job.sbatch");
+    for (local, headline) in [
+        (
+            false,
+            "+ Dry run: script rendered, sbatch submission skipped  (1 service)",
+        ),
+        (
+            true,
+            "+ Dry run: script rendered, local launch skipped  (1 service)",
+        ),
+    ] {
+        let mut out = Vec::new();
+        write_dry_run_result(&mut out, &StyleContext::plain(), &plan, &script, local)
+            .expect("dry run");
+        let text = String::from_utf8(out).expect("utf8");
+        assert_eq!(text.lines().next(), Some(headline));
+        assert_eq!(
+            kv_value(&text, "script"),
+            Some(script.display().to_string())
+        );
+        assert_eq!(
+            kv_value(&text, "cache"),
+            Some(plan.cache_dir.display().to_string())
+        );
+        // Only a Slurm submission has an allocation to summarize.
+        assert_eq!(text.contains("Allocation:"), !local, "{text}");
+        if !local {
+            assert_eq!(kv_value(&text, "nodes"), Some("1".to_string()));
+            assert_eq!(kv_value(&text, "services"), Some("1 (app)".to_string()));
+            assert_eq!(
+                kv_value(&text, "backend"),
+                Some(plan.runtime.backend.as_str().to_string())
+            );
+        }
+    }
+}
+
+#[test]
+fn allocation_summary_reports_requested_resources_and_cluster_defaults() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache = safe_cache_dir();
+    let compose = write_valid_compose(tmpdir.path(), cache.path());
+    let mut plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
+    plan.slurm.partition = None;
+    plan.slurm.mem = None;
+    plan.slurm.time = None;
+    plan.slurm.gpus = None;
+    plan.slurm.gpus_per_node = None;
+    plan.slurm.gres = None;
+    let rows: BTreeMap<_, _> = allocation_summary_rows(&plan).into_iter().collect();
+    assert_eq!(rows["partition"], "cluster default");
+    assert_eq!(rows["mem"], "cluster default");
+    assert_eq!(rows["time"], "cluster default");
+    assert_eq!(rows["gpus"], "none");
+
+    plan.slurm.partition = Some("gpu".into());
+    plan.slurm.nodes = Some(2);
+    plan.slurm.gpus_per_node = Some(4);
+    plan.slurm.mem = Some("64G".into());
+    plan.slurm.time = Some("02:00:00".into());
+    let rows: BTreeMap<_, _> = allocation_summary_rows(&plan).into_iter().collect();
+    assert_eq!(rows["partition"], "gpu");
+    assert_eq!(rows["nodes"], "2");
+    assert_eq!(rows["gpus"], "4 per node");
+    assert_eq!(rows["mem"], "64G");
+    assert_eq!(rows["time"], "02:00:00");
+}
+
+#[test]
+fn allocation_summary_lists_every_gpu_and_memory_request() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache = safe_cache_dir();
+    let compose = write_valid_compose(tmpdir.path(), cache.path());
+    let mut plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
+    plan.slurm.gpus = Some(8);
+    plan.slurm.gpus_per_node = Some(4);
+    plan.slurm.gpus_per_task = Some(1);
+    plan.slurm.gres = None;
+    plan.slurm.mem = None;
+    plan.slurm.mem_per_gpu = Some("40G".into());
+    plan.slurm.submit_args = Vec::new();
+    let rows: BTreeMap<_, _> = allocation_summary_rows(&plan).into_iter().collect();
+    assert_eq!(rows["gpus"], "8 total, 4 per node, 1 per task");
+    assert_eq!(rows["mem"], "40G per GPU");
+    assert!(!rows.contains_key("gres"));
+
+    // A GPU gres replaces the --gpus total in the rendered script.
+    plan.slurm.gres = Some("gpu:a100:2".into());
+    plan.slurm.gpus_per_node = None;
+    plan.slurm.gpus_per_task = None;
+    plan.slurm.mem_per_gpu = None;
+    plan.slurm.submit_args = vec!["--mem-per-cpu=2G".into()];
+    let rows: BTreeMap<_, _> = allocation_summary_rows(&plan).into_iter().collect();
+    assert_eq!(rows["gpus"], "gres gpu:a100:2");
+    assert_eq!(rows["mem"], "2G per CPU");
+
+    // A non-GPU gres gets its own row; the split `--mem-per-cpu VALUE` form
+    // is read too.
+    plan.slurm.gres = Some("nvme:1".into());
+    plan.slurm.gpus = None;
+    plan.slurm.mem = Some("64G".into());
+    plan.slurm.submit_args = vec!["--mem-per-cpu".into(), "3G".into()];
+    let rows: BTreeMap<_, _> = allocation_summary_rows(&plan).into_iter().collect();
+    assert_eq!(rows["gpus"], "none");
+    assert_eq!(rows["gres"], "nvme:1");
+    assert_eq!(rows["mem"], "64G, 3G per CPU");
+}
+
+#[test]
+fn interpolation_variables_render_as_a_table_with_human_sources() {
+    let vars = BTreeMap::from([
+        ("CACHE".to_string(), "/shared/cache".to_string()),
+        ("TOKEN".to_string(), "<redacted>".to_string()),
+    ]);
+    let sources = BTreeMap::from([
+        ("CACHE".to_string(), ValueSource::Compose),
+        ("TOKEN".to_string(), ValueSource::Secret),
+    ]);
+    let mut out = Vec::new();
+    write_interpolation_vars(&mut out, &StyleContext::plain(), &vars, &sources).expect("variables");
+    assert_eq!(
+        String::from_utf8(out).expect("utf8"),
+        concat!(
+            "VARIABLE  VALUE          SOURCE\n",
+            "CACHE     /shared/cache  compose .env\n",
+            "TOKEN     <redacted>     secret\n",
+        )
+    );
+
+    let mut empty = Vec::new();
+    write_interpolation_vars(
+        &mut empty,
+        &StyleContext::plain(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    )
+    .expect("empty variables");
+    assert_eq!(
+        String::from_utf8(empty).expect("utf8"),
+        "the compose file references no interpolation variables\n"
+    );
 }

@@ -45,6 +45,7 @@ pub(crate) fn run_cli_until_stdout_contains(
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout_file.reopen().expect("reopen stdout")))
         .stderr(Stdio::from(stderr_file.reopen().expect("reopen stderr")));
+    clear_global_option_env(&mut command);
     command.process_group(0);
 
     let mut child = command.spawn().expect("spawn cli");
@@ -103,6 +104,22 @@ fn wait_for_child_exit_without_reaping(pid: u32) {
     }
 }
 
+/// Environment defaults for global CLI options. Cleared for every spawned CLI
+/// so a developer's exported `HPC_COMPOSE_FILE` or `HPC_COMPOSE_OFFLINE` cannot
+/// change what a test exercises; tests that need one pass it explicitly.
+pub(crate) const GLOBAL_OPTION_ENV_VARS: &[&str] = &[
+    "HPC_COMPOSE_FILE",
+    "HPC_COMPOSE_PROFILE",
+    "HPC_COMPOSE_SETTINGS_FILE",
+    "HPC_COMPOSE_OFFLINE",
+];
+
+pub(crate) fn clear_global_option_env(command: &mut Command) {
+    for name in GLOBAL_OPTION_ENV_VARS {
+        command.env_remove(name);
+    }
+}
+
 fn run_cli_inner(cwd: &Path, args: &[&str], envs: &[(&str, &str)], stdin: Option<&str>) -> Output {
     const CLI_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -113,7 +130,9 @@ fn run_cli_inner(cwd: &Path, args: &[&str], envs: &[(&str, &str)], stdin: Option
         .current_dir(cwd)
         .args(args)
         .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.05")
-        .env("HPC_COMPOSE_INTERNAL_POLL_MS", "40")
+        .env("HPC_COMPOSE_INTERNAL_POLL_MS", "40");
+    clear_global_option_env(&mut command);
+    command
         .stdin(if stdin.is_some() {
             Stdio::piped()
         } else {
@@ -268,6 +287,65 @@ pub(crate) fn stdout_text(output: &Output) -> String {
 
 pub(crate) fn stderr_text(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).to_string()
+}
+
+/// Value of the first aligned `key:  value` line in human output, with the
+/// alignment padding removed, so assertions do not depend on key widths.
+pub(crate) fn kv_value(text: &str, key: &str) -> Option<String> {
+    let prefix = format!("{key}:");
+    text.lines().find_map(|line| {
+        line.trim_start()
+            .strip_prefix(&prefix)
+            .map(|value| value.trim().to_string())
+    })
+}
+
+/// Human output lines with whitespace runs collapsed, so table rows can be
+/// asserted independently of column widths.
+pub(crate) fn normalized_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+/// Whether any whitespace-normalized line of `text` equals `expected`.
+pub(crate) fn has_normalized_line(text: &str, expected: &str) -> bool {
+    normalized_lines(text).iter().any(|line| line == expected)
+}
+
+/// Whether any whitespace-normalized line of `text` starts with `prefix`.
+pub(crate) fn has_normalized_line_prefix(text: &str, prefix: &str) -> bool {
+    normalized_lines(text)
+        .iter()
+        .any(|line| line.starts_with(prefix))
+}
+
+/// The submission headline printed by `up`/`run`, accepting either glyph set
+/// (`✓` on UTF-8 terminals, `+` otherwise).
+pub(crate) fn submitted_headline(text: &str, job_id: &str) -> bool {
+    let headline = format!(" Job {job_id} submitted  (");
+    text.lines().any(|line| {
+        (line.starts_with('\u{2713}') || line.starts_with('+')) && line.contains(&headline)
+    })
+}
+
+/// Asserts the text-mode submission contract: raw `sbatch` chatter on stderr,
+/// one result headline for `job_id` on stdout.
+pub(crate) fn assert_submitted(output: &Output, job_id: &str) {
+    let stdout = stdout_text(output);
+    let stderr = stderr_text(output);
+    assert!(
+        stderr.contains(&format!("Submitted batch job {job_id}")),
+        "raw sbatch output belongs on stderr:\n{stderr}"
+    );
+    assert!(
+        !stdout.contains("Submitted batch job"),
+        "raw sbatch output must not reach stdout:\n{stdout}"
+    );
+    assert!(
+        submitted_headline(&stdout, job_id),
+        "missing submission headline for {job_id}:\n{stdout}"
+    );
 }
 
 pub(crate) fn assert_success(output: &Output) {

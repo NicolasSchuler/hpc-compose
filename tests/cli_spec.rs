@@ -338,7 +338,9 @@ fn explain_maps_fields_and_lines_in_both_directions() {
     assert!(!unknown.status.success());
     let unknown_stderr = stderr_text(&unknown);
     assert!(
-        unknown_stderr.contains("available sources"),
+        unknown_stderr.contains(
+            "error: no rendered lines map to spec field 'x-slurm.bogus'; did you mean 'x-slurm.nodes'? (available: "
+        ),
         "stderr: {unknown_stderr}"
     );
     assert!(
@@ -511,14 +513,61 @@ services:
         &["validate", "-f", compose.to_str().expect("path")],
     );
     assert_failure(&validate);
-    let stderr = stderr_text(&validate);
-    assert!(stderr.contains("unsupported hpc-compose spec version '2'"));
+    // Miette wraps the help text, so compare on whitespace-normalized output.
+    let stderr = stderr_text(&validate)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        stderr
+            .contains("unsupported hpc-compose spec version '2'; this build supports version '1'")
+    );
     assert!(stderr.contains("supports schema version 1 only"));
     assert!(stderr.contains("v1 accepts both `services` and `steps`"));
     // The rendered diagnostic may line-wrap the doc path, so assert on stable
     // substrings rather than the full (wrappable) path.
     assert!(stderr.contains("docker-compose"));
     assert!(stderr.contains("migration"));
+}
+
+#[test]
+fn json_format_reports_errors_as_one_ndjson_object_on_stderr() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let compose = write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        "version: \"2\"\nservices:\n  app:\n    image: redis:7\n",
+    );
+
+    let validate = run_cli(
+        tmpdir.path(),
+        &[
+            "validate",
+            "-f",
+            compose.to_str().expect("path"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(validate.status.code(), Some(2));
+    let stderr = stderr_text(&validate);
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    let error: Value = serde_json::from_str(stderr.trim()).expect("NDJSON error object");
+    assert_eq!(error["schema_version"], 1);
+    assert_eq!(error["level"], "error");
+    assert_eq!(error["code"], "hpc_compose::spec::unsupported_version");
+    assert_eq!(
+        error["message"],
+        "unsupported hpc-compose spec version '2'; this build supports version '1'"
+    );
+    assert!(
+        error["remediation"]
+            .as_str()
+            .expect("remediation")
+            .contains("https://nicolasschuler.github.io/hpc-compose/docker-compose-migration.html")
+    );
+    assert_eq!(error["exit_code"], 2);
+    assert!(error.get("causes").is_none());
 }
 
 #[test]
@@ -1224,9 +1273,11 @@ fn lint_fix_dry_run_preserves_exact_stdout() {
     );
 
     assert_eq!(dry.status.code(), Some(4));
+    // The diff names the file relative to the working directory, so the
+    // proposed patch applies with `git apply` from there.
     assert_eq!(
         stdout_text(&dry),
-        "WARN HPC001 service=app: service 'app' depends on 'redis' with service_started; this waits for launch, not the upstream readiness probe\n  field: services.app.depends_on.redis\n  recommendation: Use service_healthy to wait for the upstream readiness probe, or keep service_started if launch ordering alone is intentional. Use service_completed_successfully for one-shot dependencies.\nWARN HPC006 service=app: service 'app' depends on 'redis' without an explicit condition; it currently resolves to 'service_started'\n  field: services.app.depends_on.redis\n  recommendation: Make the condition explicit so author intent is unambiguous. `lint --fix` writes the current default for you.\nLimitations: 2 categories of undetermined comparisons, not counted as passed; use -v or --format json for details.\n\nProposed changes (--dry-run):\n--- lint --fix (proposed)\n+++ lint --fix (proposed)\nx-slurm:\n  time: '00:10:00'\nservices:\n  app:\n    image: redis:7\n    depends_on:\n-      - redis\n+      redis:\n+        condition: service_started\n  redis:\n    image: redis:7\n    readiness:\n      type: sleep\n      seconds: 1\n"
+        "WARN HPC001 service=app: service 'app' depends on 'redis' with service_started; this waits for launch, not the upstream readiness probe\n  field: services.app.depends_on.redis\n  recommendation: Use service_healthy to wait for the upstream readiness probe, or keep service_started if launch ordering alone is intentional. Use service_completed_successfully for one-shot dependencies.\nWARN HPC006 [fixable] service=app: service 'app' depends on 'redis' without an explicit condition; it currently resolves to 'service_started'\n  field: services.app.depends_on.redis\n  recommendation: Make the condition explicit so author intent is unambiguous. `lint --fix` writes the current default for you.\nlint: 2 warnings\nLimitations: 2 categories of undetermined comparisons, not counted as passed; use -v or --format json for details.\n\nProposed changes (--dry-run):\n--- a/compose.yaml\n+++ b/compose.yaml\n@@ -4,7 +4,8 @@\n   app:\n     image: redis:7\n     depends_on:\n-      - redis\n+      redis:\n+        condition: service_started\n   redis:\n     image: redis:7\n     readiness:\n"
     );
 }
 
@@ -1283,7 +1334,11 @@ fn lint_reports_inherited_dependency_as_advisory_and_dry_run_is_noop() {
     assert_success(&dry);
     let stdout = stdout_text(&dry);
     assert!(
-        stdout.contains("lint --fix: no changes proposed"),
+        stdout.contains("lint: 2 warnings; passed with --allow-warnings"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("lint --fix: no auto-fixable findings; nothing to change"),
         "{stdout}"
     );
     assert!(stdout.contains("extends source"), "{stdout}");
@@ -2179,9 +2234,27 @@ fn inspect_and_preflight_commands_cover_dev_workflow() {
         &["inspect", "-f", compose.to_str().expect("path")],
     );
     assert_success(&inspect);
+    let inspect_stdout = stdout_text(&inspect);
     assert!(
-        stdout_text(&inspect)
-            .contains("reuse policy: reuse prepared image when the cached artifact exists")
+        normalized_lines(&inspect_stdout)
+            .iter()
+            .any(|line| line == "SERVICE IMAGE CACHE MODE NODES NTASKS"),
+        "{inspect_stdout}"
+    );
+    // The per-service reuse policy is part of the verbose breakdown.
+    let verbose_inspect = run_cli(
+        tmpdir.path(),
+        &[
+            "inspect",
+            "--verbose",
+            "-f",
+            compose.to_str().expect("path"),
+        ],
+    );
+    assert_success(&verbose_inspect);
+    assert_eq!(
+        kv_value(&stdout_text(&verbose_inspect), "reuse policy").as_deref(),
+        Some("reuse prepared image when the cached artifact exists")
     );
 
     let preflight = run_cli(
@@ -2200,11 +2273,16 @@ fn inspect_and_preflight_commands_cover_dev_workflow() {
         ],
     );
     assert_success(&preflight);
-    let preflight_stderr = stderr_text(&preflight);
-    assert!(preflight_stderr.contains("Summary:"));
-    assert!(preflight_stderr.contains("Passed checks:"));
-    assert!(preflight_stderr.contains("srun reports Pyxis container support"));
-    assert!(preflight_stderr.contains("cache directory is writable"));
+    // Standalone preflight writes its report to stdout; only the progress
+    // spinner goes to stderr.
+    let preflight_stdout = stdout_text(&preflight);
+    assert!(
+        preflight_stdout.starts_with("Preflight: "),
+        "{preflight_stdout}"
+    );
+    assert!(preflight_stdout.contains("Passed checks:"));
+    assert!(preflight_stdout.contains("srun reports Pyxis container support"));
+    assert!(preflight_stdout.contains("cache directory is writable"));
 
     let active_preflight = run_cli(
         tmpdir.path(),
@@ -2226,7 +2304,7 @@ fn inspect_and_preflight_commands_cover_dev_workflow() {
     );
     assert_success(&active_preflight);
     assert!(
-        stderr_text(&active_preflight)
+        stdout_text(&active_preflight)
             .contains("shared filesystem probe passed for cache directory")
     );
 
@@ -2358,9 +2436,8 @@ services:
         ],
     );
     assert_failure(&quiet);
-    let quiet_stderr = stderr_text(&quiet);
-    assert!(quiet_stderr.contains("Summary:"));
-    assert!(quiet_stderr.contains("preflight failed"));
+    assert!(stdout_text(&quiet).starts_with("Preflight: blocked ("));
+    assert_eq!(stderr_text(&quiet), "error: preflight failed\n");
 }
 
 #[cfg(unix)]
@@ -2411,7 +2488,12 @@ fn filesystem_probe_timeout_uses_resolved_settings_scancel_binary() {
 
     assert_failure(&output);
     assert!(
-        stderr_text(&output).contains("canceled submitted job 4242"),
+        stdout_text(&output).contains("canceled submitted job 4242"),
+        "unexpected stdout: {}",
+        stdout_text(&output)
+    );
+    assert!(
+        stderr_text(&output).ends_with("error: preflight failed\n"),
         "unexpected stderr: {}",
         stderr_text(&output)
     );
@@ -3392,19 +3474,7 @@ fn schema_unknown_output_preserves_exact_registry_order_diagnostic() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         stderr_text(&output),
-        concat!(
-            "hpc_compose::error\n",
-            "\n",
-            "  × unknown output schema 'definitely-not-a-command'; known commands: jobs-\n",
-            "  │ list, status, ps, stats, artifacts, diff, diff-matrix, diff-spec, clean,\n",
-            "  │ prepare, preflight, doctor, validate, render, cache-inspect, cache-prune,\n",
-            "  │ up, cancel, dependencies, metrics-probe, cache-list, spec-config, spec-\n",
-            "  │ inspect, doctor-mpi-smoke, doctor-fabric-smoke, doctor-readiness, doctor-\n",
-            "  │ cluster-report, diagnostic-notice, test, pull, reach, notebook-dry-run,\n",
-            "  │ notebook, debug, explain, lint, plan, context, workspace-status,\n",
-            "  │ workspace-allocate, workspace-extend, workspace-release, vars\n",
-            "\n",
-        )
+        "error: unknown output schema 'definitely-not-a-command'; known commands: jobs-list, status, ps, stats, artifacts, diff, diff-matrix, diff-spec, clean, prepare, preflight, doctor, validate, render, cache-inspect, cache-prune, up, cancel, dependencies, metrics-probe, cache-list, spec-config, spec-inspect, doctor-mpi-smoke, doctor-fabric-smoke, doctor-readiness, doctor-cluster-report, diagnostic-notice, test, pull, reach, notebook-dry-run, notebook, debug, explain, lint, plan, context, workspace-status, workspace-allocate, workspace-extend, workspace-release, vars\n"
     );
 }
 

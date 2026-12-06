@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -22,25 +21,32 @@ use hpc_compose::render::{
 };
 use hpc_compose::runtime_plan::{RuntimePlan, RuntimeService, base_image_path_for_backend};
 use hpc_compose::spec::{DependencyCondition, ServiceDependency, parse_slurm_time_limit};
-use hpc_compose::term;
+use hpc_compose::term::{self, StyleContext};
 use serde::Serialize;
 
 use crate::cache::observation::{
     ReuseExpectation, artifact_presence, rebuild_reason as cache_rebuild_reason, reuse_expectation,
 };
-use crate::domain::extract_human_sbatch_job_id;
 use crate::memory::format_binary_bytes;
 use crate::readiness_analysis::readiness_endpoint;
 use crate::shell_quote::quote_if_needed_for_display;
-use crate::tracked_paths::log_file_name_for_service;
 
 pub(crate) mod cache;
 pub(crate) mod common;
 pub(crate) mod contract;
 pub(crate) mod doctor;
+pub(crate) mod layout;
 pub(crate) mod runtime;
 pub(crate) mod spec;
+pub(crate) mod table;
 mod workspace;
+
+pub(crate) use layout::format_age_seconds;
+use layout::{
+    PLACEHOLDER, format_compact_elapsed, format_decimal, format_human_timestamp,
+    value_or_placeholder, write_empty_state, write_kv_block, write_section, write_verdict_line,
+};
+use table::{Cell, Column, Shrink, Table};
 
 #[cfg(test)]
 use cache::{CacheArtifactInspect, CacheInspectService, print_cache_inspect, print_prune_result};
@@ -273,8 +279,9 @@ pub(crate) fn print_next_steps(commands: &[String]) {
     if commands.is_empty() {
         return;
     }
+    let style = StyleContext::stdout();
     println!();
-    println!("Next:");
+    println!("{}", style.heading("Next:"));
     for command in commands {
         println!("  {command}");
     }
@@ -338,17 +345,111 @@ pub(crate) fn build_validate_output(plan: &Plan, cluster_warnings: Vec<String>) 
     }
 }
 
-pub(crate) fn print_report(report: &Report, verbose: bool) {
-    if report.items.is_empty() {
+/// Writes a grouped report to stderr, where inline gates (the preflight run
+/// by `up`, `run`, `alloc`, ...) report without disturbing command output.
+pub(crate) fn print_report(title: &str, report: &Report, verbose: bool) {
+    let text = report.render_with_style(title, verbose, &StyleContext::stderr());
+    if text.is_empty() {
         return;
     }
-    let text = if verbose {
-        report.render_verbose()
-    } else {
-        report.render()
+    let mut stderr = io::stderr();
+    let _ = writeln!(stderr, "{text}");
+    let _ = stderr.flush();
+}
+
+/// Writes a grouped report to stdout: the result of a standalone `preflight`
+/// or `doctor` run.
+pub(crate) fn print_report_stdout(title: &str, report: &Report, verbose: bool) {
+    let text = report.render_with_style(title, verbose, &StyleContext::stdout());
+    if text.is_empty() {
+        return;
+    }
+    let mut stdout = io::stdout();
+    let _ = writeln!(stdout, "{text}");
+    let _ = stdout.flush();
+}
+
+/// The first service that failed: status `failed` or a nonzero exit code.
+pub(crate) fn first_failed_service(
+    services: &[hpc_compose::job::PsServiceRow],
+) -> Option<&hpc_compose::job::PsServiceRow> {
+    services.iter().find(|service| {
+        service.status.as_deref() == Some("failed")
+            || service.last_exit_code.is_some_and(|code| code != 0)
+    })
+}
+
+/// Diagnoses a tracked run from its scheduler state, the first failed
+/// service's exit code, and the queue's pending reason.
+pub(crate) fn diagnose_tracked_run(
+    state: &str,
+    services: &[hpc_compose::job::PsServiceRow],
+    queue: Option<&hpc_compose::job::QueueDiagnostics>,
+) -> Option<crate::terminal_state::RunDiagnosis> {
+    let exit_code = first_failed_service(services)
+        .and_then(|service| service.last_exit_code)
+        .map(i64::from);
+    let pending_reason = queue.and_then(|queue| queue.pending_reason.as_deref());
+    crate::terminal_state::diagnose_run(state, exit_code, pending_reason)
+}
+
+/// The concrete command line for a diagnosis's next step, keeping the
+/// caller's `-f`/`--settings-file`/`--profile` context.
+pub(crate) fn diagnosis_next_command(
+    step: crate::terminal_state::NextStep,
+    command_context: &str,
+    job_id: &str,
+    service: Option<&str>,
+) -> String {
+    use crate::terminal_state::NextStep;
+    let target = format!(
+        "{command_context} --job-id {}",
+        quote_if_needed_for_display(job_id)
+    );
+    let service_arg = service
+        .map(|name| format!(" --service {}", quote_if_needed_for_display(name)))
+        .unwrap_or_default();
+    match step {
+        NextStep::Accounting => format!("hpc-compose stats{target} --accounting"),
+        NextStep::Logs => format!("hpc-compose logs{target}{service_arg} --lines 200"),
+        NextStep::Resubmit => {
+            format!("hpc-compose up{command_context} # submits a new Slurm job")
+        }
+        NextStep::Preflight => format!("hpc-compose debug{target}{service_arg} --preflight"),
+        NextStep::Watch => format!("hpc-compose watch{target}"),
+        NextStep::Cancel => format!("hpc-compose cancel{target}"),
+    }
+}
+
+/// Writes the `Diagnosis:` section (likely cause, fix, next command) when the
+/// run's state explains itself; a no-op for healthy runs.
+fn write_run_diagnosis(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    snapshot_state: &str,
+    services: &[hpc_compose::job::PsServiceRow],
+    queue: Option<&hpc_compose::job::QueueDiagnostics>,
+    job_id: &str,
+    command_context: &str,
+) -> io::Result<()> {
+    let Some(diagnosis) = diagnose_tracked_run(snapshot_state, services, queue) else {
+        return Ok(());
     };
-    let _ = writeln!(io::stderr(), "{text}");
-    let _ = io::stderr().flush();
+    let service = first_failed_service(services).map(|service| service.service_name.as_str());
+    write_section(writer, style, "Diagnosis")?;
+    write_kv_block(
+        writer,
+        style,
+        2,
+        &[
+            ("likely cause", diagnosis.likely_cause),
+            ("fix", diagnosis.fix),
+            (
+                "next",
+                diagnosis_next_command(diagnosis.next_step, command_context, job_id, service),
+            ),
+        ],
+    )
 }
 
 pub(crate) fn print_prepare_summary(summary: &PrepareSummary) {
@@ -385,16 +486,39 @@ fn styled_action_label(action: ArtifactAction) -> String {
     }
 }
 
-pub(crate) fn print_status_snapshot(snapshot: &StatusSnapshot) -> io::Result<()> {
-    write_status_snapshot(&mut io::stdout(), snapshot)
+/// Prints `status`. With `command_context` (the `-f`/`--profile` arguments to
+/// repeat in suggestions) a failed or queued run gets a `Diagnosis:` section;
+/// `debug` passes `None` because it leads with its own diagnosis.
+pub(crate) fn print_status_snapshot(
+    snapshot: &StatusSnapshot,
+    command_context: Option<&str>,
+) -> io::Result<()> {
+    write_status_snapshot(
+        &mut io::stdout(),
+        &StyleContext::stdout(),
+        snapshot,
+        command_context,
+    )
 }
 
-pub(crate) fn print_ps_snapshot(snapshot: &PsSnapshot) -> io::Result<()> {
-    write_ps_snapshot(&mut io::stdout(), snapshot)
+/// Prints `ps`; `command_context` enables the likely-cause/fix lines as in
+/// [`print_status_snapshot`].
+pub(crate) fn print_ps_snapshot(
+    snapshot: &PsSnapshot,
+    verbose: bool,
+    command_context: Option<&str>,
+) -> io::Result<()> {
+    write_ps_snapshot(
+        &mut io::stdout(),
+        &StyleContext::stdout(),
+        snapshot,
+        verbose,
+        command_context,
+    )
 }
 
 pub(crate) fn print_stats_snapshot(snapshot: &StatsSnapshot) -> io::Result<()> {
-    write_stats_snapshot(&mut io::stdout(), snapshot)
+    write_stats_snapshot(&mut io::stdout(), &StyleContext::stdout(), snapshot)
 }
 
 pub(crate) fn print_artifact_export_report(report: &ArtifactExportReport) -> io::Result<()> {
@@ -406,18 +530,29 @@ pub(crate) fn print_plan_inspect_verbose_with_profile(
     runtime_plan: &RuntimePlan,
     cluster_profile: Option<&ClusterProfile>,
 ) -> io::Result<()> {
-    write_plan_inspect_verbose(&mut io::stdout(), plan, runtime_plan, cluster_profile)
+    write_plan_inspect_verbose(
+        &mut io::stdout(),
+        &StyleContext::stdout(),
+        plan,
+        runtime_plan,
+        cluster_profile,
+    )
 }
 
 pub(crate) fn print_plan_inspect(plan: &RuntimePlan) -> io::Result<()> {
-    write_plan_inspect(&mut io::stdout(), plan)
+    write_plan_inspect(&mut io::stdout(), &StyleContext::stdout(), plan)
 }
 
 pub(crate) fn print_job_inventory_scan(
     report: &JobInventoryScan,
     disk_usage: bool,
 ) -> io::Result<()> {
-    write_job_inventory_scan(&mut io::stdout(), report, disk_usage)
+    write_job_inventory_scan(
+        &mut io::stdout(),
+        &StyleContext::stdout(),
+        report,
+        disk_usage,
+    )
 }
 
 pub(crate) fn print_cleanup_report(report: &CleanupReport, disk_usage: bool) -> io::Result<()> {
@@ -425,69 +560,86 @@ pub(crate) fn print_cleanup_report(report: &CleanupReport, disk_usage: bool) -> 
 }
 
 pub(crate) fn print_job_diff_report(report: &JobDiffReport) -> io::Result<()> {
-    write_job_diff_report(&mut io::stdout(), report)
+    write_job_diff_report(&mut io::stdout(), &StyleContext::stdout(), report)
 }
 
 pub(crate) fn print_spec_diff_report(report: &SpecDiffReport) -> io::Result<()> {
-    write_spec_diff_report(&mut io::stdout(), report)
+    write_spec_diff_report(&mut io::stdout(), &StyleContext::stdout(), report)
 }
 
 pub(crate) fn print_job_matrix_report(report: &JobMatrixReport) -> io::Result<()> {
-    write_job_matrix_report(&mut io::stdout(), report)
+    write_job_matrix_report(&mut io::stdout(), &StyleContext::stdout(), report)
+}
+
+fn submission_kind_label(kind: hpc_compose::job::SubmissionKind) -> &'static str {
+    match kind {
+        hpc_compose::job::SubmissionKind::Main => "main",
+        hpc_compose::job::SubmissionKind::Run => "run",
+        hpc_compose::job::SubmissionKind::Notebook => "notebook",
+    }
 }
 
 fn write_job_inventory_scan(
     writer: &mut impl Write,
+    style: &StyleContext,
     report: &JobInventoryScan,
     disk_usage: bool,
 ) -> io::Result<()> {
     writeln!(
         writer,
-        "{}",
-        term::styled_label("scan root", &report.scan_root.display().to_string())
+        "{} {}",
+        style.heading("Tracked jobs in"),
+        report.scan_root.display()
     )?;
     if report.jobs.is_empty() {
-        writeln!(writer, "no tracked jobs found")?;
-        return Ok(());
+        return write_empty_state(writer, style, 2, "no tracked jobs found");
     }
+    writeln!(writer)?;
 
-    for job in &report.jobs {
-        let latest_marker = if job.is_latest {
-            term::styled_success("*")
-        } else {
-            "-".to_string()
-        };
-        write!(
-            writer,
-            "{} {} kind={} compose={} {}={} {}={} {}={}",
-            latest_marker,
-            job.job_id,
-            match job.kind {
-                hpc_compose::job::SubmissionKind::Main => "main",
-                hpc_compose::job::SubmissionKind::Run => "run",
-                hpc_compose::job::SubmissionKind::Notebook => "notebook",
-            },
-            term::styled_dim(&job.compose_file.display().to_string()),
-            term::styled_bold("age"),
-            format_age_seconds(job.age_seconds),
-            term::styled_bold("submit_dir"),
-            term::styled_dim(&job.submit_dir.display().to_string()),
-            term::styled_bold("runtime"),
-            runtime_presence_label(
-                job.runtime_job_root_present,
-                job.legacy_runtime_job_root_present,
-            )
-        )?;
-        if disk_usage {
-            write!(
-                writer,
-                " size={}",
-                format_binary_bytes(job.disk_usage_bytes.unwrap_or(0))
-            )?;
-        }
-        writeln!(writer)?;
+    let mut columns = vec![
+        Column::new(""),
+        Column::new("job"),
+        Column::new("kind"),
+        Column::new("compose").shrink(Shrink::Middle),
+        Column::new("age").right(),
+        Column::new("submit dir").shrink(Shrink::Middle),
+        Column::new("runtime"),
+    ];
+    if disk_usage {
+        columns.push(Column::new("disk").right());
     }
-    Ok(())
+    let mut table = Table::new(columns);
+    for job in &report.jobs {
+        let marker = if job.is_latest {
+            Cell::success(style.glyph_active())
+        } else {
+            Cell::plain("")
+        };
+        let runtime = runtime_presence_label(
+            job.runtime_job_root_present,
+            job.legacy_runtime_job_root_present,
+        );
+        let mut row = vec![
+            marker,
+            Cell::heading(job.job_id.as_str()),
+            Cell::plain(submission_kind_label(job.kind)),
+            Cell::muted(job.compose_file.display().to_string()),
+            Cell::plain(format_age_seconds(job.age_seconds)),
+            Cell::muted(job.submit_dir.display().to_string()),
+            if runtime == "missing" {
+                Cell::warning(runtime)
+            } else {
+                Cell::plain(runtime)
+            },
+        ];
+        if disk_usage {
+            row.push(Cell::plain(format_binary_bytes(
+                job.disk_usage_bytes.unwrap_or(0),
+            )));
+        }
+        table.push_row(row);
+    }
+    table.write(writer, style)
 }
 
 fn write_cleanup_report(
@@ -618,177 +770,236 @@ fn write_deep_cleanup_details(
     Ok(())
 }
 
-fn write_job_diff_report(writer: &mut impl Write, report: &JobDiffReport) -> io::Result<()> {
+/// Maximum number of `config` rows rendered in text diffs before the rest are
+/// summarized; csv/json are uncapped.
+const DIFF_CONFIG_TEXT_CAP: usize = 25;
+/// Display value for a field that is absent on one side of a diff.
+const DIFF_MISSING: &str = "<missing>";
+
+fn write_job_diff_report(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    report: &JobDiffReport,
+) -> io::Result<()> {
     writeln!(
         writer,
-        "{} -> {}",
-        term::styled_bold(&report.left.job_id),
-        term::styled_bold(&report.right.job_id)
+        "{} {} -> {}",
+        style.heading("Comparing jobs"),
+        style.heading(&report.left.job_id),
+        style.heading(&report.right.job_id)
     )?;
-    writeln!(writer, "{}", term::styled_section_header("Outcome:"))?;
-    if report.outcome_changes.is_empty() {
-        writeln!(writer, "  no outcome changes")?;
-    } else {
-        write_diff_changes(writer, &report.outcome_changes, usize::MAX)?;
+    for (title, noun, changes, cap) in [
+        ("Outcome", "outcome", &report.outcome_changes, usize::MAX),
+        (
+            "Provenance",
+            "provenance",
+            &report.provenance_changes,
+            usize::MAX,
+        ),
+        (
+            "Resources",
+            "resource",
+            &report.resource_changes,
+            usize::MAX,
+        ),
+        (
+            "Config",
+            "config",
+            &report.config_changes,
+            DIFF_CONFIG_TEXT_CAP,
+        ),
+    ] {
+        write_section(writer, style, title)?;
+        write_diff_changes(writer, style, noun, changes, cap, "--format json")?;
     }
-    writeln!(writer, "{}", term::styled_section_header("Provenance:"))?;
-    if report.provenance_changes.is_empty() {
-        writeln!(writer, "  no provenance changes")?;
-    } else {
-        write_diff_changes(writer, &report.provenance_changes, usize::MAX)?;
-    }
-    writeln!(writer, "{}", term::styled_section_header("Resources:"))?;
-    if report.resource_changes.is_empty() {
-        writeln!(writer, "  no resource changes")?;
-    } else {
-        write_diff_changes(writer, &report.resource_changes, usize::MAX)?;
-    }
-    writeln!(writer, "{}", term::styled_section_header("Config:"))?;
-    if report.config_changes.is_empty() {
-        writeln!(writer, "  no config changes")?;
-    } else {
-        write_diff_changes(writer, &report.config_changes, 25)?;
-        if report.config_changes.len() > 25 {
-            writeln!(
-                writer,
-                "  ... {} more config changes; use --format json for full detail",
-                report.config_changes.len() - 25
-            )?;
-        }
-    }
-    for note in &report.notes {
-        writeln!(writer, "note: {note}")?;
-    }
-    Ok(())
+    write_report_notes(writer, style, &report.notes)
 }
 
 /// Renders a `diff --against-spec` report: what the current compose file's
 /// effective config changed relative to one tracked run's snapshot. Mirrors
 /// [`write_job_diff_report`]'s section style but carries only the two sections
 /// that exist for a spec comparison (`Resources` / `Config`).
-fn write_spec_diff_report(writer: &mut impl Write, report: &SpecDiffReport) -> io::Result<()> {
+fn write_spec_diff_report(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    report: &SpecDiffReport,
+) -> io::Result<()> {
     let now = crate::time_util::unix_timestamp_now();
     let submitted = format_age_seconds(now.saturating_sub(report.submitted_at));
     if !report.has_changes() {
         writeln!(
             writer,
-            "no changes since job {} (submitted {})",
-            term::styled_bold(&report.job_id),
-            submitted
+            "{} no changes since job {} {}",
+            style.success(style.glyph_ok()),
+            style.heading(&report.job_id),
+            style.muted(&format!("(submitted {submitted})"))
         )?;
     } else {
         writeln!(
             writer,
-            "changes since job {} (submitted {})",
-            term::styled_bold(&report.job_id),
-            submitted
+            "{} changes since job {} {}",
+            style.warning(style.glyph_warn()),
+            style.heading(&report.job_id),
+            style.muted(&format!("(submitted {submitted})"))
         )?;
-        writeln!(writer, "{}", term::styled_section_header("Resources:"))?;
-        if report.resource_changes.is_empty() {
-            writeln!(writer, "  no resource changes")?;
-        } else {
-            write_diff_changes(writer, &report.resource_changes, usize::MAX)?;
-        }
-        writeln!(writer, "{}", term::styled_section_header("Config:"))?;
-        if report.config_changes.is_empty() {
-            writeln!(writer, "  no config changes")?;
-        } else {
-            write_diff_changes(writer, &report.config_changes, 25)?;
-            if report.config_changes.len() > 25 {
-                writeln!(
-                    writer,
-                    "  ... {} more config changes; use --format json for full detail",
-                    report.config_changes.len() - 25
-                )?;
-            }
-        }
+        write_section(writer, style, "Resources")?;
+        write_diff_changes(
+            writer,
+            style,
+            "resource",
+            &report.resource_changes,
+            usize::MAX,
+            "--format json",
+        )?;
+        write_section(writer, style, "Config")?;
+        write_diff_changes(
+            writer,
+            style,
+            "config",
+            &report.config_changes,
+            DIFF_CONFIG_TEXT_CAP,
+            "--format json",
+        )?;
     }
-    for note in &report.notes {
-        writeln!(writer, "note: {note}")?;
-    }
-    Ok(())
+    write_report_notes(writer, style, &report.notes)
 }
 
+/// Writes `path  old -> new` rows with the field paths aligned and the old
+/// value muted, or a muted empty state when nothing changed.
 fn write_diff_changes(
     writer: &mut impl Write,
+    style: &StyleContext,
+    noun: &str,
     changes: &[JobDiffChange],
-    limit: usize,
+    cap: usize,
+    detail_flag: &str,
 ) -> io::Result<()> {
-    for change in changes.iter().take(limit) {
+    if changes.is_empty() {
+        return write_empty_state(writer, style, 2, &format!("no {noun} changes"));
+    }
+    let shown = &changes[..changes.len().min(cap)];
+    let path_width = shown
+        .iter()
+        .map(|change| unicode_width::UnicodeWidthStr::width(change.path.as_str()))
+        .max()
+        .unwrap_or(0);
+    for change in shown {
+        let padding = path_width - unicode_width::UnicodeWidthStr::width(change.path.as_str());
         writeln!(
             writer,
-            "  {}: {} -> {}",
+            "  {}{}  {} -> {}",
             change.path,
-            change.left.as_deref().unwrap_or("<missing>"),
-            change.right.as_deref().unwrap_or("<missing>")
+            " ".repeat(padding),
+            style.muted(change.left.as_deref().unwrap_or(DIFF_MISSING)),
+            change.right.as_deref().unwrap_or(DIFF_MISSING)
+        )?;
+    }
+    write_truncation_note(writer, style, noun, changes.len(), cap, detail_flag)
+}
+
+fn write_truncation_note(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    noun: &str,
+    total: usize,
+    cap: usize,
+    detail_flag: &str,
+) -> io::Result<()> {
+    if total > cap {
+        writeln!(
+            writer,
+            "  {}",
+            style.muted(&format!(
+                "... {} more {noun} changes; use {detail_flag} for full detail",
+                total - cap
+            ))
         )?;
     }
     Ok(())
 }
 
-/// Maximum number of `config` rows rendered in the text matrix before the rest
-/// are summarized; csv/json are uncapped.
-const MATRIX_CONFIG_TEXT_CAP: usize = 25;
+/// Report notes are part of the command's result (they also appear in JSON),
+/// so they stay on stdout, muted, after the main content.
+fn write_report_notes(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    notes: &[String],
+) -> io::Result<()> {
+    if notes.is_empty() {
+        return Ok(());
+    }
+    writeln!(writer)?;
+    for note in notes {
+        writeln!(writer, "{}", style.muted(&format!("note: {note}")))?;
+    }
+    Ok(())
+}
 
-fn write_job_matrix_report(writer: &mut impl Write, report: &JobMatrixReport) -> io::Result<()> {
-    // Legend: one numbered column per run so rows can reference them compactly.
+fn write_job_matrix_report(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    report: &JobMatrixReport,
+) -> io::Result<()> {
     writeln!(
         writer,
-        "{}",
-        term::styled_section_header("Runs (one column per run):")
+        "{} {}",
+        style.heading(&format!("Comparing {} jobs:", report.runs.len())),
+        report
+            .runs
+            .iter()
+            .map(|run| run.job_id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     )?;
-    for (index, run) in report.runs.iter().enumerate() {
-        writeln!(
-            writer,
-            "  [{}] {}",
-            index + 1,
-            term::styled_bold(&run.job_id)
-        )?;
-    }
 
-    for section in ["outcome", "provenance", "resources", "config"] {
-        let header = match section {
-            "outcome" => "Outcome:",
-            "provenance" => "Provenance:",
-            "resources" => "Resources:",
-            _ => "Config:",
-        };
-        writeln!(writer, "{}", term::styled_section_header(header))?;
+    for (section, title, noun) in [
+        ("outcome", "Outcome", "outcome"),
+        ("provenance", "Provenance", "provenance"),
+        ("resources", "Resources", "resource"),
+        ("config", "Config", "config"),
+    ] {
+        write_section(writer, style, title)?;
         let section_rows: Vec<&JobMatrixRow> = report
             .rows
             .iter()
             .filter(|row| row.section == section)
             .collect();
         if section_rows.is_empty() {
-            writeln!(writer, "  no {section} changes")?;
+            write_empty_state(writer, style, 2, &format!("no {noun} changes"))?;
             continue;
         }
         let cap = if section == "config" {
-            MATRIX_CONFIG_TEXT_CAP
+            DIFF_CONFIG_TEXT_CAP
         } else {
             usize::MAX
         };
-        for row in section_rows.iter().take(cap) {
-            let cells = row
-                .values
+        let mut columns = vec![Column::new("field").shrink(Shrink::Middle)];
+        columns.extend(
+            report
+                .runs
                 .iter()
-                .map(|cell| cell.as_deref().unwrap_or("<missing>"))
-                .collect::<Vec<_>>()
-                .join(" | ");
-            writeln!(writer, "  {}: {}", row.path, cells)?;
+                .map(|run| Column::new(run.job_id.as_str()).shrink(Shrink::End)),
+        );
+        let mut table = Table::new(columns).indent(2);
+        for row in section_rows.iter().take(cap) {
+            let mut cells = vec![Cell::plain(row.path.as_str())];
+            cells.extend(row.values.iter().map(|value| match value.as_deref() {
+                Some(value) => Cell::plain(value),
+                None => Cell::muted(DIFF_MISSING),
+            }));
+            table.push_row(cells);
         }
-        if section == "config" && section_rows.len() > cap {
-            writeln!(
-                writer,
-                "  ... {} more config changes; use --matrix-format json for full detail",
-                section_rows.len() - cap
-            )?;
-        }
+        table.write(writer, style)?;
+        write_truncation_note(
+            writer,
+            style,
+            noun,
+            section_rows.len(),
+            cap,
+            "--format json",
+        )?;
     }
-    for note in &report.notes {
-        writeln!(writer, "note: {note}")?;
-    }
-    Ok(())
+    write_report_notes(writer, style, &report.notes)
 }
 
 /// Renders the N-way matrix as CSV: `section,field,<job_id>...` with every cell
@@ -809,45 +1020,37 @@ pub(crate) fn job_matrix_csv(report: &JobMatrixReport) -> String {
     lines.join("\n")
 }
 
-fn write_status_snapshot(writer: &mut impl Write, snapshot: &StatusSnapshot) -> io::Result<()> {
-    writeln!(
+fn write_status_snapshot(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    snapshot: &StatusSnapshot,
+    command_context: Option<&str>,
+) -> io::Result<()> {
+    let attempt = snapshot.attempt.map(|attempt| format!("attempt {attempt}"));
+    write_verdict_line(
         writer,
-        "{}",
-        term::styled_label("job id", &snapshot.record.job_id)
+        style,
+        &snapshot.record.job_id,
+        &snapshot.scheduler.state,
+        Some(scheduler_source_label(snapshot.scheduler.source)),
+        attempt.as_deref(),
     )?;
-    writeln!(writer, "{}", term::styled_section_header("Scheduler:"))?;
-    writeln!(
+    write_scheduler_details(
         writer,
-        "  {}: {} ({})",
-        term::styled_bold("state"),
-        term::styled_scheduler_state(&snapshot.scheduler.state),
-        scheduler_source_label(snapshot.scheduler.source)
+        style,
+        snapshot.scheduler.detail.as_deref(),
+        snapshot.queue_diagnostics.as_ref(),
     )?;
-    if let Some(detail) = &snapshot.scheduler.detail {
-        writeln!(writer, "  {}: {detail}", term::styled_bold("note"))?;
-    }
-    if let Some(queue) = &snapshot.queue_diagnostics {
-        if let Some(reason) = &queue.pending_reason {
-            writeln!(
-                writer,
-                "  {}: {reason}",
-                term::styled_bold("pending reason")
-            )?;
-        }
-        if let Some(eligible_time) = &queue.eligible_time {
-            writeln!(
-                writer,
-                "  {}: {eligible_time}",
-                term::styled_bold("eligible time")
-            )?;
-        }
-        if let Some(start_time) = &queue.start_time {
-            writeln!(
-                writer,
-                "  {}: {start_time}",
-                term::styled_bold("start time")
-            )?;
-        }
+    if let Some(command_context) = command_context {
+        write_run_diagnosis(
+            writer,
+            style,
+            snapshot.scheduler.attributed_state(),
+            &snapshot.services,
+            snapshot.queue_diagnostics.as_ref(),
+            &snapshot.record.job_id,
+            command_context,
+        )?;
     }
     let watchdog_coverage = snapshot
         .watchdog
@@ -856,267 +1059,145 @@ fn write_status_snapshot(writer: &mut impl Write, snapshot: &StatusSnapshot) -> 
         .unwrap_or_default();
     write_telemetry_coverage_warnings(
         writer,
+        style,
         &[snapshot.telemetry_coverage.as_slice(), watchdog_coverage],
     )?;
     if let Some(verification) = &snapshot.verification {
-        write_status_verification(writer, verification)?;
+        write_status_verification(writer, style, verification)?;
     }
     if let Some(watchdog) = &snapshot.watchdog {
-        write_watchdog_snapshot(writer, watchdog)?;
+        write_watchdog_snapshot(writer, style, watchdog)?;
     }
-    writeln!(writer, "{}", term::styled_section_header("Runtime:"))?;
-    writeln!(
-        writer,
-        "  {}",
-        term::styled_label(
+    write_status_services(writer, style, snapshot)?;
+    if let Some(array) = &snapshot.array {
+        write_array_status(writer, style, array)?;
+    }
+
+    write_section(writer, style, "Runtime")?;
+    let mut runtime = vec![
+        (
             "compose file",
-            &snapshot.record.compose_file.display().to_string()
-        )
-    )?;
-    writeln!(
-        writer,
-        "  {}",
-        term::styled_label(
-            "script path",
-            &snapshot.record.script_path.display().to_string()
-        )
-    )?;
-    writeln!(
-        writer,
-        "  {}",
-        term::styled_label(
-            "cache dir",
-            &snapshot.record.cache_dir.display().to_string()
-        )
-    )?;
-    writeln!(
-        writer,
-        "  {}",
-        term::styled_label("log dir", &snapshot.log_dir.display().to_string())
-    )?;
-    if let Some(attempt) = snapshot.attempt {
-        writeln!(writer, "  attempt: {attempt}")?;
-    }
+            snapshot.record.compose_file.display().to_string(),
+        ),
+        ("script", snapshot.record.script_path.display().to_string()),
+        ("cache dir", snapshot.record.cache_dir.display().to_string()),
+        ("log dir", snapshot.log_dir.display().to_string()),
+        (
+            "batch log",
+            format!(
+                "{}  {}",
+                snapshot.batch_log.path.display(),
+                style.muted(&format!(
+                    "({})",
+                    log_freshness(
+                        snapshot.batch_log.present,
+                        snapshot.batch_log.updated_age_seconds
+                    )
+                ))
+            ),
+        ),
+    ];
     if let Some(is_resume) = snapshot.is_resume {
-        writeln!(writer, "  is resume: {}", yes_no(is_resume))?;
+        runtime.push(("resumed", yes_no(is_resume).to_string()));
     }
     if let Some(resume_dir) = &snapshot.resume_dir {
-        writeln!(writer, "  resume dir: {}", resume_dir.display())?;
+        runtime.push(("resume dir", resume_dir.display().to_string()));
     }
-    writeln!(
-        writer,
-        "  batch log: {} (present: {}, updated: {})",
-        snapshot.batch_log.path.display(),
-        yes_no(snapshot.batch_log.present),
-        match snapshot.batch_log.updated_age_seconds {
-            Some(seconds) => format_age_seconds(seconds),
-            None => "unknown".to_string(),
+    write_kv_block(writer, style, 2, &runtime)?;
+
+    if !snapshot.services.is_empty() {
+        write_section(writer, style, "Logs")?;
+        let mut logs = Table::new(vec![
+            Column::new(""),
+            Column::new("").shrink(Shrink::Middle),
+            Column::new(""),
+        ])
+        .indent(2);
+        for service in &snapshot.services {
+            logs.push_row(vec![
+                Cell::plain(service.service_name.as_str()),
+                Cell::plain(service.path.display().to_string()),
+                Cell::muted(log_freshness(service.present, service.updated_age_seconds)),
+            ]);
         }
-    )?;
-    if snapshot.scheduler.terminal {
-        write_service_outcome_summary(writer, snapshot)?;
-    }
-    for service in &snapshot.services {
-        let age = match service.updated_age_seconds {
-            Some(seconds) => format_age_seconds(seconds),
-            None => "unknown".to_string(),
-        };
-        writeln!(
-            writer,
-            "  log  service '{}': {} (present: {}, updated: {})",
-            service.service_name,
-            service.path.display(),
-            yes_no(service.present),
-            age
-        )?;
-        if service.step_name.is_some()
-            || service.launcher_pid.is_some()
-            || service.healthy.is_some()
-            || service.completed_successfully.is_some()
-            || service.status.is_some()
-        {
-            let step_name = service.step_name.as_deref().unwrap_or("unknown");
-            let pid = service
-                .launcher_pid
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unknown".to_string());
-            let ready = service.healthy.map(yes_no).unwrap_or("unknown");
-            let completed = service
-                .completed_successfully
-                .map(yes_no)
-                .unwrap_or("unknown");
-            let status = service.status.as_deref().unwrap_or("unknown");
-            writeln!(
-                writer,
-                "    {}: {} {}: {} {}: {} {}: {} {}: {}",
-                term::styled_bold("step"),
-                step_name,
-                term::styled_bold("pid"),
-                pid,
-                term::styled_bold("ready"),
-                ready,
-                term::styled_bold("completed"),
-                completed,
-                term::styled_bold("status"),
-                term::styled_service_status(status)
-            )?;
-        }
-        if service.failure_policy_mode.is_some()
-            || service.restart_count.is_some()
-            || service.max_restarts.is_some()
-            || service.window_seconds.is_some()
-            || service.max_restarts_in_window.is_some()
-            || service.restart_failures_in_window.is_some()
-            || service.last_exit_code.is_some()
-        {
-            let mode = service.failure_policy_mode.as_deref().unwrap_or("unknown");
-            let restart_count = service
-                .restart_count
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unknown".to_string());
-            let max_restarts = service
-                .max_restarts
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unknown".to_string());
-            let window_seconds = service
-                .window_seconds
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unknown".to_string());
-            let max_restarts_in_window = service
-                .max_restarts_in_window
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unknown".to_string());
-            let restart_failures_in_window = service
-                .restart_failures_in_window
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unknown".to_string());
-            let last_exit = service
-                .last_exit_code
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unknown".to_string());
-            let completed = service
-                .completed_successfully
-                .map(yes_no)
-                .unwrap_or("unknown");
-            let window_state = if mode == "restart_on_failure"
-                && service.window_seconds.is_some()
-                && service.max_restarts_in_window.is_some()
-                && service.restart_failures_in_window.is_some()
-            {
-                format!(
-                    " window={}/{}@{}s",
-                    restart_failures_in_window, max_restarts_in_window, window_seconds
-                )
-            } else {
-                String::new()
-            };
-            writeln!(
-                writer,
-                "  state service '{}': failure_policy={} restarts={}/{}{} last_exit={} completed={}",
-                service.service_name,
-                mode,
-                restart_count,
-                max_restarts,
-                window_state,
-                last_exit,
-                completed
-            )?;
-        }
-        if let Some(assertions) = &service.assertions
-            && (assertions.configured || assertions.status.as_deref() != Some("none"))
-        {
-            let status = assertions.status.as_deref().unwrap_or("unknown");
-            let expected_exit = assertions
-                .expected_exit_code
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "-".to_string());
-            let artifact_pattern = assertions.artifacts_contain.as_deref().unwrap_or("-");
-            let max_duration = assertions
-                .max_duration_seconds
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "-".to_string());
-            let duration = assertions
-                .duration_seconds
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "-".to_string());
-            writeln!(
-                writer,
-                "  assert service '{}': status={} exit_code={} artifacts_contain={} duration={}/{}s",
-                service.service_name,
-                term::styled_service_status(status),
-                expected_exit,
-                artifact_pattern,
-                duration,
-                max_duration
-            )?;
-            for failure in &assertions.failures {
-                writeln!(writer, "    assertion: {failure}")?;
-            }
-        }
-        if service.placement_mode.is_some()
-            || service.nodes.is_some()
-            || service.ntasks.is_some()
-            || service.ntasks_per_node.is_some()
-            || service.nodelist.is_some()
-        {
-            writeln!(
-                writer,
-                "  placement service '{}': mode={} nodes={} ntasks={} ntasks_per_node={} nodelist={}",
-                service.service_name,
-                service.placement_mode.as_deref().unwrap_or("unknown"),
-                service
-                    .nodes
-                    .map(|value| value.to_string())
-                    .unwrap_or_else(|| "unknown".to_string()),
-                service
-                    .ntasks
-                    .map(|value| value.to_string())
-                    .unwrap_or_else(|| "unknown".to_string()),
-                service
-                    .ntasks_per_node
-                    .map(|value| value.to_string())
-                    .unwrap_or_else(|| "unknown".to_string()),
-                service.nodelist.as_deref().unwrap_or("unknown"),
-            )?;
-        }
-    }
-    if let Some(array) = &snapshot.array {
-        write_array_status(writer, array)?;
+        logs.write(writer, style)?;
     }
     Ok(())
 }
 
-fn write_watchdog_snapshot(writer: &mut impl Write, watchdog: &WatchdogSnapshot) -> io::Result<()> {
-    writeln!(writer, "{}", term::styled_section_header("Watchdog:"))?;
+/// Human freshness of a log file: `updated 3m ago`, `not created yet`.
+fn log_freshness(present: bool, updated_age_seconds: Option<u64>) -> String {
+    match (present, updated_age_seconds) {
+        (false, _) => "not created yet".to_string(),
+        (true, Some(seconds)) => format!("updated {}", format_age_seconds(seconds)),
+        (true, None) => "present".to_string(),
+    }
+}
+
+/// Writes the optional `Scheduler:` section (scheduler note and queue
+/// diagnostics). Omitted entirely when there is nothing beyond the verdict.
+fn write_scheduler_details(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    detail: Option<&str>,
+    queue: Option<&hpc_compose::job::QueueDiagnostics>,
+) -> io::Result<()> {
+    let mut pairs: Vec<(&str, String)> = Vec::new();
+    if let Some(detail) = detail {
+        pairs.push(("note", detail.to_string()));
+    }
+    if let Some(queue) = queue {
+        if let Some(reason) = &queue.pending_reason {
+            pairs.push(("pending reason", style.warning(reason)));
+        }
+        if let Some(eligible_time) = &queue.eligible_time {
+            pairs.push(("eligible time", eligible_time.clone()));
+        }
+        if let Some(start_time) = &queue.start_time {
+            pairs.push(("start time", start_time.clone()));
+        }
+    }
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    write_section(writer, style, "Scheduler")?;
+    write_kv_block(writer, style, 2, &pairs)
+}
+
+fn write_watchdog_snapshot(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    watchdog: &WatchdogSnapshot,
+) -> io::Result<()> {
+    write_section(writer, style, "Watchdog")?;
     let status = match watchdog.status.as_str() {
-        "warning" => term::styled_warning("warning"),
-        "ok" => term::styled_success("ok"),
+        "warning" => style.warning("warning"),
+        "ok" => style.success("ok"),
         other => other.to_string(),
     };
     let action = match watchdog.action {
         hpc_compose::spec::WatchdogAction::Warn => "warn",
         hpc_compose::spec::WatchdogAction::Cancel => "cancel",
     };
-    writeln!(
+    write_kv_block(
         writer,
-        "  status: {status} action={action} grace={}s",
-        watchdog.grace_period_seconds
+        style,
+        2,
+        &[
+            (
+                "status",
+                format!(
+                    "{status}  action={action} grace={}s",
+                    watchdog.grace_period_seconds
+                ),
+            ),
+            ("message", watchdog.message.clone()),
+        ],
     )?;
-    writeln!(writer, "  message: {}", watchdog.message)?;
     for observation in &watchdog.observations {
-        let compute = observation
-            .mean_compute_pct
-            .map(|value| format!("{value:.1}%"))
-            .unwrap_or_else(|| "-".to_string());
-        let max_compute = observation
-            .max_compute_pct
-            .map(|value| format!("{value:.1}%"))
-            .unwrap_or_else(|| "-".to_string());
-        let memory = observation
-            .memory_resident_pct
-            .map(|value| format!("{value:.1}%"))
-            .unwrap_or_else(|| "-".to_string());
-        let signal = observation.memory_signal.as_deref().unwrap_or("-");
+        let percent = |value: Option<f64>| {
+            value.map_or_else(|| PLACEHOLDER.to_string(), |value| format!("{value:.1}%"))
+        };
         writeln!(
             writer,
             "  {}: {} status={} observed={}/{}s samples={} mean_compute={} max_compute={} memory={} signal={}",
@@ -1126,25 +1207,34 @@ fn write_watchdog_snapshot(writer: &mut impl Write, watchdog: &WatchdogSnapshot)
             observation.observed_seconds,
             observation.window_seconds,
             observation.sample_count,
-            compute,
-            max_compute,
-            memory,
-            signal
+            percent(observation.mean_compute_pct),
+            percent(observation.max_compute_pct),
+            percent(observation.memory_resident_pct),
+            observation.memory_signal.as_deref().unwrap_or(PLACEHOLDER)
         )?;
-        writeln!(writer, "    {}", observation.message)?;
+        writeln!(writer, "    {}", style.muted(&observation.message))?;
     }
     Ok(())
 }
 
 fn write_telemetry_coverage_warnings(
     writer: &mut impl Write,
+    style: &StyleContext,
     coverage_groups: &[&[hpc_compose::job::CollectorCoverageSummary]],
 ) -> io::Result<()> {
     let mut written = BTreeSet::new();
     for coverage in coverage_groups {
         for warning in telemetry_coverage_warnings(coverage) {
             if written.insert(warning.clone()) {
-                writeln!(writer, "{warning}")?;
+                if written.len() == 1 {
+                    writeln!(writer)?;
+                }
+                writeln!(
+                    writer,
+                    "{} {}",
+                    style.warning(style.glyph_warn()),
+                    style.warning(&warning)
+                )?;
             }
         }
     }
@@ -1153,259 +1243,412 @@ fn write_telemetry_coverage_warnings(
 
 fn write_status_verification(
     writer: &mut impl Write,
+    style: &StyleContext,
     report: &StatusVerificationReport,
 ) -> io::Result<()> {
-    writeln!(writer, "{}", term::styled_section_header("Verification:"))?;
-    writeln!(
+    write_section(writer, style, "Verification")?;
+    let state = if report.errors > 0 {
+        style.danger("drift detected")
+    } else if report.warnings > 0 {
+        style.warning("warnings")
+    } else {
+        style.success("ok")
+    };
+    write_kv_block(
         writer,
-        "  {}: {} (errors: {}, warnings: {})",
-        term::styled_bold("state"),
-        if report.errors > 0 {
-            "drift detected"
-        } else if report.warnings > 0 {
-            "warnings"
-        } else {
-            "ok"
-        },
-        report.errors,
-        report.warnings
+        style,
+        2,
+        &[(
+            "state",
+            format!(
+                "{state} (errors: {}, warnings: {})",
+                report.errors, report.warnings
+            ),
+        )],
     )?;
     if report.checks.is_empty() {
-        writeln!(writer, "  checks: none")?;
-        return Ok(());
+        return write_empty_state(writer, style, 2, "no verification checks ran");
     }
     for check in &report.checks {
-        writeln!(
-            writer,
-            "  [{}:{}] {}",
-            check.severity, check.status, check.summary
-        )?;
+        let tag = format!("[{}:{}]", check.severity, check.status);
+        let tag = match check.severity.as_str() {
+            "error" => style.danger(&tag),
+            "warning" => style.warning(&tag),
+            _ => style.muted(&tag),
+        };
+        writeln!(writer, "  {tag} {}", check.summary)?;
         if let Some(detail) = &check.detail {
-            writeln!(writer, "    detail: {detail}")?;
+            writeln!(writer, "    {} {detail}", style.muted("detail:"))?;
         }
         if let Some(suggestion) = &check.suggestion {
-            writeln!(writer, "    next: {suggestion}")?;
+            writeln!(writer, "    {} {suggestion}", style.muted("next:"))?;
         }
     }
     Ok(())
 }
 
-fn write_service_outcome_summary(
+/// Writes the `Services:` table (running and finished jobs alike) followed by
+/// per-service detail blocks for non-default failure policies, assertions,
+/// and multi-node placement.
+fn write_status_services(
     writer: &mut impl Write,
+    style: &StyleContext,
     snapshot: &StatusSnapshot,
 ) -> io::Result<()> {
-    writeln!(
-        writer,
-        "{}",
-        term::styled_section_header("Service outcomes:")
-    )?;
+    write_section(writer, style, "Services")?;
     if snapshot.services.is_empty() {
-        writeln!(writer, "  none")?;
-        return Ok(());
+        return write_empty_state(writer, style, 2, "no service state recorded yet");
     }
-    let mut table = comfy_table::Table::new();
-    table.load_preset(comfy_table::presets::UTF8_FULL_CONDENSED);
-    table.set_header(vec![
-        "service",
-        "readiness",
-        "status",
-        "exit",
-        "restarts",
-        "duration",
-    ]);
+    let mut table = Table::new(vec![
+        Column::new("service"),
+        Column::new("status"),
+        Column::new("ready"),
+        Column::new("exit").right(),
+        Column::new("restarts").right(),
+        Column::new("duration").right(),
+    ])
+    .indent(2);
     for service in &snapshot.services {
-        let readiness = readiness_outcome_label(service, snapshot.scheduler.terminal);
-        let status = service.status.as_deref().unwrap_or("unknown");
-        let exit = service
-            .last_exit_code
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "-".to_string());
-        let restarts = service
-            .restart_count
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "-".to_string());
-        let duration = service
-            .duration_seconds
-            .map(format_compact_elapsed)
-            .unwrap_or_else(|| "-".to_string());
-        table.add_row(vec![
-            service.service_name.clone(),
-            readiness.to_string(),
-            term::styled_service_status(status),
-            exit,
-            restarts,
-            duration,
+        table.push_row(vec![
+            Cell::plain(service.service_name.as_str()),
+            Cell::service_status(service.status.as_deref().unwrap_or("unknown")),
+            readiness_cell(service, snapshot.scheduler.terminal),
+            exit_code_cell(service.last_exit_code),
+            restarts_cell(service),
+            Cell::optional(service.duration_seconds.map(format_compact_elapsed)),
         ]);
     }
-    writeln!(writer, "{table}")?;
+    table.write(writer, style)?;
+    for service in &snapshot.services {
+        let details = status_service_details(style, service);
+        if details.is_empty() {
+            continue;
+        }
+        writeln!(writer)?;
+        writeln!(writer, "  {}", style.heading(&service.service_name))?;
+        write_kv_block(writer, style, 4, &details)?;
+    }
     Ok(())
 }
 
-fn readiness_outcome_label(
-    service: &hpc_compose::job::PsServiceRow,
-    terminal: bool,
-) -> &'static str {
+/// Readiness outcome for one service: `passed`, `failed` (a finished job whose
+/// launcher reported it never became healthy), `waiting` (running job still
+/// probing), `unchecked` (a finished job with a configured probe but no
+/// recorded health result, so there is no evidence either way), or the
+/// placeholder when no readiness check is configured or known.
+fn readiness_cell(service: &hpc_compose::job::PsServiceRow, terminal: bool) -> Cell {
     if service.readiness_configured == Some(false) {
-        return "n/a";
+        return Cell::placeholder();
     }
+    let configured = service.readiness_configured == Some(true);
     match service.healthy {
-        Some(true) => "passed",
-        Some(false) if terminal => "failed",
-        _ if service.readiness_configured == Some(true) && terminal => "failed",
-        _ => "n/a",
+        Some(true) => Cell::success("passed"),
+        Some(false) if terminal => Cell::danger("failed"),
+        None if configured && terminal => Cell::muted("unchecked"),
+        _ if configured && !terminal => Cell::warning("waiting"),
+        _ => Cell::placeholder(),
     }
+}
+
+fn exit_code_cell(code: Option<i32>) -> Cell {
+    match code {
+        Some(0) => Cell::plain("0"),
+        Some(code) => Cell::danger(code.to_string()),
+        None => Cell::placeholder(),
+    }
+}
+
+/// `count/max` when a restart budget exists, otherwise the bare count.
+fn restarts_cell(service: &hpc_compose::job::PsServiceRow) -> Cell {
+    match (service.restart_count, service.max_restarts) {
+        (Some(count), Some(max)) if max > 0 => Cell::plain(format!("{count}/{max}")),
+        (Some(count), _) => Cell::plain(count.to_string()),
+        (None, _) => Cell::placeholder(),
+    }
+}
+
+fn status_service_details(
+    style: &StyleContext,
+    service: &hpc_compose::job::PsServiceRow,
+) -> Vec<(&'static str, String)> {
+    let mut details = Vec::new();
+    if let Some(mode) = service
+        .failure_policy_mode
+        .as_deref()
+        .filter(|mode| *mode != "fail_job")
+    {
+        let window = match (
+            mode,
+            service.window_seconds,
+            service.max_restarts_in_window,
+            service.restart_failures_in_window,
+        ) {
+            ("restart_on_failure", Some(window), Some(max), Some(failures)) => {
+                format!(", {failures}/{max} failures in {window}s window")
+            }
+            _ => String::new(),
+        };
+        details.push(("failure policy", format!("{mode}{window}")));
+    }
+    if let Some(assertions) = &service.assertions
+        && (assertions.configured || assertions.status.as_deref() != Some("none"))
+    {
+        let status = assertions.status.as_deref().unwrap_or("unknown");
+        let mut text = format!(
+            "{}  exit_code={} artifacts_contain={} duration={}/{}s",
+            style.service_status(status),
+            value_or_placeholder(assertions.expected_exit_code),
+            assertions
+                .artifacts_contain
+                .as_deref()
+                .unwrap_or(PLACEHOLDER),
+            value_or_placeholder(assertions.duration_seconds),
+            value_or_placeholder(assertions.max_duration_seconds),
+        );
+        for failure in &assertions.failures {
+            text.push('\n');
+            text.push_str(&format!("{} {failure}", style.danger(style.glyph_fail())));
+        }
+        details.push(("assertions", text));
+    }
+    if let Some(mode) = service.placement_mode.as_deref()
+        && (mode != "primary_node" || service.nodes.is_some_and(|nodes| nodes > 1))
+    {
+        details.push((
+            "placement",
+            format!(
+                "{mode} nodes={} ntasks={} ntasks_per_node={} nodelist={}",
+                value_or_placeholder(service.nodes),
+                value_or_placeholder(service.ntasks),
+                value_or_placeholder(service.ntasks_per_node),
+                service.nodelist.as_deref().unwrap_or(PLACEHOLDER),
+            ),
+        ));
+    }
+    details
 }
 
 fn write_array_status(
     writer: &mut impl Write,
+    style: &StyleContext,
     array: &hpc_compose::job::ArrayStatusSnapshot,
 ) -> io::Result<()> {
-    writeln!(writer, "{}", term::styled_section_header("Array tasks:"))?;
-    writeln!(
-        writer,
-        "  parent job id: {}{}",
-        array.parent_job_id,
-        array
-            .filtered_task_id
-            .map(|task| format!(" task={task}"))
-            .unwrap_or_default()
-    )?;
+    write_section(writer, style, "Array tasks")?;
+    let mut pairs = vec![(
+        "parent job",
+        format!(
+            "{}{}",
+            array.parent_job_id,
+            array
+                .filtered_task_id
+                .map(|task| format!(" (task {task})"))
+                .unwrap_or_default()
+        ),
+    )];
     if let Some(reason) = &array.reason {
-        writeln!(writer, "  note: {reason}")?;
+        pairs.push(("note", reason.clone()));
     }
-    if array.state_counts.is_empty() {
-        writeln!(writer, "  counts: none")?;
+    let counts = if array.state_counts.is_empty() {
+        style.muted("none")
     } else {
-        let counts = array
+        array
             .state_counts
             .iter()
-            .map(|(state, count)| format!("{state}={count}"))
+            .map(|(state, count)| format!("{}={count}", style.scheduler_state(state)))
             .collect::<Vec<_>>()
-            .join(" ");
-        writeln!(writer, "  counts: {counts}")?;
-    }
+            .join(" ")
+    };
+    pairs.push(("counts", counts));
     if let Some(rerun) = &array.rerun_array {
-        writeln!(
+        pairs.push((
+            "rerun failed",
+            format!("x-slurm.array: \"{rerun}\" (or sbatch --array={rerun})"),
+        ));
+    }
+    write_kv_block(writer, style, 2, &pairs)?;
+    if array.tasks.is_empty() {
+        return write_empty_state(writer, style, 2, "no array tasks reported");
+    }
+    writeln!(writer)?;
+    let mut table = Table::new(vec![
+        Column::new("task").right(),
+        Column::new("state"),
+        Column::new("source"),
+        Column::new("exit"),
+        Column::new("elapsed").right(),
+        Column::new("reason").shrink(Shrink::End),
+    ])
+    .indent(2);
+    for task in &array.tasks {
+        table.push_row(vec![
+            Cell::plain(
+                task.task_id
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| task.job_id_raw.clone()),
+            ),
+            Cell::scheduler_state(task.state.as_str()),
+            Cell::muted(scheduler_source_label(task.source)),
+            Cell::optional(task.exit_code.clone()),
+            Cell::optional(task.elapsed.clone()),
+            Cell::optional(task.reason.clone()),
+        ]);
+    }
+    table.write(writer, style)
+}
+
+fn write_ps_snapshot(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    snapshot: &PsSnapshot,
+    verbose: bool,
+    command_context: Option<&str>,
+) -> io::Result<()> {
+    let attempt = snapshot.attempt.map(|attempt| format!("attempt {attempt}"));
+    write_verdict_line(
+        writer,
+        style,
+        &snapshot.record.job_id,
+        &snapshot.scheduler.state,
+        Some(scheduler_source_label(snapshot.scheduler.source)),
+        attempt.as_deref(),
+    )?;
+    if let Some(reason) = snapshot
+        .queue_diagnostics
+        .as_ref()
+        .and_then(|queue| queue.pending_reason.as_deref())
+    {
+        write_kv_block(
             writer,
-            "  rerun failed tasks: x-slurm.array: \"{rerun}\" (or sbatch --array={rerun})"
+            style,
+            2,
+            &[("pending reason", style.warning(reason))],
         )?;
     }
-    if array.tasks.is_empty() {
-        writeln!(writer, "  tasks: none")?;
-        return Ok(());
-    }
-    let mut table = comfy_table::Table::new();
-    table.load_preset(comfy_table::presets::UTF8_FULL_CONDENSED);
-    table.set_header(vec!["task", "state", "source", "exit", "elapsed", "reason"]);
-    for task in &array.tasks {
-        table.add_row(vec![
-            task.task_id
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| task.job_id_raw.clone()),
-            term::styled_scheduler_state(&task.state),
-            scheduler_source_label(task.source).to_string(),
-            task.exit_code.clone().unwrap_or_else(|| "-".to_string()),
-            task.elapsed.clone().unwrap_or_else(|| "-".to_string()),
-            task.reason.clone().unwrap_or_else(|| "-".to_string()),
-        ]);
-    }
-    write!(writer, "{table}")?;
-    Ok(())
-}
-
-fn write_ps_snapshot(writer: &mut impl Write, snapshot: &PsSnapshot) -> io::Result<()> {
-    writeln!(
-        writer,
-        "{}",
-        term::styled_label("job id", &snapshot.record.job_id)
-    )?;
-    writeln!(
-        writer,
-        "{}: {} ({})",
-        term::styled_bold("scheduler"),
-        term::styled_scheduler_state(&snapshot.scheduler.state),
-        scheduler_source_label(snapshot.scheduler.source)
-    )?;
-    if let Some(queue) = &snapshot.queue_diagnostics
-        && let Some(reason) = &queue.pending_reason
+    if let Some(command_context) = command_context
+        && let Some(diagnosis) = diagnose_tracked_run(
+            snapshot.scheduler.attributed_state(),
+            &snapshot.services,
+            snapshot.queue_diagnostics.as_ref(),
+        )
     {
-        writeln!(writer, "{}: {reason}", term::styled_bold("pending reason"))?;
+        let service =
+            first_failed_service(&snapshot.services).map(|service| service.service_name.as_str());
+        write_kv_block(
+            writer,
+            style,
+            2,
+            &[
+                ("likely cause", diagnosis.likely_cause),
+                ("fix", diagnosis.fix),
+                (
+                    "next",
+                    diagnosis_next_command(
+                        diagnosis.next_step,
+                        command_context,
+                        &snapshot.record.job_id,
+                        service,
+                    ),
+                ),
+            ],
+        )?;
     }
-    let mut table = comfy_table::Table::new();
-    table.load_preset(comfy_table::presets::UTF8_FULL_CONDENSED);
-    table.set_header(vec![
-        "service",
-        "step",
-        "pid",
-        "ready",
-        "status",
-        "restarts",
-        "last_exit",
-        "log",
-    ]);
-    for service in &snapshot.services {
-        let step = service.step_name.as_deref().unwrap_or("-");
-        let pid = service
-            .launcher_pid
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "-".to_string());
-        let ready = service.healthy.map(yes_no).unwrap_or("unknown");
-        let status = service.status.as_deref().unwrap_or("unknown");
-        let restarts = service
-            .restart_count
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "-".to_string());
-        let last_exit = service
-            .last_exit_code
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "-".to_string());
-        table.add_row(vec![
-            service.service_name.clone(),
-            step.to_string(),
-            pid,
-            ready.to_string(),
-            term::styled_service_status(status),
-            restarts,
-            last_exit,
-            term::styled_dim(&service.path.display().to_string()),
-        ]);
+    writeln!(writer)?;
+    if snapshot.services.is_empty() {
+        write_empty_state(writer, style, 0, "no service state recorded yet")?;
+    } else {
+        let mut columns = vec![
+            Column::new("service"),
+            Column::new("step").shrink(Shrink::End),
+            Column::new("pid").right(),
+            Column::new("ready"),
+            Column::new("status"),
+            Column::new("restarts").right(),
+            Column::new("exit").right(),
+        ];
+        if verbose {
+            columns.push(Column::new("log").shrink(Shrink::Middle));
+        }
+        let mut table = Table::new(columns);
+        for service in &snapshot.services {
+            let ready = match service.healthy {
+                Some(true) => Cell::success("yes"),
+                Some(false) => Cell::warning("no"),
+                None => Cell::placeholder(),
+            };
+            let mut row = vec![
+                Cell::plain(service.service_name.as_str()),
+                Cell::optional(service.step_name.clone()),
+                Cell::optional(service.launcher_pid.map(|pid| pid.to_string())),
+                ready,
+                Cell::service_status(service.status.as_deref().unwrap_or("unknown")),
+                restarts_cell(service),
+                exit_code_cell(service.last_exit_code),
+            ];
+            if verbose {
+                row.push(Cell::muted(service.path.display().to_string()));
+            }
+            table.push_row(row);
+        }
+        table.write(writer, style)?;
     }
-    write!(writer, "{table}")?;
-    Ok(())
+    writeln!(writer)?;
+    writeln!(
+        writer,
+        "{} {}",
+        style.muted("logs:"),
+        snapshot.log_dir.display()
+    )
 }
 
-fn write_stats_snapshot(writer: &mut impl Write, snapshot: &StatsSnapshot) -> io::Result<()> {
-    writeln!(writer, "{}", term::styled_label("job id", &snapshot.job_id))?;
-    writeln!(
+/// Placeholder-aware cell for a raw Slurm statistics value.
+fn stats_cell(value: &str) -> Cell {
+    if value.is_empty() {
+        Cell::placeholder()
+    } else {
+        Cell::plain(value)
+    }
+}
+
+fn optional_stats_cell(value: Option<&str>) -> Cell {
+    stats_cell(value.unwrap_or_default())
+}
+
+fn write_stats_snapshot(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    snapshot: &StatsSnapshot,
+) -> io::Result<()> {
+    let attempt = snapshot.attempt.map(|attempt| format!("attempt {attempt}"));
+    write_verdict_line(
         writer,
-        "{}: {} ({})",
-        term::styled_bold("scheduler state"),
-        term::styled_scheduler_state(&snapshot.scheduler.state),
-        scheduler_source_label(snapshot.scheduler.source)
+        style,
+        &snapshot.job_id,
+        &snapshot.scheduler.state,
+        Some(scheduler_source_label(snapshot.scheduler.source)),
+        attempt.as_deref(),
     )?;
+    let mut summary = vec![("stats source", snapshot.source.clone())];
     if let Some(detail) = &snapshot.scheduler.detail {
-        writeln!(writer, "scheduler {}: {detail}", term::styled_bold("note"))?;
+        summary.push(("scheduler note", detail.clone()));
     }
-    writeln!(
-        writer,
-        "{}",
-        term::styled_label("stats source", &snapshot.source)
-    )?;
     if let Some(metrics_dir) = &snapshot.metrics_dir {
-        writeln!(writer, "metrics dir: {}", metrics_dir.display())?;
-    }
-    if let Some(attempt) = snapshot.attempt {
-        writeln!(writer, "attempt: {attempt}")?;
+        summary.push(("metrics dir", metrics_dir.display().to_string()));
     }
     if let Some(is_resume) = snapshot.is_resume {
-        writeln!(writer, "is resume: {}", yes_no(is_resume))?;
+        summary.push(("resumed", yes_no(is_resume).to_string()));
     }
     if let Some(resume_dir) = &snapshot.resume_dir {
-        writeln!(writer, "resume dir: {}", resume_dir.display())?;
+        summary.push(("resume dir", resume_dir.display().to_string()));
     }
     if let Some(reason) = &snapshot.reason {
-        writeln!(writer, "stats reason: {reason}")?;
+        let reason = if snapshot.available {
+            reason.clone()
+        } else {
+            style.warning(reason)
+        };
+        summary.push(("stats reason", reason));
     }
+    write_kv_block(writer, style, 2, &summary)?;
     let sampler_coverage = snapshot
         .sampler
         .as_ref()
@@ -1416,215 +1659,331 @@ fn write_stats_snapshot(writer: &mut impl Write, snapshot: &StatsSnapshot) -> io
         .as_ref()
         .map(|watchdog| watchdog.telemetry_coverage.as_slice())
         .unwrap_or_default();
-    write_telemetry_coverage_warnings(writer, &[sampler_coverage.as_slice(), watchdog_coverage])?;
-    for note in &snapshot.notes {
-        writeln!(writer, "note: {note}")?;
-    }
+    write_telemetry_coverage_warnings(
+        writer,
+        style,
+        &[sampler_coverage.as_slice(), watchdog_coverage],
+    )?;
+    write_report_notes(writer, style, &snapshot.notes)?;
     if let Some(watchdog) = &snapshot.watchdog {
-        write_watchdog_snapshot(writer, watchdog)?;
+        write_watchdog_snapshot(writer, style, watchdog)?;
     }
     if let Some(accounting) = &snapshot.accounting {
-        writeln!(writer)?;
-        writeln!(writer, "accounting source: {}", accounting.source)?;
-        if !accounting.available {
-            writeln!(
-                writer,
-                "accounting reason: {}",
-                accounting.reason.as_deref().unwrap_or("unavailable")
-            )?;
-        }
-        if let Some(summary) = &accounting.summary {
-            writeln!(
-                writer,
-                "allocated cpu hours: {}",
-                display_optional_f64(summary.allocated_cpu_hours)
-            )?;
-            writeln!(
-                writer,
-                "total cpu hours: {}",
-                display_optional_f64(summary.total_cpu_hours)
-            )?;
-            writeln!(
-                writer,
-                "allocated gpu hours: {}",
-                display_optional_f64(summary.allocated_gpu_hours)
-            )?;
-            writeln!(
-                writer,
-                "allocated memory byte-seconds: {} ({})",
-                display_optional_f64(summary.allocated_memory_byte_seconds),
-                summary.memory_basis
-            )?;
-            writeln!(
-                writer,
-                "max rss bytes: {}",
-                summary
-                    .max_rss_bytes
-                    .map(|value| value.to_string())
-                    .unwrap_or_else(|| "-".to_string())
-            )?;
-        }
+        write_accounting_summary(writer, style, accounting)?;
     }
     if let Some(failure) = &snapshot.first_failure {
-        writeln!(
+        write_section(writer, style, "First failure")?;
+        write_kv_block(
             writer,
-            "first failure: service={} exit={} at={} node={} rank={}",
-            failure.service,
-            failure.exit_code,
-            failure
-                .at_unix
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unknown".to_string()),
-            failure.node.as_deref().unwrap_or("unknown"),
-            failure.rank.as_deref().unwrap_or("unknown"),
+            style,
+            2,
+            &[
+                ("service", style.danger(&failure.service)),
+                ("exit code", failure.exit_code.to_string()),
+                (
+                    "at",
+                    failure
+                        .at_unix
+                        .map_or_else(|| PLACEHOLDER.to_string(), format_human_timestamp),
+                ),
+                (
+                    "node",
+                    failure.node.as_deref().unwrap_or(PLACEHOLDER).to_string(),
+                ),
+                (
+                    "rank",
+                    failure.rank.as_deref().unwrap_or(PLACEHOLDER).to_string(),
+                ),
+            ],
         )?;
     }
     if let Some(sampler) = &snapshot.sampler {
-        for collector in &sampler.collectors {
-            if !collector.enabled {
-                continue;
-            }
-            writeln!(
-                writer,
-                "collector '{}': {} (last sampled: {}){}",
-                collector.name,
-                if collector.available {
-                    "available"
-                } else {
-                    "unavailable"
+        write_sampler_telemetry(writer, style, sampler)?;
+    }
+    if !snapshot.available || snapshot.steps.is_empty() {
+        return Ok(());
+    }
+    write_section(writer, style, "Steps")?;
+    let show_gpu = snapshot
+        .steps
+        .iter()
+        .any(|step| step.gpu_count.is_some() || step.gpu_util.is_some() || step.gpu_mem.is_some());
+    let mut columns = vec![
+        Column::new("step"),
+        Column::new("ntasks").right(),
+        Column::new("ave cpu").right(),
+        Column::new("ave rss").right(),
+        Column::new("max rss").right(),
+    ];
+    if show_gpu {
+        columns.extend([
+            Column::new("gpus").right(),
+            Column::new("gpu util").right(),
+            Column::new("gpu mem").right(),
+        ]);
+    }
+    columns.extend([
+        Column::new("alloc tres").shrink(Shrink::End),
+        Column::new("tres usage (ave)").shrink(Shrink::End),
+    ]);
+    let mut table = Table::new(columns).indent(2);
+    for step in &snapshot.steps {
+        let mut row = vec![
+            Cell::plain(step.step_id.as_str()),
+            stats_cell(&step.ntasks),
+            stats_cell(&step.ave_cpu),
+            stats_cell(&step.ave_rss),
+            stats_cell(&step.max_rss),
+        ];
+        if show_gpu {
+            row.extend([
+                optional_stats_cell(step.gpu_count.as_deref()),
+                optional_stats_cell(step.gpu_util.as_deref()),
+                optional_stats_cell(step.gpu_mem.as_deref()),
+            ]);
+        }
+        row.extend([
+            stats_cell(&step.alloc_tres),
+            stats_cell(&step.tres_usage_in_ave),
+        ]);
+        table.push_row(row);
+    }
+    table.write(writer, style)
+}
+
+fn write_accounting_summary(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    accounting: &hpc_compose::job::AccountingSnapshot,
+) -> io::Result<()> {
+    write_section(writer, style, "Accounting")?;
+    let mut pairs = vec![("source", accounting.source.clone())];
+    if !accounting.available {
+        pairs.push((
+            "reason",
+            style.warning(accounting.reason.as_deref().unwrap_or("unavailable")),
+        ));
+    }
+    if let Some(summary) = &accounting.summary {
+        let hours =
+            |value: Option<f64>| value.map_or_else(|| PLACEHOLDER.to_string(), format_decimal);
+        pairs.push(("allocated cpu hours", hours(summary.allocated_cpu_hours)));
+        pairs.push(("total cpu hours", hours(summary.total_cpu_hours)));
+        pairs.push(("allocated gpu hours", hours(summary.allocated_gpu_hours)));
+        pairs.push((
+            "allocated memory",
+            summary.allocated_memory_byte_seconds.map_or_else(
+                || PLACEHOLDER.to_string(),
+                |byte_seconds| {
+                    format!(
+                        "{} GiB-hours  {}",
+                        format_decimal(byte_seconds / crate::memory::GIB as f64 / 3_600.0),
+                        style.muted(&format!("({} basis)", summary.memory_basis))
+                    )
                 },
-                collector.last_sampled_at.as_deref().unwrap_or("never"),
+            ),
+        ));
+        pairs.push((
+            "max rss",
+            summary
+                .max_rss_bytes
+                .map_or_else(|| PLACEHOLDER.to_string(), format_binary_bytes),
+        ));
+    }
+    write_kv_block(writer, style, 2, &pairs)
+}
+
+fn write_sampler_telemetry(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    sampler: &hpc_compose::job::SamplerSnapshot,
+) -> io::Result<()> {
+    let enabled: Vec<_> = sampler
+        .collectors
+        .iter()
+        .filter(|collector| collector.enabled)
+        .collect();
+    if enabled.is_empty() && sampler.gpu.is_none() && sampler.cpu.is_none() {
+        return Ok(());
+    }
+    write_section(writer, style, "Telemetry")?;
+    if !enabled.is_empty() {
+        let mut collectors = Table::new(vec![
+            Column::new("collector"),
+            Column::new("state"),
+            Column::new("last sample"),
+            Column::new("coverage"),
+        ])
+        .indent(2);
+        for collector in enabled {
+            collectors.push_row(vec![
+                Cell::plain(collector.name.as_str()),
+                if collector.available {
+                    Cell::success("available")
+                } else {
+                    Cell::warning("unavailable")
+                },
+                collector
+                    .last_sampled_at
+                    .as_deref()
+                    .map_or_else(|| Cell::muted("never"), Cell::plain),
                 collector
                     .coverage
                     .as_ref()
-                    .map_or_else(String::new, |coverage| {
-                        format!(
-                            " coverage={} {}/{}{}",
+                    .map_or_else(Cell::placeholder, |coverage| {
+                        let text = format!(
+                            "{} {}/{}{}",
                             coverage.scope.as_str(),
                             coverage.observed_nodes,
                             coverage.expected_nodes,
                             if coverage.degraded { " degraded" } else { "" }
-                        )
-                    })
-            )?;
+                        );
+                        if coverage.degraded {
+                            Cell::warning(text)
+                        } else {
+                            Cell::plain(text)
+                        }
+                    }),
+            ]);
         }
-        if let Some(gpu) = &sampler.gpu {
-            writeln!(writer)?;
-            writeln!(writer, "gpu snapshot: {}", gpu.sampled_at)?;
-            for node in &gpu.nodes {
-                writeln!(
-                    writer,
-                    "gpu node {}: count={}, avg util={}, mem={} / {}",
-                    display_optional_stats_value(node.node.as_deref()),
-                    node.gpu_count,
-                    node.avg_utilization_gpu
-                        .map(|value| format!("{value:.1}"))
-                        .unwrap_or_else(|| "-".to_string()),
-                    node.memory_used_mib
-                        .map(|value| value.to_string())
-                        .unwrap_or_else(|| "-".to_string()),
-                    node.memory_total_mib
-                        .map(|value| value.to_string())
-                        .unwrap_or_else(|| "-".to_string()),
-                )?;
-            }
-            for device in &gpu.gpus {
-                writeln!(
-                    writer,
-                    "gpu {} on {}: name={}, service={}, util={}, mem util={}, mem={} / {}, temp={}, power={} / {}",
-                    display_optional_stats_value(device.index.as_deref()),
-                    display_optional_stats_value(device.node.as_deref()),
-                    display_optional_stats_value(device.name.as_deref()),
-                    display_optional_stats_value(device.service.as_deref()),
-                    display_optional_stats_value(device.utilization_gpu.as_deref()),
-                    display_optional_stats_value(device.utilization_memory.as_deref()),
-                    display_optional_stats_value(device.memory_used_mib.as_deref()),
-                    display_optional_stats_value(device.memory_total_mib.as_deref()),
-                    display_optional_stats_value(device.temperature_c.as_deref()),
-                    display_optional_stats_value(device.power_draw_w.as_deref()),
-                    display_optional_stats_value(device.power_limit_w.as_deref()),
-                )?;
-            }
-            for process in &gpu.processes {
-                writeln!(
-                    writer,
-                    "gpu process: pid={}, name={}, service={}, gpu_uuid={}, mem={}",
-                    display_optional_stats_value(process.pid.as_deref()),
-                    display_optional_stats_value(process.process_name.as_deref()),
-                    display_optional_stats_value(process.service.as_deref()),
-                    display_optional_stats_value(process.gpu_uuid.as_deref()),
-                    display_optional_stats_value(process.used_memory_mib.as_deref()),
-                )?;
-            }
-        }
-        if let Some(cpu) = &sampler.cpu {
-            writeln!(writer)?;
-            writeln!(writer, "cpu snapshot: {}", cpu.sampled_at)?;
-            for node in &cpu.nodes {
-                writeln!(
-                    writer,
-                    "cpu node {}: util={} cores={} load1={}",
-                    display_optional_stats_value(node.node.as_deref()),
-                    node.cpu_util_pct
-                        .map(|value| format!("{value:.1}%"))
-                        .unwrap_or_else(|| "-".to_string()),
-                    node.core_count
-                        .map(|value| value.to_string())
-                        .unwrap_or_else(|| "-".to_string()),
-                    node.loadavg_1m
-                        .map(|value| format!("{value:.2}"))
-                        .unwrap_or_else(|| "-".to_string()),
-                )?;
-            }
-            if cpu.summary.node_count > 1 {
-                writeln!(
-                    writer,
-                    "cpu summary: nodes={} mean_util={} max_util={} cores={}",
-                    cpu.summary.node_count,
-                    cpu.summary
-                        .mean_util_pct
-                        .map(|value| format!("{value:.1}%"))
-                        .unwrap_or_else(|| "-".to_string()),
-                    cpu.summary
-                        .max_util_pct
-                        .map(|value| format!("{value:.1}%"))
-                        .unwrap_or_else(|| "-".to_string()),
-                    cpu.summary
-                        .total_core_count
-                        .map(|value| value.to_string())
-                        .unwrap_or_else(|| "-".to_string()),
-                )?;
-            }
-        }
+        collectors.write(writer, style)?;
     }
-    if !snapshot.available {
-        return Ok(());
-    }
-    for step in &snapshot.steps {
+    if let Some(gpu) = &sampler.gpu {
         writeln!(writer)?;
-        writeln!(writer, "step: {}", step.step_id)?;
-        writeln!(writer, "ntasks: {}", display_stats_value(&step.ntasks))?;
-        writeln!(writer, "ave cpu: {}", display_stats_value(&step.ave_cpu))?;
-        writeln!(writer, "ave rss: {}", display_stats_value(&step.ave_rss))?;
-        writeln!(writer, "max rss: {}", display_stats_value(&step.max_rss))?;
         writeln!(
             writer,
-            "alloc tres: {}",
-            display_stats_value(&step.alloc_tres)
+            "  {} {}",
+            style.heading("GPU snapshot"),
+            style.muted(&gpu.sampled_at)
         )?;
+        let mut nodes = Table::new(vec![
+            Column::new("node"),
+            Column::new("gpus").right(),
+            Column::new("avg util").right(),
+            Column::new("memory").right(),
+        ])
+        .indent(2);
+        for node in &gpu.nodes {
+            nodes.push_row(vec![
+                optional_stats_cell(node.node.as_deref()),
+                Cell::plain(node.gpu_count.to_string()),
+                Cell::optional(node.avg_utilization_gpu.map(|value| format!("{value:.1}%"))),
+                Cell::plain(format!(
+                    "{} / {} MiB",
+                    value_or_placeholder(node.memory_used_mib),
+                    value_or_placeholder(node.memory_total_mib)
+                )),
+            ]);
+        }
+        if !nodes.is_empty() {
+            nodes.write(writer, style)?;
+        }
+        if !gpu.gpus.is_empty() {
+            writeln!(writer)?;
+            let mut devices = Table::new(vec![
+                Column::new("gpu"),
+                Column::new("node"),
+                Column::new("name").shrink(Shrink::End),
+                Column::new("service"),
+                Column::new("util %").right(),
+                Column::new("mem util %").right(),
+                Column::new("memory").right(),
+                Column::new("temp C").right(),
+                Column::new("power (W)").right(),
+            ])
+            .indent(2);
+            for device in &gpu.gpus {
+                devices.push_row(vec![
+                    optional_stats_cell(device.index.as_deref()),
+                    optional_stats_cell(device.node.as_deref()),
+                    optional_stats_cell(device.name.as_deref()),
+                    optional_stats_cell(device.service.as_deref()),
+                    optional_stats_cell(device.utilization_gpu.as_deref()),
+                    optional_stats_cell(device.utilization_memory.as_deref()),
+                    Cell::plain(format!(
+                        "{} / {} MiB",
+                        device.memory_used_mib.as_deref().unwrap_or(PLACEHOLDER),
+                        device.memory_total_mib.as_deref().unwrap_or(PLACEHOLDER)
+                    )),
+                    optional_stats_cell(device.temperature_c.as_deref()),
+                    Cell::plain(format!(
+                        "{} / {}",
+                        device.power_draw_w.as_deref().unwrap_or(PLACEHOLDER),
+                        device.power_limit_w.as_deref().unwrap_or(PLACEHOLDER)
+                    )),
+                ]);
+            }
+            devices.write(writer, style)?;
+        }
+        if !gpu.processes.is_empty() {
+            writeln!(writer)?;
+            let mut processes = Table::new(vec![
+                Column::new("pid").right(),
+                Column::new("process").shrink(Shrink::End),
+                Column::new("service"),
+                Column::new("gpu").shrink(Shrink::Middle),
+                Column::new("memory").right(),
+            ])
+            .indent(2);
+            for process in &gpu.processes {
+                processes.push_row(vec![
+                    optional_stats_cell(process.pid.as_deref()),
+                    optional_stats_cell(process.process_name.as_deref()),
+                    optional_stats_cell(process.service.as_deref()),
+                    optional_stats_cell(process.gpu_uuid.as_deref()),
+                    Cell::optional(
+                        process
+                            .used_memory_mib
+                            .as_deref()
+                            .filter(|value| !value.is_empty())
+                            .map(|value| format!("{value} MiB")),
+                    ),
+                ]);
+            }
+            processes.write(writer, style)?;
+        }
+    }
+    if let Some(cpu) = &sampler.cpu {
+        writeln!(writer)?;
         writeln!(
             writer,
-            "tres usage in ave: {}",
-            display_stats_value(&step.tres_usage_in_ave)
+            "  {} {}",
+            style.heading("CPU snapshot"),
+            style.muted(&cpu.sampled_at)
         )?;
-        if let Some(gpu_count) = &step.gpu_count {
-            writeln!(writer, "gpu count: {gpu_count}")?;
+        let mut nodes = Table::new(vec![
+            Column::new("node"),
+            Column::new("util").right(),
+            Column::new("cores").right(),
+            Column::new("load 1m").right(),
+        ])
+        .indent(2);
+        for node in &cpu.nodes {
+            nodes.push_row(vec![
+                optional_stats_cell(node.node.as_deref()),
+                Cell::optional(node.cpu_util_pct.map(|value| format!("{value:.1}%"))),
+                Cell::optional(node.core_count.map(|value| value.to_string())),
+                Cell::optional(node.loadavg_1m.map(format_decimal)),
+            ]);
         }
-        if let Some(gpu_util) = &step.gpu_util {
-            writeln!(writer, "gpu util: {gpu_util}")?;
+        if !nodes.is_empty() {
+            nodes.write(writer, style)?;
         }
-        if let Some(gpu_mem) = &step.gpu_mem {
-            writeln!(writer, "gpu mem: {gpu_mem}")?;
+        if cpu.summary.node_count > 1 {
+            let percent = |value: Option<f64>| {
+                value.map_or_else(|| PLACEHOLDER.to_string(), |value| format!("{value:.1}%"))
+            };
+            writeln!(
+                writer,
+                "  {}",
+                style.muted(&format!(
+                    "{} nodes  mean util {}  max util {}  {} cores",
+                    cpu.summary.node_count,
+                    percent(cpu.summary.mean_util_pct),
+                    percent(cpu.summary.max_util_pct),
+                    value_or_placeholder(cpu.summary.total_core_count),
+                ))
+            )?;
         }
     }
     Ok(())
@@ -1981,6 +2340,7 @@ fn write_artifact_export_report(
 
 fn write_plan_inspect_tree(
     writer: &mut impl Write,
+    style: &StyleContext,
     plan: &Plan,
     runtime_plan: &RuntimePlan,
 ) -> io::Result<()> {
@@ -2009,6 +2369,7 @@ fn write_plan_inspect_tree(
         let is_last_root = root_i == roots.len() - 1;
         write_tree_node(
             writer,
+            style,
             root_idx,
             &services,
             &children,
@@ -2024,8 +2385,10 @@ fn write_plan_inspect_tree(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_tree_node(
     writer: &mut impl Write,
+    style: &StyleContext,
     idx: usize,
     services: &[&hpc_compose::planner::PlannedService],
     children: &[Vec<usize>],
@@ -2033,11 +2396,11 @@ fn write_tree_node(
     prefix: &str,
     is_last: bool,
 ) -> io::Result<()> {
-    let connector = if is_last {
-        "\u{2514}\u{2500}\u{2500} "
-    } else {
-        "\u{251c}\u{2500}\u{2500} "
-    };
+    // Connectors are four columns wide in both glyph sets ("├── " / "|-- ")
+    // so nested levels line up identically under UTF-8 and ASCII.
+    let branch = format!("{}{} ", style.glyph_tree_branch(), style.glyph_rule());
+    let last = format!("{}{} ", style.glyph_tree_last(), style.glyph_rule());
+    let connector = if is_last { &last } else { &branch };
     let svc = services[idx];
     let state = runtime_plan
         .ordered_services
@@ -2047,26 +2410,26 @@ fn write_tree_node(
 
     let state_colored = match state {
         Some(expectation @ (ReuseExpectation::CacheHit | ReuseExpectation::LocalImagePresent)) => {
-            term::styled_success_raw(expectation.label())
+            style.success(expectation.label())
         }
         Some(
             expectation @ (ReuseExpectation::RebuildOnPrepare
             | ReuseExpectation::CacheMiss
             | ReuseExpectation::LocalImageMissing),
-        ) => term::styled_warning_raw(expectation.label()),
+        ) => style.warning(expectation.label()),
         Some(expectation) => expectation.label().to_string(),
         None => "unknown".to_string(),
     };
 
     if prefix.is_empty() {
-        writeln!(writer, "{} {}", term::styled_bold(&svc.name), state_colored,)?;
+        writeln!(writer, "{} {}", style.heading(&svc.name), state_colored)?;
     } else {
         writeln!(
             writer,
             "{}{}{} {}",
             prefix,
-            connector,
-            term::styled_bold(&svc.name),
+            style.muted(connector),
+            style.heading(&svc.name),
             state_colored,
         )?;
     }
@@ -2076,7 +2439,7 @@ fn write_tree_node(
     } else if is_last {
         format!("{prefix}    ")
     } else {
-        format!("{prefix}\u{2502}   ")
+        format!("{prefix}{}   ", style.muted(style.glyph_tree_pipe()))
     };
 
     let deps: Vec<String> = svc
@@ -2085,8 +2448,8 @@ fn write_tree_node(
         .map(|d| {
             format!(
                 "{} [{}]",
-                term::styled_dim(d.name.as_str()),
-                term::styled_dim(d.condition.as_str())
+                d.name.as_str(),
+                style.muted(d.condition.as_str())
             )
         })
         .collect();
@@ -2107,19 +2470,25 @@ fn write_tree_node(
 
     let detail_count = details.len() + children[idx].len();
     for (di, detail) in details.iter().enumerate() {
-        let detail_is_last = di == detail_count - 1;
-        let detail_connector = if detail_is_last {
-            "\u{2514}\u{2500}\u{2500} "
+        let detail_connector = if di == detail_count - 1 {
+            &last
         } else {
-            "\u{251c}\u{2500}\u{2500} "
+            &branch
         };
-        writeln!(writer, "{}{}{}", child_prefix, detail_connector, detail)?;
+        writeln!(
+            writer,
+            "{}{}{}",
+            child_prefix,
+            style.muted(detail_connector),
+            detail
+        )?;
     }
 
     for (ci, &child_idx) in children[idx].iter().enumerate() {
         let child_is_last = ci == children[idx].len() - 1;
         write_tree_node(
             writer,
+            style,
             child_idx,
             services,
             children,
@@ -2134,7 +2503,8 @@ fn write_tree_node(
 
 pub(crate) fn print_plan_inspect_tree(plan: &Plan, runtime_plan: &RuntimePlan) -> Result<()> {
     let mut writer = io::stdout();
-    write_plan_inspect_tree(&mut writer, plan, runtime_plan).context("failed to write tree output")
+    write_plan_inspect_tree(&mut writer, &StyleContext::stdout(), plan, runtime_plan)
+        .context("failed to write tree output")
 }
 
 pub(crate) fn build_dependency_graph(
@@ -2333,14 +2703,22 @@ fn dot_escape(value: &str) -> String {
 
 fn write_plan_inspect_verbose(
     writer: &mut impl Write,
+    style: &StyleContext,
     plan: &Plan,
     runtime_plan: &RuntimePlan,
     cluster_profile: Option<&ClusterProfile>,
 ) -> io::Result<()> {
-    write_plan_inspect(writer, runtime_plan)?;
-    writeln!(writer)?;
-    writeln!(writer, "compose file: {}", plan.spec_path.display())?;
-    writeln!(writer, "project dir: {}", plan.project_dir.display())?;
+    write_plan_inspect(writer, style, runtime_plan)?;
+    write_section(writer, style, "Project")?;
+    write_kv_block(
+        writer,
+        style,
+        2,
+        &[
+            ("compose file", plan.spec_path.display().to_string()),
+            ("project dir", plan.project_dir.display().to_string()),
+        ],
+    )?;
 
     for (planned, runtime) in plan
         .ordered_services
@@ -2348,60 +2726,104 @@ fn write_plan_inspect_verbose(
         .zip(runtime_plan.ordered_services.iter())
     {
         writeln!(writer)?;
-        writeln!(writer, "details for service '{}':", runtime.name)?;
         writeln!(
             writer,
-            "execution form: {}",
-            execution_form_label(&runtime.execution)
+            "{} {}",
+            style.heading("Service"),
+            style.heading(&runtime.name)
         )?;
-        writeln!(
-            writer,
-            "resolved argv: {}",
-            execution_argv(&runtime.execution, runtime.working_dir.as_deref()).join(" ")
-        )?;
-        writeln!(
-            writer,
-            "working dir: {}",
-            runtime.working_dir.as_deref().unwrap_or("<image default>")
-        )?;
-        writeln!(writer, "{}", format_mount_block(runtime))?;
-        writeln!(
-            writer,
-            "{}",
-            format_environment_block(runtime, cluster_profile)
-        )?;
-        writeln!(
-            writer,
-            "depends_on: {}",
+        let mut pairs = vec![("source image", source_image_display(&runtime.source))];
+        if let ImageSource::Remote(_) = &runtime.source {
+            let base_path = base_image_path_for_backend(
+                &runtime_plan.cache_dir,
+                runtime,
+                runtime_plan.runtime.backend,
+            );
+            pairs.push(("base cache artifact", base_path.display().to_string()));
+            pairs.push((
+                "base cache state",
+                artifact_presence(&base_path)
+                    .cache_state_label()
+                    .to_string(),
+            ));
+        }
+        pairs.push(("runtime image", runtime.runtime_image.display().to_string()));
+        pairs.push((
+            "runtime image state",
+            reuse_expectation(runtime).label().to_string(),
+        ));
+        pairs.push(("step geometry", format_service_step_geometry(runtime)));
+        if let Some(mpi) = &runtime.slurm.mpi {
+            pairs.push(("mpi", mpi.mpi_type.as_srun_value().to_string()));
+            if let Some(profile) = mpi.profile {
+                pairs.push(("mpi profile", profile.as_str().to_string()));
+            }
+            if let Some(implementation) = mpi.resolved_implementation() {
+                pairs.push(("mpi implementation", implementation.as_str().to_string()));
+            }
+        }
+        if let Some(prepare) = &runtime.prepare {
+            pairs.push(("prepare commands", prepare.commands.len().to_string()));
+        }
+        pairs.push(("reuse policy", reuse_policy_label(runtime).to_string()));
+        pairs.push((
+            "execution form",
+            execution_form_label(&runtime.execution).to_string(),
+        ));
+        pairs.push((
+            "resolved argv",
+            execution_argv(&runtime.execution, runtime.working_dir.as_deref()).join(" "),
+        ));
+        pairs.push((
+            "working dir",
+            runtime
+                .working_dir
+                .as_deref()
+                .unwrap_or("<image default>")
+                .to_string(),
+        ));
+        pairs.push((
+            "depends_on",
             if planned.depends_on.is_empty() {
                 "0".to_string()
             } else {
                 format_dependencies(&planned.depends_on)
-            }
-        )?;
-        writeln!(
-            writer,
-            "readiness: {}",
-            readiness_description(runtime.readiness.as_ref())
-        )?;
-        writeln!(
-            writer,
-            "{}",
+            },
+        ));
+        pairs.push((
+            "readiness",
+            readiness_description(runtime.readiness.as_ref()),
+        ));
+        if let Some(reason) = cache_rebuild_reason(runtime) {
+            pairs.push(("rebuild reason", reason.label().to_string()));
+        }
+        write_kv_block(writer, style, 2, &pairs)?;
+        for block in [
+            format_mount_block(runtime),
+            format_environment_block(runtime, cluster_profile),
             format_command_block(
                 "effective srun args",
                 &display_srun_command_for_backend(runtime, runtime_plan.runtime.backend),
-            )
-        )?;
-        writeln!(
-            writer,
-            "step geometry: {}",
-            format_service_step_geometry(runtime)
-        )?;
-        if let Some(reason) = cache_rebuild_reason(runtime) {
-            writeln!(writer, "rebuild reason: {}", reason.label())?;
+            ),
+        ] {
+            for line in block.lines() {
+                writeln!(writer, "  {line}")?;
+            }
         }
     }
     Ok(())
+}
+
+/// How the cache treats a service's runtime image across submissions.
+fn reuse_policy_label(service: &RuntimeService) -> &'static str {
+    match (&service.prepare, &service.source) {
+        (Some(prepare), _) if prepare.force_rebuild => {
+            "rebuild on prepare because prepare.mounts are present"
+        }
+        (Some(_), _) => "reuse prepared image when the cached artifact exists",
+        (None, ImageSource::LocalSqsh(_)) => "uses local .sqsh directly",
+        (None, _) => "reuse imported base image when the cached artifact exists",
+    }
 }
 
 fn format_mount_block(runtime: &RuntimeService) -> String {
@@ -2614,120 +3036,71 @@ fn format_optional_u32(value: Option<u32>) -> String {
         .unwrap_or_else(|| "auto".to_string())
 }
 
-fn write_plan_inspect(writer: &mut impl Write, plan: &RuntimePlan) -> io::Result<()> {
-    writeln!(writer, "{}", term::styled_label("name", &plan.name))?;
-    writeln!(writer, "runtime mode: pyxis")?;
+fn write_plan_inspect(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    plan: &RuntimePlan,
+) -> io::Result<()> {
     writeln!(
         writer,
-        "{}",
-        term::styled_label("cache dir", &plan.cache_dir.display().to_string())
+        "{} {}",
+        style.heading("Plan:"),
+        style.heading(&plan.name)
     )?;
-    writeln!(
+    write_kv_block(
         writer,
-        "{}",
-        term::styled_label("allocation geometry", &format_allocation_geometry(plan))
-    )?;
-    writeln!(
-        writer,
-        "{}",
-        term::styled_label("service order", &service_names(plan).join(" -> "))
+        style,
+        2,
+        &[
+            ("runtime", plan.runtime.backend.as_str().to_string()),
+            ("cache dir", plan.cache_dir.display().to_string()),
+            ("allocation", format_allocation_geometry(plan)),
+            ("service order", service_names(plan).join(" -> ")),
+        ],
     )?;
     let warnings = inspect_time_limit_warnings(plan);
     if !warnings.is_empty() {
-        writeln!(writer, "warnings:")?;
+        write_section(writer, style, "Warnings")?;
         for warning in warnings {
-            writeln!(writer, "  - {warning}")?;
+            writeln!(writer, "  {} {warning}", style.warning(style.glyph_warn()))?;
         }
     }
 
+    write_section(writer, style, "Services")?;
+    let mut table = Table::new(vec![
+        Column::new("service"),
+        Column::new("image").shrink(Shrink::Middle),
+        Column::new("cache"),
+        Column::new("mode"),
+        Column::new("nodes").right(),
+        Column::new("ntasks").right(),
+    ])
+    .indent(2);
     for service in &plan.ordered_services {
-        writeln!(writer)?;
-        writeln!(writer, "service: {}", service.name)?;
-        writeln!(
-            writer,
-            "source image: {}",
-            source_image_display(&service.source)
-        )?;
-        if let ImageSource::Remote(_) = &service.source {
-            let base_path =
-                base_image_path_for_backend(&plan.cache_dir, service, plan.runtime.backend);
-            writeln!(writer, "base cache artifact: {}", base_path.display())?;
-            writeln!(
-                writer,
-                "base cache state: {}",
-                artifact_presence(&base_path).cache_state_label()
-            )?;
-        }
-        writeln!(writer, "runtime image: {}", service.runtime_image.display())?;
-        writeln!(
-            writer,
-            "runtime image state: {}",
-            reuse_expectation(service).label()
-        )?;
-        writeln!(
-            writer,
-            "step geometry: {}",
-            format_service_step_geometry(service)
-        )?;
-        if let Some(mpi) = &service.slurm.mpi {
-            writeln!(writer, "mpi: {}", mpi.mpi_type.as_srun_value())?;
-            if let Some(profile) = mpi.profile {
-                writeln!(writer, "mpi profile: {}", profile.as_str())?;
+        let expectation = reuse_expectation(service);
+        let cache = match expectation {
+            ReuseExpectation::CacheHit | ReuseExpectation::LocalImagePresent => {
+                Cell::success(expectation.label())
             }
-            if let Some(implementation) = mpi.resolved_implementation() {
-                writeln!(writer, "mpi implementation: {}", implementation.as_str())?;
-            }
-        }
-        if let Some(prepare) = &service.prepare {
-            writeln!(
-                writer,
-                "prepare commands: {}",
-                if prepare.commands.is_empty() {
-                    "0".to_string()
-                } else {
-                    prepare.commands.len().to_string()
-                }
-            )?;
-            if prepare.force_rebuild {
-                writeln!(
-                    writer,
-                    "reuse policy: rebuild on prepare because prepare.mounts are present"
-                )?;
-            } else {
-                writeln!(
-                    writer,
-                    "reuse policy: reuse prepared image when the cached artifact exists"
-                )?;
-            }
-        } else if matches!(service.source, ImageSource::LocalSqsh(_)) {
-            writeln!(writer, "reuse policy: uses local .sqsh directly")?;
-        } else {
-            writeln!(
-                writer,
-                "reuse policy: reuse imported base image when the cached artifact exists"
-            )?;
-        }
+            ReuseExpectation::RebuildOnPrepare
+            | ReuseExpectation::CacheMiss
+            | ReuseExpectation::LocalImageMissing => Cell::warning(expectation.label()),
+            ReuseExpectation::HostRuntime => Cell::plain(expectation.label()),
+        };
+        table.push_row(vec![
+            Cell::heading(service.name.as_str()),
+            Cell::plain(source_image_display(&service.source)),
+            cache,
+            Cell::plain(service.placement.mode.label()),
+            Cell::plain(service.placement.nodes.to_string()),
+            Cell::plain(format_optional_u32(service.placement.ntasks)),
+        ]);
     }
-    Ok(())
+    table.write(writer, style)
 }
 
 pub(super) fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
-}
-
-fn display_stats_value(value: &str) -> &str {
-    if value.is_empty() { "unknown" } else { value }
-}
-
-fn display_optional_stats_value(value: Option<&str>) -> &str {
-    match value {
-        Some(value) if !value.is_empty() => value,
-        _ => "unknown",
-    }
-}
-
-fn display_optional_f64(value: Option<f64>) -> String {
-    format_optional_f64(value).unwrap_or_else(|| "-".to_string())
 }
 
 fn format_optional_f64(value: Option<f64>) -> Option<String> {
@@ -2750,83 +3123,259 @@ fn service_names(plan: &RuntimePlan) -> Vec<&str> {
         .collect()
 }
 
-pub(crate) fn print_submit_details(
-    plan: &RuntimePlan,
-    script_path: &Path,
-    sbatch_stdout: &str,
-) -> Result<()> {
-    println!("rendered script: {}", script_path.display());
-    println!("cache dir: {}", plan.cache_dir.display());
+/// What a submission produced, rendered as the human `up`/`run`/`notebook`
+/// result block.
+pub(crate) struct SubmitResult<'a> {
+    pub(crate) plan: &'a RuntimePlan,
+    pub(crate) script_path: &'a Path,
+    /// The tracked submission, or `None` when sbatch printed no parsable job id.
+    pub(crate) record: Option<&'a hpc_compose::job::SubmissionRecord>,
+    /// The `latest.json` pointer, present only when tracking metadata was
+    /// persisted (and follow-up commands can therefore find the job).
+    pub(crate) tracked_metadata_path: Option<&'a Path>,
+    /// Past-tense outcome, e.g. `submitted` or `launched locally`.
+    pub(crate) verb: &'static str,
+    /// Spec-selection arguments appended to the suggested next commands.
+    pub(crate) command_context: &'a str,
+}
 
-    let submit_dir = env::current_dir().context("failed to determine submit working directory")?;
-    if let Some(job_id) = extract_human_sbatch_job_id(sbatch_stdout) {
-        for service in &plan.ordered_services {
-            println!(
-                "log  service '{}': {}",
-                service.name,
-                submit_dir
-                    .join(".hpc-compose")
-                    .join(job_id)
-                    .join("logs")
-                    .join(log_file_name_for_service(&service.name))
-                    .display()
-            );
+/// Prints the submission result on stdout. Under `--quiet` only the job id is
+/// printed (nothing at all when sbatch returned no id), so scripts can capture
+/// it directly: `job=$(hpc-compose up --detach --quiet)`.
+pub(crate) fn print_submit_result(result: &SubmitResult<'_>, quiet: bool) -> io::Result<()> {
+    let job_id = result.record.map(|record| record.job_id.as_str());
+    let mut stdout = io::stdout();
+    if quiet {
+        if let Some(job_id) = job_id {
+            writeln!(stdout, "{job_id}")?;
         }
-    } else {
-        for service in &plan.ordered_services {
-            println!(
-                "log  service '{}': {}/.hpc-compose/<job-id>/logs/{}",
-                service.name,
-                submit_dir.display(),
-                log_file_name_for_service(&service.name)
-            );
-        }
+        return Ok(());
+    }
+    write_submit_result(&mut stdout, &StyleContext::stdout(), result)?;
+    if let (Some(job_id), Some(_)) = (job_id, result.tracked_metadata_path) {
+        print_next_steps(&submit_next_commands(
+            Some(job_id),
+            artifact_export_configured(result.plan),
+            result.command_context,
+        ));
     }
     Ok(())
 }
 
-pub(crate) fn print_submit_summary_box(
-    plan: &RuntimePlan,
-    job_id: &str,
-    script_path: &Path,
-    tracked_metadata_path: Option<&Path>,
-    command_context: &str,
-) {
-    let separator = "\u{2500}".repeat(50);
-    println!("{separator}");
-    println!(
-        " {} Job {} submitted",
-        term::styled_success_raw("\u{2713}"),
-        term::styled_bold(job_id)
-    );
-    println!(
-        " {} {}",
-        term::styled_bold("script:"),
-        term::styled_dim(&script_path.display().to_string())
-    );
-    println!(
-        " {} {}",
-        term::styled_bold("cache:"),
-        term::styled_dim(&plan.cache_dir.display().to_string())
-    );
-    println!(
-        " {} {}",
-        term::styled_bold("services:"),
-        plan.ordered_services.len()
-    );
-    if let Some(path) = tracked_metadata_path {
-        println!(
-            " {} {}",
-            term::styled_bold("track:"),
-            term::styled_dim(&path.display().to_string())
-        );
+fn write_submit_result(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    result: &SubmitResult<'_>,
+) -> io::Result<()> {
+    let service_count = result.plan.ordered_services.len();
+    let noun = if service_count == 1 {
+        "service"
+    } else {
+        "services"
+    };
+    let headline = match result.record {
+        Some(record) => format!("Job {} {}", style.heading(&record.job_id), result.verb),
+        None => format!("Job {}", result.verb),
+    };
+    writeln!(
+        writer,
+        "{} {headline}  {}",
+        style.success(style.glyph_ok()),
+        style.muted(&format!("({service_count} {noun})"))
+    )?;
+    let mut pairs = vec![("script", result.script_path.display().to_string())];
+    if let Some(record) = result.record {
+        pairs.push((
+            "logs",
+            format!(
+                "{}/",
+                hpc_compose::job::log_dir_for_record(record).display()
+            ),
+        ));
+        if record.backend == SubmissionBackend::Local {
+            pairs.push(("batch log", record.batch_log.display().to_string()));
+        }
     }
-    println!("{separator}");
-    print_next_steps(&submit_next_commands(
-        Some(job_id),
-        artifact_export_configured(plan),
-        command_context,
-    ));
+    pairs.push(("cache", result.plan.cache_dir.display().to_string()));
+    if let Some(path) = result.tracked_metadata_path {
+        pairs.push(("track", path.display().to_string()));
+    }
+    write_kv_block(writer, style, 2, &pairs)
+}
+
+/// Prints the `up --dry-run` result: the rendered script is the product, so
+/// `--quiet` prints only its path.
+pub(crate) fn print_dry_run_result(
+    plan: &RuntimePlan,
+    script_path: &Path,
+    local: bool,
+    quiet: bool,
+) -> io::Result<()> {
+    let mut stdout = io::stdout();
+    if quiet {
+        return writeln!(stdout, "{}", script_path.display());
+    }
+    write_dry_run_result(
+        &mut stdout,
+        &StyleContext::stdout(),
+        plan,
+        script_path,
+        local,
+    )
+}
+
+fn write_dry_run_result(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    plan: &RuntimePlan,
+    script_path: &Path,
+    local: bool,
+) -> io::Result<()> {
+    let skipped = if local {
+        "local launch"
+    } else {
+        "sbatch submission"
+    };
+    let service_count = plan.ordered_services.len();
+    let noun = if service_count == 1 {
+        "service"
+    } else {
+        "services"
+    };
+    writeln!(
+        writer,
+        "{} Dry run: script rendered, {skipped} skipped  {}",
+        style.info(style.glyph_ok()),
+        style.muted(&format!("({service_count} {noun})"))
+    )?;
+    write_kv_block(
+        writer,
+        style,
+        2,
+        &[
+            ("script", script_path.display().to_string()),
+            ("cache", plan.cache_dir.display().to_string()),
+        ],
+    )?;
+    if local {
+        return Ok(());
+    }
+    write_section(writer, style, "Allocation")?;
+    write_kv_block(writer, style, 2, &allocation_summary_rows(plan))
+}
+
+/// What a Slurm submission asks for, shown by `up --dry-run` and on stderr
+/// right before `sbatch`. Unset Slurm fields read as the cluster default
+/// rather than a guess.
+pub(crate) fn allocation_summary_rows(plan: &RuntimePlan) -> Vec<(&'static str, String)> {
+    let slurm = &plan.slurm;
+    let or_cluster_default =
+        |value: Option<&str>| value.map_or_else(|| "cluster default".to_string(), str::to_string);
+    let gres = slurm.gres.as_deref();
+    let gres_requests_gpu = gres.is_some_and(hpc_compose::spec::gres_requests_gpu);
+
+    // Every GPU request the rendered script carries. A GPU gres replaces the
+    // `--gpus` total in the script, so the total is only listed without one.
+    let mut gpus = Vec::new();
+    if let Some(total) = slurm.gpus.filter(|_| !gres_requests_gpu) {
+        gpus.push(format!("{total} total"));
+    }
+    if let Some(per_node) = slurm.gpus_per_node {
+        gpus.push(format!("{per_node} per node"));
+    }
+    if let Some(per_task) = slurm.gpus_per_task {
+        gpus.push(format!("{per_task} per task"));
+    }
+    if let Some(gres) = gres.filter(|_| gres_requests_gpu) {
+        gpus.push(format!("gres {gres}"));
+    }
+    let gpus = if gpus.is_empty() {
+        "none".to_string()
+    } else {
+        gpus.join(", ")
+    };
+
+    // `--mem`, `--mem-per-gpu`, and a raw `--mem-per-cpu` submit argument.
+    let mut mem = Vec::new();
+    if let Some(total) = &slurm.mem {
+        mem.push(total.clone());
+    }
+    if let Some(per_gpu) = &slurm.mem_per_gpu {
+        mem.push(format!("{per_gpu} per GPU"));
+    }
+    if let Some(per_cpu) = raw_submit_arg_value(&slurm.submit_args, "--mem-per-cpu") {
+        mem.push(format!("{per_cpu} per CPU"));
+    }
+    let mem = if mem.is_empty() {
+        "cluster default".to_string()
+    } else {
+        mem.join(", ")
+    };
+
+    let services: Vec<&str> = plan
+        .ordered_services
+        .iter()
+        .map(|service| service.name.as_str())
+        .collect();
+    let mut rows = vec![
+        ("partition", or_cluster_default(slurm.partition.as_deref())),
+        ("nodes", slurm.allocation_nodes().to_string()),
+        ("gpus", gpus),
+    ];
+    if let Some(gres) = gres.filter(|_| !gres_requests_gpu) {
+        rows.push(("gres", gres.to_string()));
+    }
+    rows.extend([
+        ("mem", mem),
+        ("time", or_cluster_default(slurm.time.as_deref())),
+        ("backend", plan.runtime.backend.as_str().to_string()),
+        (
+            "services",
+            format!("{} ({})", services.len(), services.join(", ")),
+        ),
+    ]);
+    rows
+}
+
+/// The value of a raw `x-slurm.submit_args` option given as `--name=value` or
+/// `--name value` (the last occurrence wins, as with sbatch).
+fn raw_submit_arg_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    let mut value = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == name {
+            value = args.next().map(String::as_str).or(value);
+        } else if let Some(inline) = arg
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            value = Some(inline);
+        }
+    }
+    value
+}
+
+/// Prints the `Allocation:` summary on stderr just before `sbatch`, so the
+/// request is visible while stdout stays reserved for the job result.
+pub(crate) fn print_allocation_summary(plan: &RuntimePlan) {
+    let mut stderr = io::stderr();
+    let style = StyleContext::stderr();
+    let _ = writeln!(stderr, "{}", style.heading("Allocation:"));
+    let _ = write_kv_block(&mut stderr, &style, 2, &allocation_summary_rows(plan));
+}
+
+/// Echoes raw `sbatch` stdout on stderr: the parsed job id is the stdout
+/// result, but site-specific sbatch messages stay visible to humans.
+pub(crate) fn echo_sbatch_stdout(sbatch_stdout: &str, quiet: bool) {
+    let sbatch_stdout = sbatch_stdout.trim_end();
+    if quiet || sbatch_stdout.is_empty() {
+        return;
+    }
+    let style = StyleContext::stderr();
+    let mut stderr = io::stderr();
+    for line in sbatch_stdout.lines() {
+        let _ = writeln!(stderr, "{}", style.muted(line));
+    }
 }
 
 use hpc_compose::context::ValueSource;
@@ -2841,36 +3390,122 @@ pub(crate) struct InterpolationVarsOutput {
 pub(crate) fn print_interpolation_vars(
     vars: &BTreeMap<String, String>,
     sources: &BTreeMap<String, ValueSource>,
-) {
-    let mut table = comfy_table::Table::new();
-    table.load_preset(comfy_table::presets::UTF8_FULL_CONDENSED);
-    table.set_header(vec![
-        term::styled_bold("VARIABLE").to_string(),
-        term::styled_bold("VALUE").to_string(),
-        term::styled_bold("SOURCE").to_string(),
-    ]);
-    let mut sorted_keys: Vec<&String> = vars.keys().collect();
-    sorted_keys.sort();
-    for key in sorted_keys {
-        let value = vars.get(key).map(|s| s.as_str()).unwrap_or("");
-        let source = sources
-            .get(key)
-            .map(|s| format!("{s:?}").to_lowercase())
-            .unwrap_or_else(|| "unknown".to_string());
-        table.add_row(vec![
-            key.clone(),
-            term::styled_dim(value).to_string(),
-            source,
-        ]);
-    }
-    println!("{table}");
+) -> io::Result<()> {
+    write_interpolation_vars(&mut io::stdout(), &StyleContext::stdout(), vars, sources)
 }
 
+fn write_interpolation_vars(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    vars: &BTreeMap<String, String>,
+    sources: &BTreeMap<String, ValueSource>,
+) -> io::Result<()> {
+    if vars.is_empty() {
+        return write_empty_state(
+            writer,
+            style,
+            0,
+            "the compose file references no interpolation variables",
+        );
+    }
+    let mut table = Table::new(vec![
+        Column::new("variable"),
+        Column::new("value").shrink(Shrink::End),
+        Column::new("source"),
+    ]);
+    for (key, value) in vars {
+        table.push_row(vec![
+            Cell::heading(key.as_str()),
+            Cell::plain(value.as_str()),
+            Cell::muted(
+                sources
+                    .get(key)
+                    .map_or("unknown", |source| value_source_label(*source)),
+            ),
+        ]);
+    }
+    table.write(writer, style)
+}
+
+/// Human label for where an interpolation value came from.
+fn value_source_label(source: ValueSource) -> &'static str {
+    match source {
+        ValueSource::Cli => "cli flag",
+        ValueSource::Profile => "settings profile",
+        ValueSource::Defaults => "settings defaults",
+        ValueSource::Compose => "compose .env",
+        ValueSource::Builtin => "built-in default",
+        ValueSource::ProcessEnv => "environment",
+        ValueSource::Secret => "secret",
+    }
+}
+
+/// Stderr lines shown when Ctrl-C detaches from a job that keeps running:
+/// what is still alive (on the cluster, or locally for a `--local` run) and
+/// how to reattach, read logs, or cancel it. `command_context` is the caller's
+/// `-f`/`--settings-file`/`--profile` arguments from [`command_context_args`],
+/// repeated in every suggested command.
+pub(crate) fn detach_summary_lines(
+    style: &StyleContext,
+    record: &hpc_compose::job::SubmissionRecord,
+    state: &str,
+    command_context: &str,
+) -> Vec<String> {
+    let job_id = quote_if_needed_for_display(&record.job_id);
+    let target = format!("{command_context} --job-id {job_id}");
+    let location = match record.backend {
+        hpc_compose::job::SubmissionBackend::Local => "locally",
+        _ => "on the cluster",
+    };
+    vec![
+        format!(
+            "{} detached {} job {job_id} is still {} {location}",
+            style.warning(style.glyph_warn()),
+            style.glyph_dash(),
+            style.scheduler_state(state)
+        ),
+        format!("  {} hpc-compose watch{target}", style.muted("reattach:")),
+        format!(
+            "  {} hpc-compose logs{target} --follow",
+            style.muted("logs:    ")
+        ),
+        format!("  {} hpc-compose cancel{target}", style.muted("cancel:  ")),
+    ]
+}
+
+/// Prints [`detach_summary_lines`] on stderr.
+pub(crate) fn print_detach_summary(
+    record: &hpc_compose::job::SubmissionRecord,
+    state: &str,
+    command_context: &str,
+) {
+    let style = StyleContext::stderr();
+    let mut stderr = io::stderr().lock();
+    let _ = writeln!(stderr);
+    for line in detach_summary_lines(&style, record, state, command_context) {
+        let _ = writeln!(stderr, "{line}");
+    }
+}
+
+/// Ends a `watch`: prints the final summary (repeating `command_context`, the
+/// caller's `-f`/`--settings-file`/`--profile` arguments from
+/// [`command_context_args`], in every suggested command) and maps the outcome
+/// to the command result.
 pub(crate) fn finish_watch(
     record: &hpc_compose::job::SubmissionRecord,
     outcome: WatchOutcome,
+    command_context: &str,
 ) -> Result<()> {
-    print_watch_final_summary(record, &outcome);
+    // Ctrl-C while watching detaches from a job that keeps running: say so on
+    // stderr and exit 130 rather than printing a "final" summary for a job
+    // that has not finished. A deliberate TUI detach (`q`) still exits 0.
+    if let WatchOutcome::Interrupted(status) = &outcome
+        && crate::interrupt::is_interrupted()
+    {
+        print_detach_summary(record, &status.state, command_context);
+        return Err(crate::interrupt::InterruptedError::new("watch", "").into());
+    }
+    print_watch_final_summary(record, &outcome, command_context);
     match outcome {
         WatchOutcome::Completed(_) => Ok(()),
         WatchOutcome::Interrupted(_) => Ok(()),
@@ -2899,47 +3534,61 @@ pub(crate) fn finish_watch(
     }
 }
 
-fn print_watch_final_summary(record: &hpc_compose::job::SubmissionRecord, outcome: &WatchOutcome) {
+fn print_watch_final_summary(
+    record: &hpc_compose::job::SubmissionRecord,
+    outcome: &WatchOutcome,
+    command_context: &str,
+) {
     let (label, state) = match outcome {
         WatchOutcome::Completed(status)
         | WatchOutcome::Failed(status)
         | WatchOutcome::Unknown(status)
-        | WatchOutcome::Interrupted(status) => {
-            (watch_outcome_label(outcome), status.state.as_str())
-        }
+        | WatchOutcome::Interrupted(status) => (watch_outcome_label(outcome), status),
     };
+    // Diagnosis reads Slurm's attribution (`CANCELLED by 43`) when present.
+    let attributed_state = state.attributed_state();
+    let state = state.state.as_str();
+    let style = StyleContext::stdout();
+    let failed = failed_service_hint(record);
+    let target = format!(
+        "{command_context} --job-id {}",
+        quote_if_needed_for_display(&record.job_id)
+    );
     println!();
-    println!("{}", term::styled_section_header("Watch summary:"));
-    println!("  job id: {}", record.job_id);
-    println!("  final state: {state} ({label})");
-    if let Some(service) = failed_service_hint(record) {
-        println!("  failed service: {service}");
+    println!("{}", style.heading("Watch summary:"));
+    let mut pairs = vec![
+        ("job id", record.job_id.clone()),
+        ("final state", format!("{state} ({label})")),
+    ];
+    if let Some((service, exit_code)) = &failed {
+        pairs.push((
+            "failed service",
+            match exit_code {
+                Some(code) => format!("{service} (exit {code})"),
+                None => service.clone(),
+            },
+        ));
     }
-    if let Some(remediation) = crate::terminal_state::interpret(state) {
-        println!("  what this means: {}", remediation.message);
-        if remediation.suggest_accounting {
-            println!(
-                "  accounting: hpc-compose stats --accounting -f {} --job-id {}",
-                quote_if_needed_for_display(&record.compose_file.display().to_string()),
-                quote_if_needed_for_display(&record.job_id)
-            );
-        }
+    let exit_code = failed.as_ref().and_then(|(_, code)| *code);
+    if let Some(diagnosis) = crate::terminal_state::diagnose_run(attributed_state, exit_code, None)
+    {
+        pairs.push(("likely cause", diagnosis.likely_cause));
+        pairs.push(("fix", diagnosis.fix));
+        pairs.push((
+            "next",
+            diagnosis_next_command(
+                diagnosis.next_step,
+                command_context,
+                &record.job_id,
+                failed.as_ref().map(|(service, _)| service.as_str()),
+            ),
+        ));
     }
-    println!(
-        "  debug: hpc-compose debug -f {} --job-id {}",
-        quote_if_needed_for_display(&record.compose_file.display().to_string()),
-        quote_if_needed_for_display(&record.job_id)
-    );
-    println!(
-        "  logs:  hpc-compose logs -f {} --job-id {} --lines 200",
-        quote_if_needed_for_display(&record.compose_file.display().to_string()),
-        quote_if_needed_for_display(&record.job_id)
-    );
-    println!(
-        "  stats: hpc-compose stats -f {} --job-id {}",
-        quote_if_needed_for_display(&record.compose_file.display().to_string()),
-        quote_if_needed_for_display(&record.job_id)
-    );
+    pairs.push(("debug", format!("hpc-compose debug{target}")));
+    pairs.push(("logs", format!("hpc-compose logs{target} --lines 200")));
+    pairs.push(("stats", format!("hpc-compose stats{target}")));
+    let mut stdout = io::stdout();
+    let _ = write_kv_block(&mut stdout, &style, 2, &pairs);
 }
 
 fn watch_outcome_label(outcome: &WatchOutcome) -> &'static str {
@@ -2951,7 +3600,11 @@ fn watch_outcome_label(outcome: &WatchOutcome) -> &'static str {
     }
 }
 
-fn failed_service_hint(record: &hpc_compose::job::SubmissionRecord) -> Option<String> {
+/// The first failed service recorded in the job's runtime state file and its
+/// last exit code.
+fn failed_service_hint(
+    record: &hpc_compose::job::SubmissionRecord,
+) -> Option<(String, Option<i64>)> {
     let state_path = hpc_compose::job::state_path_for_record(record);
     let raw = fs::read_to_string(state_path).ok()?;
     let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
@@ -2962,12 +3615,11 @@ fn failed_service_hint(record: &hpc_compose::job::SubmissionRecord) -> Option<St
             .get("status")
             .and_then(|value| value.as_str())
             .is_some_and(|status| status == "failed");
-        let failed_exit = service
+        let exit_code = service
             .get("last_exit_code")
-            .and_then(|value| value.as_i64())
-            .is_some_and(|code| code != 0);
-        if failed_status || failed_exit {
-            return Some(name.to_string());
+            .and_then(|value| value.as_i64());
+        if failed_status || exit_code.is_some_and(|code| code != 0) {
+            return Some((name.to_string(), exit_code));
         }
     }
     None
@@ -3028,24 +3680,6 @@ fn format_dependencies(dependencies: &[ServiceDependency]) -> String {
         ));
     }
     formatted.join(",")
-}
-
-pub(crate) fn format_age_seconds(seconds: u64) -> String {
-    match seconds {
-        0..=59 => format!("{seconds}s ago"),
-        60..=3599 => format!("{}m ago", seconds / 60),
-        3600..=86_399 => format!("{}h ago", seconds / 3600),
-        _ => format!("{}d ago", seconds / 86_400),
-    }
-}
-
-fn format_compact_elapsed(seconds: u64) -> String {
-    match seconds {
-        0..=59 => format!("{seconds}s"),
-        60..=3599 => format!("{}m{}s", seconds / 60, seconds % 60),
-        3600..=86_399 => format!("{}h{}m", seconds / 3600, (seconds % 3600) / 60),
-        _ => format!("{}d{}h", seconds / 86_400, (seconds % 86_400) / 3600),
-    }
 }
 
 #[cfg(test)]

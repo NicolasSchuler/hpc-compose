@@ -17,8 +17,8 @@ const SOURCE_LABEL: &str = concat!("hpc-compose ", env!("CARGO_PKG_VERSION"));
 const MANUAL_LABEL: &str = "User Commands";
 const FILES_SECTION: &[(&str, &str)] = &[
     (
-        "compose.yaml",
-        "Fallback compose specification file when -f or --file is omitted and the active context does not provide one.",
+        "compose.yaml, compose.yml",
+        "Compose specification files tried in that order when -f/--file and HPC_COMPOSE_FILE are unset and the active context does not provide one.",
     ),
     (
         "<compose-file-dir>/hpc-compose.sbatch",
@@ -34,6 +34,22 @@ const FILES_SECTION: &[(&str, &str)] = &[
     ),
 ];
 const ENVIRONMENT_SECTION: &[(&str, &str)] = &[
+    (
+        "HPC_COMPOSE_FILE",
+        "Default compose specification file, equivalent to -f/--file. An explicit -f/--file wins, and an empty value counts as unset. notebook and run --image ignore it because they synthesize their own spec.",
+    ),
+    (
+        "HPC_COMPOSE_PROFILE",
+        "Default settings profile, equivalent to --profile. An empty value counts as unset.",
+    ),
+    (
+        "HPC_COMPOSE_SETTINGS_FILE",
+        "Default settings file path, equivalent to --settings-file. An empty value counts as unset.",
+    ),
+    (
+        "HPC_COMPOSE_OFFLINE",
+        "Enables --offline when set to 1, true, yes, or on; 0, false, no, off, or an empty value leave it disabled.",
+    ),
     (
         "HOME",
         "Used to resolve the default cache path and default configuration locations.",
@@ -75,11 +91,15 @@ const EXIT_STATUS_SECTION: &[(&str, &str)] = &[
     ),
     (
         "3",
-        "A preflight or environment-readiness failure, including an unreachable cluster. Emitted by preflight, doctor, and the reachability checks in up --remote and the remote follow-up commands.",
+        "A preflight or environment-readiness failure, including an unreachable cluster. Emitted when preflight or doctor finds blockers, and by the reachability checks in up --remote and the remote follow-up commands.",
     ),
     (
         "4",
         "Lint findings are present and failed the configured gate. Pass lint --allow-warnings to treat warning-level findings as advisory.",
+    ),
+    (
+        "130",
+        "Interrupted by Ctrl-C (SIGINT). Long-running phases release their locks and staging files before exiting; a second Ctrl-C terminates immediately.",
     ),
     (
         "child status",
@@ -465,6 +485,10 @@ fn argument_description(arg: &Arg) -> String {
         parts.push(format!("Possible values: {}.", values.join(", ")));
     }
 
+    if let Some(env) = arg.get_env() {
+        parts.push(format!("Environment: {}.", env.to_string_lossy()));
+    }
+
     escape_roff(&parts.join(" "))
 }
 
@@ -646,6 +670,35 @@ mod tests {
             );
         }
         assert!(plan.contents.contains(r"--show\-script"));
+
+        // EXIT STATUS documents the Ctrl-C code next to the other first-party codes.
+        let exit_status = top
+            .contents
+            .split(".SH EXIT STATUS\n")
+            .nth(1)
+            .and_then(|rest| rest.split(".SH ").next())
+            .expect("EXIT STATUS section body");
+        for code in ["0", "1", "2", "3", "4", "130"] {
+            assert!(
+                exit_status.contains(&format!(".TP\n\\fB{code}\\fR\n")),
+                "EXIT STATUS is missing code {code}"
+            );
+        }
+
+        // Global flags with an environment default document the variable, and
+        // the top-level page lists the variables themselves.
+        assert!(plan.contents.contains(r"Environment: HPC_COMPOSE_FILE."));
+        for variable in [
+            "HPC_COMPOSE_FILE",
+            "HPC_COMPOSE_PROFILE",
+            "HPC_COMPOSE_SETTINGS_FILE",
+            "HPC_COMPOSE_OFFLINE",
+        ] {
+            assert!(
+                top.contents.contains(variable),
+                "top-level ENVIRONMENT section is missing {variable}"
+            );
+        }
     }
 
     #[test]
@@ -756,6 +809,7 @@ mod tests {
             r"\fB-c\fR, \fB--config\-path\fR \fICONFIG_PATH\fR"
         );
         let description = argument_description(option);
+        assert!(!description.contains("Environment:"));
         assert!(description.contains("config file."));
         assert!(description.contains("Default: compose.yaml."));
         assert!(description.contains("Possible values: compose.yaml, other.yaml."));

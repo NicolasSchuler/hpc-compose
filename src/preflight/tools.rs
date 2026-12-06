@@ -1,10 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::options::Options;
-use crate::diagnostics::{
-    CONTEXTUAL_METRICS_COLLECTOR_PREFIX, CONTEXTUAL_PYXIS_HELPER_PREFIX,
-    CONTEXTUAL_TASK_PROLOG_PREFIX, Item, Level, Report,
-};
+use crate::diagnostics::{Item, Level, Report};
 use crate::process_probe;
 use crate::readiness_analysis::readiness_uses_implicit_localhost;
 use crate::runtime_plan::RuntimePlan;
@@ -33,6 +30,7 @@ pub(super) fn check_runtime_backend(report: &mut Report, plan: &RuntimePlan, opt
         }
         _ => report.items.push(Item {
             level: Level::Ok,
+            contextual: false,
             message: "host runtime selected; no container runtime required".to_string(),
             remediation: None,
         }),
@@ -48,6 +46,7 @@ pub(super) fn check_binary(
     if let Some(path) = find_binary(binary) {
         report.items.push(Item {
             level: Level::Ok,
+            contextual: false,
             message: format!("{ok_message}: {}", path.display()),
             remediation: None,
         });
@@ -55,6 +54,7 @@ pub(super) fn check_binary(
     } else {
         report.items.push(Item {
             level: Level::Error,
+            contextual: false,
             message: format!("required binary '{binary}' was not found"),
             remediation: Some(remediation.to_string()),
         });
@@ -62,16 +62,20 @@ pub(super) fn check_binary(
     }
 }
 
+/// Records whether an optional host binary is available. `expected_missing`
+/// marks the missing case as contextual: absent on login nodes by design.
 fn check_optional_binary(
     report: &mut Report,
     binary: &str,
     ok_message: &str,
     missing_message: &str,
     remediation: &str,
+    expected_missing: bool,
 ) -> bool {
     if let Some(path) = find_binary(binary) {
         report.items.push(Item {
             level: Level::Ok,
+            contextual: false,
             message: format!("{ok_message}: {}", path.display()),
             remediation: None,
         });
@@ -79,6 +83,7 @@ fn check_optional_binary(
     } else {
         report.items.push(Item {
             level: Level::Warn,
+            contextual: expected_missing,
             message: missing_message.to_string(),
             remediation: Some(remediation.to_string()),
         });
@@ -94,12 +99,14 @@ pub(super) fn check_pyxis_support(report: &mut Report, srun_bin: &str) {
             if text.contains("--container-image") {
                 report.items.push(Item {
                     level: Level::Ok,
+                    contextual: false,
                     message: "srun reports Pyxis container support".to_string(),
                     remediation: None,
                 });
             } else {
                 report.items.push(Item {
                     level: Level::Error,
+                    contextual: false,
                     message: "srun does not advertise --container-image; Pyxis support appears unavailable".to_string(),
                     remediation: Some("Check whether the Pyxis plugin is enabled on this cluster or run on a login node that provides Pyxis.".to_string()),
                 });
@@ -107,6 +114,7 @@ pub(super) fn check_pyxis_support(report: &mut Report, srun_bin: &str) {
         }
         Err(err) => report.items.push(Item {
             level: Level::Error,
+            contextual: false,
             message: format!("failed to execute '{srun_bin} --help': {err}"),
             remediation: Some(
                 "Verify the Slurm client installation and PATH on this node.".to_string(),
@@ -126,22 +134,20 @@ pub(super) fn check_metrics_collectors(report: &mut Report, plan: &RuntimePlan) 
                 check_optional_binary(
                     report,
                     "nvidia-smi",
-                    &format!("{CONTEXTUAL_METRICS_COLLECTOR_PREFIX} 'gpu' can query nvidia-smi"),
-                    &format!(
-                        "{CONTEXTUAL_METRICS_COLLECTOR_PREFIX} 'gpu' requested but 'nvidia-smi' was not found on this node"
-                    ),
+                    "metrics collector 'gpu' can query nvidia-smi",
+                    "metrics collector 'gpu' requested but 'nvidia-smi' was not found on this node",
                     "GPU metrics are best-effort. This is expected on some login nodes; verify that compute nodes providing GPUs also provide nvidia-smi if you want runtime GPU telemetry.",
+                    true,
                 );
             }
             MetricsCollector::Slurm => {
                 check_optional_binary(
                     report,
                     "sstat",
-                    &format!("{CONTEXTUAL_METRICS_COLLECTOR_PREFIX} 'slurm' can query sstat"),
-                    &format!(
-                        "{CONTEXTUAL_METRICS_COLLECTOR_PREFIX} 'slurm' requested but 'sstat' was not found on this node"
-                    ),
+                    "metrics collector 'slurm' can query sstat",
+                    "metrics collector 'slurm' requested but 'sstat' was not found on this node",
                     "Step-level CPU and memory telemetry is best-effort. This is expected on some login nodes; verify that compute nodes provide sstat and that Slurm accounting is enabled if you want runtime stats.",
+                    true,
                 );
             }
             MetricsCollector::Cpu => {
@@ -165,6 +171,7 @@ pub(super) fn check_software_environment(report: &mut Report, plan: &RuntimePlan
         if find_binary("module").is_some() || Path::new("/etc/profile.d/modules.sh").is_file() {
             report.items.push(Item {
                 level: Level::Ok,
+                contextual: false,
                 message: "structured x-env modules can load through the host module command"
                     .to_string(),
                 remediation: None,
@@ -172,6 +179,7 @@ pub(super) fn check_software_environment(report: &mut Report, plan: &RuntimePlan
         } else {
             report.items.push(Item {
                 level: Level::Warn,
+                contextual: false,
                 message: "x-env.modules is configured but the host module command was not found"
                     .to_string(),
                 remediation: Some(
@@ -183,6 +191,7 @@ pub(super) fn check_software_environment(report: &mut Report, plan: &RuntimePlan
         if plan.runtime.backend.is_containerized() {
             report.items.push(Item {
                 level: Level::Warn,
+                contextual: false,
                 message: "x-env.modules is host-side; container filesystem visibility remains explicit"
                     .to_string(),
                 remediation: Some(
@@ -198,12 +207,14 @@ pub(super) fn check_software_environment(report: &mut Report, plan: &RuntimePlan
         if path.exists() {
             report.items.push(Item {
                 level: Level::Ok,
+                contextual: false,
                 message: format!("{label} Spack view is present: {}", path.display()),
                 remediation: None,
             });
         } else {
             report.items.push(Item {
                 level: Level::Warn,
+                contextual: false,
                 message: format!("{label} Spack view is missing: {}", path.display()),
                 remediation: Some(
                     "Create the Spack view on shared storage or update x-env.spack.view for the target cluster."
@@ -214,6 +225,7 @@ pub(super) fn check_software_environment(report: &mut Report, plan: &RuntimePlan
         if plan.runtime.backend.is_containerized() {
             report.items.push(Item {
                 level: Level::Warn,
+                contextual: false,
                 message: format!(
                     "{label} Spack view is host-side; container bind mounts remain explicit"
                 ),
@@ -254,6 +266,7 @@ pub(super) fn check_readiness_host_tools(report: &mut Report, plan: &RuntimePlan
             "HTTP readiness checks can query curl",
             "HTTP readiness checks require 'curl' on the host, but it was not found on this node",
             "Install curl on the host or switch readiness.type to a probe that uses tools already available on the batch node.",
+            false,
         );
     }
 
@@ -266,6 +279,7 @@ pub(super) fn check_readiness_host_tools(report: &mut Report, plan: &RuntimePlan
         }
         report.items.push(Item {
             level: Level::Error,
+            contextual: false,
             message: format!(
                 "multi-node service '{}' uses readiness that still relies on localhost semantics",
                 service.name
@@ -300,13 +314,17 @@ pub(super) fn check_haicore_mount_helpers_with_paths(
     if task_prolog.exists() || fallback_prolog.exists() {
         report.items.push(Item {
             level: Level::Ok,
+            contextual: false,
             message: "found a Slurm task_prolog helper mount used by Pyxis sites".to_string(),
             remediation: None,
         });
     } else {
         report.items.push(Item {
             level: Level::Warn,
-            message: format!("{CONTEXTUAL_TASK_PROLOG_PREFIX} on this node"),
+            contextual: true,
+            message:
+                "neither /etc/slurm/task_prolog.hk nor /etc/slurm/task_prolog exists on this node"
+                    .to_string(),
             remediation: Some("This is expected on non-cluster machines; on sites whose Pyxis setup relies on a task_prolog helper mount, verify the required path.".to_string()),
         });
     }
@@ -315,14 +333,16 @@ pub(super) fn check_haicore_mount_helpers_with_paths(
         if p.exists() {
             report.items.push(Item {
                 level: Level::Ok,
-                message: format!("{CONTEXTUAL_PYXIS_HELPER_PREFIX} present: {}", p.display()),
+                contextual: false,
+                message: format!("site Pyxis helper path is present: {}", p.display()),
                 remediation: None,
             });
         } else {
             report.items.push(Item {
                 level: Level::Warn,
+                contextual: true,
                 message: format!(
-                    "{CONTEXTUAL_PYXIS_HELPER_PREFIX} absent on this node: {}",
+                    "site Pyxis helper path is absent on this node: {}",
                     p.display()
                 ),
                 remediation: Some(

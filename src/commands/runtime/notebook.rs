@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 
 use super::ssh_hint::{OTP_MULTIPLEX_NOTE, ssh_forward_command};
 use crate::output::runtime::NotebookConnectionOutput;
+use crate::term::StyleContext;
 
 /// Which interactive server preset to launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -195,8 +196,29 @@ pub(crate) struct NotebookConnection {
     /// The URL the user should open (already rewritten to localhost for
     /// Jupyter, or the scraped vscode.dev link).
     pub url: String,
-    /// Optional SSH tunnel hint for Jupyter-on-Slurm.
-    pub tunnel_hint: Option<String>,
+    /// SSH port-forward for Jupyter-on-Slurm; `None` for `--local` and for
+    /// VS Code tunnels, which need no forward.
+    pub tunnel: Option<NotebookTunnel>,
+}
+
+/// The laptop-side SSH port-forward that reaches a notebook on a compute node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NotebookTunnel {
+    /// Copy-pasteable `ssh -N ... -L` command.
+    pub command: String,
+    /// False when the compute node was unknown and `command` carries a
+    /// `<compute-node>` placeholder.
+    pub compute_node_known: bool,
+}
+
+impl NotebookConnection {
+    /// Prose tunnel hint reported as `tunnel_hint` by `--format json`.
+    #[must_use]
+    pub(crate) fn tunnel_hint(&self) -> Option<String> {
+        self.tunnel
+            .as_ref()
+            .map(|tunnel| tunnel_hint_text(&tunnel.command))
+    }
 }
 
 /// Computes the connection to print.
@@ -220,12 +242,12 @@ pub(crate) fn build_connection(
                 "http://127.0.0.1:{port}/lab?token={token}",
                 port = args.port
             );
-            let tunnel_hint = if local || !preset.needs_tunnel {
+            let tunnel = if local || !preset.needs_tunnel {
                 None
             } else {
-                Some(jupyter_tunnel_hint(args.port, compute_node, login_node))
+                Some(jupyter_tunnel(args.port, compute_node, login_node))
             };
-            Ok(NotebookConnection { url, tunnel_hint })
+            Ok(NotebookConnection { url, tunnel })
         }
         NotebookKind::VsCode => {
             let regex = preset
@@ -241,33 +263,109 @@ pub(crate) fn build_connection(
                 .as_str()
                 .trim_end_matches(')')
                 .to_string();
-            Ok(NotebookConnection {
-                url,
-                tunnel_hint: None,
-            })
+            Ok(NotebookConnection { url, tunnel: None })
         }
     }
 }
 
-/// Renders the SSH tunnel hint for a Jupyter server on a remote compute node.
+/// Builds the SSH port-forward for a Jupyter server on a remote compute node.
 ///
 /// Uses the same connection-multiplexing options as `reach`/`pull` (via
-/// [`ssh_forward_command`]) and surfaces the [`OTP_MULTIPLEX_NOTE`], so a login
-/// node that requires an OTP/2FA prompts only once for the whole laptop session
-/// instead of charging a fresh prompt for the notebook tunnel.
+/// [`ssh_forward_command`]), so a login node that requires an OTP/2FA prompts
+/// only once for the whole laptop session instead of charging a fresh prompt
+/// for the notebook tunnel (see [`OTP_MULTIPLEX_NOTE`]).
 #[must_use]
-pub(crate) fn jupyter_tunnel_hint(
+fn jupyter_tunnel(
     port: u16,
     compute_node: Option<&str>,
     login_node: Option<&str>,
-) -> String {
+) -> NotebookTunnel {
     let compute = compute_node.unwrap_or("<compute-node>");
     let login = login_node.unwrap_or("<login-node>");
+    NotebookTunnel {
+        command: ssh_forward_command(port, port, compute, login),
+        compute_node_known: compute_node.is_some(),
+    }
+}
+
+/// The prose form of a tunnel command, as reported in JSON `tunnel_hint`.
+fn tunnel_hint_text(command: &str) -> String {
     format!(
         "On your laptop, forward the port:\n  {command}\n\
-         then open the URL above in your browser.\n{OTP_MULTIPLEX_NOTE}",
-        command = ssh_forward_command(port, port, compute, login),
+         then open the URL above in your browser.\n{OTP_MULTIPLEX_NOTE}"
     )
+}
+
+/// Follow-up commands shown beneath the notebook connection steps.
+pub(crate) struct NotebookManageCommands<'a> {
+    /// `hpc-compose status ...` for the tracked notebook job.
+    pub status: &'a str,
+    /// `hpc-compose cancel ...` that stops the notebook.
+    pub stop: &'a str,
+}
+
+/// Human-readable connection instructions printed once the notebook is ready:
+/// numbered steps (tunnel, then browser) when a tunnel is needed, otherwise just
+/// the browser step, followed by the status and stop commands. Commands and
+/// the URL stay unstyled so they copy verbatim.
+#[must_use]
+pub(crate) fn connection_lines(
+    connection: &NotebookConnection,
+    manage: &NotebookManageCommands<'_>,
+    style: &StyleContext,
+) -> Vec<String> {
+    let mut steps = Vec::new();
+    if let Some(tunnel) = &connection.tunnel {
+        steps.push((
+            "Open SSH tunnel (from your laptop):",
+            tunnel.command.as_str(),
+        ));
+    }
+    steps.push(("Open in browser:", connection.url.as_str()));
+
+    let mut lines = vec![style.heading("Notebook ready")];
+    let numbered = steps.len() > 1;
+    for (index, (label, value)) in steps.into_iter().enumerate() {
+        let (label, indent) = if numbered {
+            (format!("{}. {label}", index + 1), "     ")
+        } else {
+            (label.to_string(), "    ")
+        };
+        lines.push(format!("  {}", style.heading(&label)));
+        lines.push(format!("{indent}{value}"));
+    }
+    if let Some(tunnel) = &connection.tunnel {
+        if !tunnel.compute_node_known {
+            lines.push(format!(
+                "  {}",
+                style.muted(&format!(
+                    "replace <compute-node> with the job's node from `{}`",
+                    manage.status
+                ))
+            ));
+        }
+        lines.push(format!("  {}", style.muted(OTP_MULTIPLEX_NOTE)));
+    }
+    lines.push(String::new());
+    lines.push(format!("  {} {}", style.muted("Status:"), manage.status));
+    lines.push(format!("  {}   {}", style.muted("Stop:"), manage.stop));
+    lines
+}
+
+/// The `status` and `cancel` follow-ups for a notebook, in that order. Both
+/// carry `--job-id` so they target this notebook's job even after another
+/// submission became the latest one. `context_args` is the ` -f FILE ...`
+/// prefix shared by every follow-up command.
+#[must_use]
+pub(crate) fn notebook_followup_commands(context_args: &str, job_id: &str) -> [String; 2] {
+    let target = format!(
+        "{context_args} --job-id {}",
+        crate::shell_quote::quote_if_needed_for_display(job_id)
+    );
+    [
+        format!("hpc-compose status{target}"),
+        format!("hpc-compose cancel{target}"),
+    ]
 }
 
 /// Builds the machine-readable connection output. Pure; opens no connection.
@@ -279,19 +377,70 @@ pub(crate) fn build_connection_output(
     job_id: &str,
     file: &std::path::Path,
 ) -> NotebookConnectionOutput {
-    let file = file.display();
     NotebookConnectionOutput {
         schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
         url: connection.url.clone(),
-        tunnel_hint: connection.tunnel_hint.clone(),
+        tunnel_hint: connection.tunnel_hint(),
         compute_node: compute_node.map(str::to_string),
         login_host: login_host.map(str::to_string),
         job_id: job_id.to_string(),
-        next_commands: vec![
-            format!("hpc-compose status -f {file}"),
-            format!("hpc-compose cancel -f {file}"),
-        ],
+        next_commands: notebook_followup_commands(&format!(" -f {}", file.display()), job_id)
+            .to_vec(),
     }
+}
+
+/// Makes one log line safe to embed in an error message: keeps the newest
+/// carriage-return segment that still shows visible text (the final state of a
+/// redrawn progress line, even when a trailing erase such as Rich's
+/// `\r\x1b[K` cleared it), with terminal escape sequences (CSI, OSC/DCS/APC
+/// strings, and two-character escapes) and every other control character
+/// except tab dropped, so a crashed server's log cannot restyle, retitle, or
+/// clear the user's terminal.
+#[must_use]
+pub(crate) fn strip_terminal_controls(line: &str) -> String {
+    line.rsplit('\r')
+        .map(strip_segment_controls)
+        .find(|segment| !segment.trim().is_empty())
+        .unwrap_or_default()
+}
+
+/// Strips escape sequences and control characters (except tab) from one
+/// carriage-return segment (see [`strip_terminal_controls`]).
+fn strip_segment_controls(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\u{1b}' => match chars.next() {
+                // CSI: parameter and intermediate bytes up to a final byte.
+                Some('[') => {
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                // OSC, DCS, SOS, PM, APC: a string ended by BEL or ESC \.
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    while let Some(next) = chars.next() {
+                        if next == '\u{7}' {
+                            break;
+                        }
+                        if next == '\u{1b}' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                // Any other escape is two characters long (ESC c, ESC 7, ...).
+                _ => {}
+            },
+            '\t' => out.push(ch),
+            ch if ch.is_control() => {}
+            ch => out.push(ch),
+        }
+    }
+    out
 }
 
 /// Generates an opaque random-looking hex token. Not cryptographically strong;
@@ -418,13 +567,107 @@ mod tests {
         )
         .expect("conn");
         assert_eq!(conn.url, "http://127.0.0.1:8888/lab?token=abc");
-        let hint = conn.tunnel_hint.expect("tunnel hint on slurm");
+        let tunnel = conn.tunnel.clone().expect("tunnel on slurm");
+        assert!(tunnel.compute_node_known);
+        assert!(tunnel.command.starts_with("ssh -N "));
+        assert!(
+            tunnel
+                .command
+                .ends_with("-L 8888:gpu-node-07:8888 login.hpc.example")
+        );
+        let hint = conn.tunnel_hint().expect("tunnel hint on slurm");
         // Carries the port-forward with the shared connection-multiplexing opts
         // (one OTP per session), like reach/pull -- not a bare `ssh -L`.
         assert!(hint.contains("-L 8888:gpu-node-07:8888 login.hpc.example"));
         assert!(hint.contains("ControlMaster=auto"));
         assert!(hint.contains("ControlPath=~/.ssh/cm-%r@%h:%p"));
         assert!(hint.contains("only prompts on the first connection"));
+    }
+
+    #[test]
+    fn tunnel_hint_text_keeps_the_json_prose_bytes() {
+        let conn = NotebookConnection {
+            url: "http://127.0.0.1:8888/lab?token=abc".to_string(),
+            tunnel: Some(jupyter_tunnel(8888, Some("gpu07"), Some("login01"))),
+        };
+        assert_eq!(
+            conn.tunnel_hint().expect("hint"),
+            format!(
+                "On your laptop, forward the port:\n  ssh -N -o ControlMaster=auto -o ControlPath=~/.ssh/cm-%r@%h:%p -o ControlPersist=10m -L 8888:gpu07:8888 login01\nthen open the URL above in your browser.\n{OTP_MULTIPLEX_NOTE}"
+            )
+        );
+    }
+
+    #[test]
+    fn connection_lines_number_tunnel_then_browser_steps() {
+        let conn = NotebookConnection {
+            url: "http://127.0.0.1:8888/lab?token=abc".to_string(),
+            tunnel: Some(jupyter_tunnel(8888, Some("gpu07"), Some("login01"))),
+        };
+        let manage = NotebookManageCommands {
+            status: "hpc-compose status -f 'nb.yaml'",
+            stop: "hpc-compose cancel -f 'nb.yaml'",
+        };
+        let lines = connection_lines(&conn, &manage, &StyleContext::plain());
+        assert_eq!(
+            lines,
+            vec![
+                "Notebook ready".to_string(),
+                "  1. Open SSH tunnel (from your laptop):".to_string(),
+                "     ssh -N -o ControlMaster=auto -o ControlPath=~/.ssh/cm-%r@%h:%p -o ControlPersist=10m -L 8888:gpu07:8888 login01".to_string(),
+                "  2. Open in browser:".to_string(),
+                "     http://127.0.0.1:8888/lab?token=abc".to_string(),
+                format!("  {OTP_MULTIPLEX_NOTE}"),
+                String::new(),
+                "  Status: hpc-compose status -f 'nb.yaml'".to_string(),
+                "  Stop:   hpc-compose cancel -f 'nb.yaml'".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn connection_lines_without_tunnel_show_only_the_browser_step() {
+        let conn = NotebookConnection {
+            url: "http://127.0.0.1:8888/lab?token=t".to_string(),
+            tunnel: None,
+        };
+        let manage = NotebookManageCommands {
+            status: "hpc-compose status",
+            stop: "hpc-compose cancel",
+        };
+        let lines = connection_lines(&conn, &manage, &StyleContext::plain());
+        assert_eq!(
+            lines,
+            vec![
+                "Notebook ready".to_string(),
+                "  Open in browser:".to_string(),
+                "    http://127.0.0.1:8888/lab?token=t".to_string(),
+                String::new(),
+                "  Status: hpc-compose status".to_string(),
+                "  Stop:   hpc-compose cancel".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn connection_lines_flag_an_unknown_compute_node() {
+        let conn = NotebookConnection {
+            url: "http://127.0.0.1:8888/lab?token=t".to_string(),
+            tunnel: Some(jupyter_tunnel(8888, None, Some("login01"))),
+        };
+        let manage = NotebookManageCommands {
+            status: "hpc-compose status",
+            stop: "hpc-compose cancel",
+        };
+        let lines = connection_lines(&conn, &manage, &StyleContext::plain());
+        assert!(lines[2].contains("-L 8888:<compute-node>:8888 login01"));
+        assert!(
+            lines.contains(
+                &"  replace <compute-node> with the job's node from `hpc-compose status`"
+                    .to_string()
+            ),
+            "{lines:#?}"
+        );
     }
 
     #[test]
@@ -441,7 +684,8 @@ mod tests {
         };
         let preset = preset_for(NotebookKind::Jupyter);
         let conn = build_connection(&args, &preset, "t", "", None, None, true).expect("conn");
-        assert!(conn.tunnel_hint.is_none());
+        assert!(conn.tunnel.is_none());
+        assert!(conn.tunnel_hint().is_none());
     }
 
     #[test]
@@ -451,7 +695,7 @@ mod tests {
         let log = "info: To access this tunnel, open this link in your browser: https://vscode.dev/tunnel/hpc-node/my-tunnel\n";
         let conn = build_connection(&args, &preset, "", log, None, None, false).expect("conn");
         assert_eq!(conn.url, "https://vscode.dev/tunnel/hpc-node/my-tunnel");
-        assert!(conn.tunnel_hint.is_none());
+        assert!(conn.tunnel.is_none());
     }
 
     #[test]
@@ -482,7 +726,7 @@ mod tests {
     fn build_connection_output_carries_fields_and_next_commands() {
         let conn = NotebookConnection {
             url: "http://127.0.0.1:8888/lab?token=abc".to_string(),
-            tunnel_hint: Some("ssh -L 8888:gpu07:8888 login01".to_string()),
+            tunnel: Some(jupyter_tunnel(8888, Some("gpu07"), Some("login01"))),
         };
         let out = build_connection_output(
             &conn,
@@ -495,15 +739,13 @@ mod tests {
         assert_eq!(out.compute_node.as_deref(), Some("gpu07"));
         assert_eq!(out.login_host.as_deref(), Some("login01"));
         assert_eq!(out.job_id, "4815162");
-        assert!(
-            out.next_commands
-                .iter()
-                .any(|c| c.contains("status -f nb.yaml"))
-        );
-        assert!(
-            out.next_commands
-                .iter()
-                .any(|c| c.contains("cancel -f nb.yaml"))
+        // Follow-ups target this notebook's job, never whatever is latest.
+        assert_eq!(
+            out.next_commands,
+            vec![
+                "hpc-compose status -f nb.yaml --job-id 4815162".to_string(),
+                "hpc-compose cancel -f nb.yaml --job-id 4815162".to_string(),
+            ]
         );
         // Round-trips through serde and includes the resolved login host.
         let json = serde_json::to_string(&out).expect("json");
@@ -559,6 +801,47 @@ mod tests {
 }"#;
         assert_eq!(actual, expected);
         assert!(!actual.ends_with('\n'));
+    }
+
+    #[test]
+    fn notebook_followup_commands_pin_the_job_id_after_the_context_args() {
+        assert_eq!(
+            notebook_followup_commands(" -f 'nb.yaml' --profile 'gpu'", "4815162"),
+            [
+                "hpc-compose status -f 'nb.yaml' --profile 'gpu' --job-id 4815162".to_string(),
+                "hpc-compose cancel -f 'nb.yaml' --profile 'gpu' --job-id 4815162".to_string(),
+            ]
+        );
+        // Ids that need quoting stay one shell word.
+        let [status, _] = notebook_followup_commands("", "local job");
+        assert_eq!(status, "hpc-compose status --job-id 'local job'");
+    }
+
+    #[test]
+    fn strip_terminal_controls_removes_escapes_and_control_characters() {
+        let cases = [
+            ("plain text\twith tab", "plain text\twith tab"),
+            ("\x1b[31mred\x1b[0m done", "red done"),
+            ("\x1b[2J\x1b[Hcleared", "cleared"),
+            ("\x1b]0;evil title\x07after", "after"),
+            ("\x1b]8;;https://x.example\x1b\\link\x1b]8;;\x1b\\", "link"),
+            ("\x1bPq#0;2;0;0;0\x1b\\sixel", "sixel"),
+            ("\x1bcreset", "reset"),
+            ("bell\x07 and\x08 backspace\x7f", "bell and backspace"),
+            ("c1\u{9b}31m csi", "c131m csi"),
+            (" 10%\r 50%\r100%", "100%"),
+            ("done\r", "done"),
+            // A trailing erase (Rich, tqdm) clears the line it follows; the
+            // cleared text is still the last visible state.
+            ("Downloading 90%\r\x1b[K", "Downloading 90%"),
+            ("bar 10%\rbar 99%\r      \r", "bar 99%"),
+            ("\r\x1b[K", ""),
+            ("trailing escape\x1b", "trailing escape"),
+            ("unicode ✓ stays", "unicode ✓ stays"),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(strip_terminal_controls(raw), expected, "{raw:?}");
+        }
     }
 
     #[test]

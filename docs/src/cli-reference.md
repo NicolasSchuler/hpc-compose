@@ -31,17 +31,25 @@ Release archives install them under `share/man/man1/`. From a source checkout, r
 
 ## Common Flags
 
+Global flags work before or after the subcommand (`hpc-compose -f job.yaml up` and `hpc-compose up -f job.yaml` are equivalent).
+
 | Flag | Use it for | Notes |
 | --- | --- | --- |
-| `--profile <NAME>` | Select a profile from the project-local settings file | Applies to every command. |
-| `--settings-file <PATH>` | Use an explicit settings file | Bypasses upward discovery of `.hpc-compose/settings.toml`. |
-| `-f`, `--file <FILE>` | Select the compose file on compose-aware commands | When omitted, `hpc-compose` uses the active context compose file or falls back to `compose.yaml`. |
+| `--profile <NAME>` | Select a profile from the project-local settings file | Applies to every command. Environment default: `HPC_COMPOSE_PROFILE`. |
+| `--settings-file <PATH>` | Use an explicit settings file | Bypasses upward discovery of `.hpc-compose/settings.toml`. Environment default: `HPC_COMPOSE_SETTINGS_FILE`. |
+| `-f`, `--file <FILE>` | Select the compose file | When omitted, `hpc-compose` uses the active context compose file, then `./compose.yaml`, then `./compose.yml`. Environment default: `HPC_COMPOSE_FILE` (an explicit `-f` wins). `notebook` and `run --image` synthesize their own spec: they reject `-f` but ignore `HPC_COMPOSE_FILE`. |
 | `--color auto\|always\|never` | Control ANSI color output | Use `--color never` for logs, CI captures, or assistive tooling that should receive plain text. |
-| `--quiet` | Suppress non-essential progress labels | Useful when a wrapper only needs command output and errors. |
-| `--offline` | Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels | Static authoring commands still work. External/scheduler paths fail before tool invocation; explicit dry-run previews such as `up --dry-run`, `up --remote --dry-run`, and `notebook --dry-run` remain local previews. |
+| `-q`, `--quiet` | Suppress non-essential progress labels and follow-up hints | Useful when a wrapper only needs command output and errors. `up --detach` then prints only the job id. |
+| `-v`, `--verbose` / `--debug` | Show detail sections and diagnostics | `plan`, `inspect`, `preflight`, `lint`, and `ps` show their detailed views with either flag. |
+| `--offline` | Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels | Static authoring commands still work. External/scheduler paths fail before tool invocation; explicit dry-run previews such as `up --dry-run`, `up --remote --dry-run`, and `notebook --dry-run` remain local previews. Environment default: `HPC_COMPOSE_OFFLINE=1` (also `true`, `yes`, `on`). |
+| `-y`, `--yes` | Confirm a destructive action without prompting | Accepted by `up` (remote sync deletions), `cancel`, `down`, `clean`, `cache prune`, and `workspace release`; required when stdin or stderr is not a terminal. |
 | `--format json` | Machine-readable output | Preferred on non-streaming commands. |
 
+An empty `HPC_COMPOSE_FILE`, `HPC_COMPOSE_PROFILE`, or `HPC_COMPOSE_SETTINGS_FILE` counts as unset, so `export HPC_COMPOSE_PROFILE=` clears a default. An explicit empty flag such as `--file ""` is still a usage error (exit `2`).
+
 Use `--color auto|always|never` to select color behavior explicitly.
+
+Running `hpc-compose` with no arguments prints a short `Start here:` guide and exits 0. `hpc-compose -h` shows the same guide plus the global options; `hpc-compose --help` adds every command grouped by workflow and an exit-code summary.
 
 ### Color environment variables
 
@@ -69,7 +77,7 @@ and common practice.
 | Command | Use it for | Notes |
 | --- | --- | --- |
 | `context` | Print the resolved execution context | Shows the selected profile, binaries, interpolation vars, runtime paths, and value sources. |
-| `completions` | Generate shell completion scripts | Bash, Zsh, and Fish include live local values for service names, resource profiles, partitions/QOS, tracked job ids, and artifact bundles. PowerShell and Elvish use static command/flag completions from Clap. |
+| `completions` | Generate shell completion scripts | Bash, Zsh, and Fish include live local values for service names, settings profiles (`--profile`), resource profiles, partitions, tracked job ids, and artifact bundles. PowerShell and Elvish use static command/flag completions from Clap. |
 
 ```bash
 hpc-compose context --format json
@@ -92,7 +100,9 @@ Use these commands and global flags when you want the project-local settings fil
 | `hpc-compose lint` | Run opinionated authoring checks | Builds on validation and planning, then reports stable finding codes for risky dependencies, declared resource requests, thread settings, memory, and shared-write patterns. Use `--verbose` or `--format json` for analysis limitations. Auto-fixable findings can be applied with `--fix` (preview with `--fix --dry-run`). See [Lint rules](#lint-rules). |
 | `hpc-compose schema` | Print the checked-in JSON Schema | Useful for editor integration and authoring tools. Defaults to the compose schema; pass `--kind settings` to print the `settings.toml` authoring schema. Rust validation remains the semantic source of truth. |
 
-`RUST_LOG` is honored by the internal tracing subscriber and takes precedence over the default filters selected by `-v`/`--debug`. User-facing warnings are still written through hpc-compose's diagnostic notice channel; when a command writes machine-readable JSON to stdout, warnings on stderr are emitted as one JSON object per line using the checked-in `diagnostic-notice` output schema.
+`RUST_LOG` is honored by the internal tracing subscriber and takes precedence over the default filters selected by `-v`/`--debug`. User-facing warnings are still written through hpc-compose's diagnostic notice channel; when a command writes machine-readable JSON to stdout, warnings on stderr are emitted as one JSON object per line using the checked-in `diagnostic-notice` output schema. A failing command under `--format json` writes one JSON error object to stderr (`level: "error"`, a stable `code`, `message`, `remediation`, and `exit_code`); see [JSON Output Stability](json-output-stability.md#errors-and-notices-on-stderr).
+
+In text mode, a failure prints `error: <message>` followed by one indented `caused by: ...` line per underlying cause. Spec errors keep the full diagnostic with the source location and a `help:` line. When a command already printed its own report (lint findings, a preflight or `doctor` report with blockers), the final error is a single summary line.
 
 ## Plan and Run
 
@@ -100,11 +110,12 @@ Use these commands and global flags when you want the project-local settings fil
 | --- | --- | --- |
 | `plan` | Validate and preview the static runtime plan | Recommended before every first run. `--show-script` prints the generated launcher to stdout without writing a file (add `--annotate` to interleave provenance comments mapping script lines back to spec fields); `--explain` adds actionable cache, resume, preflight, and next-command hints. |
 | `validate` | Check YAML shape and field validation | Add `--strict-env` when interpolation fallbacks should fail. |
-| `lint` | Run stricter opinionated static checks | Flags risky-but-valid specs such as weak dependency readiness, unusual memory/CPU ratios, ignored services that can write shared paths, node-local cache or volume paths, and implicit `depends_on` conditions. Warnings fail by default; add `--allow-warnings` to make warning-only results successful. Pass `--fix` to apply auto-fixable findings in place (preview with `--fix --dry-run`). |
+| `lint` | Run stricter opinionated static checks | Flags risky-but-valid specs such as weak dependency readiness, unusual memory/CPU ratios, ignored services that can write shared paths, node-local cache or volume paths, and implicit `depends_on` conditions. Warnings fail by default; add `--allow-warnings` to make warning-only results successful. Auto-fixable findings are marked `[fixable]`, and text output ends with a totals line such as `lint: 2 warnings (1 fixable with --fix)`. Pass `--fix` to apply them in place; `--fix --dry-run` prints a unified diff (`--- a/compose.yaml` / `+++ b/compose.yaml`, paths relative to the current directory) that applies with `git apply`. |
 | `config` | Show the fully interpolated effective config | Use `--format json` when you need stable machine-readable snapshots or resume diffs. `config --variables` reports only interpolation variables referenced by the compose file and redacts sensitive-looking names unless `--show-values` is passed. |
 | `schema` | Print the checked-in JSON Schema | Use it for editor integration and authoring tools. Defaults to the compose schema; pass `--kind settings` for the `settings.toml` authoring schema. The compose schema is also published with the docs site for YAML Language Server and SchemaStore consumption. |
 | `inspect` | View the normalized runtime plan | `--verbose` shows resolved argv and final mount mappings with secret values redacted. Add `--dependencies` for a service DAG in text, DOT, or JSON form. |
-| `preflight` | Check static findings, host and cluster prerequisites | Includes the shared static checks and recognized `SBATCH_*` resource overrides from the submission environment. Use `--strict` when warnings should block a later run; analysis limitations do not fail the command. Add `--fs-probes` on a Slurm login node to submit a tiny active shared-filesystem probe; accepted probes are tracked by job ID and canceled through `scancel` if the client deadline expires. |
+| `preflight` | Check static findings, host and cluster prerequisites | Includes the shared static checks and recognized `SBATCH_*` resource overrides from the submission environment. Use `--strict` when warnings should block a later run; analysis limitations do not fail the command. Add `--fs-probes` on a Slurm login node to submit a tiny active shared-filesystem probe; accepted probes are tracked by job ID and canceled through `scancel` if the client deadline expires. The report goes to stdout: a one-line verdict, then blockers, warnings to review, checks expected to fail on this node, and the passed count (`--verbose` lists passed checks and repeats the verdict). The preflight gate inside `up` and other launch commands prints the same report on stderr. |
+| `doctor` | Check this host for Slurm, container runtimes, the cache directory, and shell completions | Read-only: it never creates the cache directory, only reports whether it could. Enroot+Pyxis, Apptainer, and Singularity are treated as alternatives, so a missing backend is a blocker only when the compose file (`-f`) selects it. Exits `3` when it finds blockers and ends with a `Next:` command. |
 | `doctor cluster-report` | Generate a best-effort cluster capability profile | Writes `.hpc-compose/cluster.toml` by default; use `--out -` to print the TOML profile. |
 | `doctor readiness` | Explain or run one service readiness probe from the current host | Does not start services or submit jobs. Use `--run` only against an already reachable endpoint, tracked log, tunnel, or login-node-visible service. |
 | `doctor mpi-smoke` | Render or run a small MPI probe for one service | Reports requested/advertised MPI types, MPI profile metadata, discovered MPI installs, host MPI binds/env, and rendered `srun`; add `--submit` to consume a Slurm allocation. |
@@ -268,7 +279,7 @@ The checked-in schema is draft-07 JSON Schema and is published with the docs sit
 Useful workflow flags:
 
 - `--local` runs a Pyxis/Enroot or Apptainer plan on the current Linux host instead of calling `sbatch`.
-- `--dry-run` reports static findings and renders the submission-script preview to `./hpc-compose.sbatch` (owner-only permissions; combine with `--script-out` to pick the path) without host probes, preparation, SSH, Slurm, launch, or tracking.
+- `--dry-run` reports static findings and an `Allocation:` summary (partition, nodes, GPUs, memory, time, runtime backend, and services), then renders the submission-script preview next to the compose file as `hpc-compose.sbatch` (owner-only permissions; combine with `--script-out` to pick the path) without host probes, preparation, SSH, Slurm, launch, or tracking. A real Slurm submission prints the same summary on stderr right before `sbatch` unless `--quiet` or `--format json` is set.
 - `--no-preflight` skips host and cluster prerequisite checks while keeping static findings and submission-environment advisories visible.
 - `--detach` submits or launches and returns after tracking metadata is written.
 - `--format text|json` is accepted with `--detach` or `--dry-run`.
@@ -315,7 +326,7 @@ Commands that interact with Slurm or container runtimes accept `--<tool>-bin <PA
 | `--ws-release-bin` | `ws_release` | `workspace status`, `workspace allocate`, `workspace extend`, `workspace release` |
 | `--ws-list-bin` | `ws_list` | `workspace status`, `workspace allocate`, `workspace extend`, `workspace release` |
 
-> **Note:** `doctor` accepts the `--*-bin` overrides only through its deprecated top-level flag form, not the recommended `doctor <subcommand>` forms (`doctor cluster-report`, `doctor readiness`, `doctor mpi-smoke`, `doctor fabric-smoke`), which reject them with an "unexpected argument" error.
+> **Note:** `doctor` accepts its `--*-bin` overrides before or after a subcommand, so `hpc-compose doctor mpi-smoke --sbatch-bin /opt/slurm/bin/sbatch` and `hpc-compose doctor --sbatch-bin /opt/slurm/bin/sbatch mpi-smoke` are equivalent.
 
 Settings profiles can also configure these via `[defaults.binaries]` or `[profiles.<name>.binaries]` (see [Runbook](runbook.md)).
 
@@ -405,9 +416,11 @@ Useful `dev` options:
 `run` has two forms:
 
 ```bash
-hpc-compose run [-f compose.yaml] SERVICE -- CMD [ARGS...]
+hpc-compose run [OPTIONS] [-f compose.yaml] SERVICE -- CMD [ARGS...]
 hpc-compose run --image IMAGE [--resources NAME] [--time T] [--mem M] [--cpus-per-task N] [--gpus N] [--partition P] [--env K=V] [--dataset PATH] [--output DIR] [--local] -- CMD [ARGS...]
 ```
+
+In service mode the `--` separator is required: hpc-compose flags go before `SERVICE`, and everything after `--` is the command, so a flag typed after the service name is reported instead of being forwarded to the container. Unlike `up`, `run` watches in line mode by default so a short command's output stays in the terminal scrollback; pass `--watch-mode auto|tui|line` to choose another view. `--hold-on-exit never|failure|always` keeps the final TUI open as it does for `up`, and given without `--watch-mode` it selects `auto`.
 
 Service mode reuses the named service's image, environment, mounts, working directory, and prepare rules, clears `depends_on`, and submits a fresh tracked run job. When launched inside `hpc-compose alloc`, service mode detects `HPC_COMPOSE_ALLOCATION=1` and `SLURM_JOB_ID`, prints the active allocation id, runs the one-service launcher inside the allocation with `srun`, and records the latest run metadata against the allocation job id. Image mode creates an ephemeral one-service plan from CLI flags, then follows the normal render/prepare/submit path. `--resources` refers to `[resource_profiles.<name>]` in settings; it is not the global `--profile` selector.
 
@@ -479,7 +492,10 @@ hpc-compose watch -f compose.yaml --watch-mode line
 hpc-compose logs -f compose.yaml --service app --follow
 hpc-compose logs -f compose.yaml --grep 'error|oom' --since 30m
 hpc-compose status -f compose.yaml --format json
+job=$(hpc-compose --quiet up --detach -f compose.yaml)
 ```
+
+Human output is stream-bound: command results go to stdout, while progress, warnings, notices, and the raw `sbatch` reply go to stderr. Each stream is colored only when it is a terminal (or with `--color always`), so piping stdout never captures escape codes. `NO_COLOR` disables color only when set to a non-empty value. Status glyphs fall back to ASCII (`+`, `x`, `!`, `*`) when the locale is not UTF-8 or `TERM=dumb`, and tables are never truncated when stdout is piped.
 
 `context` and `config --variables` intentionally scope interpolation variables to names referenced by the effective compose file, including inherited fields after `extends` merges and overrides. Values whose names look secret-bearing are shown as `<redacted>` by default; add `--show-values` only in trusted local diagnostics. A name triggers redaction when, after upper-casing, it **contains** any of these case-insensitive substrings: `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `API_KEY`, `ACCESS_KEY`, `PRIVATE_KEY`, `CREDENTIAL`, `AUTH`, `COOKIE`, `SESSION`, `BEARER`. Because the test is a substring match, names such as `SESSION_DIR` or `AUTH_MODE` also match.
 
@@ -487,22 +503,24 @@ hpc-compose status -f compose.yaml --format json
 
 | Command | Use it for | Notes |
 | --- | --- | --- |
-| `debug` | Diagnose the latest tracked run | Shows scheduler state, per-service state, batch and service log tails, missing-log hints, and a recommended next command. Add `--preflight` to rerun prerequisite checks. |
+| `debug` | Diagnose the latest tracked run | Starts with a summary naming the likely cause, the fix, and the next command (for example OOM kills, time limits, a missing executable, or a pending reason), then shows scheduler state, per-service state, batch and service log tails, and missing-log hints. Add `--preflight` to rerun prerequisite checks. |
 | `status` | Summarize scheduler state, the top-level batch log, per-service outcomes, and failure-policy state | Prefer `--format json` for automation. Add `--array` to include merged `squeue --array` and `sacct --array` task rows, and the indices of tasks that did not complete as an `x-slurm.array` value for rerunning only those (`rerun_array` in JSON). Add `--verify` to cross-check scheduler state, tracked runtime files, logs, checkpoint history, and artifact metadata for contradictions; it reports findings and suggested next commands but does not repair state. |
-| `ps` | Show a stable per-service runtime snapshot | Useful when you want a point-in-time view instead of the live TUI. |
-| `watch` | Reconnect to the live watch UI | Falls back to line-oriented output on non-interactive terminals. |
-| `reach` | Print the SSH tunnel to reach a tracked service from a laptop | Resolves the compute node from tracked status and the port from the service's TCP/HTTP readiness, then prints an `ssh -L` command (with `ControlMaster` multiplexing so an OTP login node prompts once) or runs it in the foreground with `--open`. Pass `--port` for services without TCP/HTTP readiness; `--format json` emits `{service, job_id, compute_node, login_host, local_port, remote_port, url, ssh_command}`. |
-| `logs` | Print tracked service logs or open a tmux dashboard | Add `--follow`, `--grep <pattern>`, or coarse `--since <duration>` as needed; use `--tmux` (with optional `--session <NAME>`, `--no-attach`, `--tmux-bin <PATH>`, and `--service <SERVICE>`) to tail tracked service logs in local tmux panes. |
+| `ps` | Show a stable per-service runtime snapshot | Useful when you want a point-in-time view instead of the live TUI. Like `status`, it adds the likely cause, fix, and next command when the job failed or is pending for a known reason. |
+| `watch` | Reconnect to the live watch UI | Falls back to line-oriented output on non-interactive terminals. The final summary names the failed service, likely cause, and fix. |
+| `reach` | Print the SSH tunnel to reach a tracked service from a laptop | Resolves the compute node from tracked status and the port from the service's TCP/HTTP readiness, then prints an `ssh -L` command (with `ControlMaster` multiplexing so an OTP login node prompts once) or runs it in the foreground with `--open`, printing the local URL to open first. While the job is still pending and has no compute node, text mode explains the scheduler state and the command to re-run instead of printing a placeholder tunnel, and `--open` exits with that message. Pass `--port` for services without TCP/HTTP readiness; `--format json` emits `{service, job_id, compute_node, login_host, local_port, remote_port, url, ssh_command}`. |
+| `logs` | Print tracked service logs or open a tmux dashboard | Add `--follow`, `--grep <pattern>`, or coarse `--since <duration>` as needed; use `--tmux` (with optional `--session <NAME>`, `--no-attach`, `--tmux-bin <PATH>`, and `--service <SERVICE>`) to tail tracked service logs in local tmux panes, each titled with its service name on the pane border. Session targets use tmux exact matching (`=NAME`), and inside an existing tmux client the dashboard is opened with `switch-client` instead of a nested attach. `--no-attach` prints the session name plus attach, detach, and kill commands. |
 | `stats` | Report tracked runtime metrics, step stats, and optional accounting | Supports `--accounting`, `--format json`, `--format jsonl`, and `--format csv`. |
-| `diff` | Compare two tracked job submissions, an N-way matrix of several runs, or the current spec against a past run | Pairwise: two positional job ids, compact text by default, `--format json` for full detail. N-way matrix: `--jobs a,b,c` compares an explicit list, showing one column per run and one row per field that differs in at least one run (fields identical across all runs are collapsed); pick `--matrix-format text\|csv\|json` (CSV emits `section,field,<job_id>...` for spreadsheets). Pre-submit: `--against-spec` compares the current compose file's effective config (interpolated and profile-merged, so an env-var change shows up even when the file is untouched) against the snapshot recorded on a tracked run (`--job-id <ID>`, default: the latest tracked run); `--fail-on-change` exits non-zero when anything differs, for scripted gates. Secret values are redacted on both sides, so a changed secret does not appear as a change. |
+| `diff` | Compare two tracked job submissions, an N-way matrix of several runs, or the current spec against a past run | Pairwise: two positional job ids, compact text by default, `--format json` for full detail. N-way matrix: `--jobs a,b,c` compares an explicit list, showing one column per run and one row per field that differs in at least one run (fields identical across all runs are collapsed); pick `--format text\|csv\|json` (CSV emits `section,field,<job_id>...` for spreadsheets; it is matrix-only, so pairwise and `--against-spec` comparisons reject it). The older `--matrix-format` spelling still works. Pre-submit: `--against-spec` compares the current compose file's effective config (interpolated and profile-merged, so an env-var change shows up even when the file is untouched) against the snapshot recorded on a tracked run (`--job-id <ID>`, default: the latest tracked run); `--fail-on-change` exits non-zero when anything differs, for scripted gates. Secret values are redacted on both sides, so a changed secret does not appear as a change. |
 | `artifacts` | Export tracked artifact bundles after a run | Use `--bundle <name>` and `--tarball` when needed. |
 | `pull` | Print the `rsync` command to copy a tracked job's artifacts to a laptop | Resolves the artifact payload directory from tracked state and prints an `rsync` line (with `ControlMaster` multiplexing so an OTP login node prompts once); `--into <DIR>` sets the local destination, `--format json` emits `{job_id, bundles, login_host, cluster_path, into, files, bytes, suggested_command, ssh_multiplex_hint}` (`login_host` omitted when not set). Read-only: copies nothing and opens no connection. |
-| `cancel` | Cancel the latest tracked job or an explicit job id | Uses tracked metadata instead of making you retype paths. |
-| `down` | Cancel a tracked job and clean tracked state | Supports `--purge-cache` when the tracked snapshot names concrete cache artifacts. |
-| `jobs list` | Scan the current repo tree for tracked runs | Start here when you need to rediscover an older run. |
+| `cancel` | Stop the latest tracked job or an explicit job id | Non-destructive: keeps tracked metadata, logs, and the runtime root so `logs`/`debug` still work afterwards. Prompts for an untracked `--job-id`; `--yes` is required when stdin or stderr is not a terminal. |
+| `down` | Stop a tracked job, export artifacts, and remove tracked state | Destructive: deletes tracked metadata, logs, and the runtime root after exporting artifacts (skip with `--no-export`). Supports `--purge-cache` when the tracked snapshot names concrete cache artifacts. The prompt lists what will be deleted and its size. |
+| `jobs` / `jobs list` | Scan the current repo tree for tracked runs | Start here when you need to rediscover an older run. Bare `jobs` is the same as `jobs list`. |
 | `clean` | Remove old tracked job directories for one compose context | Use `--dry-run` first when you are unsure. Add `--deep` to also report/reap orphaned per-job enroot runtime dirs under the active cache. |
 
-Add `--remote[=<HOST>]` to `status`, `ps`, `stats`, `logs`, or `pull` to run that command on the login node's staged checkout from a prior `up --remote`, over SSH, streaming output back. With no value it uses the configured `login_host`; pass `user@host` to override.
+Add `--remote[=<HOST>]` to `status`, `ps`, `stats`, `logs`, `pull`, `watch`, `debug`, `cancel`, or `down` to run that command on the login node's staged checkout from a prior `up --remote`, over SSH, streaming output back. With no value it uses the configured `login_host`; pass `user@host` to override. `watch --remote` always streams in line mode (the alternate-screen TUI cannot be relayed over SSH, so `--watch-mode tui` is rejected). `cancel --remote` and `down --remote` ask for confirmation on your laptop, then forward `--yes` so the login node does not prompt again. `HPC_COMPOSE_PROFILE` and `HPC_COMPOSE_SETTINGS_FILE` do not cross SSH, so they are forwarded as `--profile` and `--settings-file`.
+
+`logs` also takes the service positionally (`hpc-compose logs app --follow` is the same as `--service app`). In `hpc-compose`, `-f` always selects the compose file; use `--follow` to stream logs. `reach --local-port <PORT>` binds a different laptop-side port when the service port is already in use locally.
 
 ```bash
 hpc-compose debug -f compose.yaml
@@ -519,7 +537,7 @@ hpc-compose logs -f compose.yaml --grep 'error|oom' --since 30m
 hpc-compose stats -f compose.yaml --format jsonl
 hpc-compose stats -f compose.yaml --accounting --format csv
 hpc-compose diff 12345 12346 -f compose.yaml
-hpc-compose diff --jobs 12345,12346,12347 --matrix-format json
+hpc-compose diff --jobs 12345,12346,12347 --format json
 hpc-compose diff --against-spec --job-id 12345 -f compose.yaml
 hpc-compose diff --against-spec --fail-on-change && hpc-compose up
 hpc-compose artifacts -f compose.yaml --bundle checkpoints --tarball
@@ -536,11 +554,12 @@ hpc-compose clean -f compose.yaml --age 7 --deep --yes
 | --- | --- | --- |
 | `cache list` | Inspect cached image artifacts and staged dataset/model entries | Works without a compose file. |
 | `cache inspect` | Show cache reuse expectations for the current plan | Supports `--service <name>` for one service. |
-| `cache prune` | Remove old or unused cache entries | Covers image artifacts and staged dataset/model entries; `--age` and `--all-unused` are mutually exclusive. |
+| `cache prune` | Remove old or unused cache entries | Covers image artifacts and staged dataset/model entries; `--age` and `--all-unused` are mutually exclusive. `--dry-run` previews the exact entries and total size without deleting; the confirmation prompt shows the same preview. |
 
 ```bash
 hpc-compose cache list
 hpc-compose cache inspect -f compose.yaml --service app
+hpc-compose cache prune --age 7 --cache-dir '<shared-cache-dir>' --dry-run
 hpc-compose cache prune --age 7 --cache-dir '<shared-cache-dir>' --yes
 hpc-compose cache prune --all-unused -f compose.yaml --yes
 ```

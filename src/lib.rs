@@ -52,6 +52,7 @@ pub(crate) mod dotenv;
 /// Process exit-code propagation for direct-execution commands.
 pub mod exit;
 pub(crate) mod findings;
+pub(crate) mod interrupt;
 pub mod job;
 pub(crate) mod launch_environment;
 pub(crate) mod lint;
@@ -91,6 +92,30 @@ pub(crate) mod workspace;
 /// structured spec diagnostics when they are present inside an `anyhow::Error`.
 pub fn cli_error_report(error: anyhow::Error) -> miette::Report {
     diagnostics::cli_error_report(error)
+}
+
+/// Writes a failed command's final error to stderr: an NDJSON object in
+/// `--format json` mode, a single summary line when the command already
+/// printed the details, a Miette diagnostic for spec errors, and plain
+/// `error:`/`caused by:` lines otherwise.
+pub fn report_cli_error(error: anyhow::Error, exit_code: i32) {
+    diagnostics::report_cli_error(error, exit_code);
+}
+
+/// The concise stderr line for a command stopped by Ctrl-C, or `None` when
+/// `error` is not an interruption. The binary prints this instead of a full
+/// diagnostic report: an interruption is a user decision, not a failure, and
+/// the interrupted command has already said what is still running.
+#[must_use]
+pub fn interrupted_message(error: &anyhow::Error) -> Option<String> {
+    let interrupted = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<interrupt::InterruptedError>())?;
+    let style = term::StyleContext::stderr();
+    Some(format!(
+        "{} {interrupted}",
+        style.warning(style.glyph_warn())
+    ))
 }
 
 /// Test-only shared synchronization primitives.

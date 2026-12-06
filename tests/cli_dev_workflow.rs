@@ -150,6 +150,66 @@ services:
 }
 
 #[test]
+fn test_submit_reports_job_id_on_stderr_before_the_terminal_state() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let local_image = tmpdir.path().join("local.sqsh");
+    fs::write(&local_image, "sqsh").expect("image");
+    let compose = write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        &format!(
+            "x-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
+            tmpdir.path().join("cache").display(),
+            local_image.display()
+        ),
+    );
+    let srun = write_fake_srun(tmpdir.path());
+    let sbatch = write_fake_sbatch_runs_script(tmpdir.path());
+    let squeue_state = tmpdir.path().join("squeue.state");
+    let sacct_state = tmpdir.path().join("sacct.state");
+    fs::write(&squeue_state, "NONE\n").expect("squeue state");
+    fs::write(&sacct_state, "COMPLETED\n").expect("sacct state");
+    let squeue = write_fake_squeue(tmpdir.path(), &squeue_state);
+    let sacct = write_fake_sacct(tmpdir.path(), &sacct_state);
+
+    let output = run_cli(
+        tmpdir.path(),
+        &[
+            "test",
+            "--submit",
+            "--timeout",
+            "30s",
+            "--skip-prepare",
+            "--no-preflight",
+            "-f",
+            compose.to_str().expect("path"),
+            "--srun-bin",
+            srun.to_str().expect("path"),
+            "--sbatch-bin",
+            sbatch.to_str().expect("path"),
+            "--squeue-bin",
+            squeue.to_str().expect("path"),
+            "--sacct-bin",
+            sacct.to_str().expect("path"),
+        ],
+    );
+    assert_success(&output);
+    let stderr = stderr_text(&output);
+    // The job id is on stderr as soon as the wait starts, so a user can
+    // inspect or cancel the job while the smoke test is still running.
+    let announced = stderr
+        .find("[run] smoke test job 12345")
+        .unwrap_or_else(|| panic!("job id announced on stderr:\n{stderr}"));
+    let terminal = stderr
+        .find("(COMPLETED)")
+        .unwrap_or_else(|| panic!("terminal state reported on stderr:\n{stderr}"));
+    assert!(announced < terminal, "{stderr}");
+    // The wait shows its countdown and ends with a completion line.
+    assert!(stderr.contains("left)"), "{stderr}");
+    assert!(stderr.contains("[done] smoke test job 12345"), "{stderr}");
+}
+
+#[test]
 fn test_submit_passes_scheduler_dependency_on_sbatch_cli() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let local_image = tmpdir.path().join("local.sqsh");
@@ -1208,10 +1268,20 @@ esac
         ],
     );
     assert_success(&output);
-    assert!(stdout_text(&output).contains("tmux session: custom"));
+    let stdout = stdout_text(&output);
+    assert!(stdout.contains("tmux session: custom"));
+    // The hint switches clients instead when the test itself runs inside tmux.
+    assert!(
+        stdout.contains("attach -t '=custom'") || stdout.contains("switch-client -t '=custom'"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("kill-session -t '=custom'"), "{stdout}");
     let calls = fs::read_to_string(tmux_log).expect("tmux log");
+    assert!(calls.contains("has-session -t =custom"));
     assert!(calls.contains("new-session -d -s custom"));
-    assert!(calls.contains("select-pane -t custom:0.0 -T api"));
+    assert!(calls.contains("set-option -w -t =custom: pane-border-status top"));
+    assert!(calls.contains("select-pane -t =custom: -T api"));
+    assert!(calls.contains("select-layout -t =custom: tiled"));
     assert!(!calls.contains("split-window"));
     assert!(!calls.contains("worker"));
 }

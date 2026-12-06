@@ -16,17 +16,16 @@ use hpc_compose::job::{
 use hpc_compose::runtime_plan::RuntimePlan;
 use hpc_compose::spec::{SignalShellTarget, parse_slurm_time_limit};
 
-use super::local::{
-    kill_pid, prepare_local_launch, read_local_supervisor_pid, start_prepared_local_launch,
-};
+use super::local::{prepare_local_launch, start_prepared_local_launch, stop_local_supervisor};
 use super::lock::acquire_up_invocation_lock;
 use super::{PrepareFlags, prepare_slurm_submission, submit_prepared_slurm_submission};
+use crate::interrupt::{InterruptGuard, InterruptedError};
 use crate::output;
 use crate::output::runtime::{
     PreemptionTestSummary, SmokePhase, SmokeServiceResult, SmokeTestMode, SmokeTestOutput,
     print_smoke_output,
 };
-use crate::progress::ProgressReporter;
+use crate::progress::{ProgressReporter, WaitProgress};
 
 #[derive(Debug)]
 pub(super) struct SmokeEvaluation {
@@ -261,32 +260,58 @@ pub(super) fn requeue_preemption_job(
     )
 }
 
-pub(super) fn wait_for_smoke_terminal(
+/// Polls the job's status snapshot once, showing `phase` and the scheduler
+/// state on the countdown. Stops with an interrupted error after Ctrl-C.
+fn poll_smoke_status(
     record: &SubmissionRecord,
     options: &SchedulerOptions,
-    timeout_seconds: u64,
-) -> Result<(hpc_compose::job::StatusSnapshot, bool)> {
-    wait_for_smoke_terminal_until(
-        record,
-        options,
-        Instant::now() + Duration::from_secs(timeout_seconds),
-    )
+    progress: &WaitProgress,
+    phase: &str,
+) -> Result<hpc_compose::job::StatusSnapshot> {
+    ensure_smoke_not_interrupted()?;
+    let snapshot = build_status_snapshot(&record.compose_file, Some(&record.job_id), options)?;
+    progress.set_phase(format!("{phase} ({})", snapshot.scheduler.state));
+    Ok(snapshot)
+}
+
+fn ensure_smoke_not_interrupted() -> Result<()> {
+    if crate::interrupt::is_interrupted() {
+        return Err(InterruptedError::new("test", "").into());
+    }
+    Ok(())
+}
+
+/// Sleeps `duration` in short slices so the countdown stays live and Ctrl-C
+/// is noticed promptly.
+fn sleep_with_progress(duration: Duration, progress: &WaitProgress) -> Result<()> {
+    let until = Instant::now() + duration;
+    loop {
+        ensure_smoke_not_interrupted()?;
+        let now = Instant::now();
+        if now >= until {
+            return Ok(());
+        }
+        progress.tick();
+        thread::sleep((until - now).min(Duration::from_millis(200)));
+    }
 }
 
 pub(super) fn wait_for_smoke_terminal_until(
     record: &SubmissionRecord,
     options: &SchedulerOptions,
     deadline: Instant,
+    progress: &WaitProgress,
 ) -> Result<(hpc_compose::job::StatusSnapshot, bool)> {
     loop {
-        let snapshot = build_status_snapshot(&record.compose_file, Some(&record.job_id), options)?;
+        let snapshot =
+            poll_smoke_status(record, options, progress, "waiting for the job to finish")?;
         if snapshot.scheduler.terminal {
             return Ok((snapshot, false));
         }
         if Instant::now() >= deadline {
             return Ok((snapshot, true));
         }
-        thread::sleep(hpc_compose::job::logs_poll_interval());
+        sleep_with_progress(hpc_compose::job::logs_poll_interval(), progress)?;
     }
 }
 
@@ -294,9 +319,15 @@ pub(super) fn wait_for_preemption_ready_until(
     record: &SubmissionRecord,
     options: &SchedulerOptions,
     deadline: Instant,
+    progress: &WaitProgress,
 ) -> Result<(hpc_compose::job::StatusSnapshot, bool, bool)> {
     loop {
-        let snapshot = build_status_snapshot(&record.compose_file, Some(&record.job_id), options)?;
+        let snapshot = poll_smoke_status(
+            record,
+            options,
+            progress,
+            "waiting for services to be ready",
+        )?;
         if preemption_ready_failures(&snapshot).is_empty() {
             return Ok((snapshot, true, false));
         }
@@ -306,7 +337,7 @@ pub(super) fn wait_for_preemption_ready_until(
         if Instant::now() >= deadline {
             return Ok((snapshot, false, true));
         }
-        thread::sleep(hpc_compose::job::logs_poll_interval());
+        sleep_with_progress(hpc_compose::job::logs_poll_interval(), progress)?;
     }
 }
 
@@ -314,9 +345,15 @@ pub(super) fn wait_for_preemption_attempt_until(
     record: &SubmissionRecord,
     options: &SchedulerOptions,
     deadline: Instant,
+    progress: &WaitProgress,
 ) -> Result<(hpc_compose::job::StatusSnapshot, bool, bool)> {
     loop {
-        let snapshot = build_status_snapshot(&record.compose_file, Some(&record.job_id), options)?;
+        let snapshot = poll_smoke_status(
+            record,
+            options,
+            progress,
+            "waiting for the requeued attempt",
+        )?;
         if snapshot.attempt.unwrap_or(0) >= 1 && snapshot.is_resume == Some(true) {
             return Ok((snapshot, true, false));
         }
@@ -326,34 +363,71 @@ pub(super) fn wait_for_preemption_attempt_until(
         if Instant::now() >= deadline {
             return Ok((snapshot, false, true));
         }
-        thread::sleep(hpc_compose::job::logs_poll_interval());
+        sleep_with_progress(hpc_compose::job::logs_poll_interval(), progress)?;
     }
 }
 
-pub(super) fn cancel_smoke_timeout(context: &ResolvedContext, record: &SubmissionRecord) {
+/// Stops a smoke-test job that must not outlive the test (`reason` is "timed
+/// out" or "was interrupted"). Returns `true` only when the stop was
+/// confirmed: `scancel` succeeded, or the recorded local supervisor was ours
+/// and was signaled. Every other outcome is warned about together with the
+/// command that cancels the job manually.
+pub(super) fn cancel_smoke_job(
+    context: &ResolvedContext,
+    record: &SubmissionRecord,
+    reason: &str,
+) -> bool {
+    let manual = manual_smoke_cancel_command(context, record);
+    let job_id = &record.job_id;
     if record.backend == SubmissionBackend::Local {
-        if let Ok(Some(pid)) = read_local_supervisor_pid(record)
-            && let Err(err) = kill_pid(pid)
-        {
-            hpc_compose::diagnostics::warn(format!(
-                "smoke test timed out but failed to stop local supervisor pid {pid}: {err}"
-            ));
-        }
-        return;
+        return match stop_local_supervisor(record, false) {
+            Ok(true) => true,
+            Ok(false) => {
+                hpc_compose::diagnostics::warn(format!(
+                    "smoke test {reason}, but no running supervisor was found for local job {job_id}, so nothing was stopped; check it with {manual}"
+                ));
+                false
+            }
+            Err(err) => {
+                hpc_compose::diagnostics::warn(format!(
+                    "smoke test {reason} but failed to stop local job {job_id}: {err:#}; stop it with {manual}"
+                ));
+                false
+            }
+        };
     }
     match Command::new(&context.binaries.scancel.value)
-        .arg(&record.job_id)
+        .arg(job_id)
+        .stdout(std::process::Stdio::null())
         .status()
     {
-        Ok(status) if status.success() => {}
-        Ok(status) => hpc_compose::diagnostics::warn(format!(
-            "smoke test timed out but scancel exited with {status} for job {}",
+        Ok(status) if status.success() => true,
+        Ok(status) => {
+            hpc_compose::diagnostics::warn(format!(
+                "smoke test {reason} but scancel exited with {status} for job {job_id}; cancel it manually with {manual}"
+            ));
+            false
+        }
+        Err(err) => {
+            hpc_compose::diagnostics::warn(format!(
+                "smoke test {reason} but failed to run scancel for job {job_id}: {err}; cancel it manually with {manual}"
+            ));
+            false
+        }
+    }
+}
+
+/// The command a user runs to stop a smoke-test job that hpc-compose could not
+/// confirm stopping: plain `scancel <id>` for Slurm, `hpc-compose cancel` (with
+/// the caller's spec context) for a local run.
+fn manual_smoke_cancel_command(context: &ResolvedContext, record: &SubmissionRecord) -> String {
+    match record.backend {
+        SubmissionBackend::Local => format!(
+            "`hpc-compose cancel{} --job-id {}`",
+            output::command_context_args(context, &record.compose_file),
             record.job_id
-        )),
-        Err(err) => hpc_compose::diagnostics::warn(format!(
-            "smoke test timed out but failed to run scancel for job {}: {err}",
-            record.job_id
-        )),
+        ),
+        _ => format!("`scancel {}`", record.job_id),
     }
 }
 
@@ -553,23 +627,24 @@ pub(crate) fn smoke_test(
     format: Option<OutputFormat>,
     quiet: bool,
 ) -> Result<()> {
+    let usage = |message: &str| -> Result<()> { Err(crate::exit::UsageError::new(message).into()) };
     if dev_cluster && !submit {
-        bail!("test --dev-cluster requires --submit");
+        return usage("test --dev-cluster requires --submit");
     }
     let mode_count = [local, submit, preemption]
         .into_iter()
         .filter(|enabled| *enabled)
         .count();
     if mode_count != 1 {
-        bail!(
-            "test requires exactly one execution mode; choose --local, --submit, or --preemption"
+        return usage(
+            "test requires exactly one execution mode; choose --local, --submit, or --preemption",
         );
     }
     if preemption_grace.is_some() && !preemption {
-        bail!("--preemption-grace is only valid with test --preemption");
+        return usage("--preemption-grace is only valid with test --preemption");
     }
     if dev_cluster && preemption {
-        bail!("test --dev-cluster is only valid with test --submit smoke tests");
+        return usage("test --dev-cluster is only valid with test --submit smoke tests");
     }
     if submit || preemption {
         parse_slurm_time_limit(&time).context("test --time is invalid")?;
@@ -597,6 +672,9 @@ pub(crate) fn smoke_test(
         );
     }
     let _up_lock = acquire_up_invocation_lock(&context.compose_file.value)?;
+    // Ctrl-C unwinds cleanly; once a job exists it is cancelled (below) so a
+    // smoke test never leaves work behind on the cluster.
+    let _interrupt_guard = InterruptGuard::install();
     let scheduler_options = SchedulerOptions {
         squeue_bin: context.binaries.squeue.value.clone(),
         sacct_bin: context.binaries.sacct.value.clone(),
@@ -659,90 +737,56 @@ pub(crate) fn smoke_test(
     } else {
         SmokeTestMode::Smoke
     };
-    let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
-    let mut phases = vec![SmokePhase {
-        name: "launch",
-        status: "ok",
-    }];
-    let mut preemption_summary = None;
-    let (snapshot, timed_out) = if preemption {
-        let (ready_snapshot, ready, ready_timed_out) =
-            wait_for_preemption_ready_until(&record, &scheduler_options, deadline)?;
-        phases.push(SmokePhase {
-            name: "running",
-            status: if ready_timed_out {
-                "timeout"
-            } else if ready {
-                "ok"
-            } else {
-                "failed"
-            },
-        });
-        if !ready {
-            (ready_snapshot, ready_timed_out)
-        } else {
-            let signal = preemption_signal
-                .as_ref()
-                .context("test --preemption requires x-slurm.signal")?;
-            send_preemption_signal(&context, &record, signal)?;
-            phases.push(SmokePhase {
-                name: "signal",
-                status: "ok",
-            });
-            let grace_seconds = preemption_grace_seconds.unwrap_or(10);
-            let remaining_before_grace = deadline.saturating_duration_since(Instant::now());
-            preemption_summary = Some(PreemptionTestSummary {
-                signal: signal.name.as_str().to_string(),
-                signal_target: preemption_signal_target(signal.shell),
-                grace_seconds,
-                observed_attempt: None,
-                observed_is_resume: None,
-            });
-            if remaining_before_grace < Duration::from_secs(grace_seconds) {
-                thread::sleep(remaining_before_grace);
-                (
-                    build_status_snapshot(
-                        &record.compose_file,
-                        Some(&record.job_id),
-                        &scheduler_options,
-                    )?,
-                    true,
-                )
-            } else {
-                thread::sleep(Duration::from_secs(grace_seconds));
-                requeue_preemption_job(&context, &record)?;
-                phases.push(SmokePhase {
-                    name: "requeue",
-                    status: "ok",
-                });
-                let (attempt_snapshot, attempt_seen, attempt_timed_out) =
-                    wait_for_preemption_attempt_until(&record, &scheduler_options, deadline)?;
-                phases.push(SmokePhase {
-                    name: "attempt_2",
-                    status: if attempt_timed_out {
-                        "timeout"
-                    } else if attempt_seen {
-                        "ok"
-                    } else {
-                        "failed"
-                    },
-                });
-                if let Some(summary) = &mut preemption_summary {
-                    summary.observed_attempt = attempt_snapshot.attempt;
-                    summary.observed_is_resume = attempt_snapshot.is_resume;
-                }
-                if !attempt_seen {
-                    (attempt_snapshot, attempt_timed_out)
-                } else {
-                    wait_for_smoke_terminal_until(&record, &scheduler_options, deadline)?
-                }
-            }
-        }
-    } else {
-        wait_for_smoke_terminal(&record, &scheduler_options, timeout_seconds)?
+    let show_progress = !quiet && output_format == OutputFormat::Text;
+    let label = match mode {
+        SmokeTestMode::Smoke => "smoke test",
+        SmokeTestMode::Preemption => "preemption test",
     };
+    let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
+    let wait = WaitProgress::new(
+        show_progress,
+        format!("{label} job {}", record.job_id),
+        Some(Duration::from_secs(timeout_seconds)),
+    );
+    let waited = run_smoke_phases(SmokePhaseInputs {
+        context: &context,
+        record: &record,
+        scheduler_options: &scheduler_options,
+        preemption,
+        preemption_signal: preemption_signal.as_ref(),
+        preemption_grace_seconds,
+        deadline,
+        progress: &wait,
+    });
+    let SmokePhaseResult {
+        snapshot,
+        timed_out,
+        mut phases,
+        preemption_summary,
+    } = match waited {
+        Ok(result) => result,
+        Err(err) => {
+            wait.finish(false);
+            if err.downcast_ref::<InterruptedError>().is_some() {
+                let cancelled = cancel_smoke_job(&context, &record, "was interrupted");
+                let detail = if cancelled {
+                    format!("cancelled {label} job {}", record.job_id)
+                } else {
+                    format!(
+                        "could not confirm that {label} job {} was cancelled; cancel it with {}",
+                        record.job_id,
+                        manual_smoke_cancel_command(&context, &record)
+                    )
+                };
+                return Err(InterruptedError::new("test", detail).into());
+            }
+            return Err(err);
+        }
+    };
+    wait.finish(!timed_out);
+    drop(wait);
     if timed_out {
-        cancel_smoke_timeout(&context, &record);
+        cancel_smoke_job(&context, &record, "timed out");
     }
     let mut evaluation = if preemption {
         evaluate_preemption_snapshot(&snapshot)
@@ -750,10 +794,6 @@ pub(crate) fn smoke_test(
         evaluate_smoke_snapshot(&snapshot)
     };
     if timed_out {
-        let label = match mode {
-            SmokeTestMode::Smoke => "smoke test",
-            SmokeTestMode::Preemption => "preemption test",
-        };
         let timeout_reason = format!("{label} timed out after {timeout_seconds}s");
         evaluation.ok = false;
         evaluation.failure_reason = Some(match evaluation.failure_reason {
@@ -793,4 +833,131 @@ pub(crate) fn smoke_test(
         );
     }
     Ok(())
+}
+
+struct SmokePhaseInputs<'a> {
+    context: &'a ResolvedContext,
+    record: &'a SubmissionRecord,
+    scheduler_options: &'a SchedulerOptions,
+    preemption: bool,
+    preemption_signal: Option<&'a hpc_compose::spec::SignalConfig>,
+    preemption_grace_seconds: Option<u64>,
+    deadline: Instant,
+    progress: &'a WaitProgress,
+}
+
+struct SmokePhaseResult {
+    snapshot: hpc_compose::job::StatusSnapshot,
+    timed_out: bool,
+    phases: Vec<SmokePhase>,
+    preemption_summary: Option<PreemptionTestSummary>,
+}
+
+/// Drives a submitted smoke or preemption test until the job ends, the
+/// deadline passes, or Ctrl-C (an interrupted error the caller turns into a
+/// cancellation).
+fn run_smoke_phases(inputs: SmokePhaseInputs<'_>) -> Result<SmokePhaseResult> {
+    let SmokePhaseInputs {
+        context,
+        record,
+        scheduler_options,
+        preemption,
+        preemption_signal,
+        preemption_grace_seconds,
+        deadline,
+        progress,
+    } = inputs;
+    let mut phases = vec![SmokePhase {
+        name: "launch",
+        status: "ok",
+    }];
+    let mut preemption_summary = None;
+    let (snapshot, timed_out) = if preemption {
+        let (ready_snapshot, ready, ready_timed_out) =
+            wait_for_preemption_ready_until(record, scheduler_options, deadline, progress)?;
+        phases.push(SmokePhase {
+            name: "running",
+            status: if ready_timed_out {
+                "timeout"
+            } else if ready {
+                "ok"
+            } else {
+                "failed"
+            },
+        });
+        if !ready {
+            (ready_snapshot, ready_timed_out)
+        } else {
+            let signal = preemption_signal.context("test --preemption requires x-slurm.signal")?;
+            progress.set_phase(format!("sending {}", signal.name.as_str()));
+            send_preemption_signal(context, record, signal)?;
+            phases.push(SmokePhase {
+                name: "signal",
+                status: "ok",
+            });
+            let grace_seconds = preemption_grace_seconds.unwrap_or(10);
+            let remaining_before_grace = deadline.saturating_duration_since(Instant::now());
+            preemption_summary = Some(PreemptionTestSummary {
+                signal: signal.name.as_str().to_string(),
+                signal_target: preemption_signal_target(signal.shell),
+                grace_seconds,
+                observed_attempt: None,
+                observed_is_resume: None,
+            });
+            progress.set_phase(format!("grace period ({grace_seconds}s)"));
+            if remaining_before_grace < Duration::from_secs(grace_seconds) {
+                sleep_with_progress(remaining_before_grace, progress)?;
+                (
+                    build_status_snapshot(
+                        &record.compose_file,
+                        Some(&record.job_id),
+                        scheduler_options,
+                    )?,
+                    true,
+                )
+            } else {
+                sleep_with_progress(Duration::from_secs(grace_seconds), progress)?;
+                progress.set_phase("requeueing");
+                requeue_preemption_job(context, record)?;
+                phases.push(SmokePhase {
+                    name: "requeue",
+                    status: "ok",
+                });
+                let (attempt_snapshot, attempt_seen, attempt_timed_out) =
+                    wait_for_preemption_attempt_until(
+                        record,
+                        scheduler_options,
+                        deadline,
+                        progress,
+                    )?;
+                phases.push(SmokePhase {
+                    name: "attempt_2",
+                    status: if attempt_timed_out {
+                        "timeout"
+                    } else if attempt_seen {
+                        "ok"
+                    } else {
+                        "failed"
+                    },
+                });
+                if let Some(summary) = &mut preemption_summary {
+                    summary.observed_attempt = attempt_snapshot.attempt;
+                    summary.observed_is_resume = attempt_snapshot.is_resume;
+                }
+                if !attempt_seen {
+                    (attempt_snapshot, attempt_timed_out)
+                } else {
+                    wait_for_smoke_terminal_until(record, scheduler_options, deadline, progress)?
+                }
+            }
+        }
+    } else {
+        wait_for_smoke_terminal_until(record, scheduler_options, deadline, progress)?
+    };
+    Ok(SmokePhaseResult {
+        snapshot,
+        timed_out,
+        phases,
+        preemption_summary,
+    })
 }

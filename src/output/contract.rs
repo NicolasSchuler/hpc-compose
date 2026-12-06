@@ -101,7 +101,7 @@ flatten_envelope!(
     JobDiffReport
 );
 flatten_envelope!(
-    /// `diff --matrix` N-way comparison (`--matrix-format json`).
+    /// `diff --matrix` N-way comparison (`--format json`).
     DiffMatrixOutput,
     JobMatrixReport
 );

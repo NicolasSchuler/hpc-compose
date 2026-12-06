@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use super::model::SubmissionRecord;
 use super::scheduler::{PsServiceRow, QueueDiagnostics, SchedulerOptions, SchedulerStatus};
-use super::status::build_ps_status_snapshot;
+use super::status::{
+    StatusSnapshot, build_ps_status_snapshot, build_ps_status_snapshot_with_status,
+};
 
 /// Compose-style per-service snapshot returned by `ps`.
 #[allow(missing_docs)]
@@ -28,8 +30,24 @@ pub fn build_ps_snapshot(
     job_id: Option<&str>,
     options: &SchedulerOptions,
 ) -> Result<PsSnapshot> {
-    let status = build_ps_status_snapshot(spec_path, job_id, options)?;
-    Ok(PsSnapshot {
+    build_ps_status_snapshot(spec_path, job_id, options).map(ps_snapshot_from_status)
+}
+
+/// Builds the `ps` snapshot reusing an already-probed Slurm scheduler status
+/// and queue diagnostics instead of re-probing. Local records derive their
+/// status from runtime state as usual.
+pub fn build_ps_snapshot_with_status(
+    spec_path: &Path,
+    job_id: Option<&str>,
+    options: &SchedulerOptions,
+    prefetched: Option<(SchedulerStatus, Option<QueueDiagnostics>)>,
+) -> Result<PsSnapshot> {
+    build_ps_status_snapshot_with_status(spec_path, job_id, options, prefetched)
+        .map(ps_snapshot_from_status)
+}
+
+fn ps_snapshot_from_status(status: StatusSnapshot) -> PsSnapshot {
+    PsSnapshot {
         record: status.record,
         scheduler: status.scheduler,
         queue_diagnostics: status.queue_diagnostics,
@@ -38,5 +56,5 @@ pub fn build_ps_snapshot(
         attempt: status.attempt,
         is_resume: status.is_resume,
         resume_dir: status.resume_dir,
-    })
+    }
 }

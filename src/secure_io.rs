@@ -289,6 +289,26 @@ pub(crate) fn acquire_flock_strict(
     kind: LockKind,
     timeout: std::time::Duration,
 ) -> io::Result<StrictFlockGuard> {
+    acquire_flock_strict_with_wait_notice(lock_path, kind, timeout, None)
+}
+
+/// Callback fired once when strict lock acquisition has been blocked for at
+/// least `after`, so callers can explain an otherwise silent wait.
+pub(crate) struct LockWaitNotice<'a> {
+    pub(crate) after: std::time::Duration,
+    pub(crate) notify: &'a dyn Fn(),
+}
+
+/// [`acquire_flock_strict`] with an optional one-shot notice once the lock has
+/// been contended for `notice.after`. The wait also aborts early with
+/// [`io::ErrorKind::Interrupted`] when the user presses Ctrl-C (see
+/// [`crate::interrupt`]), so a 30-minute build-lock wait never traps the CLI.
+pub(crate) fn acquire_flock_strict_with_wait_notice(
+    lock_path: &Path,
+    kind: LockKind,
+    timeout: std::time::Duration,
+    notice: Option<LockWaitNotice<'_>>,
+) -> io::Result<StrictFlockGuard> {
     let mut opts = fs::OpenOptions::new();
     opts.read(true).write(true).create(true);
     #[cfg(unix)]
@@ -308,6 +328,7 @@ pub(crate) fn acquire_flock_strict(
             LockKind::Exclusive => libc::LOCK_EX,
         };
         let start = std::time::Instant::now();
+        let mut notice = notice;
         loop {
             // SAFETY: `file` owns this valid descriptor for the guard lifetime.
             let result = unsafe { libc::flock(file.as_raw_fd(), operation | libc::LOCK_NB) };
@@ -321,11 +342,23 @@ pub(crate) fn acquire_flock_strict(
             if error.raw_os_error() != Some(libc::EWOULDBLOCK) {
                 return Err(error);
             }
-            if start.elapsed() >= timeout {
+            if crate::interrupt::is_interrupted() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    format!("interrupted while waiting for lock {}", lock_path.display()),
+                ));
+            }
+            let waited = start.elapsed();
+            if waited >= timeout {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     format!("timed out waiting for lock {}", lock_path.display()),
                 ));
+            }
+            if notice.as_ref().is_some_and(|notice| waited >= notice.after)
+                && let Some(notice) = notice.take()
+            {
+                (notice.notify)();
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
@@ -333,7 +366,7 @@ pub(crate) fn acquire_flock_strict(
     #[cfg(not(unix))]
     {
         static PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _ = (kind, timeout);
+        let _ = (kind, timeout, notice);
         let process_guard = PROCESS_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());

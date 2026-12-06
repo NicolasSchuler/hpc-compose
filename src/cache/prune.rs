@@ -95,6 +95,89 @@ pub fn scan_cache(cache_dir: &Path) -> Result<Vec<CacheEntryManifest>> {
     Ok(manifests)
 }
 
+/// The exact cache entries a prune selected at preview time, plus the rule
+/// that selected them.
+///
+/// Executing a plan ([`execute_prune_plan`]) only ever touches these entries:
+/// an artifact created, or one that crossed the age cutoff, after the preview
+/// is left alone. Each candidate is re-checked under its locks right before
+/// removal and skipped when it disappeared, was rebuilt (different kind or
+/// cache key), was used again, or became referenced.
+#[derive(Debug, Clone)]
+pub struct CachePrunePlan {
+    cache_dir: PathBuf,
+    candidates: Vec<CacheEntryManifest>,
+    criterion: PruneCriterion,
+}
+
+#[derive(Debug, Clone)]
+enum PruneCriterion {
+    /// Last use (or creation) at or before this Unix timestamp.
+    Age { cutoff: u64 },
+    /// Not among these comparable (absolute, symlink-resolved) artifact paths.
+    Unused { referenced: HashSet<PathBuf> },
+}
+
+impl PruneCriterion {
+    fn selects(&self, manifest: &CacheEntryManifest) -> bool {
+        match self {
+            Self::Age { cutoff } => manifest.last_used_at.max(manifest.created_at) <= *cutoff,
+            Self::Unused { referenced } => {
+                !referenced.contains(&comparable_path(Path::new(&manifest.artifact_path)))
+            }
+        }
+    }
+}
+
+impl CachePrunePlan {
+    /// Artifact paths selected for removal, as they were found in the cache.
+    #[must_use]
+    pub fn artifact_paths(&self) -> Vec<PathBuf> {
+        self.candidates
+            .iter()
+            .map(|manifest| PathBuf::from(&manifest.artifact_path))
+            .collect()
+    }
+
+    fn select(cache_dir: &Path, criterion: PruneCriterion) -> Result<Self> {
+        let candidates = scan_cache(cache_dir)?
+            .into_iter()
+            .filter(|manifest| criterion.selects(manifest))
+            .collect();
+        Ok(Self {
+            cache_dir: cache_dir.to_path_buf(),
+            candidates,
+            criterion,
+        })
+    }
+}
+
+/// Removes the entries selected by `plan` and nothing else.
+///
+/// # Errors
+///
+/// Returns an error when a selected manifest or artifact cannot be removed.
+pub fn execute_prune_plan(plan: &CachePrunePlan) -> Result<CachePruneResult> {
+    execute_prune_plan_with_hook(plan, |_| {})
+}
+
+fn execute_prune_plan_with_hook(
+    plan: &CachePrunePlan,
+    mut before_remove: impl FnMut(&CacheEntryManifest),
+) -> Result<CachePruneResult> {
+    let mut removed = Vec::new();
+    for manifest in &plan.candidates {
+        before_remove(manifest);
+        if remove_manifest_and_artifact_if(&plan.cache_dir, manifest, |current| {
+            plan.criterion.selects(current)
+        })? {
+            removed.push(PathBuf::from(&manifest.artifact_path));
+        }
+    }
+    reap_empty_transient_scratch_dirs(&plan.cache_dir);
+    Ok(CachePruneResult { removed })
+}
+
 /// Removes cached artifacts whose last-use time is older than the cutoff.
 ///
 /// # Errors
@@ -105,28 +188,31 @@ pub fn prune_by_age(cache_dir: &Path, age_days: u64) -> Result<CachePruneResult>
     prune_by_age_with_hook(cache_dir, age_days, |_| {})
 }
 
+/// Plans age-based cache pruning without deleting anything: the artifacts
+/// whose last use is at or before the age cutoff at the time of the scan.
+///
+/// # Errors
+///
+/// Returns an error when cache manifests cannot be scanned.
+pub fn plan_prune_by_age(cache_dir: &Path, age_days: u64) -> Result<CachePrunePlan> {
+    CachePrunePlan::select(
+        cache_dir,
+        PruneCriterion::Age {
+            cutoff: age_cutoff(age_days),
+        },
+    )
+}
+
+fn age_cutoff(age_days: u64) -> u64 {
+    unix_timestamp_now().saturating_sub(age_days.saturating_mul(SECONDS_PER_DAY))
+}
+
 pub(super) fn prune_by_age_with_hook(
     cache_dir: &Path,
     age_days: u64,
-    mut before_remove: impl FnMut(&CacheEntryManifest),
+    before_remove: impl FnMut(&CacheEntryManifest),
 ) -> Result<CachePruneResult> {
-    let cutoff = unix_timestamp_now().saturating_sub(age_days.saturating_mul(SECONDS_PER_DAY));
-    let manifests = scan_cache(cache_dir)?;
-    let mut removed = Vec::new();
-    for manifest in manifests {
-        let last = manifest.last_used_at.max(manifest.created_at);
-        if last > cutoff {
-            continue;
-        }
-        before_remove(&manifest);
-        if remove_manifest_and_artifact_if(cache_dir, &manifest, |current| {
-            current.last_used_at.max(current.created_at) <= cutoff
-        })? {
-            removed.push(PathBuf::from(&manifest.artifact_path));
-        }
-    }
-    reap_empty_transient_scratch_dirs(cache_dir);
-    Ok(CachePruneResult { removed })
+    execute_prune_plan_with_hook(&plan_prune_by_age(cache_dir, age_days)?, before_remove)
 }
 
 /// Removes cached artifacts that are not referenced by the given runtime plan.
@@ -136,22 +222,7 @@ pub(super) fn prune_by_age_with_hook(
 /// Returns an error when cache manifests cannot be scanned or when an unused
 /// manifest or artifact cannot be removed.
 pub fn prune_all_unused(cache_dir: &Path, plan: &RuntimePlan) -> Result<CachePruneResult> {
-    let referenced = referenced_artifacts(plan);
-    let manifests = scan_cache(cache_dir)?;
-    let mut removed = Vec::new();
-    for manifest in manifests {
-        let artifact = PathBuf::from(&manifest.artifact_path);
-        if referenced.contains(&artifact) {
-            continue;
-        }
-        if remove_manifest_and_artifact_if(cache_dir, &manifest, |current| {
-            !referenced.contains(Path::new(&current.artifact_path))
-        })? {
-            removed.push(artifact);
-        }
-    }
-    reap_empty_transient_scratch_dirs(cache_dir);
-    Ok(CachePruneResult { removed })
+    execute_prune_plan(&plan_prune_all_unused(cache_dir, plan)?)
 }
 
 /// Best-effort atomic `rmdir` sweep over empty per-PID prepare scratch subdirs
@@ -176,36 +247,53 @@ fn reap_empty_transient_scratch_dirs(cache_dir: &Path) {
     }
 }
 
-/// Plans cached artifact removal for artifacts not referenced by the runtime plan.
+/// Plans cached artifact removal for artifacts not referenced by the runtime
+/// plan, without deleting anything.
 ///
-/// This does not delete anything; it returns the same artifact set
-/// [`prune_all_unused`] would remove at the time of the scan.
+/// Scanned and referenced paths are both made absolute and symlink-resolved
+/// before comparison, so a relative or symlinked `--cache-dir` spelling never
+/// misclassifies an artifact the plan still uses.
 ///
 /// # Errors
 ///
 /// Returns an error when cache manifests cannot be scanned.
-pub fn plan_prune_all_unused(cache_dir: &Path, plan: &RuntimePlan) -> Result<CachePruneResult> {
-    let manifests = unused_cache_manifests(cache_dir, plan)?;
-    Ok(CachePruneResult {
-        removed: manifests
-            .into_iter()
-            .map(|manifest| PathBuf::from(manifest.artifact_path))
-            .collect(),
-    })
+pub fn plan_prune_all_unused(cache_dir: &Path, plan: &RuntimePlan) -> Result<CachePrunePlan> {
+    let referenced = referenced_artifacts(plan)
+        .iter()
+        .map(|path| comparable_path(path))
+        .collect();
+    CachePrunePlan::select(cache_dir, PruneCriterion::Unused { referenced })
 }
 
-fn unused_cache_manifests(cache_dir: &Path, plan: &RuntimePlan) -> Result<Vec<CacheEntryManifest>> {
-    let referenced = referenced_artifacts(plan);
-    let manifests = scan_cache(cache_dir)?;
-    let mut unused = Vec::new();
-    for manifest in manifests {
-        let artifact = PathBuf::from(&manifest.artifact_path);
-        if referenced.contains(&artifact) {
-            continue;
-        }
-        unused.push(manifest);
+/// An absolute, symlink-resolved spelling of `path` for equality checks. The
+/// path itself is canonicalized when it exists; otherwise its deepest existing
+/// ancestor is, and the missing tail is appended lexically.
+fn comparable_path(path: &Path) -> PathBuf {
+    if let Ok(canonical) = fs::canonicalize(path) {
+        return canonical;
     }
-    Ok(unused)
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        match std::env::current_dir() {
+            Ok(cwd) => cwd.join(path),
+            Err(_) => path.to_path_buf(),
+        }
+    };
+    let absolute = crate::path_util::normalize_path(absolute);
+    let mut missing_tail = Vec::new();
+    let mut ancestor = absolute.as_path();
+    while let (Some(parent), Some(name)) = (ancestor.parent(), ancestor.file_name()) {
+        missing_tail.push(name.to_os_string());
+        ancestor = parent;
+        if let Ok(mut resolved) = fs::canonicalize(ancestor) {
+            for name in missing_tail.iter().rev() {
+                resolved.push(name);
+            }
+            return resolved;
+        }
+    }
+    absolute
 }
 
 /// Returns the artifact paths referenced by a runtime plan.

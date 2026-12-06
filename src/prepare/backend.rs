@@ -20,6 +20,12 @@ use crate::runtime_plan::{RuntimePlan, RuntimeService, base_image_path_for_backe
 use crate::spec::RuntimeBackend;
 use crate::time_util::unix_timestamp_nanos;
 
+/// One-time hint shown before a remote image import/build. Kept out of the
+/// phase text so live progress rows stay short enough for an 80-column terminal.
+const FIRST_IMPORT_HINT: &str = "the first import of an image may take several minutes";
+/// One-time hint shown before unpacking a base image into a prepare rootfs.
+const UNSQUASH_HINT: &str = "unpacking the base image for prepare commands may take a minute";
+
 /// Local image classification produced by a container prepare backend.
 pub(super) enum LocalImageMatch<'a> {
     /// Local image format supported directly by this backend.
@@ -143,6 +149,7 @@ impl<'a> PyxisBackend<'a> {
             self.verbose,
         );
 
+        reporter.step_notice(&service.name, UNSQUASH_HINT);
         run_container_command(
             self.enroot_bin,
             &self.envs,
@@ -157,7 +164,7 @@ impl<'a> PyxisBackend<'a> {
             &StreamCtx {
                 reporter,
                 service: &service.name,
-                phase: "creating prepare rootfs (unsquashing the image may take a minute)",
+                phase: "creating prepare rootfs",
                 target: None,
             },
             self.verbose,
@@ -544,6 +551,7 @@ impl ContainerPrepareBackend for SifBackend<'_> {
         staging: &Path,
         reporter: &dyn PrepareReporter,
     ) -> Result<()> {
+        reporter.step_notice(&service.name, FIRST_IMPORT_HINT);
         let result = run_container_command(
             self.runtime_bin,
             &self.env,
@@ -557,7 +565,7 @@ impl ContainerPrepareBackend for SifBackend<'_> {
             &StreamCtx {
                 reporter,
                 service: &service.name,
-                phase: &format!("building {remote} (first build may take several minutes)"),
+                phase: &format!("building {remote}"),
                 target: Some(staging),
             },
             self.verbose,
@@ -674,21 +682,24 @@ pub(super) fn import_base_image_with_verbose(
             &StreamCtx {
                 reporter,
                 service,
-                phase: &format!("importing {remote} (first import may take several minutes)"),
+                phase: &format!("importing {remote}"),
                 target: Some(base_path),
             },
             verbose,
         )
     };
 
+    reporter.step_notice(service, FIRST_IMPORT_HINT);
     match import(reporter) {
         Ok(()) => Ok(()),
-        Err(err) if is_stale_handle_error(&err) => {
+        Err(err) if is_stale_handle_error(&err) && !crate::interrupt::is_interrupted() => {
             // Likely a transient stale handle or a stale partial temp dir from an
             // interrupted import; clean the scratch tree and try once more.
-            reporter.step_output(
+            reporter.step_notice(
                 service,
-                "stale file handle during import; cleaning temp dir and retrying once",
+                &format!(
+                    "{service}: stale file handle during import; cleaning temp dir and retrying once"
+                ),
             );
             clean_enroot_temp_dir(temp_dir);
             import(reporter).map_err(|err| enrich_import_error(err, temp_dir))

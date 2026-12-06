@@ -2,14 +2,14 @@ use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::ValueEnum;
 use hpc_compose::cli::{
-    CacheCommands, Cli, Commands, CompletionValueKind, DoctorCommands, JobsCommands,
-    NotebookCommands, OutputFormat,
+    CacheCommands, Cli, Commands, CompletionValueKind, CsvOutputFormat, DoctorCommands,
+    JobsCommands, NotebookCommands, OutputFormat, WatchMode,
 };
 use hpc_compose::context::{
-    BinaryOverrides, ResolveRequest, ResolvedContext, resolve, resolve_binaries_only,
+    BinaryOverrides, ResolveRequest, ResolvedContext, ValueSource, resolve, resolve_binaries_only,
 };
 use hpc_compose::diagnostics::{self, NoticeFormat};
 use hpc_compose::job::parse_queue_warn_after_duration;
@@ -27,6 +27,10 @@ pub(crate) mod workspace;
 
 #[derive(Debug, Clone, Default)]
 struct GlobalCommandOptions {
+    /// Global `-f/--file` (or `HPC_COMPOSE_FILE`) compose file.
+    file: Option<PathBuf>,
+    /// True when `file` came from `HPC_COMPOSE_FILE` rather than the flag.
+    file_from_env: bool,
     quiet: bool,
     verbose: u8,
     debug: bool,
@@ -49,6 +53,8 @@ pub fn run_cli(cli: Cli, raw_args: &[OsString]) -> Result<()> {
     run_command_with_options(
         cli.command,
         &GlobalCommandOptions {
+            file: cli.file,
+            file_from_env: cli.file_from_env,
             quiet: cli.quiet,
             verbose: cli.verbose,
             debug: cli.debug,
@@ -61,29 +67,36 @@ pub fn run_cli(cli: Cli, raw_args: &[OsString]) -> Result<()> {
     )
 }
 
+/// Whether the invocation selects JSON output. Like Clap, the last
+/// `--format`/`--matrix-format` value before a `--` separator wins, so
+/// `--format json --format text` is text.
 fn raw_args_request_json_output(raw_args: &[OsString]) -> bool {
+    let mut json = false;
     let mut expect_format_value = false;
     for arg in raw_args.iter().skip(1).map(|arg| arg.to_string_lossy()) {
         if arg == "--" {
-            return false;
+            break;
         }
         if expect_format_value {
-            if arg == "json" {
-                return true;
-            }
+            json = arg == "json";
             expect_format_value = false;
+            continue;
         }
         match arg.as_ref() {
             "--format" | "--matrix-format" => {
                 expect_format_value = true;
             }
-            value if value == "--format=json" || value == "--matrix-format=json" => {
-                return true;
+            value => {
+                if let Some(format) = value
+                    .strip_prefix("--format=")
+                    .or_else(|| value.strip_prefix("--matrix-format="))
+                {
+                    json = format == "json";
+                }
             }
-            _ => {}
         }
     }
-    false
+    json
 }
 
 fn usage_error<T>(message: impl Into<String>) -> Result<T> {
@@ -97,12 +110,16 @@ pub fn run_completion_values_from_raw_args(raw_args: &[OsString]) -> Result<bool
     let Some(command_index) = completion_values_command_index(raw_args) else {
         return Ok(false);
     };
+    // Same environment defaults as the parsed CLI; explicit flags below win.
+    let env_value = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
     let mut options = GlobalCommandOptions {
         raw_args: raw_args.to_vec(),
+        profile: env_value("HPC_COMPOSE_PROFILE").map(|value| value.to_string_lossy().to_string()),
+        settings_file: env_value("HPC_COMPOSE_SETTINGS_FILE").map(PathBuf::from),
         ..GlobalCommandOptions::default()
     };
     let mut kind = None;
-    let mut file = None;
+    let mut file = env_value("HPC_COMPOSE_FILE").map(PathBuf::from);
     let mut job_id = None;
     let mut prefix = String::new();
     let mut index = 1;
@@ -155,7 +172,7 @@ pub fn run_completion_values_from_raw_args(raw_args: &[OsString]) -> Result<bool
                     continue;
                 }
             }
-            "--quiet" => {
+            "--quiet" | "-q" => {
                 options.quiet = true;
             }
             "--offline" => {
@@ -188,6 +205,10 @@ pub fn run_completion_values_from_raw_args(raw_args: &[OsString]) -> Result<bool
     Ok(true)
 }
 
+/// Finds the hidden `__complete-values` endpoint when it is the first
+/// non-option word, skipping every global option the public CLI accepts before
+/// a subcommand (`-f/--file`, `--color`, `-q`, `-v`, `--debug`, `--profile`,
+/// `--settings-file`, `--offline`) together with their values.
 fn completion_values_command_index(raw_args: &[OsString]) -> Option<usize> {
     let mut index = 1;
     while index < raw_args.len() {
@@ -195,20 +216,30 @@ fn completion_values_command_index(raw_args: &[OsString]) -> Option<usize> {
         match arg.as_ref() {
             "__complete-values" => return Some(index),
             "--" => return None,
-            "--quiet" | "--offline" => index += 1,
-            "--color" | "--profile" | "--settings-file" => index += 2,
+            "--quiet" | "--verbose" | "--debug" | "--offline" => index += 1,
+            "-f" | "--file" | "--color" | "--profile" | "--settings-file" => index += 2,
             value
-                if value.starts_with("--color=")
+                if value.starts_with("--file=")
+                    || value.starts_with("--color=")
                     || value.starts_with("--profile=")
-                    || value.starts_with("--settings-file=") =>
+                    || value.starts_with("--settings-file=")
+                    || is_global_short_flag_cluster(value)
+                    || (value.starts_with("-f") && value.len() > 2) =>
             {
                 index += 1;
             }
-            value if value.starts_with('-') => return None,
             _ => return None,
         }
     }
     None
+}
+
+/// `-q`, `-v`, `-vv`, `-qv`, ...: Clap-style clusters of the global boolean
+/// short flags.
+fn is_global_short_flag_cluster(value: &str) -> bool {
+    value.strip_prefix('-').is_some_and(|flags| {
+        !flags.is_empty() && flags.chars().all(|flag| matches!(flag, 'q' | 'v'))
+    })
 }
 
 fn parse_completion_value_kind(raw: &str) -> Result<CompletionValueKind> {
@@ -250,8 +281,19 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
             .is_some()
             .then_some("remote follow-up over SSH"),
         Commands::Ps { .. } => Some("Slurm scheduler process-state queries"),
+        Commands::Watch { remote, .. } if remote.remote.is_some() => {
+            Some("remote follow-up over SSH")
+        }
         Commands::Watch { .. } => Some("live scheduler watching"),
+        Commands::Debug { remote, .. } if remote.remote.is_some() => {
+            Some("remote follow-up over SSH")
+        }
         Commands::Debug { .. } => Some("debug scheduler/preflight probes"),
+        Commands::Cancel { remote, .. } | Commands::Down { remote, .. }
+            if remote.remote.is_some() =>
+        {
+            Some("remote follow-up over SSH")
+        }
         Commands::Cancel { .. } | Commands::Down { .. } => Some("Slurm cancellation"),
         Commands::Run { .. } => Some("one-off launches or submissions"),
         Commands::Shell { .. } => Some("interactive Slurm shell allocation"),
@@ -282,9 +324,16 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
 
 #[cfg(test)]
 pub(crate) fn run_command(command: Commands) -> Result<()> {
+    run_command_with_file(command, None)
+}
+
+/// Test entry point for commands that read the global `-f/--file`.
+#[cfg(test)]
+pub(crate) fn run_command_with_file(command: Commands, file: Option<PathBuf>) -> Result<()> {
     run_command_with_options(
         command,
         &GlobalCommandOptions {
+            file,
             assume_explicit_values: true,
             ..GlobalCommandOptions::default()
         },
@@ -293,17 +342,13 @@ pub(crate) fn run_command(command: Commands) -> Result<()> {
 
 fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -> Result<()> {
     ensure_offline_allowed(&command, options)?;
+    let file = options.file.clone();
     match command {
-        Commands::Validate {
-            file,
-            strict_env,
-            format,
-        } => {
+        Commands::Validate { strict_env, format } => {
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             spec::validate(context, strict_env, options.quiet, format)
         }
         Commands::Lint {
-            file,
             strict_env,
             allow_warnings,
             fix,
@@ -320,11 +365,10 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     dry_run,
                 },
                 format,
-                options.verbose > 0,
+                detail_enabled(options),
             )
         }
         Commands::Render {
-            file,
             output,
             annotate,
             format,
@@ -333,7 +377,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             spec::render(context, output, annotate, format)
         }
         Commands::Explain {
-            file,
             field,
             line,
             format,
@@ -342,7 +385,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             spec::explain(context, field, line, format)
         }
         Commands::Prepare {
-            file,
             enroot_bin,
             apptainer_bin,
             singularity_bin,
@@ -370,7 +412,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             )
         }
         Commands::Preflight {
-            file,
             strict,
             fs_probes,
             format,
@@ -398,14 +439,13 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             spec::preflight(
                 context,
                 strict,
-                options.verbose > 0 || options.debug,
+                detail_enabled(options),
                 fs_probes,
                 format,
                 options.quiet,
             )
         }
         Commands::Inspect {
-            file,
             tree,
             dependencies,
             dependencies_format,
@@ -414,7 +454,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             spec::inspect(
                 context,
-                options.verbose > 0 || options.debug,
+                detail_enabled(options),
                 tree,
                 dependencies,
                 dependencies_format,
@@ -422,7 +462,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             )
         }
         Commands::Config {
-            file,
             format,
             variables,
             show_values,
@@ -432,7 +471,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
         }
         Commands::Schema { kind, output } => spec::schema(kind, output),
         Commands::Plan {
-            file,
             strict_env,
             tree,
             show_script,
@@ -444,17 +482,17 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             spec::plan(
                 context,
                 strict_env,
-                options.verbose > 0 || options.debug,
+                detail_enabled(options),
                 tree,
                 show_script,
                 annotate,
                 explain,
                 format,
+                options.quiet,
             )
         }
         Commands::Doctor {
             command,
-            file,
             format,
             cluster_report,
             cluster_report_out,
@@ -539,24 +577,36 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                         "doctor --submit, --service, --script-out, and --checks require --mpi-smoke or --fabric-smoke",
                     );
                 }
-                if cluster_report {
-                    let binaries = resolve_command_binaries(options, binary_overrides)?;
-                    doctor::doctor(format, &binaries, None, cluster_report, cluster_report_out)
-                } else if let Some(file) = file {
+                let doctor_options = doctor::DoctorOptions {
+                    cluster_report,
+                    cluster_report_out,
+                    quiet: options.quiet,
+                    verbose: options.verbose > 0,
+                };
+                if let Some(file) = file.filter(|_| !cluster_report) {
                     let context =
                         resolve_command_context(options, Some(file), binary_overrides, None)?;
                     let runtime_plan =
                         load::load_runtime_plan(load::LoadRequest::from_context(&context))?;
+                    let command_context =
+                        crate::output::command_context_args(&context, &context.compose_file.value);
                     doctor::doctor(
                         format,
-                        &context.binaries,
-                        Some(&runtime_plan.cache_dir),
-                        cluster_report,
-                        cluster_report_out,
+                        doctor::DoctorTarget {
+                            binaries: &context.binaries,
+                            cache_dir: Some(&runtime_plan.cache_dir),
+                            backend: Some(runtime_plan.runtime.backend),
+                            command_context: Some(command_context),
+                        },
+                        doctor_options,
                     )
                 } else {
                     let binaries = resolve_command_binaries(options, binary_overrides)?;
-                    doctor::doctor(format, &binaries, None, cluster_report, cluster_report_out)
+                    doctor::doctor(
+                        format,
+                        doctor::DoctorTarget::binaries_only(&binaries),
+                        doctor_options,
+                    )
                 }
             }
         }
@@ -581,6 +631,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             print_endpoints,
             metrics_interval,
             no_metrics,
+            yes,
             remote,
             remote_install,
         } => {
@@ -622,7 +673,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             };
             let context = resolve_ctx(
                 options,
-                launch.file,
+                file,
                 &[
                     ("--enroot-bin", &launch.enroot_bin),
                     ("--sbatch-bin", &sbatch_bin),
@@ -641,17 +692,17 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             // authoring-only).
             if let Some(remote_target) = remote {
                 if local {
-                    bail!(
+                    return usage_error(
                         "up --remote cannot be combined with --local: --local launches on this host, \
-                         --remote delegates submission to the login node"
+                         --remote delegates submission to the login node",
                     );
                 }
                 if watch_queue {
                     return usage_error("up --remote cannot be combined with --watch-queue");
                 }
                 if script_out.is_some() && !dry_run {
-                    bail!(
-                        "up --remote cannot be combined with --script-out: the rendered script is produced in the remote staged project"
+                    return usage_error(
+                        "up --remote cannot be combined with --script-out: the rendered script is produced in the remote staged project",
                     );
                 }
                 if dry_run {
@@ -702,6 +753,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                         quiet: options.quiet,
                         install_mode: remote_install,
                         prepare_verbose,
+                        yes,
                     },
                 );
             }
@@ -751,7 +803,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
         } => {
             let context = resolve_ctx(
                 options,
-                launch.file,
+                file,
                 &[
                     ("--enroot-bin", &launch.enroot_bin),
                     ("--sbatch-bin", &sbatch_bin),
@@ -795,7 +847,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
         } => {
             let context = resolve_ctx(
                 options,
-                launch.file,
+                file,
                 &[
                     ("--enroot-bin", &launch.enroot_bin),
                     ("--apptainer-bin", &launch.apptainer_bin),
@@ -831,7 +883,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             }
             let context = resolve_ctx(
                 options,
-                launch.file,
+                file,
                 &[
                     ("--salloc-bin", &salloc_bin),
                     ("--srun-bin", &srun_bin),
@@ -855,7 +907,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             )
         }
         Commands::Status {
-            file,
             job_id,
             remote,
             format,
@@ -869,15 +920,18 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 file,
                 &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
             )?;
-            if let Some(result) = runtime::maybe_remote_followup(&context, remote.remote.as_deref())
-            {
+            if let Some(result) = runtime::maybe_remote_followup(
+                &context,
+                remote.remote.as_deref(),
+                runtime::FollowupAdjustments::default(),
+                options.quiet,
+            ) {
                 result
             } else {
-                runtime::status(context, job_id, format, array, verify)
+                runtime::status(context, job_id, format, array, verify, options.quiet)
             }
         }
         Commands::Stats {
-            file,
             job_id,
             remote,
             format,
@@ -895,8 +949,12 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     ("--sacct-bin", &sacct_bin),
                 ],
             )?;
-            if let Some(result) = runtime::maybe_remote_followup(&context, remote.remote.as_deref())
-            {
+            if let Some(result) = runtime::maybe_remote_followup(
+                &context,
+                remote.remote.as_deref(),
+                runtime::FollowupAdjustments::default(),
+                options.quiet,
+            ) {
                 result
             } else {
                 runtime::stats(context, job_id, format, accounting)
@@ -914,7 +972,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             against_spec,
             job_id,
             fail_on_change,
-            file,
             format,
             matrix_format,
             squeue_bin,
@@ -925,42 +982,47 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 file,
                 &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
             )?;
+            let format = format.or(matrix_format);
+            if !jobs.is_empty() {
+                return runtime::diff_matrix(context, jobs, format);
+            }
+            let format = pairwise_diff_format(format, against_spec)?;
             if against_spec {
                 runtime::diff_against_spec(context, job_id, fail_on_change, format)
-            } else if !jobs.is_empty() {
-                runtime::diff_matrix(context, jobs, matrix_format)
             } else {
                 runtime::diff(context, job_id_1, job_id_2, format)
             }
         }
         Commands::Artifacts {
-            file,
             job_id,
             format,
             bundles,
             tarball,
         } => {
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
-            runtime::artifacts(context, job_id, format, bundles, tarball)
+            runtime::artifacts(context, job_id, format, bundles, tarball, options.quiet)
         }
         Commands::Pull {
-            file,
             job_id,
             into,
             remote,
             format,
         } => {
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
-            if let Some(result) = runtime::maybe_remote_followup(&context, remote.remote.as_deref())
-            {
+            if let Some(result) = runtime::maybe_remote_followup(
+                &context,
+                remote.remote.as_deref(),
+                runtime::FollowupAdjustments::default(),
+                options.quiet,
+            ) {
                 result
             } else {
                 runtime::pull(context, job_id, into, format)
             }
         }
         Commands::Logs {
-            file,
             job_id,
+            service_name,
             service,
             follow,
             grep,
@@ -972,9 +1034,14 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             tmux_bin,
             remote,
         } => {
-            let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
-            if let Some(result) = runtime::maybe_remote_followup(&context, remote.remote.as_deref())
-            {
+            let service = merge_logs_service(service_name, service)?;
+            let context = resolve_logs_context(options, file)?;
+            if let Some(result) = runtime::maybe_remote_followup(
+                &context,
+                remote.remote.as_deref(),
+                runtime::FollowupAdjustments::default(),
+                options.quiet,
+            ) {
                 result
             } else {
                 runtime::logs(
@@ -995,7 +1062,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             }
         }
         Commands::Ps {
-            file,
             job_id,
             remote,
             format,
@@ -1007,36 +1073,56 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 file,
                 &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
             )?;
-            if let Some(result) = runtime::maybe_remote_followup(&context, remote.remote.as_deref())
-            {
+            if let Some(result) = runtime::maybe_remote_followup(
+                &context,
+                remote.remote.as_deref(),
+                runtime::FollowupAdjustments::default(),
+                options.quiet,
+            ) {
                 result
             } else {
-                runtime::ps(context, job_id, format)
+                runtime::ps(context, job_id, format, detail_enabled(options))
             }
         }
         Commands::Watch {
-            file,
             job_id,
             service,
             lines,
+            remote,
             squeue_bin,
             sacct_bin,
             watch_mode,
             hold_on_exit,
         } => {
+            if remote.remote.is_some() && watch_mode == WatchMode::Tui {
+                return usage_error(
+                    "watch --remote cannot use --watch-mode tui: the remote watch streams line output over SSH; drop --watch-mode or pass --watch-mode line",
+                );
+            }
             let context = resolve_ctx(
                 options,
                 file,
                 &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
             )?;
+            if let Some(result) = runtime::maybe_remote_followup(
+                &context,
+                remote.remote.as_deref(),
+                runtime::FollowupAdjustments {
+                    force_line_watch: true,
+                    ..runtime::FollowupAdjustments::default()
+                },
+                options.quiet,
+            ) {
+                return result;
+            }
             runtime::watch(context, job_id, service, lines, watch_mode, hold_on_exit)
         }
         Commands::Debug {
-            file,
             job_id,
             service,
             lines,
             preflight,
+            remote,
             format,
             squeue_bin,
             sacct_bin,
@@ -1061,6 +1147,14 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     ("--singularity-bin", &singularity_bin),
                 ],
             )?;
+            if let Some(result) = runtime::maybe_remote_followup(
+                &context,
+                remote.remote.as_deref(),
+                runtime::FollowupAdjustments::default(),
+                options.quiet,
+            ) {
+                return result;
+            }
             runtime::debug(
                 context,
                 job_id,
@@ -1072,63 +1166,107 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             )
         }
         command @ (Commands::Cancel { .. } | Commands::Down { .. }) => {
-            let (action_name, file, job_id, scancel_bin, purge_cache, no_export, yes, format) =
-                match command {
-                    Commands::Cancel {
-                        file,
-                        job_id,
-                        scancel_bin,
+            let (mode, job_id, scancel_bin, remote, teardown, yes, format) = match command {
+                Commands::Cancel {
+                    job_id,
+                    scancel_bin,
+                    remote,
+                    yes,
+                    format,
+                } => (
+                    runtime::CancelMode::StopOnly,
+                    job_id,
+                    scancel_bin,
+                    remote,
+                    runtime::TeardownOptions::default(),
+                    yes,
+                    format,
+                ),
+                Commands::Down {
+                    job_id,
+                    scancel_bin,
+                    remote,
+                    purge_cache,
+                    no_export,
+                    yes,
+                    format,
+                } => (
+                    runtime::CancelMode::Teardown,
+                    job_id,
+                    scancel_bin,
+                    remote,
+                    runtime::TeardownOptions {
                         purge_cache,
                         no_export,
-                        yes,
-                        format,
-                    } => (
-                        "cancel",
-                        file,
-                        job_id,
-                        scancel_bin,
-                        purge_cache,
-                        no_export,
-                        yes,
-                        format,
-                    ),
-                    Commands::Down {
-                        file,
-                        job_id,
-                        scancel_bin,
-                        purge_cache,
-                        no_export,
-                        yes,
-                        format,
-                    } => (
-                        "down",
-                        file,
-                        job_id,
-                        scancel_bin,
-                        purge_cache,
-                        no_export,
-                        yes,
-                        format,
-                    ),
-                    _ => unreachable!(),
-                };
+                    },
+                    yes,
+                    format,
+                ),
+                _ => unreachable!(),
+            };
             let binary_overrides =
                 resolve_binary_overrides(options, &[("--scancel-bin", &scancel_bin)]);
             let context = resolve_command_context(options, file, binary_overrides, None)?;
-            if cancel_requires_confirmation(job_id.as_deref(), purge_cache) {
-                let details = runtime::cancel_confirmation_details(
+            if let Some(remote_flag) = remote.remote.as_deref() {
+                // Tracking lives on the login node, so the laptop cannot tell
+                // whether an explicit --job-id is tracked: always confirm here
+                // (the SSH session has no terminal to prompt on), then forward
+                // --yes so the remote run does not prompt again. The destination
+                // is resolved and validated first so the prompt names the exact
+                // login node and stage the approval applies to.
+                let destination = runtime::RemoteFollowupTarget::resolve(&context, remote_flag)?;
+                let target = match job_id.as_deref() {
+                    Some(id) => format!("job {id}"),
+                    None => "the latest tracked job".to_string(),
+                };
+                let action = match mode {
+                    runtime::CancelMode::StopOnly => format!("cancel {target} on the login node"),
+                    runtime::CancelMode::Teardown if teardown.purge_cache => format!(
+                        "tear down {target} on the login node and purge tracked cache artifacts"
+                    ),
+                    runtime::CancelMode::Teardown => {
+                        format!("tear down {target} on the login node")
+                    }
+                };
+                confirm::confirm_destructive_action_with_details(
+                    &action,
+                    &destination.confirmation_details(),
+                    yes,
+                )?;
+                return runtime::remote_followup_to(
                     &context,
-                    job_id.as_deref(),
-                    purge_cache,
-                    no_export,
+                    &destination,
+                    runtime::FollowupAdjustments {
+                        assume_yes: true,
+                        ..runtime::FollowupAdjustments::default()
+                    },
+                    options.quiet,
+                );
+            }
+            // Resolve the target once and hand that exact record to `cancel`:
+            // a submission that becomes the newest tracked job while the prompt
+            // is open must never redirect an approved cancel/down.
+            let target = runtime::CancelTarget::resolve(&context, job_id.as_deref())?;
+            let tracked = target.record.is_some();
+            if cancel_requires_confirmation(job_id.as_deref(), tracked, teardown.purge_cache) {
+                let details = runtime::cancel_confirmation_details(
+                    target.record.as_ref(),
+                    Some(target.job_id.as_str()),
+                    mode,
+                    teardown,
                 )?;
                 confirm::confirm_destructive_action_with_details(
-                    &cancel_confirmation_action(action_name, job_id.as_deref(), purge_cache),
+                    &runtime::cancel_confirmation_action(
+                        mode,
+                        job_id.as_deref(),
+                        tracked,
+                        teardown.purge_cache,
+                    ),
                     &details,
                     yes,
                 )?;
             }
-            runtime::cancel(context, job_id, purge_cache, no_export, format)
+            runtime::cancel(context, target, mode, teardown, format, options.quiet)
         }
         Commands::Run {
             launch,
@@ -1145,11 +1283,14 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             output,
             local,
             script_out,
+            watch_mode,
+            hold_on_exit,
             sbatch_bin,
             srun_bin,
             squeue_bin,
             sacct_bin,
         } => {
+            let watch = runtime::RunWatchOptions::resolve(watch_mode, hold_on_exit);
             let binary_overrides = resolve_binary_overrides(
                 options,
                 &[
@@ -1167,7 +1308,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 &[("--huggingface-cli-bin", &launch.huggingface_cli_bin)],
             );
             if let Some(image) = image {
-                if launch.file.is_some() {
+                if explicit_file_flag(options) {
                     return usage_error(
                         "run --image cannot be combined with -f/--file or service mode",
                     );
@@ -1202,6 +1343,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                         no_preflight: launch.no_preflight,
                     },
                     local,
+                    watch,
                     options.quiet,
                 )
             } else {
@@ -1216,29 +1358,13 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     || output.is_some()
                     || local
                 {
-                    bail!(
-                        "run resource flags, --env, --dataset, --output, and --local require --image; service mode uses the compose spec"
-                    );
-                }
-                let mut args = args.into_iter();
-                let service = args.next().ok_or_else(|| {
-                    hpc_compose::exit::UsageError::new("run service mode requires SERVICE -- CMD")
-                })?;
-                let mut cmd = args.collect::<Vec<_>>();
-                if cmd.first().is_some_and(|arg| arg == "--") {
-                    cmd.remove(0);
-                }
-                if cmd.is_empty() {
                     return usage_error(
-                        "run service mode requires a command after the service name",
+                        "run resource flags, --env, --dataset, --output, and --local require --image; service mode uses the compose spec",
                     );
                 }
-                let context = resolve_command_context(
-                    options,
-                    launch.file,
-                    binary_overrides,
-                    huggingface_cli_bin,
-                )?;
+                let (service, cmd) = split_run_service_args(args)?;
+                let context =
+                    resolve_command_context(options, file, binary_overrides, huggingface_cli_bin)?;
                 runtime::run_service(
                     context,
                     service,
@@ -1250,6 +1376,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                         force_rebuild: launch.force_rebuild,
                         no_preflight: launch.no_preflight,
                     },
+                    watch,
                     options.quiet,
                 )
             }
@@ -1287,7 +1414,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     None => {
                         let context = resolve_command_context(
                             options,
-                            None,
+                            file,
                             BinaryOverrides::default(),
                             None,
                         )?;
@@ -1296,20 +1423,16 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 };
                 cache::list(cache_dir, format)
             }
-            CacheCommands::Inspect {
-                file,
-                service,
-                format,
-            } => {
+            CacheCommands::Inspect { service, format } => {
                 let context =
                     resolve_command_context(options, file, BinaryOverrides::default(), None)?;
                 cache::inspect(context, service, format)
             }
             CacheCommands::Prune {
-                file,
                 cache_dir,
                 age,
                 all_unused,
+                dry_run,
                 yes,
                 format,
             } => {
@@ -1319,7 +1442,11 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 if age.is_some() && all_unused {
                     return usage_error("cache prune accepts only one strategy at a time");
                 }
-                if all_unused {
+                // Resolve the context and plan the exact artifact set first so
+                // both --dry-run and the confirmation prompt show what would be
+                // deleted (cache dir, count, size, sample paths).
+                // Execution later deletes only this previewed candidate set.
+                let preview = if all_unused {
                     let file = file.ok_or_else(|| {
                         hpc_compose::exit::UsageError::new(
                             "--all-unused requires -f/--file so the current plan can define which artifacts are still referenced",
@@ -1331,34 +1458,50 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                         BinaryOverrides::default(),
                         None,
                     )?;
-                    let plan = cache::plan_all_unused(&context, cache_dir.clone())?;
-                    let details = cache::prune_confirmation_details(&plan);
-                    confirm::confirm_destructive_action_with_details(
-                        "prune cached artifacts that the current compose plan no longer references",
-                        &details,
-                        yes,
-                    )?;
-                    cache::prune(context, cache_dir, age, all_unused, format)
-                } else if cache_dir.is_none() {
-                    confirm::confirm_destructive_action("prune cached artifacts by age", yes)?;
-                    let context =
-                        resolve_command_context(options, file, BinaryOverrides::default(), None)?;
-                    cache::prune(context, cache_dir, age, all_unused, format)
+                    cache::plan_all_unused(&context, cache_dir)?
                 } else {
-                    confirm::confirm_destructive_action("prune cached artifacts by age", yes)?;
-                    cache::prune_no_context(cache_dir, age, format)
+                    let days = age.context("cache prune --age requires a day value")?;
+                    let target = match cache_dir {
+                        Some(path) => path,
+                        None => {
+                            let context = resolve_command_context(
+                                options,
+                                file,
+                                BinaryOverrides::default(),
+                                None,
+                            )?;
+                            cache::active_cache_dir(&context)?
+                        }
+                    };
+                    cache::plan_by_age(target, days)?
+                };
+                if dry_run {
+                    return cache::print_prune_preview(&preview.report, format);
                 }
+                let action = if all_unused {
+                    "prune cached artifacts that the current compose plan no longer references"
+                } else {
+                    "prune cached artifacts by age"
+                };
+                confirm::confirm_destructive_action_with_details(
+                    action,
+                    &cache::prune_confirmation_details(&preview.report),
+                    yes,
+                )?;
+                cache::execute_prune(preview, format)
             }
         },
         Commands::Workspace { command } => {
-            let context = resolve_command_context(options, None, BinaryOverrides::default(), None)?;
+            let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             workspace::run(context, command)
         }
-        Commands::Jobs { command } => match command {
+        Commands::Jobs { command } => match command.unwrap_or(JobsCommands::List {
+            disk_usage: false,
+            format: None,
+        }) {
             JobsCommands::List { disk_usage, format } => runtime::jobs_list(disk_usage, format),
         },
         Commands::Clean {
-            file,
             age,
             all,
             dry_run,
@@ -1395,7 +1538,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             format,
             show_values,
         } => {
-            let context = resolve_command_context(options, None, BinaryOverrides::default(), None)?;
+            let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             spec::context(context, format, show_values)
         }
         Commands::Notebook {
@@ -1431,17 +1574,18 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 return runtime::notebook_promote::run(command, options.quiet);
             }
             use hpc_compose::cli::NotebookKindArg;
-            use hpc_compose::spec::parse_short_duration;
             use runtime::NotebookKind;
-            if launch.file.is_some() {
-                bail!("notebook does not accept -f/--file; it synthesizes its own spec");
+            if explicit_file_flag(options) {
+                return usage_error(
+                    "notebook does not accept -f/--file; it synthesizes its own spec",
+                );
             }
             let notebook_kind = match kind {
                 NotebookKindArg::Jupyter => NotebookKind::Jupyter,
                 NotebookKindArg::Vscode => NotebookKind::VsCode,
             };
-            let ready_timeout_seconds = parse_short_duration(&timeout)
-                .with_context(|| format!("--timeout '{timeout}' must be like 30s, 10m, or 1h"))?;
+            let ready_timeout_seconds =
+                parse_timeout_flag(&timeout, "--timeout", "30s, 10m, or 1h")?;
             let mut extra_args = args;
             if extra_args.first().is_some_and(|arg| arg == "--") {
                 extra_args.remove(0);
@@ -1498,9 +1642,9 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
         }
         Commands::Reach {
             service,
-            file,
             job_id,
             port,
+            local_port,
             open,
             format,
             squeue_bin,
@@ -1511,25 +1655,130 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 file,
                 &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
             )?;
-            runtime::reach(context, service, job_id, port, open, format)
+            runtime::reach(
+                context,
+                service,
+                job_id,
+                runtime::ReachPorts {
+                    remote: port,
+                    local: local_port,
+                },
+                open,
+                format,
+            )
         }
         Commands::Completions { shell } => completions::completions(shell),
     }
 }
 
-fn cancel_requires_confirmation(job_id: Option<&str>, purge_cache: bool) -> bool {
-    job_id.is_none() || purge_cache
+/// Whether detail-heavy views (plan, inspect, preflight, lint, ps) show their
+/// verbose sections: `-v` and `--debug` both opt in.
+fn detail_enabled(options: &GlobalCommandOptions) -> bool {
+    options.verbose > 0 || options.debug
 }
 
-fn cancel_confirmation_action(command: &str, job_id: Option<&str>, purge_cache: bool) -> String {
-    let target = job_id
-        .map(|id| format!("tracked job {id}"))
-        .unwrap_or_else(|| "the latest tracked job".to_string());
-    if purge_cache {
-        format!("{command} {target} and purge tracked cache artifacts")
-    } else {
-        format!("{command} {target}")
+/// True when the compose file came from an explicit `-f/--file` rather than
+/// the `HPC_COMPOSE_FILE` default. Commands that synthesize their own spec
+/// (`notebook`, `run --image`) reject the flag but ignore the environment
+/// default, so exporting `HPC_COMPOSE_FILE` in a shell does not break them.
+fn explicit_file_flag(options: &GlobalCommandOptions) -> bool {
+    options.file.is_some() && !options.file_from_env
+}
+
+/// Pairwise and `--against-spec` comparisons render text or JSON only; CSV is
+/// specific to the N-way `--jobs` matrix.
+fn pairwise_diff_format(
+    format: Option<CsvOutputFormat>,
+    against_spec: bool,
+) -> Result<Option<OutputFormat>> {
+    match format {
+        None => Ok(None),
+        Some(CsvOutputFormat::Text) => Ok(Some(OutputFormat::Text)),
+        Some(CsvOutputFormat::Json) => Ok(Some(OutputFormat::Json)),
+        Some(CsvOutputFormat::Csv) => {
+            let mode = if against_spec {
+                "diff --against-spec"
+            } else {
+                "pairwise diff"
+            };
+            usage_error(format!(
+                "{mode} does not support --format csv; use text or json, or compare runs as a matrix with --jobs A,B[,C...] --format csv"
+            ))
+        }
     }
+}
+
+/// `logs` accepts the service positionally (`logs app`) or as `--service app`.
+fn merge_logs_service(positional: Option<String>, flag: Option<String>) -> Result<Option<String>> {
+    match (positional, flag) {
+        (Some(positional), Some(flag)) if positional != flag => usage_error(format!(
+            "logs got two different services: '{positional}' (positional) and '{flag}' (--service); pass only one"
+        )),
+        (positional, flag) => Ok(positional.or(flag)),
+    }
+}
+
+/// Resolves the `logs` context. `-f` names the compose file here, unlike
+/// `tail -f`, so a `-f <value>` that is not a file (missing, or a directory
+/// such as a service's output folder) gets a hint pointing at `--follow`.
+fn resolve_logs_context(
+    options: &GlobalCommandOptions,
+    file: Option<PathBuf>,
+) -> Result<ResolvedContext> {
+    let missing_flag_value = file
+        .as_ref()
+        .filter(|path| !options.file_from_env && !path.is_file())
+        .cloned();
+    let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
+    if let Some(path) = missing_flag_value
+        && !context.compose_file.value.is_file()
+    {
+        return usage_error(format!(
+            "compose file '{}' does not exist or is not a file. In hpc-compose, -f selects the compose file; use --follow to stream logs (for example: hpc-compose logs {} --follow)",
+            path.display(),
+            path.display()
+        ));
+    }
+    Ok(context)
+}
+
+/// Splits `run` service-mode argv into `SERVICE` and the command after `--`.
+/// The separator is required so an hpc-compose flag placed after SERVICE is
+/// never silently forwarded as part of the container command.
+fn split_run_service_args(args: Vec<String>) -> Result<(String, Vec<String>)> {
+    let mut args = args.into_iter();
+    let Some(service) = args.next() else {
+        return usage_error("run service mode requires SERVICE -- CMD");
+    };
+    let rest = args.collect::<Vec<_>>();
+    match rest.split_first() {
+        Some((separator, cmd)) if separator == "--" => {
+            if cmd.is_empty() {
+                return usage_error(format!(
+                    "run service mode requires a command after --: hpc-compose run {service} -- CMD"
+                ));
+            }
+            Ok((service, cmd.to_vec()))
+        }
+        Some((first, _)) if first.starts_with('-') => usage_error(format!(
+            "run got '{first}' after the service name; put hpc-compose flags before SERVICE and the command after --: hpc-compose run [OPTIONS] {service} -- CMD"
+        )),
+        Some(_) => usage_error(format!(
+            "run service mode requires -- between the service and its command: hpc-compose run {service} -- {}",
+            rest.join(" ")
+        )),
+        None => usage_error(format!(
+            "run service mode requires a command after the service name: hpc-compose run {service} -- CMD"
+        )),
+    }
+}
+
+/// `cancel`/`down` prompt when the target is implicit (the latest tracked job),
+/// when an explicit `--job-id` has no tracked metadata (a typo would otherwise
+/// silently `scancel` someone else's job), or when `down --purge-cache` deletes
+/// shared cache artifacts. An explicit, tracked `--job-id` is clear intent.
+fn cancel_requires_confirmation(job_id: Option<&str>, tracked: bool, purge_cache: bool) -> bool {
+    job_id.is_none() || !tracked || purge_cache
 }
 
 fn ensure_run_image_mode_uses_separator(options: &GlobalCommandOptions) -> Result<()> {
@@ -1578,6 +1827,11 @@ fn run_flag_takes_value(value: &str) -> bool {
     matches!(
         value.split_once('=').map_or(value, |(flag, _)| flag),
         "-f" | "--file"
+            | "--color"
+            | "--profile"
+            | "--settings-file"
+            | "--watch-mode"
+            | "--hold-on-exit"
             | "--image"
             | "--resources"
             | "--time"
@@ -1611,14 +1865,16 @@ fn run_doctor_subcommand(
             let binaries = resolve_command_binaries(options, binary_overrides)?;
             doctor::doctor(
                 Some(format.or(parent_format).unwrap_or(OutputFormat::Text)),
-                &binaries,
-                None,
-                true,
-                out,
+                doctor::DoctorTarget::binaries_only(&binaries),
+                doctor::DoctorOptions {
+                    cluster_report: true,
+                    cluster_report_out: out,
+                    quiet: options.quiet,
+                    verbose: options.verbose > 0,
+                },
             )
         }
         DoctorCommands::MpiSmoke {
-            file,
             format,
             service,
             submit,
@@ -1626,7 +1882,8 @@ fn run_doctor_subcommand(
             timeout,
         } => {
             let timeout_seconds = parse_doctor_timeout(&timeout)?;
-            let context = resolve_command_context(options, file, binary_overrides, None)?;
+            let context =
+                resolve_command_context(options, options.file.clone(), binary_overrides, None)?;
             doctor::doctor_mpi_smoke(
                 context,
                 format.or(parent_format),
@@ -1638,7 +1895,6 @@ fn run_doctor_subcommand(
             )
         }
         DoctorCommands::FabricSmoke {
-            file,
             format,
             service,
             checks,
@@ -1647,7 +1903,8 @@ fn run_doctor_subcommand(
             timeout,
         } => {
             let timeout_seconds = parse_doctor_timeout(&timeout)?;
-            let context = resolve_command_context(options, file, binary_overrides, None)?;
+            let context =
+                resolve_command_context(options, options.file.clone(), binary_overrides, None)?;
             doctor::doctor_fabric_smoke(
                 context,
                 doctor::FabricSmokeOptions {
@@ -1662,7 +1919,6 @@ fn run_doctor_subcommand(
             )
         }
         DoctorCommands::Readiness {
-            file,
             format,
             service,
             run,
@@ -1670,7 +1926,8 @@ fn run_doctor_subcommand(
             timeout,
         } => {
             let timeout_seconds = timeout.as_deref().map(parse_doctor_timeout).transpose()?;
-            let context = resolve_command_context(options, file, binary_overrides, None)?;
+            let context =
+                resolve_command_context(options, options.file.clone(), binary_overrides, None)?;
             doctor::doctor_readiness(
                 context,
                 format.or(parent_format),
@@ -1687,8 +1944,18 @@ fn run_doctor_subcommand(
 /// Parses a doctor `--timeout` DURATION string (`30s`, `5m`, `1h`, or a bare
 /// number of seconds) into whole seconds.
 fn parse_doctor_timeout(raw: &str) -> Result<u64> {
-    hpc_compose::spec::parse_short_duration(raw)
-        .with_context(|| format!("doctor --timeout '{raw}' must be like 30s or 5m"))
+    parse_timeout_flag(raw, "doctor --timeout", "30s or 5m")
+}
+
+/// Parses a `--timeout` DURATION flag value into whole seconds. An unparsable
+/// value is a usage error (exit 2) like any other invalid flag value; the
+/// parser's own message stays in the chain as the cause.
+fn parse_timeout_flag(raw: &str, flag: &str, examples: &str) -> Result<u64> {
+    hpc_compose::spec::parse_short_duration(raw).map_err(|err| {
+        err.context(hpc_compose::exit::UsageError::new(format!(
+            "{flag} '{raw}' must be like {examples}"
+        )))
+    })
 }
 
 fn resolve_command_context(
@@ -1698,14 +1965,30 @@ fn resolve_command_context(
     huggingface_cli_bin: Option<String>,
 ) -> Result<ResolvedContext> {
     let cwd = env::current_dir().context("failed to determine current working directory")?;
-    resolve(&ResolveRequest {
+    let compose_file_from_env = compose_file_came_from_env(options, compose_file.as_deref());
+    let mut context = resolve(&ResolveRequest {
         cwd,
         profile: options.profile.clone(),
         settings_file: options.settings_file.clone(),
         compose_file_override: compose_file,
         binary_overrides,
         huggingface_cli_bin,
-    })
+    })?;
+    if compose_file_from_env {
+        // The override field carries both `-f/--file` and `HPC_COMPOSE_FILE`,
+        // so `resolve` labels it a CLI flag; restore the environment source.
+        context.compose_file.source = ValueSource::ProcessEnv;
+    }
+    Ok(context)
+}
+
+/// True when the compose file handed to context resolution is the global
+/// option's value and that value came from `HPC_COMPOSE_FILE`.
+fn compose_file_came_from_env(
+    options: &GlobalCommandOptions,
+    compose_file: Option<&std::path::Path>,
+) -> bool {
+    options.file_from_env && compose_file.is_some() && compose_file == options.file.as_deref()
 }
 
 /// Convenience wrapper that resolves per-command binary overrides and then
@@ -1896,6 +2179,81 @@ mod tests {
     }
 
     #[test]
+    fn completion_endpoint_is_found_after_every_global_flag_form() {
+        let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+        let cases: &[&[&str]] = &[
+            &["-f", "compose.yaml"],
+            &["--file", "compose.yaml"],
+            &["--file=compose.yaml"],
+            &["-fcompose.yaml"],
+            &["-v"],
+            &["-vv"],
+            &["-qv"],
+            &["--verbose", "--debug"],
+            &["-q", "--offline", "--color", "never"],
+            &["--profile=dev", "--settings-file", "settings.toml"],
+        ];
+        for globals in cases {
+            let mut raw = args(&["hpc-compose"]);
+            raw.extend(args(globals));
+            raw.extend(args(&["__complete-values", "--kind", "service"]));
+            assert_eq!(
+                completion_values_command_index(&raw),
+                Some(globals.len() + 1),
+                "{globals:?}"
+            );
+        }
+        // An unknown option or a real subcommand first is not the endpoint.
+        assert_eq!(
+            completion_values_command_index(&args(&["hpc-compose", "-x", "__complete-values"])),
+            None
+        );
+        assert_eq!(
+            completion_values_command_index(&args(&["hpc-compose", "logs", "__complete-values"])),
+            None
+        );
+    }
+
+    #[test]
+    fn compose_file_source_is_the_environment_only_for_the_inherited_default() {
+        let from_env = GlobalCommandOptions {
+            file: Some(PathBuf::from("env.yaml")),
+            file_from_env: true,
+            ..GlobalCommandOptions::default()
+        };
+        assert!(compose_file_came_from_env(
+            &from_env,
+            Some(std::path::Path::new("env.yaml"))
+        ));
+        // A command that passes no file or a different file is not env-sourced.
+        assert!(!compose_file_came_from_env(&from_env, None));
+        assert!(!compose_file_came_from_env(
+            &from_env,
+            Some(std::path::Path::new("other.yaml"))
+        ));
+        let from_flag = GlobalCommandOptions {
+            file: Some(PathBuf::from("flag.yaml")),
+            ..GlobalCommandOptions::default()
+        };
+        assert!(!compose_file_came_from_env(
+            &from_flag,
+            Some(std::path::Path::new("flag.yaml"))
+        ));
+    }
+
+    #[test]
+    fn invalid_timeout_flag_values_are_usage_errors() {
+        assert_eq!(parse_doctor_timeout("90s").expect("valid"), 90);
+        for error in [
+            parse_doctor_timeout("soon").expect_err("doctor timeout"),
+            parse_timeout_flag("soon", "--timeout", "30s, 10m, or 1h").expect_err("timeout"),
+        ] {
+            assert_eq!(hpc_compose::exit::exit_code_for(&error), 2, "{error:#}");
+            assert!(error.to_string().contains("'soon' must be like"), "{error}");
+        }
+    }
+
+    #[test]
     fn raw_json_output_detection_ignores_command_payload_after_separator() {
         let json_command = vec![
             OsString::from("hpc-compose"),
@@ -1917,6 +2275,41 @@ mod tests {
             OsString::from("print('--format json')"),
         ];
         assert!(!raw_args_request_json_output(&payload_args));
+
+        // Like Clap, the last format flag wins in either spelling.
+        let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(!raw_args_request_json_output(&args(&[
+            "hpc-compose",
+            "status",
+            "--format",
+            "json",
+            "--format",
+            "text",
+        ])));
+        assert!(!raw_args_request_json_output(&args(&[
+            "hpc-compose",
+            "status",
+            "--format=json",
+            "--format=text",
+        ])));
+        assert!(raw_args_request_json_output(&args(&[
+            "hpc-compose",
+            "status",
+            "--format",
+            "text",
+            "--format=json",
+        ])));
+        assert!(raw_args_request_json_output(&args(&[
+            "hpc-compose",
+            "diff",
+            "--jobs",
+            "1,2",
+            "--matrix-format",
+            "json",
+            "--",
+            "--format",
+            "text",
+        ])));
     }
 
     #[test]
@@ -1941,20 +2334,35 @@ mod tests {
         };
         assert!(value_is_explicit(&assume_explicit, "--any-flag"));
 
-        assert!(!cancel_requires_confirmation(Some("42"), false));
-        assert!(cancel_requires_confirmation(None, false));
-        assert!(cancel_requires_confirmation(Some("42"), true));
+        assert!(!cancel_requires_confirmation(Some("42"), true, false));
+        assert!(cancel_requires_confirmation(None, true, false));
+        assert!(cancel_requires_confirmation(Some("42"), false, false));
+        assert!(cancel_requires_confirmation(Some("42"), true, true));
         assert_eq!(
-            cancel_confirmation_action("cancel", Some("42"), true),
-            "cancel tracked job 42 and purge tracked cache artifacts"
+            runtime::cancel_confirmation_action(
+                runtime::CancelMode::Teardown,
+                Some("42"),
+                true,
+                true
+            ),
+            "tear down tracked job 42 and purge tracked cache artifacts"
+        );
+        assert_eq!(
+            runtime::cancel_confirmation_action(
+                runtime::CancelMode::StopOnly,
+                Some("42"),
+                false,
+                false
+            ),
+            "cancel untracked job 42"
         );
 
         let missing_cache_strategy = run_command(Commands::Cache {
             command: CacheCommands::Prune {
-                file: None,
                 cache_dir: None,
                 age: None,
                 all_unused: false,
+                dry_run: false,
                 yes: false,
                 format: None,
             },
@@ -1966,16 +2374,19 @@ mod tests {
                 .contains("either --age DAYS or --all-unused")
         );
 
-        let conflicting_cache_strategy = run_command(Commands::Cache {
-            command: CacheCommands::Prune {
-                file: Some(PathBuf::from("compose.yaml")),
-                cache_dir: None,
-                age: Some(1),
-                all_unused: true,
-                yes: false,
-                format: None,
+        let conflicting_cache_strategy = run_command_with_file(
+            Commands::Cache {
+                command: CacheCommands::Prune {
+                    cache_dir: None,
+                    age: Some(1),
+                    all_unused: true,
+                    dry_run: false,
+                    yes: false,
+                    format: None,
+                },
             },
-        })
+            Some(PathBuf::from("compose.yaml")),
+        )
         .expect_err("cache prune should reject multiple strategies");
         assert!(
             conflicting_cache_strategy
@@ -1985,10 +2396,10 @@ mod tests {
 
         let all_unused_without_file = run_command(Commands::Cache {
             command: CacheCommands::Prune {
-                file: None,
                 cache_dir: None,
                 age: None,
                 all_unused: true,
+                dry_run: false,
                 yes: false,
                 format: None,
             },
@@ -2001,7 +2412,6 @@ mod tests {
         );
 
         let missing_clean_strategy = run_command(Commands::Clean {
-            file: None,
             age: None,
             all: false,
             dry_run: false,
@@ -2023,6 +2433,8 @@ mod tests {
         hpc_compose::term::with_test_color_policy(hpc_compose::cli::ColorPolicy::Auto, || {
             run_cli(
                 Cli {
+                    file: None,
+                    file_from_env: false,
                     color: hpc_compose::cli::ColorPolicy::Auto,
                     quiet: false,
                     verbose: 0,
@@ -2031,10 +2443,10 @@ mod tests {
                     profile: None,
                     settings_file: None,
                     command: Commands::Jobs {
-                        command: JobsCommands::List {
+                        command: Some(JobsCommands::List {
                             disk_usage: false,
                             format: Some(hpc_compose::cli::OutputFormat::Json),
-                        },
+                        }),
                     },
                 },
                 &[
@@ -2047,6 +2459,116 @@ mod tests {
             )
         })
         .expect("run cli jobs list");
+    }
+
+    #[test]
+    fn run_service_mode_requires_the_separator_before_the_command() {
+        let args = |values: &[&str]| values.iter().map(|v| (*v).to_string()).collect();
+        assert_eq!(
+            split_run_service_args(args(&["app", "--", "python", "-m", "pytest"]))
+                .expect("separator form"),
+            (
+                "app".to_string(),
+                vec!["python".to_string(), "-m".to_string(), "pytest".to_string()]
+            )
+        );
+        // A forwarded `--` inside the command survives.
+        assert_eq!(
+            split_run_service_args(args(&["app", "--", "env", "--", "x"]))
+                .expect("nested separator")
+                .1,
+            vec!["env".to_string(), "--".to_string(), "x".to_string()]
+        );
+
+        let missing = split_run_service_args(args(&["app", "python", "train.py"]))
+            .expect_err("missing separator");
+        assert!(
+            missing
+                .to_string()
+                .contains("requires -- between the service and its command: hpc-compose run app -- python train.py"),
+            "{missing}"
+        );
+        let misplaced_flag = split_run_service_args(args(&["app", "--watch-mode", "line"]))
+            .expect_err("flag after SERVICE");
+        assert!(
+            misplaced_flag
+                .to_string()
+                .contains("put hpc-compose flags before SERVICE"),
+            "{misplaced_flag}"
+        );
+        assert!(split_run_service_args(args(&["app", "--"])).is_err());
+        assert!(split_run_service_args(args(&["app"])).is_err());
+    }
+
+    #[test]
+    fn logs_service_positional_and_flag_merge_or_conflict() {
+        assert_eq!(
+            merge_logs_service(Some("app".into()), None).expect("positional"),
+            Some("app".to_string())
+        );
+        assert_eq!(
+            merge_logs_service(None, Some("app".into())).expect("flag"),
+            Some("app".to_string())
+        );
+        assert_eq!(
+            merge_logs_service(Some("app".into()), Some("app".into())).expect("same"),
+            Some("app".to_string())
+        );
+        let conflict = merge_logs_service(Some("app".into()), Some("db".into()))
+            .expect_err("different services");
+        assert!(conflict.to_string().contains("two different services"));
+    }
+
+    #[test]
+    fn pairwise_diff_rejects_csv_but_keeps_text_and_json() {
+        assert_eq!(
+            pairwise_diff_format(Some(CsvOutputFormat::Json), false).expect("json"),
+            Some(OutputFormat::Json)
+        );
+        assert_eq!(pairwise_diff_format(None, true).expect("default"), None);
+        let pairwise =
+            pairwise_diff_format(Some(CsvOutputFormat::Csv), false).expect_err("pairwise csv");
+        assert!(
+            pairwise
+                .to_string()
+                .contains("pairwise diff does not support --format csv")
+        );
+        let against =
+            pairwise_diff_format(Some(CsvOutputFormat::Csv), true).expect_err("against-spec csv");
+        assert!(
+            against
+                .to_string()
+                .contains("diff --against-spec does not support")
+        );
+    }
+
+    #[test]
+    fn environment_file_default_is_not_an_explicit_file_flag() {
+        let from_flag = GlobalCommandOptions {
+            file: Some(PathBuf::from("compose.yaml")),
+            ..GlobalCommandOptions::default()
+        };
+        assert!(explicit_file_flag(&from_flag));
+        let from_env = GlobalCommandOptions {
+            file: Some(PathBuf::from("compose.yaml")),
+            file_from_env: true,
+            ..GlobalCommandOptions::default()
+        };
+        assert!(!explicit_file_flag(&from_env));
+        assert!(!explicit_file_flag(&GlobalCommandOptions::default()));
+    }
+
+    #[test]
+    fn detail_views_open_with_verbose_or_debug() {
+        assert!(!detail_enabled(&GlobalCommandOptions::default()));
+        assert!(detail_enabled(&GlobalCommandOptions {
+            verbose: 1,
+            ..GlobalCommandOptions::default()
+        }));
+        assert!(detail_enabled(&GlobalCommandOptions {
+            debug: true,
+            ..GlobalCommandOptions::default()
+        }));
     }
 
     #[test]

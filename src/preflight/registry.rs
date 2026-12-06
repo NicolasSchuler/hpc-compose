@@ -26,6 +26,7 @@ pub(super) fn check_registry_credentials(report: &mut Report, plan: &RuntimePlan
                 if entries.contains("registry-1.docker.io") {
                     report.items.push(Item {
                         level: Level::Ok,
+                        contextual: false,
                         message: format!(
                             "Docker Hub credentials detected for service '{}'",
                             service.name
@@ -35,6 +36,7 @@ pub(super) fn check_registry_credentials(report: &mut Report, plan: &RuntimePlan
                 } else {
                     report.items.push(Item {
                         level: Level::Warn,
+                        contextual: false,
                         message: format!(
                             "Docker Hub credentials not found for service '{}'; anonymous pulls may be rate-limited",
                             service.name
@@ -52,12 +54,14 @@ pub(super) fn check_registry_credentials(report: &mut Report, plan: &RuntimePlan
                 if has_nvcr && has_authn {
                     report.items.push(Item {
                         level: Level::Ok,
+                        contextual: false,
                         message: format!("NGC credentials detected for service '{}'", service.name),
                         remediation: None,
                     });
                 } else {
                     report.items.push(Item {
                         level: Level::Warn,
+                        contextual: false,
                         message: format!(
                             "NGC credentials look incomplete for service '{}'",
                             service.name
@@ -73,6 +77,7 @@ pub(super) fn check_registry_credentials(report: &mut Report, plan: &RuntimePlan
                 if entries.contains(host) {
                     report.items.push(Item {
                         level: Level::Ok,
+                        contextual: false,
                         message: format!(
                             "KIT registry credentials detected for service '{}'",
                             service.name
@@ -82,6 +87,7 @@ pub(super) fn check_registry_credentials(report: &mut Report, plan: &RuntimePlan
                 } else {
                     report.items.push(Item {
                         level: Level::Warn,
+                        contextual: false,
                         message: format!(
                             "credentials for registry '{}' were not found for service '{}'",
                             host, service.name
@@ -97,6 +103,7 @@ pub(super) fn check_registry_credentials(report: &mut Report, plan: &RuntimePlan
                 if entries.contains(host) {
                     report.items.push(Item {
                         level: Level::Ok,
+                        contextual: false,
                         message: format!(
                             "registry credentials detected for '{}' (service '{}')",
                             host, service.name
@@ -106,6 +113,7 @@ pub(super) fn check_registry_credentials(report: &mut Report, plan: &RuntimePlan
                 } else {
                     report.items.push(Item {
                         level: Level::Warn,
+                        contextual: false,
                         message: format!(
                             "credentials for registry '{}' were not found for service '{}'",
                             host, service.name

@@ -22,16 +22,21 @@ hpc-compose notebook --kind jupyter --gpus 1 \
 hpc-compose notebook --kind vscode --image ghcr.io/example/code:1 --gpus 1
 ```
 
-After readiness, `hpc-compose` prints the URL. For Jupyter on Slurm it also prints a ready-to-copy SSH command:
+After readiness, `hpc-compose` prints numbered connection steps. For Jupyter on Slurm the first step is a ready-to-copy SSH command with the compute and login nodes filled in:
 
 ```text
-Open: http://127.0.0.1:8888/lab?token=<generated>
+Notebook ready
+  1. Open SSH tunnel (from your laptop):
+     ssh -N -o ControlMaster=auto -o ControlPath=~/.ssh/cm-%r@%h:%p -o ControlPersist=10m -L 8888:gpu07:8888 login01
+  2. Open in browser:
+     http://127.0.0.1:8888/lab?token=<generated>
+  The ControlMaster options reuse one authenticated connection, so a login node that requires an OTP/2FA only prompts on the first connection within ControlPersist.
 
-On your laptop, forward the port:
-  ssh -N -o ControlMaster=auto -o ControlPath=~/.ssh/cm-%r@%h:%p -o ControlPersist=10m -L 8888:<compute-node>:8888 <login-node>
-then open the URL above in your browser.
-The ControlMaster options reuse one authenticated connection, so a login node that requires an OTP/2FA only prompts on the first connection within ControlPersist.
+  Status: hpc-compose status -f '/path/hpc-compose-notebook-jupyter.yaml' --job-id 123456
+  Stop:   hpc-compose cancel -f '/path/hpc-compose-notebook-jupyter.yaml' --job-id 123456
 ```
+
+The `Status:` and `Stop:` commands carry `--job-id`, so they target this notebook even after a later submission becomes the latest job. With `--local`, or for VS Code, no tunnel is needed and only the `Open in browser:` step is printed. If the compute node cannot be resolved, the tunnel keeps a `<compute-node>` placeholder and a note points at `hpc-compose status` to look it up. `--format json` keeps reporting the same fields (`url`, `tunnel_hint`, `compute_node`, `login_host`, `job_id`, `next_commands`).
 
 The printed command already carries the SSH connection-multiplexing options (the
 same ones `reach` and `pull` emit), so a login node that requires
@@ -97,7 +102,7 @@ hpc-compose logs -f <compose> --follow   # tail the notebook log
 hpc-compose cancel -f <compose>          # stop and release the allocation
 ```
 
-By default `notebook` detaches after printing the URL (the job keeps running). Pass `--follow` to stream logs in the foreground instead.
+By default `notebook` detaches after printing the URL (the job keeps running). Pass `--follow` to stream logs in the foreground instead; it uses line mode so the connection steps stay in the terminal scrollback, and it repeats a one-line `notebook: <url>` reminder before the log stream starts.
 
 ## Promote a Notebook to Batch
 

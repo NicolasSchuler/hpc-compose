@@ -17,6 +17,9 @@ const MIN_WATCH_REFRESH_MS: u64 = 100;
 const MIN_WATCH_METRICS_REFRESH_MS: u64 = 500;
 
 const DEFAULT_COMPOSE_FILE: &str = "compose.yaml";
+/// Tried after [`DEFAULT_COMPOSE_FILE`] when no compose file is configured, so
+/// projects that use the `.yml` spelling work without `-f`.
+const FALLBACK_COMPOSE_FILE: &str = "compose.yml";
 const DEFAULT_HUGGINGFACE_CLI_BIN: &str = "huggingface-cli";
 const DEFAULT_ENROOT_BIN: &str = "enroot";
 const DEFAULT_APPTAINER_BIN: &str = "apptainer";
@@ -628,10 +631,21 @@ fn select_settings(request: &ResolveRequest) -> Result<SelectedSettings> {
     });
     match (settings.as_ref(), profile_name.as_ref()) {
         (Some(settings), Some(name)) => {
-            settings
-                .profiles
-                .get(name)
-                .with_context(|| format!("profile '{name}' is not defined in settings"))?;
+            if !settings.profiles.contains_key(name) {
+                let candidates = settings
+                    .profiles
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>();
+                let location = match path.as_ref() {
+                    Some(path) => format!("settings file {}", path.display()),
+                    None => "settings".to_string(),
+                };
+                bail!(
+                    "{}",
+                    crate::suggest::unknown_name_in("profile", name, &location, &candidates)
+                );
+            }
         }
         (None, Some(name)) => {
             bail!(
@@ -819,8 +833,17 @@ fn resolve_compose_file(
             source: ValueSource::Defaults,
         };
     }
+    let default = crate::path_util::absolute_path(Path::new(DEFAULT_COMPOSE_FILE), cwd);
+    let fallback = crate::path_util::absolute_path(Path::new(FALLBACK_COMPOSE_FILE), cwd);
+    // Keep compose.yaml as the reported path when neither exists so the
+    // missing-spec error names the primary spelling.
+    let value = if !default.exists() && fallback.exists() {
+        fallback
+    } else {
+        default
+    };
     ResolvedValue {
-        value: crate::path_util::absolute_path(Path::new(DEFAULT_COMPOSE_FILE), cwd),
+        value,
         source: ValueSource::Builtin,
     }
 }
@@ -1427,6 +1450,36 @@ mod tests {
     }
 
     #[test]
+    fn builtin_compose_discovery_prefers_compose_yaml_then_compose_yml() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let resolve_in = |dir: &Path| {
+            resolve(&ResolveRequest {
+                cwd: dir.to_path_buf(),
+                ..ResolveRequest::default()
+            })
+            .expect("resolve")
+            .compose_file
+        };
+
+        let neither = tmp.path().join("neither");
+        fs::create_dir_all(&neither).expect("mkdir");
+        let resolved = resolve_in(&neither);
+        assert_eq!(resolved.source, ValueSource::Builtin);
+        assert!(resolved.value.ends_with("compose.yaml"));
+
+        let yml_only = tmp.path().join("yml-only");
+        fs::create_dir_all(&yml_only).expect("mkdir");
+        fs::write(yml_only.join("compose.yml"), "services: {}\n").expect("write yml");
+        assert!(resolve_in(&yml_only).value.ends_with("compose.yml"));
+
+        let both = tmp.path().join("both");
+        fs::create_dir_all(&both).expect("mkdir");
+        fs::write(both.join("compose.yml"), "services: {}\n").expect("write yml");
+        fs::write(both.join("compose.yaml"), "services: {}\n").expect("write yaml");
+        assert!(resolve_in(&both).value.ends_with("compose.yaml"));
+    }
+
+    #[test]
     fn settings_schema_version_must_match() {
         let tmp = tempfile::tempdir().expect("tmp");
         let path = tmp.path().join("settings.toml");
@@ -1798,18 +1851,47 @@ mod tests {
         .expect_err("undefined explicit profile");
         assert_eq!(
             error.to_string(),
-            "profile 'undefined-explicit' is not defined in settings"
+            format!(
+                "profile 'undefined-explicit' not found in settings file {}",
+                settings_path.display()
+            )
         );
 
         let error = resolve_binaries_only(&ResolveRequest {
             cwd: tmp.path().to_path_buf(),
-            settings_file: Some(settings_path),
+            settings_file: Some(settings_path.clone()),
             ..ResolveRequest::default()
         })
         .expect_err("undefined default profile");
         assert_eq!(
             error.to_string(),
-            "profile 'undefined-default' is not defined in settings"
+            format!(
+                "profile 'undefined-default' not found in settings file {}",
+                settings_path.display()
+            )
+        );
+
+        let mut settings = Settings::default();
+        settings
+            .profiles
+            .insert("gpu-large".into(), SettingsProfile::default());
+        settings
+            .profiles
+            .insert("cpu".into(), SettingsProfile::default());
+        write_settings(&settings_path, &settings).expect("settings");
+        let error = resolve_binaries_only(&ResolveRequest {
+            cwd: tmp.path().to_path_buf(),
+            profile: Some("gpu-larg".into()),
+            settings_file: Some(settings_path.clone()),
+            ..ResolveRequest::default()
+        })
+        .expect_err("misspelled profile");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "profile 'gpu-larg' not found in settings file {}; did you mean 'gpu-large'? (available: cpu, gpu-large)",
+                settings_path.display()
+            )
         );
     }
 

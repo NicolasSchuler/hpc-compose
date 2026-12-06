@@ -4,21 +4,16 @@
 //! These types are the common vocabulary for "a list of severity-tagged
 //! findings with optional remediation". Hosting them here (rather than in
 //! `preflight`) lets `cluster` build reports without depending on `preflight`,
-//! breaking the former `cluster` <-> `preflight` import cycle. Grouping and
-//! contextual-warning classification live with the model, while a private
-//! presentation child owns terminal rendering and notice emission. `preflight`
-//! re-exports the report types so existing paths keep working.
+//! breaking the former `cluster` <-> `preflight` import cycle. Grouping lives
+//! with the model, while a private presentation child owns terminal rendering,
+//! notice emission, and final CLI error rendering. `preflight` re-exports the
+//! report types so existing paths keep working.
 
 mod presentation;
 
 use serde::Serialize;
 
 use crate::findings::{AnalysisLimitation, LintFinding, LintLevel};
-
-pub(crate) const CONTEXTUAL_TASK_PROLOG_PREFIX: &str =
-    "neither /etc/slurm/task_prolog.hk nor /etc/slurm/task_prolog exists";
-pub(crate) const CONTEXTUAL_PYXIS_HELPER_PREFIX: &str = "site Pyxis helper path is";
-pub(crate) const CONTEXTUAL_METRICS_COLLECTOR_PREFIX: &str = "metrics collector";
 
 /// Severity level for one diagnostic finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
@@ -36,8 +31,56 @@ pub(crate) enum Level {
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub(crate) struct Item {
     pub level: Level,
+    /// Marks a warning as expected where the command runs (for example a GPU
+    /// tool missing on a login node). Contextual warnings are grouped apart
+    /// from warnings the user should act on; the flag is set by the check
+    /// that produced the item, never inferred from its message.
+    #[serde(skip)]
+    pub contextual: bool,
     pub message: String,
     pub remediation: Option<String>,
+}
+
+impl Item {
+    /// A passed check.
+    #[must_use]
+    pub(crate) fn ok(message: impl Into<String>) -> Self {
+        Self {
+            level: Level::Ok,
+            contextual: false,
+            message: message.into(),
+            remediation: None,
+        }
+    }
+
+    /// A warning the user should review.
+    #[must_use]
+    pub(crate) fn warn(message: impl Into<String>, remediation: impl Into<String>) -> Self {
+        Self {
+            level: Level::Warn,
+            contextual: false,
+            message: message.into(),
+            remediation: Some(remediation.into()),
+        }
+    }
+
+    /// A warning that is expected where the command runs.
+    #[must_use]
+    pub(crate) fn contextual(message: impl Into<String>, remediation: impl Into<String>) -> Self {
+        Self {
+            contextual: true,
+            ..Self::warn(message, remediation)
+        }
+    }
+
+    /// A blocking failure.
+    #[must_use]
+    pub(crate) fn error(message: impl Into<String>, remediation: impl Into<String>) -> Self {
+        Self {
+            level: Level::Error,
+            ..Self::warn(message, remediation)
+        }
+    }
 }
 
 /// A flat diagnostic report before items are grouped for display.
@@ -96,14 +139,35 @@ impl Report {
                 .any(|finding| finding.level == LintLevel::Warning)
     }
 
-    /// Renders the report in the default grouped text format.
+    /// Renders the report as a `Preflight` report for stderr (tests).
+    #[cfg(test)]
     pub(crate) fn render(&self) -> String {
-        presentation::render_report(self, false)
+        self.render_with_style("Preflight", false, &crate::term::StyleContext::stderr())
     }
 
-    /// Renders the report with passed checks included.
+    /// Renders the report as a `Preflight` report with passed checks listed
+    /// (tests).
+    #[cfg(test)]
     pub(crate) fn render_verbose(&self) -> String {
-        presentation::render_report(self, true)
+        self.render_with_style("Preflight", true, &crate::term::StyleContext::stderr())
+    }
+
+    /// Renders the grouped report under `title` (`Preflight`, `Doctor`, ...):
+    /// a one-line verdict, then blockers, warnings to review, items expected
+    /// on this node, and the passed-check count. Returns an empty string for
+    /// an empty report.
+    pub(crate) fn render_with_style(
+        &self,
+        title: &str,
+        verbose: bool,
+        style: &crate::term::StyleContext,
+    ) -> String {
+        presentation::render_report_with_style(title, self, verbose, style)
+    }
+
+    /// Returns `true` when rendering would print nothing.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.static_findings.is_empty() && self.limitations.is_empty()
     }
 
     /// Returns a grouped representation used by CLI and JSON output.
@@ -116,9 +180,7 @@ impl Report {
         for item in &self.items {
             match item.level {
                 Level::Error => blockers.push(item.clone()),
-                Level::Warn if is_contextual_warning(item) => {
-                    contextual_warnings.push(item.clone())
-                }
+                Level::Warn if item.contextual => contextual_warnings.push(item.clone()),
                 Level::Warn => actionable_warnings.push(item.clone()),
                 Level::Ok => passed_checks.push(item.clone()),
             }
@@ -130,6 +192,7 @@ impl Report {
                     LintLevel::Warning => Level::Warn,
                     LintLevel::Error => Level::Error,
                 },
+                contextual: false,
                 message: finding_message(finding),
                 remediation: finding.recommendation.clone(),
             };
@@ -193,19 +256,19 @@ pub(crate) fn emit_report_notices(report: &Report, show_limitations: bool) {
     }
     if show_limitations && !report.limitations.is_empty() {
         notice(format!(
-            "Static analysis: {} limitation categories; use lint --format json for affected services, fields and recommendations. Unknowns are not passed checks.",
-            report.limitations.len()
+            "Static analysis: {}; use lint --format json for affected services, fields and recommendations. Unknowns are not passed checks.",
+            limitation_categories(report.limitations.len())
         ));
     }
 }
 
-fn is_contextual_warning(item: &Item) -> bool {
-    matches!(item.level, Level::Warn)
-        && (item.message.starts_with(CONTEXTUAL_TASK_PROLOG_PREFIX)
-            || item.message.starts_with(CONTEXTUAL_PYXIS_HELPER_PREFIX)
-            || item
-                .message
-                .starts_with(CONTEXTUAL_METRICS_COLLECTOR_PREFIX))
+/// `1 limitation category`, `3 limitation categories`.
+pub(crate) fn limitation_categories(count: usize) -> String {
+    if count == 1 {
+        "1 limitation category".to_string()
+    } else {
+        format!("{count} limitation categories")
+    }
 }
 
 /// How user-facing notices should be written to stderr.
@@ -281,6 +344,30 @@ pub(crate) fn cli_error_report(error: anyhow::Error) -> miette::Report {
     presentation::cli_error_report(error)
 }
 
+/// Writes a command's final error to stderr exactly once: one NDJSON object
+/// when the active notice format is JSON (`--format json`), one summary line
+/// for failures whose details were already shown, a Miette diagnostic for
+/// spec errors, and plain `error:`/`caused by:` lines otherwise. Child exit
+/// statuses passed through from `run`/`alloc`/`shell` stay silent.
+pub(crate) fn report_cli_error(error: anyhow::Error, exit_code: i32) {
+    let json_mode = current_notice_format() == NoticeFormat::Json;
+    if let Some(text) = presentation::render_cli_error(
+        error,
+        json_mode,
+        exit_code,
+        &crate::term::StyleContext::stderr(),
+    ) {
+        let mut stderr = std::io::stderr();
+        let _ = std::io::Write::write_all(&mut stderr, text.as_bytes());
+        let _ = std::io::Write::flush(&mut stderr);
+    }
+}
+
+/// Returns the notice format active on this thread.
+pub(crate) fn current_notice_format() -> NoticeFormat {
+    presentation::current_notice_format()
+}
+
 /// Sets how subsequent user-facing notices are emitted by this thread.
 pub(crate) fn set_notice_format(format: NoticeFormat) {
     presentation::set_notice_format(format);
@@ -324,7 +411,7 @@ mod tests {
         assert!(
             report
                 .render()
-                .contains("1 categories of undetermined comparisons")
+                .contains("1 category of undetermined comparisons")
         );
         assert!(!report.render().contains("task count is inherited"));
         assert!(report.render_verbose().contains("task count is inherited"));
@@ -350,47 +437,36 @@ mod tests {
     }
 
     #[test]
-    fn contextual_warning_classifier_preserves_exact_prefix_boundaries() {
-        let warn = |message: &str| Item {
-            level: Level::Warn,
-            message: message.to_string(),
-            remediation: None,
+    fn contextual_flag_not_message_text_decides_the_warning_group() {
+        let report = Report {
+            items: vec![
+                Item::contextual("nvidia-smi not found", "expected on a login node"),
+                // A message that used to match a contextual prefix stays
+                // actionable unless its check marks it contextual.
+                Item::warn("metrics collector 'gpu' is misconfigured", "fix it"),
+                Item {
+                    contextual: true,
+                    ..Item::error("contextual flag never demotes a blocker", "repair")
+                },
+                Item {
+                    contextual: true,
+                    ..Item::ok("contextual flag never hides a passed check")
+                },
+            ],
+            ..Report::default()
         };
-        assert!(is_contextual_warning(&warn(
-            "neither /etc/slurm/task_prolog.hk nor /etc/slurm/task_prolog exists on this node"
-        )));
-        assert!(is_contextual_warning(&warn(
-            "site Pyxis helper path is /opt/missing"
-        )));
-        assert!(is_contextual_warning(&warn(
-            "metrics collector nvidia-smi not found on host"
-        )));
-        assert!(is_contextual_warning(&warn(
-            "metrics collector any future suffix remains contextual"
-        )));
-        assert!(!is_contextual_warning(&Item {
-            level: Level::Error,
-            message: "metrics collector missing".to_string(),
-            remediation: None,
-        }));
-        for message in [
-            "neither /etc/slurm/task_prolog.hk nor /etc/slurm/task_prolog exists",
-            "site Pyxis helper path is present: /scratch",
-            "metrics collector 'gpu' can query nvidia-smi",
-        ] {
-            assert!(!is_contextual_warning(&Item {
-                level: Level::Ok,
-                message: message.to_string(),
-                remediation: None,
-            }));
-        }
-        assert!(!is_contextual_warning(&warn(
-            " Metrics collector nvidia-smi not found on host"
-        )));
-        assert!(!is_contextual_warning(&warn(
-            "Metrics collector nvidia-smi not found on host"
-        )));
-        assert!(!is_contextual_warning(&warn("something else entirely")));
+        let grouped = report.grouped();
+        assert_eq!(grouped.summary.contextual_warnings, 1);
+        assert_eq!(
+            grouped.contextual_warnings[0].message,
+            "nvidia-smi not found"
+        );
+        assert_eq!(grouped.summary.actionable_warnings, 1);
+        assert_eq!(grouped.summary.blockers, 1);
+        assert_eq!(grouped.summary.passed_checks, 1);
+        // The flag is presentation-only and never serialized.
+        let json = serde_json::to_value(&grouped.contextual_warnings[0]).expect("item JSON");
+        assert!(json.get("contextual").is_none(), "{json}");
     }
 
     #[test]
@@ -399,32 +475,38 @@ mod tests {
             items: vec![
                 Item {
                     level: Level::Error,
+                    contextual: false,
                     message: "blocking check".into(),
                     remediation: Some("repair it".into()),
                 },
                 Item {
                     level: Level::Warn,
+                    contextual: false,
                     message: "actionable check".into(),
                     remediation: Some("act on it".into()),
                 },
                 Item {
                     level: Level::Warn,
+                    contextual: true,
                     message: "neither /etc/slurm/task_prolog.hk nor /etc/slurm/task_prolog exists"
                         .into(),
                     remediation: None,
                 },
                 Item {
                     level: Level::Warn,
+                    contextual: true,
                     message: "site Pyxis helper path is /opt/site/pyxis".into(),
                     remediation: Some("check the site helper".into()),
                 },
                 Item {
                     level: Level::Warn,
+                    contextual: true,
                     message: "metrics collector nvidia-smi not found on host".into(),
                     remediation: None,
                 },
                 Item {
                     level: Level::Ok,
+                    contextual: false,
                     message: "passing check".into(),
                     remediation: None,
                 },

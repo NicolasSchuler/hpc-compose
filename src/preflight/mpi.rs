@@ -26,6 +26,7 @@ pub(super) fn check_mpi_support(
         Err(err) => {
             report.items.push(Item {
                 level: Level::Warn,
+                contextual: false,
                 message: format!("failed to query '{srun_bin} --mpi=list': {err}"),
                 remediation: Some(
                     "Run 'srun --mpi=list' on the target cluster and confirm the requested x-slurm.mpi.type is available.".to_string(),
@@ -40,6 +41,7 @@ pub(super) fn check_mpi_support(
     if !output.status.success() && text.trim().is_empty() {
         report.items.push(Item {
             level: Level::Warn,
+            contextual: false,
             message: format!("'{srun_bin} --mpi=list' exited without listing MPI plugin types"),
             remediation: Some(
                 "Run 'srun --mpi=list' on the target cluster and confirm the requested x-slurm.mpi.type is available.".to_string(),
@@ -58,12 +60,14 @@ pub(super) fn check_mpi_support(
         if advertised.iter().any(|value| value == mpi_type) {
             report.items.push(Item {
                 level: Level::Ok,
+                contextual: false,
                 message: format!("srun reports MPI type '{mpi_type}' for service '{service_name}'"),
                 remediation: None,
             });
         } else {
             report.items.push(Item {
                 level: Level::Warn,
+                contextual: false,
                 message: format!(
                     "service '{service_name}' requests x-slurm.mpi.type='{mpi_type}', but 'srun --mpi=list' did not advertise it"
                 ),
@@ -77,6 +81,7 @@ pub(super) fn check_mpi_support(
             if mpi_type_compatible_with_profile(profile, mpi_type) {
                 report.items.push(Item {
                     level: Level::Ok,
+                    contextual: false,
                     message: format!(
                         "service '{service_name}' MPI profile '{}' is compatible with x-slurm.mpi.type='{mpi_type}'",
                         profile.as_str()
@@ -86,6 +91,7 @@ pub(super) fn check_mpi_support(
             } else {
                 report.items.push(Item {
                     level: Level::Warn,
+                    contextual: false,
                     message: format!(
                         "service '{service_name}' MPI profile '{}' usually expects {}, but x-slurm.mpi.type='{mpi_type}' was requested",
                         profile.as_str(),
@@ -106,6 +112,7 @@ pub(super) fn check_mpi_support(
             {
                 report.items.push(Item {
                     level: Level::Warn,
+                    contextual: false,
                     message: format!(
                         "service '{service_name}' uses MPI profile 'intel_mpi' without I_MPI_PMI_LIBRARY and no Slurm PMI-2 library was discovered"
                     ),
@@ -121,6 +128,7 @@ pub(super) fn check_mpi_support(
             {
                 report.items.push(Item {
                     level: Level::Warn,
+                    contextual: false,
                     message: format!(
                         "service '{service_name}' selects MPI profile '{}' and cluster profile has MPI installation '{}', but host_mpi is not configured",
                         profile.as_str(),

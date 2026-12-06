@@ -6,6 +6,10 @@
     "cache_dir": {
       "type": "string"
     },
+    "dry_run": {
+      "description": "`true` for a `--dry-run` preview: `removed_*` then list what *would* be\nremoved and nothing was deleted.",
+      "type": "boolean"
+    },
     "mode": {
       "type": "string"
     },
@@ -30,6 +34,7 @@
     "schema_version",
     "cache_dir",
     "mode",
+    "dry_run",
     "removed_count",
     "removed_paths"
   ]

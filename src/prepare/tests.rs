@@ -571,6 +571,82 @@ fn cached_prepared_image_skips_rebuild_without_mounts() {
     assert!(!log_content.contains("create --force"));
 }
 
+/// Records the service named by each lifecycle event, in order.
+#[derive(Debug, Default)]
+struct LifecycleReporter {
+    events: RefCell<Vec<String>>,
+}
+
+impl PrepareReporter for LifecycleReporter {
+    fn step_started(&self, service: &str, _phase: &str) {
+        self.events.borrow_mut().push(format!("started {service}"));
+    }
+
+    fn step_completed(&self, service: &str) {
+        self.events
+            .borrow_mut()
+            .push(format!("completed {service}"));
+    }
+
+    fn step_reused(&self, service: &str) {
+        self.events.borrow_mut().push(format!("reused {service}"));
+    }
+}
+
+#[test]
+fn built_service_reports_completion_before_a_later_service_fails() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let log = tmpdir.path().join("enroot.log");
+    let fake = write_fake_enroot(tmpdir.path(), &log);
+    let built = fake_service(tmpdir.path());
+    // Fails before reporting any event of its own: its local image is missing.
+    let missing_image = tmpdir.path().join("missing.sqsh");
+    let broken = RuntimeService {
+        name: "broken".into(),
+        runtime_image: missing_image.clone(),
+        prepare: None,
+        source: ImageSource::LocalSqsh(missing_image),
+        ..fake_service(tmpdir.path())
+    };
+    let plan = |ordered_services| RuntimePlan {
+        name: "demo".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services,
+    };
+    let options = PrepareOptions {
+        enroot_bin: fake.display().to_string(),
+        ..test_prepare_options()
+    };
+
+    let reporter = LifecycleReporter::default();
+    let error =
+        prepare_runtime_plan_with_reporter(&plan(vec![built.clone(), broken]), &options, &reporter)
+            .expect_err("missing local image must fail");
+    assert!(error.to_string().contains("'broken'"), "{error:#}");
+    let events = reporter.events.borrow().clone();
+    assert!(events.contains(&"started svc".to_string()), "{events:?}");
+    assert_eq!(
+        events.last().map(String::as_str),
+        Some("completed svc"),
+        "the built service settles before the failing one runs: {events:?}"
+    );
+    assert!(
+        events.iter().all(|event| event.ends_with(" svc")),
+        "{events:?}"
+    );
+
+    // A cache hit reports reuse, never completion.
+    let reporter = LifecycleReporter::default();
+    prepare_runtime_plan_with_reporter(&plan(vec![built]), &options, &reporter)
+        .expect("cached prepare");
+    assert_eq!(
+        reporter.events.borrow().as_slice(),
+        ["reused svc".to_string()]
+    );
+}
+
 #[test]
 fn failed_export_target_is_not_reused_without_committed_manifest() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
@@ -882,6 +958,70 @@ fn streamed_command_reports_start_before_spawn_and_uses_the_caller_thread() {
     )
     .expect("quiet command");
     assert_eq!(reporter.events().len(), event_count);
+}
+
+#[test]
+fn verbose_streamed_command_kills_a_sigint_ignoring_child_on_ctrl_c() {
+    let stream = StreamCtx::quiet(&NoopPrepareReporter, "test");
+    let pid_file = tempfile::NamedTempFile::new().expect("pid file");
+    let pid_path = pid_file.path().to_path_buf();
+    let started = std::time::Instant::now();
+    let error = {
+        let _interrupt = crate::interrupt::test_support::SimulatedInterrupt::start();
+        // `trap '' INT` mimics a tool that never reacts to the terminal's
+        // SIGINT; only an explicit kill stops it before the 30 s sleep ends.
+        run_streamed_command_with_verbose(
+            stream_test_command(&format!(
+                "trap '' INT; echo $$ > '{}'; exec sleep 30",
+                pid_path.display()
+            )),
+            "/bin/sh",
+            "import a slow image",
+            &stream,
+            true,
+        )
+        .expect_err("Ctrl-C must stop verbose prepare")
+    };
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "verbose prepare must not block until the child exits: {:?}",
+        started.elapsed()
+    );
+    let interrupted = error
+        .downcast_ref::<crate::interrupt::InterruptedError>()
+        .unwrap_or_else(|| panic!("expected InterruptedError, got {error:#}"));
+    assert_eq!(interrupted.phase, "prepare");
+    assert!(interrupted.detail.contains("import a slow image"));
+    if let Some(pid) = fs::read_to_string(&pid_path)
+        .ok()
+        .and_then(|pid| pid.trim().parse::<i32>().ok())
+    {
+        // SAFETY: signal 0 only probes whether the (reaped) pid still exists.
+        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        assert!(!alive, "the verbose child must be killed and reaped");
+    }
+
+    // Without Ctrl-C the verbose path still reports exit status.
+    run_streamed_command_with_verbose(
+        stream_test_command("exit 0"),
+        "/bin/sh",
+        "ok",
+        &stream,
+        true,
+    )
+    .expect("verbose success");
+    let failed = run_streamed_command_with_verbose(
+        stream_test_command("exit 4"),
+        "/bin/sh",
+        "fail verbosely",
+        &stream,
+        true,
+    )
+    .expect_err("verbose failure");
+    assert_eq!(
+        failed.to_string(),
+        "failed to fail verbosely (see the streamed output above)"
+    );
 }
 
 #[test]

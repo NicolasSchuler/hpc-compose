@@ -67,8 +67,10 @@ pub use diff::{
 };
 pub use history::submission_history_advice;
 pub use logs::{
-    LogPrintOptions, WatchOutcome, parse_log_since_duration, parse_queue_warn_after_duration,
-    print_logs, selected_service_logs, wait_for_job_start, watch_submission,
+    LogPrintOptions, NoopQueueWaitReporter, QueueWaitReporter, QueueWaitUpdate, WatchOutcome,
+    parse_log_since_duration, parse_queue_warn_after_duration, pending_queue_warning_message,
+    print_logs, queue_backoff_interval, queue_diagnostic_lines, selected_service_logs,
+    translate_pending_reason, wait_for_job_start, watch_submission,
 };
 pub(crate) use logs::{
     parse_compact_duration_for_flag, poll_interval as logs_poll_interval, tail_lines,
@@ -82,7 +84,7 @@ pub use model::{
     SubmissionRecordBuildOptions,
 };
 pub use provenance::{GitProvenance, JobProvenance, collect_provenance};
-pub use ps::{PsSnapshot, build_ps_snapshot};
+pub use ps::{PsSnapshot, build_ps_snapshot, build_ps_snapshot_with_status};
 pub use record::{
     JobInventoryEntry, JobInventoryScan, build_submission_record,
     build_submission_record_with_backend, build_submission_record_with_backend_and_options,
@@ -94,8 +96,8 @@ pub use record::{
 };
 pub use runtime_state::FirstFailure;
 pub use sampler_protocol::load_collector_coverage_summaries;
-pub(crate) use scheduler::cancel_job;
 pub(crate) use scheduler::pid_is_running;
+pub(crate) use scheduler::reconcile_scheduler_status;
 pub use scheduler::{
     ArrayStatusSnapshot, ArrayTaskStatus, BatchLogStatus, JobState, PsServiceRow, QueueDiagnostics,
     SchedulerOptions, SchedulerStatus, ServiceAssertionStatus, ServiceLogStatus, WalltimeProgress,
@@ -104,6 +106,7 @@ pub use scheduler::{
     probe_scheduler_status_with_queue_diagnostics, scheduler_source_label, walltime_progress,
     walltime_progress_percent,
 };
+pub(crate) use scheduler::{ScancelFailure, cancel_job};
 pub use stats::{
     CpuNodeSample, CpuSnapshot, CpuSummary, GpuDeviceSample, GpuNodeSummary, GpuProcessSample,
     GpuSnapshot, SamplerSnapshot, SlurmSamplerSnapshot, StatsOptions, StatsSnapshot,

@@ -2221,7 +2221,26 @@ fn topo_sort_and_normalize_helpers_cover_error_branches() {
         },
     )]);
     let err = topo_sort(&services).expect_err("missing dep");
-    assert!(err.to_string().contains("undefined service"));
+    assert_eq!(
+        err.to_string(),
+        "service 'app' depends on undefined service 'missing'"
+    );
+
+    let mut typo = services.clone();
+    typo.get_mut("app").expect("app").depends_on[0].name = "redsi".into();
+    typo.insert(
+        "redis".into(),
+        PlannedService {
+            name: "redis".into(),
+            depends_on: Vec::new(),
+            ..typo["app"].clone()
+        },
+    );
+    let err = topo_sort(&typo).expect_err("typo dep");
+    assert_eq!(
+        err.to_string(),
+        "service 'app' depends on undefined service 'redsi'; did you mean 'redis'? (available: redis)"
+    );
 
     let cycle = BTreeMap::from([
         (
@@ -2270,7 +2289,11 @@ fn topo_sort_and_normalize_helpers_cover_error_branches() {
         ),
     ]);
     let err = topo_sort(&cycle).expect_err("cycle");
-    assert!(err.to_string().contains("dependency cycle"));
+    // The message names the full cycle, not only one member.
+    assert_eq!(
+        err.to_string(),
+        "dependency cycle detected around service 'a': a -> b -> a"
+    );
 
     let err = normalize_mount("/host-only", Path::new("/tmp/project")).expect_err("mount");
     assert!(err.to_string().contains("host_path:container_path"));

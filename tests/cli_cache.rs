@@ -185,8 +185,26 @@ fn prepare_and_cache_commands_manage_artifacts() {
     );
     assert_success(&inspect);
     let inspect_stdout = stdout_text(&inspect);
-    assert!(inspect_stdout.contains("manifest kind: prepared"));
-    assert!(inspect_stdout.contains("current reuse expectation: cache hit"));
+    let inspect_lines: Vec<String> = inspect_stdout
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    assert!(
+        inspect_lines.iter().any(|line| line == "kind: prepared"),
+        "{inspect_stdout}"
+    );
+    assert!(
+        inspect_lines
+            .iter()
+            .any(|line| line == "reuse expectation: cache hit"),
+        "{inspect_stdout}"
+    );
+    assert!(
+        inspect_lines
+            .iter()
+            .any(|line| line.starts_with("last used: ") && line.contains(" UTC (")),
+        "manifest timestamps must be human-readable:\n{inspect_stdout}"
+    );
 
     let inspect_json = run_cli(
         tmpdir.path(),
@@ -480,14 +498,14 @@ services:
     assert_eq!(
         stdout_text(&inspect_text),
         concat!(
-            "service: app\n",
-            "source image: host\n",
-            "runtime artifact: \n",
-            "artifact present: no\n",
-            "manifest path: artifact.sqsh.json\n",
-            "manifest present: no\n",
-            "current reuse expectation: host runtime\n",
+            "Service app\n",
+            "  source image:       host\n",
+            "  reuse expectation:  host runtime\n",
             "\n",
+            "  Runtime artifact:\n",
+            "    path:      -\n",
+            "    present:   no\n",
+            "    manifest:  artifact.sqsh.json  (missing)\n",
         )
     );
     assert!(stderr_text(&inspect_text).is_empty());
@@ -599,28 +617,30 @@ fn cache_inspect_preserves_exact_json_text_order_and_forced_note() {
     assert_success(&inspect_text);
     let expected_text = format!(
         concat!(
-            "service: prepared\n",
-            "source image: docker://redis:7\n",
-            "base artifact: {base_path}\n",
-            "base registry: registry-1.docker.io\n",
-            "artifact present: no\n",
-            "manifest path: {base_manifest}\n",
-            "manifest present: no\n",
-            "runtime artifact: {runtime_path}\n",
-            "artifact present: no\n",
-            "manifest path: {runtime_manifest}\n",
-            "manifest present: no\n",
-            "current reuse expectation: rebuild on prepare\n",
-            "note: this service rebuilds on prepare because prepare.mounts are present\n",
+            "Service prepared\n",
+            "  source image:       docker://redis:7\n",
+            "  reuse expectation:  rebuild on prepare\n",
+            "  note:               this service rebuilds on prepare because prepare.mounts are present\n",
             "\n",
-            "service: local\n",
-            "source image: {local_path}\n",
-            "runtime artifact: {local_path}\n",
-            "artifact present: yes\n",
-            "manifest path: {local_manifest}\n",
-            "manifest present: no\n",
-            "current reuse expectation: local image present\n",
+            "  Base artifact:\n",
+            "    path:      {base_path}\n",
+            "    present:   no\n",
+            "    registry:  registry-1.docker.io\n",
+            "    manifest:  {base_manifest}  (missing)\n",
             "\n",
+            "  Runtime artifact:\n",
+            "    path:      {runtime_path}\n",
+            "    present:   no\n",
+            "    manifest:  {runtime_manifest}  (missing)\n",
+            "\n",
+            "Service local\n",
+            "  source image:       {local_path}\n",
+            "  reuse expectation:  local image present\n",
+            "\n",
+            "  Runtime artifact:\n",
+            "    path:      {local_path}\n",
+            "    present:   yes  (3 B)\n",
+            "    manifest:  {local_manifest}  (missing)\n",
         ),
         base_path = base_path.display(),
         base_manifest = base_manifest.display(),
@@ -1106,9 +1126,165 @@ fn cache_prune_all_unused_non_tty_prompt_shows_plan_preview() {
     let stderr = stderr_text(&prune);
     assert!(stderr.contains("destructive action preview"));
     assert!(stderr.contains(&format!("cache dir: {}", cache_dir.display())));
-    assert!(stderr.contains("selected artifacts/manifests: 0"));
-    assert!(stderr.contains("estimated bytes: 0"));
+    assert!(stderr.contains("will delete: 0 cached artifact(s), 0 B"));
     assert!(stderr.contains("requires --yes"));
+}
+
+#[test]
+fn cache_prune_json_non_tty_prompt_keeps_stderr_ndjson() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache_root = safe_cache_dir();
+    let cache_dir = cache_root.path().to_path_buf();
+    let compose = write_prepare_compose(tmpdir.path(), &cache_dir);
+
+    let prune = run_cli(
+        tmpdir.path(),
+        &[
+            "cache",
+            "prune",
+            "--all-unused",
+            "-f",
+            compose.to_str().expect("path"),
+            "--format",
+            "json",
+        ],
+    );
+
+    assert_eq!(prune.status.code(), Some(2), "{}", stderr_text(&prune));
+    assert!(stdout_text(&prune).is_empty(), "{}", stdout_text(&prune));
+    let stderr = stderr_text(&prune);
+    let lines = stderr
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line)
+                .unwrap_or_else(|_| panic!("stderr line is not NDJSON: {line:?}\n{stderr}"))
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        lines
+            .iter()
+            .any(|notice| notice["code"] == "destructive_action_preview"
+                && notice["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains(&cache_dir.display().to_string()))),
+        "{stderr}"
+    );
+    let error = lines.last().expect("error line");
+    assert_eq!(error["level"], "error");
+    assert_eq!(error["exit_code"], 2);
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("requires --yes")),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn cache_prune_age_dry_run_and_prompt_preview_the_exact_artifacts() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache_root = safe_cache_dir();
+    let cache_dir = cache_root.path().to_path_buf();
+    let artifact = cache_dir.join("base/old.sqsh");
+    fs::create_dir_all(artifact.parent().expect("parent")).expect("artifact dir");
+    fs::write(&artifact, vec![b'x'; 2048]).expect("artifact");
+    write_cache_manifest(&artifact, CacheEntryKind::Base, "app");
+    let cache_dir_arg = cache_dir.to_str().expect("path");
+
+    let json = run_cli(
+        tmpdir.path(),
+        &[
+            "cache",
+            "prune",
+            "--age",
+            "1",
+            "--cache-dir",
+            cache_dir_arg,
+            "--dry-run",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&json);
+    let payload: Value = serde_json::from_str(&stdout_text(&json)).expect("dry-run json");
+    assert_eq!(payload["dry_run"], Value::from(true));
+    assert_eq!(payload["mode"], Value::from("age"));
+    assert_eq!(payload["removed_count"], Value::from(1));
+    assert_eq!(
+        payload["removed_paths"][0],
+        Value::from(artifact.display().to_string())
+    );
+    assert!(artifact.exists(), "--dry-run must not delete anything");
+
+    let text = run_cli(
+        tmpdir.path(),
+        &[
+            "cache",
+            "prune",
+            "--age",
+            "1",
+            "--cache-dir",
+            cache_dir_arg,
+            "--dry-run",
+        ],
+    );
+    assert_success(&text);
+    let stdout = stdout_text(&text);
+    assert!(stdout.contains("would prune"), "{stdout}");
+    assert!(stdout.contains("2.0 KiB"), "{stdout}");
+    assert!(stdout.contains("dry run: no cached artifacts were deleted"));
+    assert!(artifact.exists());
+
+    // Without --yes in a non-interactive shell the prompt still shows the
+    // resolved cache dir and exact artifact set, then fails with exit 2. The
+    // context (compose cache_dir) is resolved before prompting.
+    let compose = write_prepare_compose(tmpdir.path(), &cache_dir);
+    let refused = run_cli(
+        tmpdir.path(),
+        &[
+            "cache",
+            "prune",
+            "--age",
+            "1",
+            "-f",
+            compose.to_str().expect("path"),
+        ],
+    );
+    assert_eq!(refused.status.code(), Some(2));
+    let stderr = stderr_text(&refused);
+    assert!(
+        stderr.contains(&format!("cache dir: {}", cache_dir.display())),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("will delete: 1 cached artifact(s), 2.0 KiB"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("will delete: {}", artifact.display())),
+        "{stderr}"
+    );
+    assert!(artifact.exists(), "refused prune must not delete anything");
+
+    let confirmed = run_cli(
+        tmpdir.path(),
+        &[
+            "cache",
+            "prune",
+            "--age",
+            "1",
+            "--cache-dir",
+            cache_dir_arg,
+            "--yes",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&confirmed);
+    let payload: Value = serde_json::from_str(&stdout_text(&confirmed)).expect("prune json");
+    assert_eq!(payload["dry_run"], Value::from(false));
+    assert_eq!(payload["removed_count"], Value::from(1));
+    assert!(!artifact.exists());
 }
 
 #[test]

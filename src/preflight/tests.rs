@@ -31,6 +31,11 @@ use super::*;
 use crate::diagnostics::{GroupedReport, ReportSummary};
 use crate::test_support::env_lock;
 
+/// Preflight without an `--fs-probes` progress renderer.
+fn run(plan: &RuntimePlan, options: &Options) -> Report {
+    run_with_fs_probe_reporter(plan, options, &NoopFsProbeReporter)
+}
+
 #[cfg(unix)]
 #[test]
 fn disk_space_reports_available_and_stays_quiet_when_ample() {
@@ -124,6 +129,7 @@ fn shared_fs_probe_failure_becomes_preflight_error() {
             fs_probes: true,
             ..Options::default()
         },
+        &super::NoopFsProbeReporter,
     );
 
     assert!(report.items.iter().any(|item| {
@@ -140,6 +146,7 @@ fn preflight_report_reexports_preserve_grouped_policy() {
     let report = Report {
         items: vec![Item {
             level: Level::Warn,
+            contextual: true,
             message: "metrics collector remains contextual".into(),
             remediation: None,
         }],
@@ -456,21 +463,25 @@ fn report_helpers_cover_empty_and_error_rendering() {
         items: vec![
             Item {
                 level: Level::Ok,
+                contextual: false,
                 message: "fine".into(),
                 remediation: None,
             },
             Item {
                 level: Level::Warn,
+                contextual: false,
                 message: "warn".into(),
                 remediation: Some("fix".into()),
             },
             Item {
                 level: Level::Warn,
+                contextual: true,
                 message: "metrics collector 'gpu' requires nvidia-smi".into(),
                 remediation: Some("Install nvidia-smi on compute nodes".into()),
             },
             Item {
                 level: Level::Error,
+                contextual: false,
                 message: "boom".into(),
                 remediation: Some("repair".into()),
             },
@@ -500,7 +511,7 @@ fn report_helpers_cover_empty_and_error_rendering() {
         "metrics collector 'gpu' requires nvidia-smi"
     );
     assert_eq!(grouped.passed_checks[0].message, "fine");
-    assert!(rendered.contains("Summary:"));
+    assert!(rendered.starts_with("Preflight: blocked (1 blocker, 1 warning"));
     let verbose = report.render_verbose();
     assert!(verbose.contains("fine"));
 }

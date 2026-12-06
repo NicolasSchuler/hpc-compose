@@ -43,14 +43,18 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | Global | `--offline` | unchanged | removes `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls` | The CLI rejects SSH, network-backed delegation, scheduler contact, submissions, allocations, and cancels before invoking external tools. Local mutation and sensitive-output guards still apply. |
 | Global | `--verbose` | unchanged | adds `sensitive-output` | Verbose diagnostics may reveal resolved paths, runtime details, or command material. |
 | Global | `--debug` | unchanged | adds `sensitive-output` | Debug diagnostics may reveal resolved paths, runtime details, or command material. |
+| `cache prune` | `--dry-run` | `automatic-read-only` | removes `local-write`, `local-delete` | Previews the cache entries that would be pruned without deleting anything. |
+| `cancel` | `--remote` | unchanged | adds `network-or-ssh` | Confirms locally, then delegates the cancel to the login node over SSH with --yes. |
 | `clean` | `--dry-run` | `automatic-read-only` | removes `local-write`, `local-delete` | Preview the cleanup plan without deleting files. |
 | `config` | `--show-values` | unchanged | adds `sensitive-output` | Disables redaction of sensitive-looking values. Agents must not use or ingest this output. |
 | `context` | `--show-values` | unchanged | adds `sensitive-output` | Disables redaction of sensitive-looking interpolation values. Agents must not use or ingest this output. |
+| `debug` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the diagnosis over SSH. |
 | `doctor fabric-smoke` | `--script-out` | `scoped-local-mutation` | adds `local-write` | Writes the rendered probe script to the requested path. |
 | `doctor fabric-smoke` | `--submit` | `explicit-quota` | adds `local-write`, `executes-user-code`, `scheduler-read`, `scheduler-submit`, `polls` | Submits and waits for the fabric probe. |
 | `doctor mpi-smoke` | `--script-out` | `scoped-local-mutation` | adds `local-write` | Writes the rendered probe script to the requested path. |
 | `doctor mpi-smoke` | `--submit` | `explicit-quota` | adds `local-write`, `executes-user-code`, `scheduler-read`, `scheduler-submit`, `polls` | Submits and waits for the MPI probe. |
 | `doctor readiness` | `--run` | `explicit-runtime-or-external-mutation` | adds `executes-user-code`, `network-or-ssh` | Runs the spec-defined readiness probe from the current host. |
+| `down` | `--remote` | unchanged | adds `network-or-ssh` | Confirms locally, then delegates the teardown to the login node over SSH with --yes. |
 | `lint` | `--fix` | `scoped-local-mutation` | adds `local-write` | Applies auto-fixable findings to the spec. |
 | `lint` | `--dry-run` | `automatic-read-only` | adds `sensitive-output`; removes `local-write` | With --fix, prints a proposed diff without writing. |
 | `logs` | `--follow` | unchanged | adds `polls` | Continues reading appended log data until interrupted. |
@@ -71,10 +75,12 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `status` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the read over SSH. |
 | `test` | `--submit` | `explicit-quota` | adds `scheduler-read`, `scheduler-submit` | Submits the finite smoke test to Slurm. |
 | `test` | `--preemption` | `explicit-destructive` | adds `scheduler-read`, `scheduler-submit`, `scheduler-cancel` | Submits, signals, requeues, and observes a synthetic preemption drill. |
+| `up` | `--remote` + `--yes` | `explicit-destructive` | none | --yes also pre-approves the rsync --delete that removes files from the login-node stage that no longer exist locally; without it the sync deletions are confirmed interactively. |
 | `up` | `--dry-run` | `scoped-local-mutation` | removes `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls` | Skips preparation and submission but writes an owner-only launcher script to the explicit or default path. |
 | `up` | `--resume-diff-only` | `automatic-read-only` | removes `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls` | Prints only the resume-sensitive diff and exits. |
 | `up` | `--local` | `explicit-runtime-or-external-mutation` | removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel` | Runs workload code through the local launcher instead of Slurm. |
 | `up` | `--script-out` | `scoped-local-mutation` | adds `local-write` | Writes the rendered script to the requested path. |
+| `watch` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the watch over SSH in line mode. |
 
 ## Sensitive-output rule
 

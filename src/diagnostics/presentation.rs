@@ -1,12 +1,14 @@
 use std::cell::Cell;
 use std::fmt::Display;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 
+use serde::Serialize;
 use tracing_subscriber::EnvFilter;
 
-use super::{Item, Notice, NoticeFormat, Report};
+use super::{Item, Notice, NoticeFormat, Report, ReportSummary};
+use crate::exit::{ExitCode, ExitCodeError};
 use crate::spec_error::SpecError;
-use crate::term;
+use crate::term::{self, StyleContext};
 
 pub(super) fn cli_error_report(error: anyhow::Error) -> miette::Report {
     miette::Report::new(CliError(error))
@@ -63,77 +65,79 @@ thread_local! {
     static NOTICE_FORMAT: Cell<NoticeFormat> = const { Cell::new(NoticeFormat::Text) };
 }
 
-pub(super) fn render_report(report: &Report, verbose: bool) -> String {
-    if report.items.is_empty() && report.static_findings.is_empty() && report.limitations.is_empty()
-    {
+/// Renders a grouped report under `title`. Layout: a one-line verdict
+/// (`Doctor: blocked (1 blocker, 2 passed)`), then blockers, warnings to
+/// review, items expected on this node, and the passed-check count. Verbose
+/// output lists passed checks and repeats the verdict at the bottom so it is
+/// visible after a long list. Only the verdict word, marks, and headings are
+/// colored; item sentences stay plain so they remain readable on every
+/// terminal theme.
+pub(super) fn render_report_with_style(
+    title: &str,
+    report: &Report,
+    verbose: bool,
+    style: &StyleContext,
+) -> String {
+    if report.is_empty() {
         return String::new();
     }
 
     let grouped = report.grouped();
-    let blocker_label = if grouped.summary.blockers > 0 {
-        term::styled_error(&grouped.summary.blockers.to_string())
-    } else {
-        grouped.summary.blockers.to_string()
-    };
-    let warn_label = if grouped.summary.actionable_warnings > 0 {
-        term::styled_warning(&grouped.summary.actionable_warnings.to_string())
-    } else {
-        grouped.summary.actionable_warnings.to_string()
-    };
-    let ctx_label = if grouped.summary.contextual_warnings > 0 {
-        term::styled_warning(&grouped.summary.contextual_warnings.to_string())
-    } else {
-        grouped.summary.contextual_warnings.to_string()
-    };
-    let passed_label = term::styled_success(&grouped.summary.passed_checks.to_string());
-    let mut lines = vec![format!(
-        "Summary: {} blocker(s), {} actionable warning(s), {} contextual warning(s), {} passed checks",
-        blocker_label, warn_label, ctx_label, passed_label
-    )];
+    let summary = &grouped.summary;
+    let verdict = verdict_line(title, summary, style);
+    let mut lines = vec![verdict.clone()];
 
-    if crate::platform::is_macos() && grouped.summary.blockers > 0 {
-        lines.push(
-            "note: macOS is an authoring-only platform; missing Slurm/Enroot runtime tools are expected here. Run from a Linux Slurm login node.".to_string(),
-        );
+    if crate::platform::is_macos() && summary.blockers > 0 {
+        lines.push(format!(
+            "{} macOS is an authoring-only platform; missing Slurm/Enroot runtime tools are expected here. Run from a Linux Slurm login node.",
+            style.muted("note:")
+        ));
     }
 
     render_section(
         &mut lines,
+        style,
         "Blockers",
         &grouped.blockers,
-        term::styled_error,
+        &style.danger(style.glyph_fail()),
     );
     render_section(
         &mut lines,
-        "Actionable warnings",
+        style,
+        "Warnings to review",
         &grouped.actionable_warnings,
-        term::styled_warning,
+        &style.warning(style.glyph_warn()),
     );
     render_section(
         &mut lines,
-        "Contextual warnings",
+        style,
+        "Expected on this node",
         &grouped.contextual_warnings,
-        term::styled_warning,
+        &style.muted("-"),
     );
 
-    if verbose {
+    if verbose && summary.passed_checks > 0 {
         render_section(
             &mut lines,
+            style,
             "Passed checks",
             &grouped.passed_checks,
-            term::styled_success,
+            &style.success(style.glyph_ok()),
         );
     } else {
         lines.push(format!(
-            "Passed checks: {}",
-            term::styled_success(&grouped.summary.passed_checks.to_string())
+            "{} {}",
+            style.heading("Passed:"),
+            count_noun(summary.passed_checks, "check", "checks")
         ));
     }
 
     if !grouped.limitations.is_empty() {
+        let categories = grouped.limitations.len();
         lines.push(format!(
-            "Limitations: {} categories of undetermined comparisons, not counted as passed{}",
-            grouped.limitations.len(),
+            "{} {} of undetermined comparisons, not counted as passed{}",
+            style.heading("Limitations:"),
+            count_noun(categories, "category", "categories"),
             if verbose {
                 "."
             } else {
@@ -156,27 +160,166 @@ pub(super) fn render_report(report: &Report, verbose: bool) -> String {
         }
     }
 
+    if verbose && summary.passed_checks > 0 {
+        lines.push(verdict);
+    }
     lines.join("\n")
+}
+
+/// `Preflight: blocked (1 blocker, 1 warning, 2 expected on this node, 9 passed)`.
+fn verdict_line(title: &str, summary: &ReportSummary, style: &StyleContext) -> String {
+    let verdict = if summary.blockers > 0 {
+        style.danger("blocked")
+    } else if summary.actionable_warnings > 0 {
+        style.warning("warnings")
+    } else {
+        style.success("ready")
+    };
+    let mut counts = Vec::new();
+    if summary.blockers > 0 {
+        counts.push(count_noun(summary.blockers, "blocker", "blockers"));
+    }
+    if summary.actionable_warnings > 0 {
+        counts.push(count_noun(
+            summary.actionable_warnings,
+            "warning",
+            "warnings",
+        ));
+    }
+    if summary.contextual_warnings > 0 {
+        counts.push(format!(
+            "{} expected on this node",
+            summary.contextual_warnings
+        ));
+    }
+    counts.push(format!("{} passed", summary.passed_checks));
+    format!(
+        "{} {verdict} ({})",
+        style.heading(&format!("{title}:")),
+        counts.join(", ")
+    )
+}
+
+/// `1 check`, `2 checks`.
+fn count_noun(count: usize, singular: &str, plural: &str) -> String {
+    format!("{count} {}", if count == 1 { singular } else { plural })
 }
 
 fn render_section(
     lines: &mut Vec<String>,
+    style: &StyleContext,
     title: &str,
     items: &[Item],
-    style_fn: fn(&str) -> String,
+    mark: &str,
 ) {
     if items.is_empty() {
         return;
     }
 
-    lines.push(format!("{}:", term::styled_section_header(title)));
+    lines.push(style.heading(&format!("{title}:")));
     for item in items {
-        lines.push(format!("- {}", style_fn(&item.message)));
+        lines.push(format!("{mark} {}", item.message));
         if let Some(remediation) = &item.remediation {
-            lines.push(format!(
-                "  {}: {remediation}",
-                term::styled_note("remediation")
-            ));
+            lines.push(format!("  {} {remediation}", style.muted("fix:")));
+        }
+    }
+}
+
+/// The final error line(s) for a failed command, or `None` when nothing should
+/// be printed (a child process's exit status passed through verbatim).
+pub(super) fn render_cli_error(
+    error: anyhow::Error,
+    json_mode: bool,
+    exit_code: i32,
+    style: &StyleContext,
+) -> Option<String> {
+    if error.downcast_ref::<ExitCodeError>().is_some() {
+        return None;
+    }
+    if json_mode {
+        let line = serde_json::to_string(&CliErrorNotice::new(&error, exit_code))
+            .unwrap_or_else(|_| format!("error: {error}"));
+        return Some(format!("{line}\n"));
+    }
+    if let Some(interrupted) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::interrupt::InterruptedError>())
+    {
+        return Some(format!(
+            "{} {interrupted}\n",
+            style.warning(style.glyph_warn())
+        ));
+    }
+    let error_label = style.danger("error:");
+    if crate::exit::is_already_reported(&error) {
+        return Some(format!("{error_label} {error}\n"));
+    }
+    if error.downcast_ref::<SpecError>().is_some() {
+        return Some(format!("{:?}\n", cli_error_report(error)));
+    }
+    let mut text = format!("{error_label} {error}\n");
+    for cause in distinct_causes(&error) {
+        text.push_str(&format!("  {} {cause}\n", style.muted("caused by:")));
+    }
+    Some(text)
+}
+
+/// The error chain below the top-level message, skipping a cause that only
+/// repeats the message above it (as [`crate::exit::already_reported`] does).
+fn distinct_causes(error: &anyhow::Error) -> Vec<String> {
+    let mut previous = error.to_string();
+    let mut causes = Vec::new();
+    for cause in error.chain().skip(1) {
+        let message = cause.to_string();
+        if message != previous {
+            causes.push(message.clone());
+        }
+        previous = message;
+    }
+    causes
+}
+
+/// The `--format json` final error: one NDJSON object on stderr that shares
+/// the notice stream's `schema_version`/`level`/`code`/`message`/`remediation`
+/// fields and adds the process `exit_code`.
+#[derive(Debug, Serialize)]
+struct CliErrorNotice {
+    schema_version: u32,
+    level: &'static str,
+    code: String,
+    message: String,
+    remediation: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    causes: Vec<String>,
+    exit_code: i32,
+}
+
+impl CliErrorNotice {
+    fn new(error: &anyhow::Error, exit_code: i32) -> Self {
+        let spec_error = error.downcast_ref::<SpecError>();
+        let code = spec_error
+            .and_then(miette::Diagnostic::code)
+            .map(|code| code.to_string())
+            .unwrap_or_else(|| {
+                match crate::exit::classify(error) {
+                    ExitCode::Usage => "hpc_compose::usage",
+                    ExitCode::Environment => "hpc_compose::environment",
+                    ExitCode::Lint => "hpc_compose::lint",
+                    ExitCode::Interrupted => "hpc_compose::interrupted",
+                    ExitCode::Success | ExitCode::General => "hpc_compose::error",
+                }
+                .to_string()
+            });
+        Self {
+            schema_version: Notice::SCHEMA_VERSION,
+            level: "error",
+            code,
+            message: error.to_string(),
+            remediation: spec_error
+                .and_then(miette::Diagnostic::help)
+                .map(|help| help.to_string()),
+            causes: distinct_causes(error),
+            exit_code,
         }
     }
 }
@@ -204,15 +347,25 @@ pub(super) fn install_miette_handler() {
         // applied Clap's authoritative global color value. This matters for
         // trailing child argv accepted without an explicit `--`: the early
         // help/error scanner cannot fully parse that command boundary.
-        let color = term::stderr_colors_enabled();
-        let unicode = term::unicode_allowed_raw();
-        Box::new(
-            miette::MietteHandlerOpts::new()
-                .color(color)
-                .unicode(unicode)
-                .build(),
-        )
+        // Miette's box drawing keeps its locale-only Unicode decision (it is
+        // not part of the command-output glyph set); color follows stderr.
+        // Piped stderr (CI logs) has no terminal width; wrap at 120 columns
+        // there instead of Miette's 80-column default.
+        let mut options = miette::MietteHandlerOpts::new()
+            .color(StyleContext::stderr().color())
+            .unicode(term::unicode_allowed_raw());
+        if !io::stderr().is_terminal() {
+            options = options.width(PIPED_DIAGNOSTIC_WIDTH);
+        }
+        Box::new(options.build())
     }));
+}
+
+/// Wrap width for Miette diagnostics written to a non-terminal stderr.
+const PIPED_DIAGNOSTIC_WIDTH: usize = 120;
+
+pub(super) fn current_notice_format() -> NoticeFormat {
+    NOTICE_FORMAT.with(Cell::get)
 }
 
 pub(super) fn set_notice_format(format: NoticeFormat) {
@@ -222,10 +375,8 @@ pub(super) fn set_notice_format(format: NoticeFormat) {
 pub(super) fn emit_notice(notice: Notice) {
     NOTICE_FORMAT.with(|cell| match cell.get() {
         NoticeFormat::Text => {
-            let _ = writeln!(io::stderr(), "{}: {}", notice.level, notice.message);
-            if let Some(remediation) = &notice.remediation {
-                let _ = writeln!(io::stderr(), "  help: {remediation}");
-            }
+            let _ = io::stderr()
+                .write_all(render_text_notice(&notice, &StyleContext::stderr()).as_bytes());
         }
         NoticeFormat::Json => match serde_json::to_string(&notice) {
             Ok(line) => {
@@ -238,6 +389,21 @@ pub(super) fn emit_notice(notice: Notice) {
     });
 }
 
+/// Renders a text notice: only the `level:` prefix carries color.
+fn render_text_notice(notice: &Notice, style: &StyleContext) -> String {
+    let prefix = format!("{}:", notice.level);
+    let prefix = match notice.level {
+        "error" => style.danger(&prefix),
+        "warning" => style.warning(&prefix),
+        _ => style.info(&prefix),
+    };
+    let mut text = format!("{prefix} {}\n", notice.message);
+    if let Some(remediation) = &notice.remediation {
+        text.push_str(&format!("  {} {remediation}\n", style.muted("help:")));
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use std::io;
@@ -246,7 +412,6 @@ mod tests {
     use miette::{GraphicalReportHandler, GraphicalTheme};
 
     use super::*;
-    use crate::diagnostics::Level;
     use crate::spec_error::SpecError;
 
     fn render_cli_report(report: &miette::Report) -> String {
@@ -328,70 +493,279 @@ mod tests {
         );
     }
 
-    #[test]
-    fn report_rendering_preserves_exact_plain_and_ansi_contracts() {
-        let report = Report {
+    fn sample_report() -> Report {
+        Report {
             items: vec![
-                Item {
-                    level: Level::Ok,
-                    message: "fine".into(),
-                    remediation: None,
-                },
-                Item {
-                    level: Level::Warn,
-                    message: "warn".into(),
-                    remediation: Some("fix".into()),
-                },
-                Item {
-                    level: Level::Warn,
-                    message: "metrics collector 'gpu' requires nvidia-smi".into(),
-                    remediation: Some("Install nvidia-smi on compute nodes".into()),
-                },
-                Item {
-                    level: Level::Error,
-                    message: "boom".into(),
-                    remediation: Some("repair".into()),
-                },
+                Item::ok("fine"),
+                Item::warn("warn", "fix"),
+                Item::contextual(
+                    "metrics collector 'gpu' requires nvidia-smi",
+                    "Install nvidia-smi on compute nodes",
+                ),
+                Item::error("boom", "repair"),
             ],
             ..Report::default()
-        };
+        }
+    }
+
+    #[test]
+    fn report_rendering_leads_with_a_verdict_and_groups_by_severity() {
+        let report = sample_report();
         let macos_note = if crate::platform::is_macos() {
             "\nnote: macOS is an authoring-only platform; missing Slurm/Enroot runtime tools are expected here. Run from a Linux Slurm login node."
         } else {
             ""
         };
+        let ascii = StyleContext::plain();
+        let verdict =
+            "Preflight: blocked (1 blocker, 1 warning, 1 expected on this node, 1 passed)";
+        let body = "Blockers:\nx boom\n  fix: repair\nWarnings to review:\n! warn\n  fix: fix\nExpected on this node:\n- metrics collector 'gpu' requires nvidia-smi\n  fix: Install nvidia-smi on compute nodes";
+        assert_eq!(
+            render_report_with_style("Preflight", &report, false, &ascii),
+            format!("{verdict}{macos_note}\n{body}\nPassed: 1 check")
+        );
+        // Verbose lists passed checks and repeats the verdict at the bottom.
+        assert_eq!(
+            render_report_with_style("Preflight", &report, true, &ascii),
+            format!("{verdict}{macos_note}\n{body}\nPassed checks:\n+ fine\n{verdict}")
+        );
+        assert!(!render_report_with_style("Preflight", &report, false, &ascii).ends_with('\n'));
+        assert_eq!(
+            render_report_with_style("Preflight", &Report::default(), false, &ascii),
+            ""
+        );
 
-        crate::term::with_test_color_policy(crate::term::ColorPolicy::Never, || {
-            assert_eq!(
-                report.render(),
-                format!(
-                    "Summary: 1 blocker(s), 1 actionable warning(s), 1 contextual warning(s), 1 passed checks{macos_note}\nBlockers:\n- boom\n  remediation: repair\nActionable warnings:\n- warn\n  remediation: fix\nContextual warnings:\n- metrics collector 'gpu' requires nvidia-smi\n  remediation: Install nvidia-smi on compute nodes\nPassed checks: 1"
-                )
-            );
-            assert_eq!(
-                report.render_verbose(),
-                format!(
-                    "Summary: 1 blocker(s), 1 actionable warning(s), 1 contextual warning(s), 1 passed checks{macos_note}\nBlockers:\n- boom\n  remediation: repair\nActionable warnings:\n- warn\n  remediation: fix\nContextual warnings:\n- metrics collector 'gpu' requires nvidia-smi\n  remediation: Install nvidia-smi on compute nodes\nPassed checks:\n- fine"
-                )
-            );
-            assert!(!report.render().ends_with('\n'));
-            assert_eq!(Report::default().render(), "");
-        });
+        // UTF-8 terminals swap in equal-width glyphs; nothing else changes.
+        let unicode = render_report_with_style(
+            "Preflight",
+            &report,
+            true,
+            &StyleContext::for_test(false, true),
+        );
+        assert!(unicode.contains("\n\u{2717} boom\n"), "{unicode}");
+        assert!(unicode.contains("\n\u{2713} fine\n"), "{unicode}");
 
-        crate::term::with_test_color_policy(crate::term::ColorPolicy::Always, || {
-            assert_eq!(
-                report.render(),
-                format!(
-                    "Summary: \u{1b}[31m1\u{1b}[39m blocker(s), \u{1b}[33m1\u{1b}[39m actionable warning(s), \u{1b}[33m1\u{1b}[39m contextual warning(s), \u{1b}[32m1\u{1b}[39m passed checks{macos_note}\n\u{1b}[1mBlockers\u{1b}[0m:\n- \u{1b}[31mboom\u{1b}[39m\n  \u{1b}[2mremediation\u{1b}[0m: repair\n\u{1b}[1mActionable warnings\u{1b}[0m:\n- \u{1b}[33mwarn\u{1b}[39m\n  \u{1b}[2mremediation\u{1b}[0m: fix\n\u{1b}[1mContextual warnings\u{1b}[0m:\n- \u{1b}[33mmetrics collector 'gpu' requires nvidia-smi\u{1b}[39m\n  \u{1b}[2mremediation\u{1b}[0m: Install nvidia-smi on compute nodes\nPassed checks: \u{1b}[32m1\u{1b}[39m"
-                )
-            );
-            assert_eq!(
-                report.render_verbose(),
-                format!(
-                    "Summary: \u{1b}[31m1\u{1b}[39m blocker(s), \u{1b}[33m1\u{1b}[39m actionable warning(s), \u{1b}[33m1\u{1b}[39m contextual warning(s), \u{1b}[32m1\u{1b}[39m passed checks{macos_note}\n\u{1b}[1mBlockers\u{1b}[0m:\n- \u{1b}[31mboom\u{1b}[39m\n  \u{1b}[2mremediation\u{1b}[0m: repair\n\u{1b}[1mActionable warnings\u{1b}[0m:\n- \u{1b}[33mwarn\u{1b}[39m\n  \u{1b}[2mremediation\u{1b}[0m: fix\n\u{1b}[1mContextual warnings\u{1b}[0m:\n- \u{1b}[33mmetrics collector 'gpu' requires nvidia-smi\u{1b}[39m\n  \u{1b}[2mremediation\u{1b}[0m: Install nvidia-smi on compute nodes\n\u{1b}[1mPassed checks\u{1b}[0m:\n- \u{1b}[32mfine\u{1b}[39m"
-                )
-            );
+        // With color, only the verdict word, headings, and marks are styled:
+        // item sentences and fixes stay plain.
+        let colored = render_report_with_style(
+            "Doctor",
+            &report,
+            false,
+            &StyleContext::for_test(true, false),
+        );
+        assert!(
+            colored.starts_with("\u{1b}[1mDoctor:\u{1b}[0m \u{1b}[31mblocked\u{1b}[39m (1 blocker, 1 warning, 1 expected on this node, 1 passed)"),
+            "{colored:?}"
+        );
+        assert!(
+            colored.contains("\n\u{1b}[31mx\u{1b}[39m boom\n  \u{1b}[2mfix:\u{1b}[0m repair\n"),
+            "{colored:?}"
+        );
+        assert!(
+            colored.ends_with("\n\u{1b}[1mPassed:\u{1b}[0m 1 check"),
+            "{colored:?}"
+        );
+    }
+
+    #[test]
+    fn report_verdicts_and_counts_use_proper_plurals() {
+        let ascii = StyleContext::plain();
+        let ready = Report {
+            items: vec![Item::ok("a"), Item::ok("b")],
+            ..Report::default()
+        };
+        assert_eq!(
+            render_report_with_style("Doctor", &ready, false, &ascii),
+            "Doctor: ready (2 passed)\nPassed: 2 checks"
+        );
+        let warnings = Report {
+            items: vec![
+                Item::warn("w1", "f1"),
+                Item::warn("w2", "f2"),
+                Item::contextual("c1", "expected"),
+            ],
+            limitations: vec!["one".into()],
+            ..Report::default()
+        };
+        let rendered = render_report_with_style("Preflight", &warnings, false, &ascii);
+        assert!(
+            rendered.starts_with(
+                "Preflight: warnings (2 warnings, 1 expected on this node, 0 passed)\n"
+            ),
+            "{rendered}"
+        );
+        assert!(rendered.contains("\nPassed: 0 checks\n"), "{rendered}");
+        assert!(
+            rendered.ends_with(
+                "Limitations: 1 category of undetermined comparisons, not counted as passed; use --verbose or --format json for details."
+            ),
+            "{rendered}"
+        );
+        // Verbose output without passed checks does not repeat the verdict.
+        let verbose = render_report_with_style("Preflight", &warnings, true, &ascii);
+        assert_eq!(
+            verbose.matches("Preflight: warnings").count(),
+            1,
+            "{verbose}"
+        );
+    }
+
+    #[test]
+    fn generic_cli_errors_render_plain_error_and_caused_by_lines() {
+        let error = anyhow::anyhow!("connection refused")
+            .context("failed to query squeue")
+            .context("status failed");
+        assert_eq!(
+            render_cli_error(error, false, 1, &StyleContext::plain()).as_deref(),
+            Some(
+                "error: status failed\n  caused by: failed to query squeue\n  caused by: connection refused\n"
+            )
+        );
+        let colored = render_cli_error(
+            anyhow::anyhow!("plain failure"),
+            false,
+            1,
+            &StyleContext::for_test(true, false),
+        );
+        assert_eq!(
+            colored.as_deref(),
+            Some("\u{1b}[31merror:\u{1b}[39m plain failure\n")
+        );
+    }
+
+    #[test]
+    fn already_reported_errors_render_one_summary_line() {
+        let lint = crate::exit::already_reported(crate::exit::LintFindingsError::new(2, 0));
+        assert_eq!(
+            render_cli_error(lint, false, 4, &StyleContext::plain()).as_deref(),
+            Some("error: lint found 2 warnings; pass --allow-warnings to allow warnings\n")
+        );
+        let preflight = crate::exit::already_reported(crate::exit::EnvironmentError::new(
+            "preflight failed; fix the reported errors before submission",
+        ));
+        let rendered = render_cli_error(preflight, false, 3, &StyleContext::plain())
+            .expect("rendered preflight failure");
+        assert_eq!(
+            rendered,
+            "error: preflight failed; fix the reported errors before submission\n"
+        );
+        assert!(!rendered.contains("hpc_compose::error"));
+    }
+
+    #[test]
+    fn child_exit_status_is_silent_and_interruptions_get_one_line() {
+        assert!(
+            render_cli_error(
+                crate::exit::ExitCodeError(7).into(),
+                false,
+                7,
+                &StyleContext::plain()
+            )
+            .is_none()
+        );
+        assert!(
+            render_cli_error(
+                crate::exit::ExitCodeError(7).into(),
+                true,
+                7,
+                &StyleContext::plain()
+            )
+            .is_none()
+        );
+        let interrupted = anyhow::Error::from(crate::interrupt::InterruptedError::new(
+            "queue wait",
+            "job keeps running",
+        ));
+        let rendered = render_cli_error(interrupted, false, 130, &StyleContext::plain())
+            .expect("interrupt line");
+        assert!(rendered.starts_with("! "), "{rendered}");
+        assert_eq!(rendered.lines().count(), 1, "{rendered}");
+    }
+
+    #[test]
+    fn spec_errors_keep_the_rich_miette_diagnostic() {
+        let error = anyhow::Error::from(SpecError::MissingServices);
+        let rendered =
+            render_cli_error(error, false, 2, &StyleContext::plain()).expect("spec diagnostic");
+        assert!(rendered.contains("hpc_compose::spec::"), "{rendered}");
+        assert!(!rendered.starts_with("error:"), "{rendered}");
+    }
+
+    #[test]
+    fn json_mode_emits_one_ndjson_error_object_with_the_exit_code() {
+        let usage = anyhow::Error::from(crate::exit::UsageError::new("bad flag combination"));
+        let line = render_cli_error(usage, true, 2, &StyleContext::plain()).expect("json line");
+        assert_eq!(
+            line,
+            "{\"schema_version\":1,\"level\":\"error\",\"code\":\"hpc_compose::usage\",\"message\":\"bad flag combination\",\"remediation\":null,\"exit_code\":2}\n"
+        );
+
+        let spec = anyhow::Error::from(SpecError::LoadFailed {
+            path: PathBuf::from("missing.yaml"),
+            source: io::Error::new(io::ErrorKind::NotFound, "missing file").into(),
         });
+        let line = render_cli_error(spec, true, 2, &StyleContext::plain()).expect("json line");
+        assert_eq!(line.lines().count(), 1, "{line}");
+        let value: serde_json::Value = serde_json::from_str(&line).expect("valid JSON");
+        assert_eq!(value["code"], "hpc_compose::spec::load_failed");
+        assert_eq!(
+            value["message"],
+            "failed to load compose spec from missing.yaml"
+        );
+        assert_eq!(value["causes"][0], "missing file");
+        assert!(
+            value["remediation"]
+                .as_str()
+                .is_some_and(|help| help.contains("hpc-compose schema"))
+        );
+        assert_eq!(value["exit_code"], 2);
+
+        // Already-reported summaries do not repeat their own message as a cause.
+        let lint = crate::exit::already_reported(crate::exit::LintFindingsError::new(1, 0));
+        let value: serde_json::Value = serde_json::from_str(
+            &render_cli_error(lint, true, 4, &StyleContext::plain()).expect("json line"),
+        )
+        .expect("valid JSON");
+        assert_eq!(value["code"], "hpc_compose::lint");
+        assert!(value.get("causes").is_none(), "{value}");
+        assert_eq!(value["exit_code"], 4);
+    }
+
+    #[test]
+    fn text_notices_color_only_the_level_prefix_and_help_label() {
+        let warning = Notice {
+            schema_version: Notice::SCHEMA_VERSION,
+            level: "warning",
+            code: None,
+            message: "cache dir is not shared".into(),
+            remediation: Some("set x-slurm.cache_dir".into()),
+        };
+        assert_eq!(
+            render_text_notice(&warning, &StyleContext::plain()),
+            "warning: cache dir is not shared\n  help: set x-slurm.cache_dir\n"
+        );
+        assert_eq!(
+            render_text_notice(&warning, &StyleContext::for_test(true, true)),
+            "\u{1b}[33mwarning:\u{1b}[39m cache dir is not shared\n  \u{1b}[2mhelp:\u{1b}[0m set x-slurm.cache_dir\n"
+        );
+        let error = Notice {
+            level: "error",
+            remediation: None,
+            ..warning.clone()
+        };
+        assert_eq!(
+            render_text_notice(&error, &StyleContext::for_test(true, false)),
+            "\u{1b}[31merror:\u{1b}[39m cache dir is not shared\n"
+        );
+        let notice = Notice {
+            level: "notice",
+            remediation: None,
+            ..warning
+        };
+        assert_eq!(
+            render_text_notice(&notice, &StyleContext::for_test(true, false)),
+            "\u{1b}[36mnotice:\u{1b}[39m cache dir is not shared\n"
+        );
     }
 
     #[test]

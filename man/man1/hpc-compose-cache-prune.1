@@ -11,9 +11,6 @@ hpc\-compose cache prune [OPTIONS]
 Delete cached artifacts by age or delete artifacts that the current compose plan no longer references. In age mode, the active context resolves the cache directory unless \-\-cache\-dir is passed.
 .SH OPTIONS
 .TP
-\fB-f\fR, \fB--file\fR \fIFILE\fR
-Compose specification file used to resolve the active context for \-\-age or to define live cache references for \-\-all\-unused.
-.TP
 \fB--cache\-dir\fR \fICACHE_DIR\fR
 Cache directory to prune directly; in \-\-age mode this overrides active context resolution and skips compose loading.
 .TP
@@ -23,16 +20,22 @@ Remove cached artifacts older than this many days; without \-\-cache\-dir, use t
 \fB--all\-unused\fR
 Remove cached artifacts that the current compose plan no longer references; requires \-f/\-\-file.
 .TP
-\fB--yes\fR
+\fB--dry\-run\fR
+Preview the cached artifacts that would be pruned without deleting anything.
+.TP
+\fB-y\fR, \fB--yes\fR
 Confirm this destructive action without prompting.
 .TP
 \fB--format\fR \fIFORMAT\fR
 Output format. Possible values: text, json.
 .TP
+\fB-f\fR, \fB--file\fR \fIFILE\fR
+Compose specification file to read. When omitted, hpc\-compose uses the active context compose file, then ./compose.yaml, then ./compose.yml. Accepted before or after the subcommand; HPC_COMPOSE_FILE sets a default that an explicit \-f/\-\-file overrides. Environment: HPC_COMPOSE_FILE.
+.TP
 \fB--color\fR \fIWHEN\fR
 Controls colored output. Default: auto. Possible values: auto, always, never.
 .TP
-\fB--quiet\fR
+\fB-q\fR, \fB--quiet\fR
 Suppress progress indicators and non\-essential labels.
 .TP
 \fB-v\fR, \fB--verbose\fR
@@ -42,18 +45,19 @@ Increase diagnostic verbosity; repeat for debug\-level logs.
 Enable debug\-level diagnostics (equivalent to \-vv unless RUST_LOG is set).
 .TP
 \fB--profile\fR \fINAME\fR
-Profile name to load from .hpc\-compose/settings.toml.
+Profile name to load from .hpc\-compose/settings.toml. Environment: HPC_COMPOSE_PROFILE.
 .TP
 \fB--settings\-file\fR \fIPATH\fR
-Explicit settings file path; defaults to upward search for .hpc\-compose/settings.toml.
+Explicit settings file path; defaults to upward search for .hpc\-compose/settings.toml. Environment: HPC_COMPOSE_SETTINGS_FILE.
 .TP
 \fB--offline\fR
-Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels.
+Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels. Static authoring commands and explicit dry\-run previews keep working. HPC_COMPOSE_OFFLINE accepts 1/true/yes/on (0, false, no, off, or empty disable it). Environment: HPC_COMPOSE_OFFLINE.
 .TP
 \fB-h\fR, \fB--help\fR
 Print help (see a summary with '\-h').
 .SH EXAMPLES
 .nf
+hpc\-compose cache prune \-\-age 14 \-\-dry\-run
 hpc\-compose \-\-profile dev cache prune \-\-age 14 \-\-yes
 hpc\-compose cache prune \-\-all\-unused \-f compose.yaml \-\-yes
 hpc\-compose cache prune \-\-age 7 \-\-cache\-dir '<shared\-cache\-dir>' \-\-yes

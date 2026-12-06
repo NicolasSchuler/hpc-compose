@@ -183,9 +183,15 @@ fn up_command_runs_end_to_end_with_fake_tools() {
     assert!(submit_stderr.contains("[done] Preparing runtime artifacts"));
     assert!(submit_stderr.contains("[done] Rendering submission script"));
     assert!(submit_stderr.contains("[done] Submitting job to Slurm"));
-    assert!(submit_stdout.contains("Submitted batch job 12345"));
-    assert!(submit_stdout.contains("rendered script:"));
-    assert!(submit_stdout.contains("log  service 'app':"));
+    assert_submitted(&submit, "12345");
+    assert_eq!(
+        kv_value(&submit_stdout, "script").as_deref(),
+        Some(script_out.to_str().expect("path"))
+    );
+    assert!(
+        kv_value(&submit_stdout, "logs").is_some_and(|logs| logs.ends_with("/12345/logs/")),
+        "{submit_stdout}"
+    );
     assert!(script_out.exists());
     assert!(plan.ordered_services[0].runtime_image.exists());
 }
@@ -443,6 +449,28 @@ services:
     assert!(
         plain_json.get("next_commands").is_none(),
         "next_commands omitted by default: {plain_json:#}"
+    );
+
+    // Text dry-run ends with the resources the job would request.
+    let text = run_cli(
+        tmpdir.path(),
+        &[
+            "up",
+            "--dry-run",
+            "--skip-prepare",
+            "--no-preflight",
+            "-f",
+            compose.to_str().expect("path"),
+        ],
+    );
+    assert_success(&text);
+    let stdout = stdout_text(&text);
+    assert!(stdout.contains("Allocation"), "{stdout}");
+    assert!(stdout.contains("services"), "{stdout}");
+    assert!(
+        !stderr_text(&text).contains("Allocation"),
+        "{}",
+        stderr_text(&text)
     );
 }
 
@@ -750,7 +778,11 @@ services:
         ],
     );
     assert_success(&output);
-    assert!(stdout_text(&output).contains("using active Slurm allocation 777"));
+    assert!(
+        stdout_text(&output).contains(" Job 777 started in the active allocation  ("),
+        "{}",
+        stdout_text(&output)
+    );
     assert_eq!(stderr_text(&output).matches("HPC012").count(), 1);
     assert!(!stderr_text(&output).contains("HPC014"));
     assert!(
@@ -1233,7 +1265,7 @@ echo "Submitted batch job 12345"
     );
     assert_success(&submit);
     let out = stdout_text(&submit);
-    assert!(out.contains("Submitted batch job 12345"));
+    assert_submitted(&submit, "12345");
     // Every job-specific hint retains the submitted spec and id. This fixture
     // has no artifact export directory, so a pull hint would be a dead end.
     let hints = out.split("Next:\n").nth(1).expect("next-step hints");
@@ -1540,7 +1572,7 @@ services:
     );
     assert_success(&up);
     let stdout = stdout_text(&up);
-    assert!(stdout.contains("Submitted batch job 12345"));
+    assert_submitted(&up, "12345");
     assert!(stdout.contains("watching job 12345"));
     assert!(stdout.contains("[app] ready"));
     assert!(stdout.contains("COMPLETED"));
@@ -1621,7 +1653,39 @@ fn submit_skip_prepare_reuses_existing_artifact() {
     assert!(
         !stdout_text(&submit).contains("BUILD") || !stdout_text(&submit).contains("service 'app'")
     );
-    assert!(stdout_text(&submit).contains("Submitted batch job 12345"));
+    assert_submitted(&submit, "12345");
+}
+
+#[test]
+fn up_quiet_detach_prints_only_the_job_id_on_stdout() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache_root = safe_cache_dir();
+    let compose = write_prepare_compose(tmpdir.path(), cache_root.path());
+    let sbatch = write_fake_sbatch(tmpdir.path());
+
+    let submit = run_cli(
+        tmpdir.path(),
+        &[
+            "--quiet",
+            "up",
+            "--detach",
+            "-f",
+            compose.to_str().expect("path"),
+            "--skip-prepare",
+            "--no-preflight",
+            "--sbatch-bin",
+            sbatch.to_str().expect("path"),
+        ],
+    );
+    assert_success(&submit);
+    // `job=$(hpc-compose --quiet up --detach)` must capture exactly the id.
+    assert_eq!(stdout_text(&submit), "12345\n");
+    assert!(
+        !stderr_text(&submit).contains("Submitted batch job"),
+        "--quiet also suppresses the raw sbatch echo:\n{}",
+        stderr_text(&submit)
+    );
+    assert!(tmpdir.path().join(".hpc-compose/latest.json").exists());
 }
 
 fn submit_sif_backend_runs_prepare_render_submit_with_fake_runtime(backend: &str) {
@@ -1679,7 +1743,7 @@ services:
 
     let submit = run_cli(tmpdir.path(), &args);
     assert_success(&submit);
-    assert!(stdout_text(&submit).contains("Submitted batch job 12345"));
+    assert_submitted(&submit, "12345");
     let runtime_calls = fs::read_to_string(&runtime_log).expect("runtime log");
     assert!(runtime_calls.contains("build --force"));
     assert!(runtime_calls.contains("exec --writable"));
@@ -1744,7 +1808,7 @@ services:
         ],
     );
     assert_success(&submit);
-    assert!(stdout_text(&submit).contains("Submitted batch job 12345"));
+    assert_submitted(&submit, "12345");
 
     let squeue_state = tmpdir.path().join("squeue.state");
     let sacct_state = tmpdir.path().join("sacct.state");
@@ -1826,7 +1890,7 @@ services:
         ],
     );
     assert_success(&submit);
-    assert!(stdout_text(&submit).contains("Submitted batch job 12345"));
+    assert_submitted(&submit, "12345");
 
     let squeue_state = tmpdir.path().join("squeue.state");
     let sacct_state = tmpdir.path().join("sacct.state");
@@ -2006,7 +2070,7 @@ services:
         ],
     );
     assert_success(&submit);
-    assert!(stdout_text(&submit).contains("Submitted batch job 12345"));
+    assert_submitted(&submit, "12345");
 
     let squeue_state = tmpdir.path().join("squeue.state");
     let sacct_state = tmpdir.path().join("sacct.state");
@@ -2084,8 +2148,12 @@ fn submit_succeeds_when_tracking_metadata_cannot_be_written() {
     fs::set_permissions(&compose_root, restore).expect("chmod restore");
 
     assert_success(&submit);
-    assert!(stdout_text(&submit).contains("Submitted batch job 12345"));
-    assert!(stdout_text(&submit).contains("tracking metadata could not be written"));
+    assert_submitted(&submit, "12345");
+    // Untracked submissions get a stderr notice and no `track:` path or
+    // follow-up hints that could not auto-discover the job.
+    assert!(stderr_text(&submit).contains("tracking metadata could not be written"));
+    assert!(kv_value(&stdout_text(&submit), "track").is_none());
+    assert!(!stdout_text(&submit).contains("Next:"));
     assert!(
         stderr_text(&submit)
             .contains("warning: job submitted, but failed to write tracking metadata")
@@ -2156,16 +2224,53 @@ fn status_and_logs_commands_use_submission_metadata() {
     );
     assert_success(&status);
     let status_stdout = stdout_text(&status);
-    assert!(status_stdout.contains("job id: 12345"));
-    assert!(status_stdout.contains("Scheduler:"));
-    assert!(status_stdout.contains("  state: COMPLETED (sacct)"));
-    assert!(status_stdout.contains("Runtime:"));
-    assert!(status_stdout.contains("  compose file:"));
-    assert!(status_stdout.contains("  batch log:"));
-    assert!(status_stdout.contains("  log  service 'app':"));
+    let verdict = status_stdout.lines().next().unwrap_or_default();
+    assert!(
+        verdict.starts_with("Job 12345  ") && verdict.ends_with("COMPLETED  (sacct)"),
+        "{status_stdout}"
+    );
+    assert!(status_stdout.contains("\nServices:\n"));
+    assert!(status_stdout.contains("\nRuntime:\n"));
+    assert_eq!(
+        kv_value(&status_stdout, "compose file").as_deref(),
+        Some(compose.to_str().expect("path"))
+    );
+    assert!(
+        kv_value(&status_stdout, "batch log")
+            .is_some_and(|value| value.contains("hpc-compose-12345.out")),
+        "{status_stdout}"
+    );
+    assert!(status_stdout.contains("\nLogs:\n"));
+    assert!(
+        normalized_lines(&status_stdout)
+            .iter()
+            .any(|line| line.starts_with("app ") && line.contains(&log_path.display().to_string())),
+        "{status_stdout}"
+    );
+    // A finished job shows no queue diagnostics.
     assert!(!status_stdout.contains("pending reason:"));
     assert!(!status_stdout.contains("eligible time:"));
     assert!(!status_stdout.contains("start time:"));
+    assert!(status_stdout.contains("\nNext:\n"));
+
+    // --quiet keeps the snapshot but drops the follow-up hints.
+    let quiet_status = run_cli(
+        tmpdir.path(),
+        &[
+            "--quiet",
+            "status",
+            "-f",
+            compose.to_str().expect("path"),
+            "--squeue-bin",
+            squeue.to_str().expect("path"),
+            "--sacct-bin",
+            sacct.to_str().expect("path"),
+        ],
+    );
+    assert_success(&quiet_status);
+    let quiet_stdout = stdout_text(&quiet_status);
+    assert!(quiet_stdout.starts_with("Job 12345  "), "{quiet_stdout}");
+    assert!(!quiet_stdout.contains("Next:"), "{quiet_stdout}");
 
     let status_json = run_cli(
         tmpdir.path(),
@@ -2454,11 +2559,25 @@ fn status_reports_pending_queue_diagnostics_in_text_and_json() {
     );
     assert_success(&status);
     let status_stdout = stdout_text(&status);
-    assert!(status_stdout.contains("  state: PENDING (squeue)"));
-    assert!(status_stdout.contains("  pending reason: Priority"));
-    assert!(status_stdout.contains("  eligible time: 2026-04-07T10:00:00"));
-    assert!(status_stdout.contains("  start time: 2026-04-07T12:34:56"));
-    assert!(status_stdout.contains("Runtime:"));
+    let verdict = status_stdout.lines().next().unwrap_or_default();
+    assert!(
+        verdict.starts_with("Job 12345  ") && verdict.ends_with("PENDING  (squeue)"),
+        "{status_stdout}"
+    );
+    assert!(status_stdout.contains("\nScheduler:\n"));
+    assert_eq!(
+        kv_value(&status_stdout, "pending reason").as_deref(),
+        Some("Priority")
+    );
+    assert_eq!(
+        kv_value(&status_stdout, "eligible time").as_deref(),
+        Some("2026-04-07T10:00:00")
+    );
+    assert_eq!(
+        kv_value(&status_stdout, "start time").as_deref(),
+        Some("2026-04-07T12:34:56")
+    );
+    assert!(status_stdout.contains("\nRuntime:\n"));
 
     let status_json = run_cli(
         tmpdir.path(),
@@ -2682,17 +2801,45 @@ fn ps_command_reports_service_runtime_state_in_text_and_json() {
     );
     assert_success(&ps);
     let ps_stdout = stdout_text(&ps);
-    assert!(ps_stdout.contains("service"));
-    assert!(ps_stdout.contains("step"));
-    assert!(ps_stdout.contains("pid"));
-    assert!(ps_stdout.contains("ready"));
-    assert!(ps_stdout.contains("status"));
-    assert!(ps_stdout.contains("restarts"));
-    assert!(ps_stdout.contains("last_exit"));
-    assert!(ps_stdout.contains("log"));
-    assert!(ps_stdout.contains("app"));
-    assert!(ps_stdout.contains("hpc-compose:app"));
-    assert!(ps_stdout.contains("ready"));
+    assert!(ps_stdout.starts_with("Job 12345  "), "{ps_stdout}");
+    assert!(
+        has_normalized_line(&ps_stdout, "SERVICE STEP PID READY STATUS RESTARTS EXIT"),
+        "{ps_stdout}"
+    );
+    assert!(
+        has_normalized_line(&ps_stdout, "app hpc-compose:app 4242 yes ready 1/3 -"),
+        "{ps_stdout}"
+    );
+    // Per-service log paths are verbose-only; the log directory is always shown.
+    assert!(!ps_stdout.contains(&log_path.display().to_string()));
+    assert!(
+        kv_value(&ps_stdout, "logs").is_some_and(|logs| logs.ends_with(".hpc-compose/12345/logs")),
+        "{ps_stdout}"
+    );
+
+    let verbose_ps = run_cli(
+        tmpdir.path(),
+        &[
+            "--verbose",
+            "ps",
+            "-f",
+            compose.to_str().expect("path"),
+            "--squeue-bin",
+            squeue.to_str().expect("path"),
+            "--sacct-bin",
+            sacct.to_str().expect("path"),
+        ],
+    );
+    assert_success(&verbose_ps);
+    let verbose_stdout = stdout_text(&verbose_ps);
+    assert!(
+        has_normalized_line(
+            &verbose_stdout,
+            "SERVICE STEP PID READY STATUS RESTARTS EXIT LOG"
+        ),
+        "{verbose_stdout}"
+    );
+    assert!(verbose_stdout.contains(&log_path.display().to_string()));
 
     let ps_json = run_cli(
         tmpdir.path(),
@@ -2857,6 +3004,151 @@ esac
     assert!(!stderr_text(&watch).contains('\x1b'));
 }
 
+/// Output of a CLI run stopped with one Ctrl-C (SIGINT to the CLI only).
+struct InterruptedRun {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+/// Spawns the CLI in its own process group, waits until `ready` holds (it is
+/// polled with the stdout and stderr written so far), delivers one SIGINT to
+/// the CLI process only, and collects the result. Panics when the CLI exits
+/// before `ready`, or does not stop within `exit_within` after the SIGINT.
+fn run_cli_and_interrupt_when(
+    cwd: &Path,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    ready: impl Fn(&str, &str) -> bool,
+    exit_within: Duration,
+) -> InterruptedRun {
+    use std::os::unix::process::CommandExt;
+    use std::time::Instant;
+
+    let stdout_file = tempfile::NamedTempFile::new().expect("stdout file");
+    let stderr_file = tempfile::NamedTempFile::new().expect("stderr file");
+    let mut command = Command::new(bin_path());
+    command
+        .current_dir(cwd)
+        .args(args)
+        .envs(envs.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout_file.reopen().expect("reopen stdout")))
+        .stderr(Stdio::from(stderr_file.reopen().expect("reopen stderr")))
+        .process_group(0);
+    let mut child = command.spawn().expect("spawn cli");
+    let read = |file: &tempfile::NamedTempFile| fs::read_to_string(file.path()).unwrap_or_default();
+
+    let started = Instant::now();
+    while !ready(&read(&stdout_file), &read(&stderr_file)) {
+        if let Some(status) = child.try_wait().expect("poll cli") {
+            panic!(
+                "cli exited with {status} before it was ready:\n{}\n{}",
+                read(&stdout_file),
+                read(&stderr_file)
+            );
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            let _ = child.kill();
+            panic!("cli never became ready:\n{}", read(&stderr_file));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let rc = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+    assert_eq!(rc, 0, "failed to send SIGINT");
+
+    let interrupted_at = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll cli") {
+            break status;
+        }
+        if interrupted_at.elapsed() > exit_within {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "cli did not stop within {exit_within:?} after Ctrl-C:\n{}",
+                read(&stderr_file)
+            );
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    InterruptedRun {
+        code: status.code(),
+        stdout: read(&stdout_file),
+        stderr: read(&stderr_file),
+    }
+}
+
+#[test]
+fn watch_line_mode_ctrl_c_detaches_without_another_scheduler_poll() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let (compose, _record) = write_watch_fixture(&tmpdir);
+    let polls = tmpdir.path().join("squeue-polls");
+    // The first poll answers at once; any later one stalls like an overloaded
+    // slurmctld, so Ctrl-C must not wait for another scheduler RPC.
+    let squeue = tmpdir.path().join("squeue-slow");
+    write_script(
+        &squeue,
+        &format!(
+            r#"#!/bin/bash
+set -euo pipefail
+count="$(cat '{polls}' 2>/dev/null || echo 0)"
+count=$((count + 1))
+printf '%s\n' "$count" > '{polls}'
+if (( count > 1 )); then
+  sleep 30
+fi
+printf 'RUNNING|None|N/A\n'
+"#,
+            polls = polls.display(),
+        ),
+    );
+    let sacct = tmpdir.path().join("sacct");
+    write_script(&sacct, "#!/bin/bash\nexit 0\n");
+
+    let run = run_cli_and_interrupt_when(
+        tmpdir.path(),
+        &[
+            "watch",
+            "-f",
+            compose.to_str().expect("path"),
+            "--watch-mode",
+            "line",
+            "--lines",
+            "0",
+            "--squeue-bin",
+            squeue.to_str().expect("path"),
+            "--sacct-bin",
+            sacct.to_str().expect("path"),
+        ],
+        // A wide gap between polls puts the Ctrl-C between them.
+        &[
+            ("HPC_COMPOSE_INTERNAL_POLL_MS", "3000"),
+            ("TERM", "dumb"),
+            ("NO_COLOR", "1"),
+        ],
+        |stdout, _| stdout.contains("scheduler state: RUNNING"),
+        Duration::from_secs(10),
+    );
+    assert_eq!(run.code, Some(130), "stderr:\n{}", run.stderr);
+    assert_eq!(
+        fs::read_to_string(&polls).expect("poll count").trim(),
+        "1",
+        "Ctrl-C between polls must not probe the scheduler again"
+    );
+    assert!(
+        run.stderr.contains("job 12345 is still RUNNING"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("interrupted during watch"),
+        "{}",
+        run.stderr
+    );
+    assert!(!run.stdout.contains("detached"), "{}", run.stdout);
+}
+
 #[test]
 fn submit_watch_falls_back_when_ui_initialization_fails() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
@@ -2970,11 +3262,27 @@ JobID|NTasks|AveCPU|AveRSS|MaxRSS|TRESUsageInAve
     );
     assert_success(&stats);
     let stdout = stdout_text(&stats);
-    assert!(stdout.contains("job id: 12345"));
-    assert!(stdout.contains("stats source: sstat"));
-    assert!(stdout.contains("step: 12345.0"));
-    assert!(stdout.contains("step: 12345.1"));
-    assert!(stdout.contains("gpu util: 65"));
+    assert!(stdout.starts_with("Job 12345  "), "{stdout}");
+    assert_eq!(kv_value(&stdout, "stats source").as_deref(), Some("sstat"));
+    assert!(stdout.contains("\nSteps:\n"), "{stdout}");
+    let step_rows: Vec<String> = normalized_lines(&stdout)
+        .into_iter()
+        .filter(|line| line.starts_with("12345."))
+        .collect();
+    assert!(
+        step_rows.iter().any(|row| row.starts_with("12345.0 ")),
+        "{stdout}"
+    );
+    assert!(
+        step_rows.iter().any(|row| row.starts_with("12345.1 ")),
+        "{stdout}"
+    );
+    assert!(
+        step_rows
+            .iter()
+            .any(|row| row.split(' ').any(|cell| cell == "65")),
+        "GPU utilization must reach the steps table:\n{stdout}"
+    );
     assert!(!stdout.contains("12345.batch"));
     assert!(!stdout.contains("12345.extern"));
 
@@ -3096,10 +3404,21 @@ fn stats_command_reports_sacct_accounting_outputs() {
     );
     assert_success(&text);
     let text_stdout = stdout_text(&text);
-    assert!(text_stdout.contains("accounting source: sacct"));
-    assert!(text_stdout.contains("allocated cpu hours: 0.133333"));
-    assert!(text_stdout.contains("allocated gpu hours: 0.066667"));
-    assert!(text_stdout.contains("max rss bytes: 1073741824"));
+    assert!(text_stdout.contains("\nAccounting:\n"), "{text_stdout}");
+    // Human text rounds to two decimals and binary units; JSON/CSV keep the
+    // full precision checked below.
+    for (key, value) in [
+        ("source", "sacct"),
+        ("allocated cpu hours", "0.13"),
+        ("allocated gpu hours", "0.07"),
+        ("max rss", "1.0 GiB"),
+    ] {
+        assert_eq!(
+            kv_value(&text_stdout, key).as_deref(),
+            Some(value),
+            "{key}:\n{text_stdout}"
+        );
+    }
 
     let json = run_cli(
         tmpdir.path(),
@@ -3125,6 +3444,14 @@ fn stats_command_reports_sacct_accounting_outputs() {
     assert_eq!(
         value["accounting"]["summary"]["memory_basis"],
         Value::from("allocation_tres")
+    );
+    let cpu_hours = value["accounting"]["summary"]["allocated_cpu_hours"]
+        .as_f64()
+        .expect("allocated cpu hours");
+    assert!((cpu_hours - 0.133_333).abs() < 1e-6, "{cpu_hours}");
+    assert_eq!(
+        value["accounting"]["summary"]["max_rss_bytes"],
+        Value::from(1_073_741_824_u64)
     );
 
     let csv = run_cli(
@@ -3873,6 +4200,7 @@ fn cancel_uses_tracked_or_explicit_job_id() {
             compose.to_str().expect("path"),
             "--job-id",
             "67890",
+            "--yes",
             "--scancel-bin",
             scancel.to_str().expect("path"),
         ],
@@ -3907,6 +4235,7 @@ printf 'scheduler accepted %s\n' "$1"
             compose.to_str().expect("path"),
             "--job-id",
             "701",
+            "--yes",
             "--scancel-bin",
             scancel.to_str().expect("path"),
         ],
@@ -3925,6 +4254,7 @@ printf 'scheduler accepted %s\n' "$1"
             compose.to_str().expect("path"),
             "--job-id",
             "702",
+            "--yes",
             "--scancel-bin",
             scancel.to_str().expect("path"),
             "--format",
@@ -3961,6 +4291,7 @@ exit 17
             compose.to_str().expect("path"),
             "--job-id",
             job_id,
+            "--yes",
             "--scancel-bin",
             failing_scancel.to_str().expect("path"),
         ];
@@ -4006,6 +4337,7 @@ fn cancel_reports_missing_record_and_scancel_failure() {
             compose.to_str().expect("path"),
             "--job-id",
             "42",
+            "--yes",
             "--scancel-bin",
             scancel.to_str().expect("path"),
         ],
@@ -4071,6 +4403,83 @@ fn down_command_cancels_and_removes_tracking() {
     );
     assert!(!tmpdir.path().join(".hpc-compose/latest.json").exists());
     assert!(!tmpdir.path().join(".hpc-compose/jobs/12345.json").exists());
+}
+
+#[test]
+fn down_removes_tracking_when_slurm_no_longer_knows_the_job_but_keeps_it_on_real_errors() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache_root = safe_cache_dir();
+    let compose = write_prepare_compose(tmpdir.path(), cache_root.path());
+    let enroot = write_fake_enroot(tmpdir.path());
+    let srun = write_fake_srun(tmpdir.path());
+    let sbatch = write_fake_sbatch(tmpdir.path());
+    let submit = run_cli(
+        tmpdir.path(),
+        &[
+            "up",
+            "--detach",
+            "-f",
+            compose.to_str().expect("path"),
+            "--enroot-bin",
+            enroot.to_str().expect("path"),
+            "--srun-bin",
+            srun.to_str().expect("path"),
+            "--sbatch-bin",
+            sbatch.to_str().expect("path"),
+        ],
+    );
+    assert_success(&submit);
+    let record = tmpdir.path().join(".hpc-compose/jobs/12345.json");
+    assert!(record.exists());
+    let down_with = |scancel: &Path| {
+        run_cli(
+            tmpdir.path(),
+            &[
+                "down",
+                "-f",
+                compose.to_str().expect("path"),
+                "--yes",
+                "--scancel-bin",
+                scancel.to_str().expect("path"),
+            ],
+        )
+    };
+
+    // A permission/auth failure is a real error: down fails and the record
+    // stays so the user can retry.
+    let denied = tmpdir.path().join("scancel-denied");
+    write_script(
+        &denied,
+        "#!/bin/bash\necho 'scancel: error: Kill job error on job id 12345: Access/permission denied' >&2\nexit 1\n",
+    );
+    let failed = down_with(&denied);
+    assert_failure(&failed);
+    assert!(
+        stderr_text(&failed).contains("permission denied"),
+        "{}",
+        stderr_text(&failed)
+    );
+    assert!(
+        record.exists(),
+        "a failed teardown must keep the tracking record"
+    );
+
+    // Slurm already forgot the job (it finished or was purged): down says
+    // so and still removes the tracked metadata.
+    let gone = tmpdir.path().join("scancel-gone");
+    write_script(
+        &gone,
+        "#!/bin/bash\necho 'scancel: error: Kill job error on job id 12345: Invalid job id specified' >&2\nexit 1\n",
+    );
+    let removed = down_with(&gone);
+    assert_success(&removed);
+    let stderr = stderr_text(&removed);
+    assert!(
+        stderr.contains("Slurm no longer tracks job 12345"),
+        "{stderr}"
+    );
+    assert!(!record.exists(), "teardown must remove the stale record");
+    assert!(!tmpdir.path().join(".hpc-compose/latest.json").exists());
 }
 
 #[test]
@@ -4190,7 +4599,7 @@ services:
     );
     assert_success(&run);
     let stdout = stdout_text(&run);
-    assert!(stdout.contains("Submitted batch job 12345"));
+    assert_submitted(&run, "12345");
     assert!(stdout.contains("watching job 12345"));
     assert!(stdout.contains(".hpc-compose/latest-run.json"));
 
@@ -4628,7 +5037,7 @@ fn run_image_mode_submits_ephemeral_one_service_plan() {
     );
     assert_success(&run);
     let stdout = stdout_text(&run);
-    assert!(stdout.contains("Submitted batch job 12345"));
+    assert_submitted(&run, "12345");
     assert!(stdout.contains(".hpc-compose/latest-run.json"));
     let script = fs::read_to_string(&script_out).expect("script");
     assert!(script.contains("#SBATCH --mem=2G"));
@@ -5600,6 +6009,7 @@ fn cancel_explicit_untracked_job_json_reports_no_tracking_removed() {
             compose.to_str().expect("path"),
             "--job-id",
             "99999",
+            "--yes",
             "--scancel-bin",
             scancel.to_str().expect("path"),
             "--format",
@@ -5618,7 +6028,7 @@ fn cancel_explicit_untracked_job_json_reports_no_tracking_removed() {
 }
 
 #[test]
-fn cancel_local_record_without_state_reports_not_running_and_removes_tracking() {
+fn down_local_record_without_state_reports_not_running_and_removes_tracking() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let cache_root = safe_cache_dir();
     let cache_dir = cache_root.path().to_path_buf();
@@ -5647,7 +6057,7 @@ fn cancel_local_record_without_state_reports_not_running_and_removes_tracking() 
     let output = run_cli(
         tmpdir.path(),
         &[
-            "cancel",
+            "down",
             "-f",
             compose.to_str().expect("path"),
             "--job-id",
@@ -5657,7 +6067,7 @@ fn cancel_local_record_without_state_reports_not_running_and_removes_tracking() 
         ],
     );
     assert_success(&output);
-    let payload: Value = serde_json::from_str(&stdout_text(&output)).expect("cancel json");
+    let payload: Value = serde_json::from_str(&stdout_text(&output)).expect("down json");
     assert_eq!(payload["job_id"], Value::from("local-missing-state"));
     assert_eq!(payload["cancelled"], Value::from(false));
     assert_eq!(payload["tracking_removed"], Value::from(true));
@@ -5670,7 +6080,7 @@ fn cancel_local_record_without_state_reports_not_running_and_removes_tracking() 
 }
 
 #[test]
-fn cancel_local_record_with_stale_pid_reports_not_running_and_removes_tracking() {
+fn down_local_record_with_stale_pid_reports_not_running_and_removes_tracking() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let cache_root = safe_cache_dir();
     let cache_dir = cache_root.path().to_path_buf();
@@ -5695,7 +6105,7 @@ fn cancel_local_record_with_stale_pid_reports_not_running_and_removes_tracking()
     let output = run_cli(
         tmpdir.path(),
         &[
-            "cancel",
+            "down",
             "-f",
             compose.to_str().expect("path"),
             "--job-id",
@@ -5705,7 +6115,7 @@ fn cancel_local_record_with_stale_pid_reports_not_running_and_removes_tracking()
         ],
     );
     assert_success(&output);
-    let payload: Value = serde_json::from_str(&stdout_text(&output)).expect("cancel json");
+    let payload: Value = serde_json::from_str(&stdout_text(&output)).expect("down json");
     assert_eq!(payload["job_id"], Value::from("local-stale-pid"));
     assert_eq!(payload["cancelled"], Value::from(false));
     assert_eq!(payload["tracking_removed"], Value::from(true));
@@ -5838,7 +6248,7 @@ fn status_duplicate_job_id_without_file_reports_disambiguation() {
 }
 
 #[test]
-fn cancel_with_purge_cache_requires_tracked_artifact_snapshot() {
+fn down_with_purge_cache_requires_tracked_artifact_snapshot() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let cache_root = safe_cache_dir();
     let cache_dir = cache_root.path().to_path_buf();
@@ -5864,7 +6274,7 @@ fn cancel_with_purge_cache_requires_tracked_artifact_snapshot() {
     let cancel = run_cli(
         tmpdir.path(),
         &[
-            "cancel",
+            "down",
             "-f",
             compose.to_str().expect("path"),
             "--job-id",
@@ -6400,22 +6810,27 @@ echo "Submitted batch job 12345"
     );
     assert_success(&output);
     let stdout = stdout_text(&output);
-    assert!(stdout.contains("waiting for job 12345 to start"));
-    assert!(stdout.contains("queue state: PENDING (squeue)"));
+    let stderr = stderr_text(&output);
+    // Queue-wait progress is human diagnostics: it goes to stderr so stdout
+    // only carries the watch stream (and stays parseable for --format json).
+    assert!(
+        stderr.contains("waiting for job 12345 to start"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("queue state: PENDING (squeue)"), "{stderr}");
+    assert!(!stdout.contains("queue state:"), "{stdout}");
     assert!(stdout.contains("watching job 12345"));
-    // Now deterministic: the wait loop observes PENDING, then RUNNING, then the
-    // watch view opens — strictly in that order. This is the strong assertion
-    // the old fixture wanted but could not reliably make under load.
-    let pending_at = stdout
+    // Deterministic: the wait loop observes PENDING, then RUNNING, strictly in
+    // that order, before the watch view opens.
+    let pending_at = stderr
         .find("queue state: PENDING")
         .expect("pending queue state");
-    let running_at = stdout
+    let running_at = stderr
         .find("queue state: RUNNING")
         .expect("running queue state");
-    let watching_at = stdout.find("watching job 12345").expect("watch starts");
     assert!(
-        pending_at < running_at && running_at < watching_at,
-        "expected PENDING < RUNNING < watching, got {pending_at} / {running_at} / {watching_at}\n{stdout}"
+        pending_at < running_at,
+        "expected PENDING < RUNNING, got {pending_at} / {running_at}\n{stderr}"
     );
     assert!(stdout.contains("[app] ready"));
 }
@@ -6510,6 +6925,112 @@ services:
         ssh.contains("ControlMaster=auto"),
         "multiplexing present: {ssh}"
     );
+
+    // --local-port binds a different laptop-side port; the compute-side port
+    // and readiness stay the same, and the printed URL follows the local end.
+    let out = run_cli(
+        &project,
+        &[
+            "reach",
+            "api",
+            "-f",
+            compose.to_str().expect("path"),
+            "--job-id",
+            "55555",
+            "--local-port",
+            "18000",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&out);
+    let value: Value = serde_json::from_str(&stdout_text(&out)).expect("reach json");
+    assert_eq!(value["remote_port"], Value::from(8000));
+    assert_eq!(value["local_port"], Value::from(18000));
+    assert!(
+        value["url"]
+            .as_str()
+            .expect("url")
+            .contains("127.0.0.1:18000"),
+        "{value}"
+    );
+    let ssh = value["ssh_command"].as_str().expect("ssh_command");
+    assert!(ssh.contains("-L 18000:"), "local end rebound: {ssh}");
+    assert!(ssh.contains(":8000 "), "remote port kept: {ssh}");
+}
+
+#[test]
+fn reach_http_readiness_url_points_the_browser_at_the_loopback_tunnel_end() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache_root = safe_cache_dir();
+    let project = tmpdir.path().to_path_buf();
+    let compose = project.join("reach-http.yaml");
+    fs::write(
+        &compose,
+        format!(
+            r#"name: reach-http
+x-slurm:
+  cache_dir: {}
+  time: "00:10:00"
+services:
+  api:
+    image: docker://python:3.12
+    command: ["true"]
+    readiness:
+      type: http
+      url: http://worker:18000?ready=1
+"#,
+            cache_root.path().display()
+        ),
+    )
+    .expect("compose");
+    let plan = runtime_plan(&compose);
+    let script = project.join("reach-http.sbatch");
+    fs::write(&script, "#!/bin/bash\n").expect("script");
+    let record = build_submission_record_with_backend_and_options(
+        &compose,
+        &project,
+        &script,
+        &plan,
+        "55556",
+        SubmissionBackend::Slurm,
+        &SubmissionRecordBuildOptions::default(),
+    )
+    .expect("record");
+    write_submission_record(&record).expect("write record");
+
+    for (local_port, expected_local) in [(None, 18000), (Some("19000"), 19000)] {
+        let mut args = vec![
+            "reach",
+            "api",
+            "-f",
+            compose.to_str().expect("path"),
+            "--job-id",
+            "55556",
+            "--format",
+            "json",
+        ];
+        if let Some(port) = local_port {
+            args.extend(["--local-port", port]);
+        }
+        let out = run_cli(&project, &args);
+        assert_success(&out);
+        let value: Value = serde_json::from_str(&stdout_text(&out)).expect("reach json");
+        // The remote port comes from the URL authority even though the query
+        // follows it directly; the browser URL names only the laptop end.
+        assert_eq!(value["remote_port"], Value::from(18000), "{value}");
+        assert_eq!(value["local_port"], Value::from(expected_local), "{value}");
+        assert_eq!(
+            value["url"],
+            Value::from(format!("http://127.0.0.1:{expected_local}?ready=1")),
+            "{value}"
+        );
+        let ssh = value["ssh_command"].as_str().expect("ssh_command");
+        assert!(
+            ssh.contains(&format!("-L {expected_local}:<compute-node>:18000 ")),
+            "{ssh}"
+        );
+    }
 }
 
 #[test]
@@ -6729,14 +7250,311 @@ echo "Submitted batch job 12345"
         &[("HPC_COMPOSE_INTERNAL_POLL_MS", "1000")],
     );
     assert_success(&output);
+    // Queue-wait progress (state, pending reason, start estimate) is written to
+    // stderr so stdout carries only the watch output.
     let stdout = stdout_text(&output);
-    assert!(stdout.contains("pending reason: Priority"));
-    assert!(stdout.contains("start time: 2026-04-07T12:34:56"));
     assert!(stdout.contains("watching job 12345"));
+    assert!(!stdout.contains("pending reason"), "{stdout}");
     let stderr = stderr_text(&output);
+    assert!(stderr.contains("  pending reason: Priority"), "{stderr}");
+    assert!(
+        stderr.contains("start time: 2026-04-07T12:34:56"),
+        "{stderr}"
+    );
     assert!(stderr.contains("warning: job 12345 still PENDING after 00:00:01"));
     assert!(stderr.contains("pending reason: Priority"));
     assert_eq!(stderr.matches("still PENDING").count(), 1);
+}
+
+#[test]
+fn submit_watch_queue_explains_pending_reason_with_stderr_heartbeats() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache_root = safe_cache_dir();
+    let cache_dir = cache_root.path().to_path_buf();
+    let compose = write_prepare_compose(tmpdir.path(), &cache_dir);
+    let enroot = write_fake_enroot(tmpdir.path());
+    let srun = write_fake_srun(tmpdir.path());
+    let squeue_state = tmpdir.path().join("heartbeat-squeue.state");
+    let sacct_state = tmpdir.path().join("heartbeat-sacct.state");
+    let real_squeue = write_fake_squeue(tmpdir.path(), &squeue_state);
+    let sacct = write_fake_sacct(tmpdir.path(), &sacct_state);
+    let log_dir = tmpdir.path().join(".hpc-compose/12345/logs");
+    let service_log = log_dir.join(log_file_name_for_service("app"));
+
+    // PENDING (Priority) for several polls, then RUNNING -> COMPLETED; the
+    // invocation counter keeps the transition deterministic.
+    let counter_file = tmpdir.path().join("heartbeat-squeue.count");
+    let latch_file = tmpdir.path().join("heartbeat-squeue.latch");
+    let squeue = tmpdir.path().join("squeue-heartbeat");
+    write_script(
+        &squeue,
+        &format!(
+            r#"#!/bin/bash
+set -euo pipefail
+count="$(cat '{counter}' 2>/dev/null || echo 0)"
+count=$((count + 1))
+printf '%s\n' "$count" > '{counter}'
+if [[ -e '{latch}' ]]; then
+  printf 'NONE\n' > '{squeue_state}'
+elif (( count <= 5 )); then
+  cat > '{squeue_state}' <<'PENDING_STATE'
+STATE=PENDING
+REASON=Priority
+PENDING_STATE
+else
+  printf 'RUNNING\n' > '{squeue_state}'
+  mkdir -p '{log_dir}'
+  printf 'booting\nready\n' > '{service_log}'
+  printf 'COMPLETED\n' > '{sacct_state}'
+  : > '{latch}'
+fi
+exec '{real_squeue}' "$@"
+"#,
+            counter = counter_file.display(),
+            latch = latch_file.display(),
+            squeue_state = squeue_state.display(),
+            log_dir = log_dir.display(),
+            service_log = service_log.display(),
+            sacct_state = sacct_state.display(),
+            real_squeue = real_squeue.display(),
+        ),
+    );
+    let sbatch = tmpdir.path().join("sbatch-heartbeat");
+    write_script(
+        &sbatch,
+        &format!(
+            r#"#!/bin/bash
+set -euo pipefail
+mkdir -p '{}'
+rm -f '{}'
+echo "Submitted batch job 12345"
+"#,
+            log_dir.display(),
+            sacct_state.display(),
+        ),
+    );
+
+    let output = run_cli_with_env(
+        tmpdir.path(),
+        &[
+            "up",
+            "-f",
+            compose.to_str().expect("path"),
+            "--watch-queue",
+            "--watch-mode",
+            "line",
+            "--enroot-bin",
+            enroot.to_str().expect("path"),
+            "--srun-bin",
+            srun.to_str().expect("path"),
+            "--sbatch-bin",
+            sbatch.to_str().expect("path"),
+            "--squeue-bin",
+            squeue.to_str().expect("path"),
+            "--sacct-bin",
+            sacct.to_str().expect("path"),
+        ],
+        &[
+            ("HPC_COMPOSE_INTERNAL_POLL_MS", "100"),
+            ("HPC_COMPOSE_INTERNAL_HEARTBEAT_MS", "50"),
+        ],
+    );
+    assert_success(&output);
+    let stderr = stderr_text(&output);
+    assert!(
+        stderr.contains("waiting for job 12345 to start..."),
+        "{stderr}"
+    );
+    // The raw Slurm code is kept and explained in plain English.
+    assert!(
+        stderr.contains("  pending reason: Priority (queued behind higher-priority jobs)"),
+        "{stderr}"
+    );
+    // A long PENDING phase keeps emitting heartbeats instead of going silent.
+    assert!(
+        stderr.contains("  still queued (PENDING, Priority) after "),
+        "{stderr}"
+    );
+    // Heartbeats never reuse the one-time --queue-warn-after wording.
+    assert!(!stderr.contains("still PENDING"), "{stderr}");
+    // Queue-wait progress stays off stdout, which carries only watch output.
+    let stdout = stdout_text(&output);
+    assert!(stdout.contains("watching job 12345"), "{stdout}");
+    assert!(!stdout.contains("pending reason"), "{stdout}");
+    assert!(!stdout.contains("still queued"), "{stdout}");
+}
+
+#[test]
+fn ctrl_c_during_queue_wait_detaches_with_guidance_and_exit_130() {
+    use std::os::unix::process::CommandExt;
+    use std::time::Instant;
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache_root = safe_cache_dir();
+    let cache_dir = cache_root.path().to_path_buf();
+    let compose = write_prepare_compose(tmpdir.path(), &cache_dir);
+    let enroot = write_fake_enroot(tmpdir.path());
+    let srun = write_fake_srun(tmpdir.path());
+    let squeue_state = tmpdir.path().join("sigint-squeue.state");
+    let sacct_state = tmpdir.path().join("sigint-sacct.state");
+    let squeue = write_fake_squeue(tmpdir.path(), &squeue_state);
+    let sacct = write_fake_sacct(tmpdir.path(), &sacct_state);
+    let sbatch = tmpdir.path().join("sbatch-sigint");
+    write_script(
+        &sbatch,
+        &format!(
+            r#"#!/bin/bash
+set -euo pipefail
+cat > '{}' <<'PENDING_STATE'
+STATE=PENDING
+REASON=Priority
+PENDING_STATE
+rm -f '{}'
+echo "Submitted batch job 12345"
+"#,
+            squeue_state.display(),
+            sacct_state.display(),
+        ),
+    );
+
+    let stdout_file = tempfile::NamedTempFile::new().expect("stdout file");
+    let stderr_file = tempfile::NamedTempFile::new().expect("stderr file");
+    let mut command = Command::new(bin_path());
+    command
+        .current_dir(tmpdir.path())
+        .args([
+            "up",
+            "-f",
+            compose.to_str().expect("path"),
+            "--watch-queue",
+            "--watch-mode",
+            "line",
+            "--enroot-bin",
+            enroot.to_str().expect("path"),
+            "--srun-bin",
+            srun.to_str().expect("path"),
+            "--sbatch-bin",
+            sbatch.to_str().expect("path"),
+            "--squeue-bin",
+            squeue.to_str().expect("path"),
+            "--sacct-bin",
+            sacct.to_str().expect("path"),
+        ])
+        .env("HPC_COMPOSE_INTERNAL_POLL_MS", "40")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout_file.reopen().expect("reopen stdout")))
+        .stderr(Stdio::from(stderr_file.reopen().expect("reopen stderr")))
+        .process_group(0);
+    let mut child = command.spawn().expect("spawn cli");
+
+    // Wait until the CLI is in the queue wait (the job is submitted), then
+    // deliver one Ctrl-C to the CLI process only.
+    let started = Instant::now();
+    loop {
+        let stderr = fs::read_to_string(stderr_file.path()).unwrap_or_default();
+        if stderr.contains("waiting for job 12345 to start") {
+            break;
+        }
+        if let Some(status) = child.try_wait().expect("poll cli") {
+            panic!("cli exited early with {status}:\n{stderr}");
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "cli never reached the queue wait:\n{stderr}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let rc = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+    assert_eq!(rc, 0, "failed to send SIGINT");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll cli") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!(
+                "cli did not stop after Ctrl-C:\n{}",
+                fs::read_to_string(stderr_file.path()).unwrap_or_default()
+            );
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let stderr = fs::read_to_string(stderr_file.path()).expect("stderr");
+    let stdout = fs::read_to_string(stdout_file.path()).expect("stdout");
+    assert_eq!(status.code(), Some(130), "stderr:\n{stderr}");
+    // The job keeps its place in the queue, and the user is told how to
+    // reattach to or cancel it.
+    assert!(stderr.contains("detached"), "{stderr}");
+    assert!(
+        stderr.contains("job 12345 is still PENDING on the cluster"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("hpc-compose watch -f "), "{stderr}");
+    assert!(stderr.contains("hpc-compose cancel -f "), "{stderr}");
+    assert!(stderr.contains("--job-id 12345"), "{stderr}");
+    assert!(stderr.contains("interrupted during queue wait"), "{stderr}");
+    // A Ctrl-C is not a failure report: no diagnostic dump.
+    assert!(!stderr.contains("hpc_compose::error"), "{stderr}");
+    assert!(!stdout.contains("detached"), "{stdout}");
+}
+
+#[test]
+fn ctrl_c_after_sbatch_acknowledged_the_job_keeps_tracking_and_exits_130() {
+    let cache_root = safe_cache_dir();
+    // sbatch prints its acknowledgement, then the terminal's Ctrl-C reaches
+    // the CLI; sbatch either finishes normally or is killed by the same
+    // SIGINT (its own process group member).
+    for (case, sbatch_tail) in [
+        ("sbatch exits 0", "sleep 0.3\nexit 0"),
+        ("sbatch killed", "sleep 0.3\nkill -INT $$\nsleep 5"),
+    ] {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let compose = write_prepare_compose(tmpdir.path(), cache_root.path());
+        let enroot = write_fake_enroot(tmpdir.path());
+        let srun = write_fake_srun(tmpdir.path());
+        let sbatch = tmpdir.path().join("sbatch-ack-then-sigint");
+        write_script(
+            &sbatch,
+            &format!(
+                "#!/bin/bash\necho \"Submitted batch job 23456\"\nkill -INT $PPID\n{sbatch_tail}\n"
+            ),
+        );
+        let output = run_cli(
+            tmpdir.path(),
+            &[
+                "up",
+                "-f",
+                compose.to_str().expect("path"),
+                "--detach",
+                "--enroot-bin",
+                enroot.to_str().expect("path"),
+                "--srun-bin",
+                srun.to_str().expect("path"),
+                "--sbatch-bin",
+                sbatch.to_str().expect("path"),
+            ],
+        );
+        let stderr = stderr_text(&output);
+        assert_eq!(output.status.code(), Some(130), "{case}:\n{stderr}");
+        assert!(
+            stderr.contains("interrupted during submit; sbatch already accepted job 23456"),
+            "{case}:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("hpc-compose watch -f "),
+            "{case}:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("hpc-compose cancel -f "),
+            "{case}:\n{stderr}"
+        );
+        assert!(stderr.contains("--job-id 23456"), "{case}:\n{stderr}");
+        let latest = fs::read_to_string(tmpdir.path().join(".hpc-compose/latest.json"))
+            .unwrap_or_else(|err| panic!("{case}: tracking record must persist: {err}"));
+        assert!(latest.contains("\"23456\""), "{case}: {latest}");
+    }
 }
 
 #[test]
@@ -6796,8 +7614,19 @@ fn submit_watch_skips_when_job_id_is_not_trackable() {
     );
     assert_success(&submit);
     let stdout = stdout_text(&submit);
-    assert!(stdout.contains("did not include a numeric Slurm job id"));
-    assert!(stdout.contains("skipping watch because the submission is not trackable"));
+    let stderr = stderr_text(&submit);
+    // Diagnostics go to stderr; stdout keeps an id-less result block.
+    assert!(stderr.contains("submitted without parsable id"), "{stderr}");
+    assert!(
+        stderr.contains("warning: sbatch output did not include a numeric Slurm job id"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("notice: skipping watch because the submission is not trackable"),
+        "{stderr}"
+    );
+    assert!(stdout.contains(" Job submitted  ("), "{stdout}");
+    assert!(!stdout.contains("Next:"), "{stdout}");
 }
 
 #[test]
@@ -7307,16 +8136,12 @@ fn diff_jobs_builds_nway_matrix_text_and_csv() {
     assert!(text_stdout.contains("x-slurm.time"));
     assert!(text_stdout.contains("services.app.image"));
 
-    // CSV: header is section,field,<job_id>... with quoted cells.
+    // CSV: header is section,field,<job_id>... with quoted cells. The unified
+    // `--format` spelling selects it (the JSON call above keeps covering the
+    // hidden `--matrix-format` alias).
     let csv = run_cli(
         tmpdir.path(),
-        &[
-            "diff",
-            "--jobs",
-            "11111,22222,33333",
-            "--matrix-format",
-            "csv",
-        ],
+        &["diff", "--jobs", "11111,22222,33333", "--format", "csv"],
     );
     assert_success(&csv);
     let csv_stdout = stdout_text(&csv);
@@ -7330,6 +8155,18 @@ fn diff_jobs_builds_nway_matrix_text_and_csv() {
             && line.contains("\"00:10:00\"")
             && line.contains("\"00:30:00\"")
     }));
+
+    // CSV is matrix-only: a pairwise comparison rejects it as a usage error.
+    let pairwise_csv = run_cli(
+        tmpdir.path(),
+        &["diff", "11111", "22222", "--format", "csv"],
+    );
+    assert_eq!(pairwise_csv.status.code(), Some(2));
+    assert!(
+        stderr_text(&pairwise_csv).contains("pairwise diff does not support --format csv"),
+        "{}",
+        stderr_text(&pairwise_csv)
+    );
 }
 
 #[test]
@@ -7700,9 +8537,36 @@ fn submit_dry_run_skips_sbatch() {
     );
     assert_success(&output);
     let out = stdout_text(&output);
-    assert!(out.contains("dry run: skipping sbatch submission"));
+    assert!(out.contains("Dry run: script rendered, sbatch submission skipped"));
+    assert_eq!(
+        kv_value(&out, "script").as_deref(),
+        Some(script_out.to_str().expect("path"))
+    );
     assert!(!out.contains("Submitted batch job"));
+    assert!(!stderr_text(&output).contains("Submitted batch job"));
     assert!(script_out.exists());
+
+    // Under --quiet the rendered script path is the only stdout.
+    let quiet = run_cli(
+        tmpdir.path(),
+        &[
+            "--quiet",
+            "up",
+            "--dry-run",
+            "-f",
+            compose.to_str().expect("path"),
+            "--enroot-bin",
+            enroot.to_str().expect("path"),
+            "--srun-bin",
+            srun.to_str().expect("path"),
+            "--sbatch-bin",
+            sbatch.to_str().expect("path"),
+            "--script-out",
+            script_out.to_str().expect("path"),
+        ],
+    );
+    assert_success(&quiet);
+    assert_eq!(stdout_text(&quiet), format!("{}\n", script_out.display()));
 }
 
 #[test]
@@ -7774,7 +8638,7 @@ fn up_dry_run_skips_preflight_prepare_scheduler_tools_and_locks() {
         ],
     );
     assert_success(&output);
-    assert!(stdout_text(&output).contains("dry run: skipping sbatch submission"));
+    assert!(stdout_text(&output).contains("Dry run: script rendered, sbatch submission skipped"));
     assert!(
         script_out.exists(),
         "explicit --script-out is still honored"
@@ -9111,6 +9975,10 @@ services:
     let cancel_json: Value = serde_json::from_str(&stdout_text(&cancel)).expect("cancel json");
     assert_eq!(cancel_json["cancelled"], Value::from(true));
     let tracking_removed = cancel_json["tracking_removed"].as_bool() == Some(true);
+    assert!(
+        !tracking_removed,
+        "cancel stops the job but keeps tracked metadata; `down` removes it"
+    );
 
     let mut terminal = None;
     let mut missing_tracking = false;
@@ -9938,7 +10806,7 @@ fn artifacts_unknown_bundle_fails_without_export_side_effects() {
         ],
     );
     assert_failure(&artifacts);
-    assert!(stderr_text(&artifacts).contains("artifact bundle 'unknown' is not available"));
+    assert!(stderr_text(&artifacts).contains("artifact bundle 'unknown' not found"));
     assert!(!tmpdir.path().join("results/12345/bundles/unknown").exists());
     assert!(!tmpdir.path().join("results/12345/unknown.tar.gz").exists());
     assert!(
@@ -10157,7 +11025,10 @@ services:
     );
     assert_success(&inspect);
     let inspect_text = stdout_text(&inspect);
-    assert!(inspect_text.contains("step geometry: mode=partitioned nodes=4"));
+    assert!(
+        has_normalized_line_prefix(&inspect_text, "step geometry: mode=partitioned nodes=4"),
+        "{inspect_text}"
+    );
     assert!(inspect_text.contains("node_indices=0,1,2,3"));
     assert!(inspect_text.contains("exclude_indices=1,7"));
 
@@ -10243,8 +11114,14 @@ fn inspect_and_submit_multi_node_torchrun_example_show_distributed_geometry() {
     );
     assert_success(&inspect);
     let inspect_text = stdout_text(&inspect);
-    assert!(inspect_text.contains("allocation geometry: nodes=2"));
-    assert!(inspect_text.contains("step geometry: mode=distributed nodes=2"));
+    assert!(
+        has_normalized_line_prefix(&inspect_text, "allocation: nodes=2"),
+        "{inspect_text}"
+    );
+    assert!(
+        has_normalized_line_prefix(&inspect_text, "step geometry: mode=distributed nodes=2"),
+        "{inspect_text}"
+    );
     assert!(inspect_text.contains("--nodes=2"));
     assert!(inspect_text.contains("--ntasks-per-node=1"));
     assert!(inspect_text.contains("HPC_COMPOSE_DIST_RDZV_ENDPOINT"));
@@ -10309,7 +11186,10 @@ fn inspect_distributed_ml_templates_show_launcher_geometry() {
         );
         assert_success(&inspect);
         let inspect_text = stdout_text(&inspect);
-        assert!(inspect_text.contains("step geometry: mode=distributed nodes=2"));
+        assert!(
+            has_normalized_line_prefix(&inspect_text, "step geometry: mode=distributed nodes=2"),
+            "{inspect_text}"
+        );
         assert!(inspect_text.contains("--ntasks-per-node=1"));
         assert!(inspect_text.contains("HPC_COMPOSE_DIST_RDZV_ENDPOINT"));
     }
@@ -10327,7 +11207,10 @@ fn inspect_distributed_ml_templates_show_launcher_geometry() {
         );
         assert_success(&inspect);
         let inspect_text = stdout_text(&inspect);
-        assert!(inspect_text.contains("step geometry: mode=distributed nodes=2"));
+        assert!(
+            has_normalized_line_prefix(&inspect_text, "step geometry: mode=distributed nodes=2"),
+            "{inspect_text}"
+        );
         assert!(inspect_text.contains("--ntasks-per-node=4"));
         assert!(inspect_text.contains("--mpi=pmix"));
     }
@@ -11047,7 +11930,7 @@ services:
     assert_failure(&output);
     let stderr = stderr_text(&output);
     assert!(
-        stderr.contains("service 'nope' does not exist in"),
+        stderr.contains("service 'nope' not found in") && stderr.contains("(available: app)"),
         "stderr:\n{stderr}"
     );
 }
@@ -11198,7 +12081,11 @@ fn debug_guidance_distinguishes_unavailable_and_terminal_runs() {
             "hpc-compose logs ",
             "no artifact export directory was configured",
         ),
-        (&failed, "hpc-compose debug ", "The tracked job failed"),
+        (
+            &failed,
+            "hpc-compose debug ",
+            "Likely cause: the job failed before any service reported an exit code.",
+        ),
     ] {
         let result = run_cli(
             tmpdir.path(),
@@ -11235,4 +12122,502 @@ fn debug_guidance_distinguishes_unavailable_and_terminal_runs() {
         assert!(recommendation.contains(expected_note), "{recommendation}");
         assert!(!recommendation.contains("still active"), "{recommendation}");
     }
+}
+
+#[test]
+fn cancel_keeps_tracked_metadata_and_logs_while_down_removes_them() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache_root = safe_cache_dir();
+    let compose = write_prepare_compose(tmpdir.path(), cache_root.path());
+    let enroot = write_fake_enroot(tmpdir.path());
+    let srun = write_fake_srun(tmpdir.path());
+    let sbatch = write_fake_sbatch(tmpdir.path());
+    let scancel_log = tmpdir.path().join("scancel.log");
+    let scancel = write_fake_scancel(tmpdir.path(), &scancel_log, true);
+    let submit = run_cli(
+        tmpdir.path(),
+        &[
+            "up",
+            "--detach",
+            "-f",
+            compose.to_str().expect("path"),
+            "--enroot-bin",
+            enroot.to_str().expect("path"),
+            "--srun-bin",
+            srun.to_str().expect("path"),
+            "--sbatch-bin",
+            sbatch.to_str().expect("path"),
+        ],
+    );
+    assert_success(&submit);
+    let record_path = tmpdir.path().join(".hpc-compose/jobs/12345.json");
+    let log_dir = tmpdir.path().join(".hpc-compose/12345/logs");
+    fs::create_dir_all(&log_dir).expect("log dir");
+    let service_log = log_dir.join(log_file_name_for_service("app"));
+    fs::write(&service_log, "hello from app\n").expect("service log");
+
+    // An explicit, tracked --job-id is clear intent: no prompt, and the job is
+    // only stopped — metadata and logs stay for follow-up inspection.
+    let cancel = run_cli(
+        tmpdir.path(),
+        &[
+            "cancel",
+            "-f",
+            compose.to_str().expect("path"),
+            "--job-id",
+            "12345",
+            "--scancel-bin",
+            scancel.to_str().expect("path"),
+        ],
+    );
+    assert_success(&cancel);
+    let stdout = stdout_text(&cancel);
+    assert!(stdout.contains("cancelled job: 12345"), "{stdout}");
+    assert!(
+        stdout.contains("tracked metadata and logs were kept"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("removed tracked metadata"), "{stdout}");
+    assert_eq!(
+        fs::read_to_string(&scancel_log)
+            .expect("scancel log")
+            .trim(),
+        "12345"
+    );
+    assert!(record_path.exists(), "cancel must keep the tracked record");
+    assert!(service_log.exists(), "cancel must keep service logs");
+
+    let logs = run_cli(
+        tmpdir.path(),
+        &[
+            "logs",
+            "-f",
+            compose.to_str().expect("path"),
+            "--job-id",
+            "12345",
+        ],
+    );
+    assert_success(&logs);
+    assert!(stdout_text(&logs).contains("hello from app"));
+
+    let cancel_json = run_cli(
+        tmpdir.path(),
+        &[
+            "cancel",
+            "-f",
+            compose.to_str().expect("path"),
+            "--job-id",
+            "12345",
+            "--scancel-bin",
+            scancel.to_str().expect("path"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&cancel_json);
+    let payload: Value = serde_json::from_str(&stdout_text(&cancel_json)).expect("cancel json");
+    assert_eq!(payload["tracking_removed"], Value::from(false));
+    assert!(record_path.exists());
+
+    // `down` is the destructive teardown: it removes tracked metadata and logs.
+    let down = run_cli(
+        tmpdir.path(),
+        &[
+            "down",
+            "-f",
+            compose.to_str().expect("path"),
+            "--job-id",
+            "12345",
+            "--scancel-bin",
+            scancel.to_str().expect("path"),
+        ],
+    );
+    assert_success(&down);
+    assert!(stdout_text(&down).contains("removed tracked metadata"));
+    assert!(!record_path.exists(), "down must remove the tracked record");
+    assert!(
+        !tmpdir.path().join(".hpc-compose/12345").exists(),
+        "down must remove the runtime root and logs"
+    );
+    let logs_after = run_cli(
+        tmpdir.path(),
+        &[
+            "logs",
+            "-f",
+            compose.to_str().expect("path"),
+            "--job-id",
+            "12345",
+        ],
+    );
+    assert_failure(&logs_after);
+}
+
+#[test]
+fn cancel_untracked_job_id_requires_yes_without_a_terminal() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache_root = safe_cache_dir();
+    let compose = write_prepare_compose(tmpdir.path(), cache_root.path());
+    let scancel_log = tmpdir.path().join("scancel.log");
+    let scancel = write_fake_scancel(tmpdir.path(), &scancel_log, true);
+    for command in ["cancel", "down"] {
+        let output = run_cli(
+            tmpdir.path(),
+            &[
+                command,
+                "-f",
+                compose.to_str().expect("path"),
+                "--job-id",
+                "424242",
+                "--scancel-bin",
+                scancel.to_str().expect("path"),
+            ],
+        );
+        assert_eq!(output.status.code(), Some(2), "{command}");
+        let stderr = stderr_text(&output);
+        // The diagnostic renderer may wrap long lines; compare on words.
+        let words = stderr
+            .replace('│', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(words.contains("requires --yes"), "{command}: {stderr}");
+        assert!(
+            words.contains("untracked job 424242"),
+            "{command}: {stderr}"
+        );
+        assert!(
+            words.contains("tracked metadata: not found"),
+            "{command} preview should explain why it prompts: {stderr}"
+        );
+        assert!(stdout_text(&output).is_empty(), "{command}");
+    }
+    assert!(
+        !scancel_log.exists(),
+        "an unconfirmed untracked job id must never reach scancel"
+    );
+}
+
+fn write_notebook_fake_sbatch(root: &Path, write_ready_log: bool) -> PathBuf {
+    let log_dir = root.join(".hpc-compose/12345/logs");
+    let log_path = log_dir.join(log_file_name_for_service("notebook"));
+    let sbatch = root.join("sbatch-notebook");
+    let ready = if write_ready_log {
+        format!(
+            "printf '[I] Jupyter Server is running at http://127.0.0.1:8888/lab?token=testtoken\\n' > '{}'\n",
+            log_path.display()
+        )
+    } else {
+        String::new()
+    };
+    write_script(
+        &sbatch,
+        &format!(
+            "#!/bin/bash\nset -euo pipefail\nmkdir -p '{}'\n{ready}echo 'Submitted batch job 12345'\n",
+            log_dir.display()
+        ),
+    );
+    sbatch
+}
+
+fn notebook_submit_args<'a>(
+    local_image: &'a str,
+    sbatch: &'a str,
+    squeue: &'a str,
+    sacct: &'a str,
+) -> Vec<&'a str> {
+    vec![
+        "notebook",
+        "--kind",
+        "jupyter",
+        "--image",
+        local_image,
+        "--token",
+        "testtoken",
+        "--skip-prepare",
+        "--no-preflight",
+        "--timeout",
+        "60s",
+        "--sbatch-bin",
+        sbatch,
+        "--squeue-bin",
+        squeue,
+        "--sacct-bin",
+        sacct,
+    ]
+}
+
+#[test]
+fn notebook_format_json_keeps_stdout_a_single_json_document() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let local_image = root.join("local.sqsh");
+    fs::write(&local_image, "sqsh").expect("image");
+    let squeue_state = root.join("squeue.state");
+    let sacct_state = root.join("sacct.state");
+    fs::write(&squeue_state, "RUNNING\n").expect("squeue state");
+    fs::write(&sacct_state, "RUNNING\n").expect("sacct state");
+    let squeue = write_fake_squeue(root, &squeue_state);
+    let sacct = write_fake_sacct(root, &sacct_state);
+    let sbatch = write_notebook_fake_sbatch(root, true);
+
+    let mut args = notebook_submit_args(
+        local_image.to_str().expect("path"),
+        sbatch.to_str().expect("path"),
+        squeue.to_str().expect("path"),
+        sacct.to_str().expect("path"),
+    );
+    args.extend(["--format", "json"]);
+    let output = run_cli(root, &args);
+    assert_success(&output);
+    let stdout = stdout_text(&output);
+    let payload: Value = serde_json::from_str(&stdout).unwrap_or_else(|err| {
+        panic!("stdout must be exactly one JSON document ({err}):\n{stdout}")
+    });
+    assert_eq!(payload["job_id"], Value::from("12345"));
+    // Follow-ups target this notebook's job, not whatever becomes latest.
+    let next_commands = payload["next_commands"].as_array().expect("next_commands");
+    assert_eq!(next_commands.len(), 2, "{payload}");
+    for (command, verb) in next_commands.iter().zip(["status", "cancel"]) {
+        let command = command.as_str().expect("command");
+        assert!(
+            command.starts_with(&format!("hpc-compose {verb} -f ")),
+            "{command}"
+        );
+        assert!(command.ends_with(" --job-id 12345"), "{command}");
+    }
+    let stderr = stderr_text(&output);
+    assert!(
+        !stderr.contains("waiting for job") && !stderr.contains("queue state:"),
+        "--format json must not emit human queue progress: {stderr}"
+    );
+}
+
+#[test]
+fn notebook_text_output_pins_status_and_stop_to_the_job_id() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let local_image = root.join("local.sqsh");
+    fs::write(&local_image, "sqsh").expect("image");
+    let squeue_state = root.join("squeue.state");
+    let sacct_state = root.join("sacct.state");
+    fs::write(&squeue_state, "RUNNING\n").expect("squeue state");
+    fs::write(&sacct_state, "RUNNING\n").expect("sacct state");
+    let squeue = write_fake_squeue(root, &squeue_state);
+    let sacct = write_fake_sacct(root, &sacct_state);
+    let sbatch = write_notebook_fake_sbatch(root, true);
+
+    let output = run_cli_with_env(
+        root,
+        &notebook_submit_args(
+            local_image.to_str().expect("path"),
+            sbatch.to_str().expect("path"),
+            squeue.to_str().expect("path"),
+            sacct.to_str().expect("path"),
+        ),
+        &[("TERM", "dumb"), ("NO_COLOR", "1")],
+    );
+    assert_success(&output);
+    let stdout = stdout_text(&output);
+    let line = |label: &str| {
+        stdout
+            .lines()
+            .find(|line| line.trim_start().starts_with(label))
+            .unwrap_or_else(|| panic!("missing {label} line:\n{stdout}"))
+            .to_string()
+    };
+    let status = line("Status:");
+    let stop = line("Stop:");
+    assert!(status.contains("hpc-compose status -f "), "{status}");
+    assert!(status.ends_with(" --job-id 12345"), "{status}");
+    assert!(stop.contains("hpc-compose cancel -f "), "{stop}");
+    assert!(stop.ends_with(" --job-id 12345"), "{stop}");
+}
+
+#[test]
+fn notebook_failure_report_redacts_the_token_from_log_tails() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let local_image = root.join("local.sqsh");
+    fs::write(&local_image, "sqsh").expect("image");
+    let squeue_state = root.join("squeue.state");
+    let sacct_state = root.join("sacct.state");
+    fs::write(&squeue_state, "NONE\n").expect("squeue state");
+    fs::write(&sacct_state, "FAILED\n").expect("sacct state");
+    let squeue = write_fake_squeue(root, &squeue_state);
+    let sacct = write_fake_sacct(root, &sacct_state);
+    // The server printed its tokenized URL before the job failed.
+    let sbatch = write_notebook_fake_sbatch(root, true);
+
+    let output = run_cli(
+        root,
+        &notebook_submit_args(
+            local_image.to_str().expect("path"),
+            sbatch.to_str().expect("path"),
+            squeue.to_str().expect("path"),
+            sacct.to_str().expect("path"),
+        ),
+    );
+    assert_failure(&output);
+    let stderr = stderr_text(&output);
+    assert!(
+        stderr.contains("ended with scheduler state FAILED"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("lab?token=<redacted>"), "{stderr}");
+    assert!(!stderr.contains("testtoken"), "{stderr}");
+}
+
+#[test]
+fn notebook_format_json_ctrl_c_in_queue_keeps_stderr_ndjson() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let local_image = root.join("local.sqsh");
+    fs::write(&local_image, "sqsh").expect("image");
+    let squeue_state = root.join("squeue.state");
+    let sacct_state = root.join("sacct.state");
+    fs::write(&squeue_state, "STATE=PENDING\nREASON=Priority\n").expect("squeue state");
+    let real_squeue = write_fake_squeue(root, &squeue_state);
+    let polled = root.join("queue-polled");
+    let squeue = root.join("squeue-marker");
+    write_script(
+        &squeue,
+        &format!(
+            "#!/bin/bash\n: > '{}'\nexec '{}' \"$@\"\n",
+            polled.display(),
+            real_squeue.display()
+        ),
+    );
+    let sacct = write_fake_sacct(root, &sacct_state);
+    let sbatch = write_notebook_fake_sbatch(root, false);
+
+    let mut args = notebook_submit_args(
+        local_image.to_str().expect("path"),
+        sbatch.to_str().expect("path"),
+        squeue.to_str().expect("path"),
+        sacct.to_str().expect("path"),
+    );
+    args.extend(["--format", "json"]);
+    let run = run_cli_and_interrupt_when(
+        root,
+        &args,
+        &[("HPC_COMPOSE_INTERNAL_POLL_MS", "40")],
+        |_, _| polled.exists(),
+        Duration::from_secs(20),
+    );
+    assert_eq!(run.code, Some(130), "stderr:\n{}", run.stderr);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    // Strictly NDJSON: no blank lines and no human detach summary.
+    let objects = run
+        .stderr
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line)
+                .unwrap_or_else(|err| panic!("stderr line is not JSON ({err}): {line:?}"))
+        })
+        .collect::<Vec<_>>();
+    let error = objects.last().expect("final error object");
+    assert_eq!(error["code"], Value::from("hpc_compose::interrupted"));
+    assert_eq!(error["exit_code"], Value::from(130));
+    let message = error["message"].as_str().expect("message");
+    assert!(
+        message.contains("interrupted during queue wait"),
+        "{message}"
+    );
+    assert!(message.contains("hpc-compose cancel -f "), "{message}");
+    assert!(message.contains("--job-id 12345"), "{message}");
+}
+
+#[test]
+fn notebook_fails_fast_when_the_job_already_failed() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let local_image = root.join("local.sqsh");
+    fs::write(&local_image, "sqsh").expect("image");
+    let squeue_state = root.join("squeue.state");
+    let sacct_state = root.join("sacct.state");
+    fs::write(&squeue_state, "NONE\n").expect("squeue state");
+    fs::write(&sacct_state, "FAILED\n").expect("sacct state");
+    let squeue = write_fake_squeue(root, &squeue_state);
+    let sacct = write_fake_sacct(root, &sacct_state);
+    let sbatch = write_notebook_fake_sbatch(root, false);
+
+    let started = std::time::Instant::now();
+    let output = run_cli(
+        root,
+        &notebook_submit_args(
+            local_image.to_str().expect("path"),
+            sbatch.to_str().expect("path"),
+            squeue.to_str().expect("path"),
+            sacct.to_str().expect("path"),
+        ),
+    );
+    assert_failure(&output);
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "a FAILED job must not wait for the 60s readiness timeout"
+    );
+    let stderr = stderr_text(&output);
+    assert!(
+        stderr.contains("ended with scheduler state FAILED"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn notebook_readiness_wait_aborts_when_the_running_job_crashes() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let local_image = root.join("local.sqsh");
+    fs::write(&local_image, "sqsh").expect("image");
+    let squeue_state = root.join("squeue.state");
+    let sacct_state = root.join("sacct.state");
+    fs::write(&squeue_state, "RUNNING\n").expect("squeue state");
+    fs::write(&sacct_state, "FAILED\n").expect("sacct state");
+    let real_squeue = write_fake_squeue(root, &squeue_state);
+    // RUNNING for the queue-start wait, then gone from the queue so sacct
+    // reports the crash while the readiness gate is polling the log.
+    let counter = root.join("squeue.count");
+    let squeue = root.join("squeue-crash");
+    write_script(
+        &squeue,
+        &format!(
+            r#"#!/bin/bash
+set -euo pipefail
+count="$(cat '{counter}' 2>/dev/null || echo 0)"
+count=$((count + 1))
+printf '%s\n' "$count" > '{counter}'
+if (( count > 1 )); then
+  printf 'NONE\n' > '{state}'
+fi
+exec '{real}' "$@"
+"#,
+            counter = counter.display(),
+            state = squeue_state.display(),
+            real = real_squeue.display(),
+        ),
+    );
+    let sacct = write_fake_sacct(root, &sacct_state);
+    let sbatch = write_notebook_fake_sbatch(root, false);
+
+    let started = std::time::Instant::now();
+    let output = run_cli(
+        root,
+        &notebook_submit_args(
+            local_image.to_str().expect("path"),
+            sbatch.to_str().expect("path"),
+            squeue.to_str().expect("path"),
+            sacct.to_str().expect("path"),
+        ),
+    );
+    assert_failure(&output);
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "a crashed job must not wait for the 60s readiness timeout"
+    );
+    let stderr = stderr_text(&output);
+    assert!(
+        stderr.contains("ended with scheduler state FAILED"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("hpc-compose logs"), "{stderr}");
 }

@@ -156,7 +156,7 @@ fn up_remote_dry_run_is_static_and_does_not_ssh_or_rsync() {
         &[("HOME", root.to_str().expect("home"))],
     );
     assert_success(&output);
-    assert!(stdout_text(&output).contains("dry run: skipping sbatch submission"));
+    assert!(stdout_text(&output).contains("Dry run: script rendered, sbatch submission skipped"));
     assert!(
         !ssh_log.exists(),
         "remote dry-run must not open ssh; log:\n{}",
@@ -320,6 +320,143 @@ fn remote_followup_forwards_pull_command() {
     );
 }
 
+/// Shared setup for follow-up tests: fake ssh/rsync wired through settings and
+/// a probe rule reporting a usable remote binary.
+fn followup_fixture(root: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let compose = write_remote_compose(root);
+    let ssh_log = root.join("ssh.log");
+    let rules = root.join("ssh-rules");
+    let ssh = write_fake_ssh(root, &ssh_log, &rules);
+    let rsync = write_fake_rsync(root, &root.join("rsync.log"));
+    write_remote_settings(root, &ssh, &rsync);
+    write_ssh_rule(
+        &rules,
+        "20-probe",
+        "--version",
+        0,
+        "hpc-compose\thpc-compose 999.0.0\n",
+    );
+    (compose, ssh_log)
+}
+
+#[test]
+fn remote_cancel_and_down_confirm_locally_before_any_ssh() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = &fs::canonicalize(tmpdir.path()).expect("canonicalize tmpdir");
+    let root = root.as_path();
+    let (compose, ssh_log) = followup_fixture(root);
+    let home = [("HOME", root.to_str().expect("home"))];
+
+    // Without a terminal and without --yes, the laptop-side confirmation
+    // refuses before opening any SSH connection.
+    for command in ["cancel", "down"] {
+        let output = run_cli_with_env(
+            root,
+            &[
+                command,
+                "--remote=fakehost",
+                "-f",
+                compose.to_str().expect("path"),
+                "--job-id",
+                "42",
+            ],
+            &home,
+        );
+        assert_eq!(output.status.code(), Some(2), "{command}");
+        assert!(
+            stderr_text(&output).contains("--yes"),
+            "{command}: {}",
+            stderr_text(&output)
+        );
+        assert!(
+            !ssh_log.exists(),
+            "{command} must not ssh before confirming"
+        );
+    }
+
+    // Confirmed with -y: the delegated command carries the confirmation, so
+    // the login node never prompts over a terminal-less SSH session.
+    let output = run_cli_with_env(
+        root,
+        &[
+            "cancel",
+            "--remote=fakehost",
+            "-f",
+            compose.to_str().expect("path"),
+            "--job-id",
+            "42",
+            "-y",
+        ],
+        &home,
+    );
+    assert_success(&output);
+    let ssh_recorded = fs::read_to_string(&ssh_log).expect("ssh log");
+    let delegated = ssh_recorded
+        .lines()
+        .find(|line| line.contains("'cancel'"))
+        .expect("delegated cancel");
+    assert!(delegated.contains("'--job-id' '42'"), "{delegated}");
+    assert!(delegated.contains("'-y'"), "{delegated}");
+    assert!(!delegated.contains("--remote"), "{delegated}");
+    assert!(
+        !delegated.contains("'--yes'"),
+        "no duplicate confirmation: {delegated}"
+    );
+}
+
+#[test]
+fn remote_watch_streams_in_line_mode_and_debug_is_delegated() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = &fs::canonicalize(tmpdir.path()).expect("canonicalize tmpdir");
+    let root = root.as_path();
+    let (compose, ssh_log) = followup_fixture(root);
+    let home = [("HOME", root.to_str().expect("home"))];
+    let compose = compose.to_str().expect("path");
+
+    // The alternate-screen TUI cannot be relayed over SSH.
+    let tui = run_cli_with_env(
+        root,
+        &[
+            "watch",
+            "--remote=fakehost",
+            "-f",
+            compose,
+            "--watch-mode",
+            "tui",
+        ],
+        &home,
+    );
+    assert_eq!(tui.status.code(), Some(2));
+    assert!(
+        stderr_text(&tui).contains("--watch-mode tui"),
+        "{}",
+        stderr_text(&tui)
+    );
+    assert!(!ssh_log.exists(), "rejected watch must not ssh");
+
+    let watch = run_cli_with_env(root, &["watch", "--remote=fakehost", "-f", compose], &home);
+    assert_success(&watch);
+    let debug = run_cli_with_env(
+        root,
+        &["debug", "--remote=fakehost", "-f", compose, "--lines", "20"],
+        &home,
+    );
+    assert_success(&debug);
+
+    let ssh_recorded = fs::read_to_string(&ssh_log).expect("ssh log");
+    let watch_line = ssh_recorded
+        .lines()
+        .find(|line| line.contains("'watch'"))
+        .expect("delegated watch");
+    assert!(watch_line.contains("'--watch-mode' 'line'"), "{watch_line}");
+    let debug_line = ssh_recorded
+        .lines()
+        .find(|line| line.contains("'debug'"))
+        .expect("delegated debug");
+    assert!(debug_line.contains("'--lines' '20'"), "{debug_line}");
+    assert!(!ssh_recorded.contains("--remote"), "{ssh_recorded}");
+}
+
 #[test]
 fn up_remote_surfaces_ssh_failure() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
@@ -364,5 +501,110 @@ fn up_remote_surfaces_ssh_failure() {
     assert!(
         !rsync_log.exists(),
         "rsync should not run once the ssh staging step failed"
+    );
+}
+
+/// Fake rsync whose `--dry-run` preview reports a login-node file that the live
+/// `--delete` sync would remove.
+fn write_fake_rsync_reporting_deletion(
+    tmpdir: &std::path::Path,
+    log_path: &std::path::Path,
+) -> std::path::PathBuf {
+    let path = tmpdir.join("rsync-deleting");
+    write_script(
+        &path,
+        &format!(
+            r#"#!/bin/bash
+printf '%s\n' "$*" >> '{log}'
+for arg in "$@"; do
+  if [ "$arg" = "--dry-run" ]; then
+    printf '*deleting   results/12345/metrics.json\n'
+    printf '<f+++++++++ compose.yaml\n'
+    exit 0
+  fi
+done
+exit 0
+"#,
+            log = log_path.display(),
+        ),
+    );
+    path
+}
+
+fn write_remote_ssh_rules(rules: &std::path::Path) {
+    write_ssh_rule(rules, "10-mkdir", "mkdir -p", 0, "");
+    write_ssh_rule(
+        rules,
+        "20-probe",
+        "--version",
+        0,
+        "hpc-compose\thpc-compose 999.0.0\n",
+    );
+    write_ssh_rule(rules, "30-up", "up -f", 0, "Submitted batch job 12345\n");
+}
+
+#[test]
+fn up_remote_requires_confirmation_before_rsync_deletes_login_node_files() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = &fs::canonicalize(tmpdir.path()).expect("canonicalize tmpdir");
+    let root = root.as_path();
+    let compose = write_remote_compose(root);
+    let ssh_log = root.join("ssh.log");
+    let rsync_log = root.join("rsync.log");
+    let rules = root.join("ssh-rules");
+    let ssh = write_fake_ssh(root, &ssh_log, &rules);
+    let rsync = write_fake_rsync_reporting_deletion(root, &rsync_log);
+    write_remote_settings(root, &ssh, &rsync);
+    write_remote_ssh_rules(&rules);
+
+    let output = run_cli_with_env(
+        root,
+        &[
+            "up",
+            "--remote=fakehost",
+            "-f",
+            compose.to_str().expect("path"),
+        ],
+        &[("HOME", root.to_str().expect("home"))],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "non-interactive deletion without --yes is a usage error; stderr:\n{}",
+        stderr_text(&output)
+    );
+    let stderr = stderr_text(&output);
+    assert!(stderr.contains("results/12345/metrics.json"), "{stderr}");
+    let rsync_calls = fs::read_to_string(&rsync_log).expect("rsync log");
+    assert_eq!(
+        rsync_calls.lines().count(),
+        1,
+        "only the dry-run preview may run; log:\n{rsync_calls}"
+    );
+    assert!(rsync_calls.contains("--dry-run --itemize-changes"));
+    assert!(
+        !fs::read_to_string(&ssh_log)
+            .unwrap_or_default()
+            .contains("up -f"),
+        "nothing may be delegated after the sync was refused"
+    );
+
+    let confirmed = run_cli_with_env(
+        root,
+        &[
+            "up",
+            "--remote=fakehost",
+            "--yes",
+            "-f",
+            compose.to_str().expect("path"),
+        ],
+        &[("HOME", root.to_str().expect("home"))],
+    );
+    assert_success(&confirmed);
+    let rsync_calls = fs::read_to_string(&rsync_log).expect("rsync log");
+    let live_sync = rsync_calls.lines().last().expect("live sync");
+    assert!(
+        live_sync.contains("--delete") && !live_sync.contains("--dry-run"),
+        "--yes must run the live sync after the preview; log:\n{rsync_calls}"
     );
 }

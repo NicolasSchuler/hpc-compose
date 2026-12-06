@@ -30,6 +30,23 @@ pub(super) struct SharedFsProbeOutcome {
     pub(super) available_bytes: Option<u64>,
 }
 
+/// Observes active filesystem probes so the command layer can render
+/// progress (`crate::progress::FsProbeProgress`) without `preflight`
+/// depending on terminal output. Every method defaults to a no-op.
+pub(crate) trait FsProbeReporter {
+    /// Probe `index` (1-based) of `total` started for `label` at `path`.
+    fn probe_started(&self, _index: usize, _total: usize, _label: &str, _path: &Path) {}
+    /// Slurm accepted the probe job.
+    fn probe_submitted(&self, _job_id: &str) {}
+    /// Called on every poll while the probe waits for its compute-side result.
+    fn probe_waiting(&self) {}
+}
+
+/// Reporter used when nobody renders probe progress.
+pub(crate) struct NoopFsProbeReporter;
+
+impl FsProbeReporter for NoopFsProbeReporter {}
+
 #[derive(Debug)]
 struct SharedFsProbeSubmitError {
     detail: String,
@@ -113,6 +130,7 @@ pub(super) fn run_shared_fs_probe(
     sbatch_bin: &str,
     scancel_bin: &str,
     timeout: Duration,
+    reporter: &dyn FsProbeReporter,
 ) -> std::result::Result<SharedFsProbeOutcome, String> {
     fs::create_dir_all(&target.path).map_err(|err| {
         format!(
@@ -176,7 +194,16 @@ pub(super) fn run_shared_fs_probe(
         }
     };
 
+    reporter.probe_submitted(&job_id);
+
     while !result_path.exists() {
+        if crate::interrupt::is_interrupted() {
+            let mut message = format!("interrupted while waiting for probe job {job_id}");
+            append_probe_cancellation(&mut message, scancel_bin, &job_id);
+            message.push_str(&format!("; probe files left at {}", probe_root.display()));
+            return Err(message);
+        }
+        reporter.probe_waiting();
         if Instant::now() >= deadline {
             let mut message = format!(
                 "shared filesystem probe job {job_id} timed out after {:.1}s",
@@ -309,14 +336,14 @@ fn append_probe_cancellation(message: &mut String, scancel_bin: &str, job_id: &s
         }
         Ok(output) => {
             message.push_str(&format!(
-                "; failed to cancel submitted job {job_id}: scancel exited with {}{}",
+                "; failed to cancel submitted job {job_id}: scancel exited with {}{}; cancel it manually with `scancel {job_id}`",
                 output.status,
                 format_probe_output_detail("stderr", &output.stderr)
             ));
         }
         Err(err) => {
             message.push_str(&format!(
-                "; failed to cancel submitted job {job_id}: {}",
+                "; failed to cancel submitted job {job_id}: {}; cancel it manually with `scancel {job_id}`",
                 err.detail()
             ));
         }
@@ -599,6 +626,7 @@ mv "$tmp_result" "$RESULT"
             sbatch.to_str().expect("path"),
             "scancel",
             PROBE_TEST_TIMEOUT,
+            &NoopFsProbeReporter,
         )
         .expect("probe should pass");
 
@@ -648,6 +676,7 @@ mv "$tmp_result" "$RESULT"
             sbatch.to_str().expect("path"),
             scancel.to_str().expect("path"),
             FAST_NO_RESULT_TIMEOUT,
+            &NoopFsProbeReporter,
         )
         .expect_err("a submitted probe without a result must time out");
 
@@ -676,6 +705,42 @@ mv "$tmp_result" "$RESULT"
 
     #[cfg(unix)]
     #[test]
+    fn probe_cancellation_claims_success_only_when_scancel_succeeds() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let failing = tmpdir.path().join("scancel-fail");
+        write_fake_binary(
+            &failing,
+            "#!/bin/bash\necho 'permission denied' >&2\nexit 1\n",
+        );
+        let mut failed = "interrupted while waiting for probe job 77".to_string();
+        append_probe_cancellation(&mut failed, failing.to_str().expect("path"), "77");
+        assert!(!failed.contains("canceled submitted job"), "{failed}");
+        assert!(
+            failed.contains("failed to cancel submitted job 77"),
+            "{failed}"
+        );
+        assert!(failed.contains("permission denied"), "{failed}");
+        assert!(
+            failed.ends_with("cancel it manually with `scancel 77`"),
+            "{failed}"
+        );
+
+        let mut missing = String::new();
+        append_probe_cancellation(&mut missing, "/definitely/missing-scancel", "78");
+        assert!(
+            missing.ends_with("cancel it manually with `scancel 78`"),
+            "{missing}"
+        );
+
+        let succeeding = tmpdir.path().join("scancel-ok");
+        write_fake_binary(&succeeding, "#!/bin/bash\nexit 0\n");
+        let mut cancelled = String::new();
+        append_probe_cancellation(&mut cancelled, succeeding.to_str().expect("path"), "79");
+        assert_eq!(cancelled, "; canceled submitted job 79");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn shared_fs_probe_preserves_compute_report_and_evidence_on_failure() {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let target = SharedFsProbeTarget {
@@ -700,6 +765,7 @@ echo "777;test-cluster"
             sbatch.to_str().expect("path"),
             "scancel",
             PROBE_TEST_TIMEOUT,
+            &NoopFsProbeReporter,
         )
         .expect_err("compute-side probe failure must be reported");
 
@@ -747,6 +813,7 @@ echo "777;test-cluster"
             sbatch.to_str().expect("path"),
             scancel.to_str().expect("path"),
             FAST_HANG_TIMEOUT,
+            &NoopFsProbeReporter,
         )
         .expect_err("hung scheduler probe must time out");
         let elapsed = started.elapsed();
@@ -818,6 +885,7 @@ echo "777;test-cluster"
             sbatch.to_str().expect("path"),
             scancel.to_str().expect("path"),
             PROBE_TEST_TIMEOUT,
+            &NoopFsProbeReporter,
         )
         .expect_err("oversized submit output must fail safely");
 

@@ -107,6 +107,7 @@ fn prepare_container_runtime_plan<B: ContainerPrepareBackend>(
                         &base_cache_key,
                         options.force_rebuild,
                         &mut refreshed_base_images,
+                        reporter,
                         |staging| backend.import_base_image(service, remote, staging, reporter),
                     )?;
                     result.base_image = Some(ArtifactStatus {
@@ -134,6 +135,7 @@ fn prepare_container_runtime_plan<B: ContainerPrepareBackend>(
             if !is_local {
                 touch_manifest(&service.runtime_image)?;
             }
+            report_settled_runtime_image(reporter, &result);
             summary.services.push(result);
             continue;
         };
@@ -144,12 +146,26 @@ fn prepare_container_runtime_plan<B: ContainerPrepareBackend>(
             prepare,
             &prepared_cache_key,
             options.force_rebuild,
+            reporter,
             |staging| backend.build_prepared_image(service, prepare, staging, reporter),
         )?;
+        report_settled_runtime_image(reporter, &result);
         summary.services.push(result);
     }
 
     Ok(summary)
+}
+
+/// Tells the reporter as soon as a service's final runtime artifact was built or
+/// came straight from the cache, so live progress marks it done without waiting
+/// for the summary and never blames it for a later service's failure. Local
+/// images used as-is need no image work and report nothing.
+fn report_settled_runtime_image(reporter: &dyn PrepareReporter, result: &ServicePrepareResult) {
+    match result.runtime_image.action {
+        ArtifactAction::Built => reporter.step_completed(&result.service_name),
+        ArtifactAction::Reused => reporter.step_reused(&result.service_name),
+        ArtifactAction::Present => {}
+    }
 }
 
 fn prepare_host_runtime_plan(plan: &RuntimePlan) -> Result<PrepareSummary> {

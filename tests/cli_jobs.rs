@@ -84,8 +84,18 @@ fn jobs_list_scans_repo_tree_and_recovers_latest_when_pointer_is_missing() {
     let text = run_cli(tmpdir.path(), &["jobs", "list"]);
     assert_success(&text);
     let text_stdout = stdout_text(&text);
-    assert!(text_stdout.contains("* 22222"));
-    assert!(text_stdout.contains("* 33333"));
+    assert!(latest_row(&text_stdout, "22222").is_some(), "{text_stdout}");
+    assert!(latest_row(&text_stdout, "33333").is_some(), "{text_stdout}");
+    assert!(latest_row(&text_stdout, "11111").is_none(), "{text_stdout}");
+    assert!(
+        has_normalized_line(&text_stdout, "JOB KIND COMPOSE AGE SUBMIT DIR RUNTIME"),
+        "{text_stdout}"
+    );
+
+    // Bare `jobs` is the same listing as `jobs list`.
+    let bare = run_cli(tmpdir.path(), &["jobs"]);
+    assert_success(&bare);
+    assert_eq!(stdout_text(&bare), text_stdout);
 
     let json = run_cli(tmpdir.path(), &["jobs", "list", "--format", "json"]);
     assert_success(&json);
@@ -152,9 +162,11 @@ fn jobs_list_marks_latest_independently_by_submission_kind() {
     let text = run_cli(tmpdir.path(), &["jobs", "list"]);
     assert_success(&text);
     let stdout = stdout_text(&text);
-    assert!(stdout.contains("* 10002 kind=main"));
-    assert!(stdout.contains("* 20001 kind=run"));
-    assert!(stdout.contains("* 30001 kind=notebook"));
+    for (job_id, kind) in [("10002", "main"), ("20001", "run"), ("30001", "notebook")] {
+        let row = latest_row(&stdout, job_id).unwrap_or_else(|| panic!("{job_id}:\n{stdout}"));
+        assert!(row.contains(&format!(" {job_id} {kind} ")), "{row}");
+    }
+    assert!(latest_row(&stdout, "10001").is_none(), "{stdout}");
 }
 
 #[test]
@@ -222,9 +234,14 @@ fn jobs_list_reports_legacy_runtime_root_and_disk_usage() {
     let text = run_cli(&project, &["jobs", "list", "--disk-usage"]);
     assert_success(&text);
     let stdout = stdout_text(&text);
-    assert!(stdout.contains("* 55556"));
-    assert!(stdout.contains("runtime=legacy"));
-    assert!(stdout.contains("size="));
+    let row = latest_row(&stdout, "55556").unwrap_or_else(|| panic!("{stdout}"));
+    assert!(row.contains(" legacy "), "{row}");
+    assert!(row.ends_with(" B") || row.ends_with("iB"), "{row}");
+    assert!(
+        normalized_lines(&stdout)
+            .iter()
+            .any(|line| line.ends_with(" RUNTIME DISK"))
+    );
 }
 
 #[test]
@@ -247,10 +264,71 @@ fn jobs_list_reports_disk_usage_in_text_when_requested() {
     let text = run_cli(&project, &["jobs", "list", "--disk-usage"]);
     assert_success(&text);
     let stdout = stdout_text(&text);
-    assert!(stdout.contains("scan root:"));
-    assert!(stdout.contains("* 55555"));
-    assert!(stdout.contains("runtime=runtime"));
-    assert!(stdout.contains("size="));
+    assert!(stdout.starts_with("Tracked jobs in "), "{stdout}");
+    let row = latest_row(&stdout, "55555").unwrap_or_else(|| panic!("{stdout}"));
+    assert!(row.contains(" runtime "), "{row}");
+    assert!(row.ends_with(" B") || row.ends_with("iB"), "{row}");
+}
+
+#[test]
+fn jobs_list_colors_only_when_the_policy_allows_it() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    fs::create_dir_all(tmpdir.path().join(".git")).expect("git root");
+
+    let cache_root = safe_cache_dir();
+    let cache_dir = cache_root.path().to_path_buf();
+    let project = tmpdir.path().join("project");
+    fs::create_dir_all(&project).expect("project");
+    let compose = write_prepare_compose(&project, &cache_dir);
+    write_record(&compose, &tmpdir.path().join("submit"), "55557", 50);
+
+    let forced = run_cli(&project, &["--color", "always", "jobs", "list"]);
+    assert_success(&forced);
+    let forced_stdout = stdout_text(&forced);
+    assert!(forced_stdout.contains("\u{1b}["), "{forced_stdout:?}");
+    // ANSI never shifts columns: stripped output parses like the plain table.
+    let stripped = strip_ansi_codes(&forced_stdout);
+    assert!(
+        has_normalized_line(&stripped, "JOB KIND COMPOSE AGE SUBMIT DIR RUNTIME"),
+        "{stripped}"
+    );
+    assert!(latest_row(&stripped, "55557").is_some(), "{stripped}");
+
+    for args in [
+        &["--color", "never", "jobs", "list"][..],
+        &["jobs", "list"][..],
+    ] {
+        // `auto` on a pipe stays plain unless color is forced by the env.
+        let plain = run_cli_with_env(&project, args, &[("CLICOLOR_FORCE", "0")]);
+        assert_success(&plain);
+        let plain_stdout = stdout_text(&plain);
+        assert!(
+            !plain_stdout.contains('\u{1b}'),
+            "{args:?}: {plain_stdout:?}"
+        );
+        assert!(
+            latest_row(&plain_stdout, "55557").is_some(),
+            "{plain_stdout}"
+        );
+    }
+}
+
+/// Removes SGR escape sequences (`ESC [ ... m`).
+fn strip_ansi_codes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' && chars.peek() == Some(&'[') {
+            for next in chars.by_ref() {
+                if next == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 #[test]
@@ -412,4 +490,13 @@ fn jobs_list_ignores_latest_pointer_to_missing_record() {
         .expect("newer job");
     assert_eq!(older_job["is_latest"], Value::from(false));
     assert_eq!(newer_job["is_latest"], Value::from(true));
+}
+
+/// The whitespace-normalized `jobs list` row for `job_id` when it carries the
+/// latest marker (`●` on UTF-8 terminals, `*` otherwise).
+fn latest_row(text: &str, job_id: &str) -> Option<String> {
+    normalized_lines(text).into_iter().find(|line| {
+        line.starts_with(&format!("\u{25cf} {job_id} "))
+            || line.starts_with(&format!("* {job_id} "))
+    })
 }

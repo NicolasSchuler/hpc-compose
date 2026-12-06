@@ -9,12 +9,19 @@ mod storage;
 mod tools;
 
 pub(crate) use options::Options;
+pub(crate) use shared_fs_probe::{FsProbeReporter, NoopFsProbeReporter};
 
 use crate::diagnostics::Report;
 use crate::runtime_plan::RuntimePlan;
 
-/// Runs login-node and cluster-profile preflight checks for a prepared runtime plan.
-pub(crate) fn run(plan: &RuntimePlan, options: &Options) -> Report {
+/// Runs login-node and cluster-profile preflight checks for a prepared runtime
+/// plan, reporting active filesystem probes (`--fs-probes`) to `reporter`
+/// ([`NoopFsProbeReporter`] when nobody renders them).
+pub(crate) fn run_with_fs_probe_reporter(
+    plan: &RuntimePlan,
+    options: &Options,
+    reporter: &dyn FsProbeReporter,
+) -> Report {
     let mut report = Report::default();
 
     tools::check_runtime_backend(&mut report, plan, options);
@@ -61,7 +68,7 @@ pub(crate) fn run(plan: &RuntimePlan, options: &Options) -> Report {
     storage::check_cache_dir_access(&mut report, &plan.cache_dir);
     storage::check_disk_space(&mut report, &plan.cache_dir);
     if options.fs_probes {
-        storage::check_shared_fs_probes(&mut report, plan, options);
+        storage::check_shared_fs_probes(&mut report, plan, options, reporter);
     }
     storage::check_local_and_mount_paths(&mut report, plan);
     storage::check_resume_path(&mut report, plan);

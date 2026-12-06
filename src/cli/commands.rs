@@ -9,27 +9,46 @@ use super::{
     RemoteInstallMode, SchemaKind, StatsOutputFormat, WatchMode,
 };
 
+/// Help heading for the flags every command accepts.
+pub(super) const GLOBAL_OPTIONS_HEADING: &str = "Global options";
+
+/// Top-level CLI. The root help layout (styles, the `Start here:` guide, and the
+/// described workflow groups) is attached by [`super::build_cli_command`], which
+/// every parser, completion generator, and manpage renderer goes through.
 #[derive(Debug, Parser)]
 #[command(
     author,
     version,
     about = "Compile a compose-like spec into a single Slurm job",
     long_about = "Compile a compose-like specification into one Slurm batch job that launches one or more services through Pyxis/Enroot, Apptainer, Singularity, or host runtime software inside a single allocation. Use plan for static authoring, up for the normal run, and debug for one-command triage.",
-    help_template = "{about-with-newline}\n{usage-heading} {usage}\n\n{options}\n\n{after-help}",
-    after_help = top_level_help()
+    arg_required_else_help = true
 )]
 pub struct Cli {
+    #[arg(
+        short = 'f',
+        long,
+        global = true,
+        env = "HPC_COMPOSE_FILE",
+        value_name = "FILE",
+        help_heading = GLOBAL_OPTIONS_HEADING,
+        help = FILE_ARG_HELP,
+        long_help = FILE_ARG_LONG_HELP
+    )]
+    pub file: Option<PathBuf>,
     #[arg(
         long,
         global = true,
         value_name = "WHEN",
+        help_heading = GLOBAL_OPTIONS_HEADING,
         help = "Controls colored output",
         default_value = "auto"
     )]
     pub color: ColorPolicy,
     #[arg(
+        short = 'q',
         long,
         global = true,
+        help_heading = GLOBAL_OPTIONS_HEADING,
         help = "Suppress progress indicators and non-essential labels"
     )]
     pub quiet: bool,
@@ -38,55 +57,88 @@ pub struct Cli {
         long,
         global = true,
         action = clap::ArgAction::Count,
+        help_heading = GLOBAL_OPTIONS_HEADING,
         help = "Increase diagnostic verbosity; repeat for debug-level logs"
     )]
     pub verbose: u8,
     #[arg(
         long,
         global = true,
+        help_heading = GLOBAL_OPTIONS_HEADING,
         help = "Enable debug-level diagnostics (equivalent to -vv unless RUST_LOG is set)"
     )]
     pub debug: bool,
     #[arg(
         long,
         global = true,
+        env = "HPC_COMPOSE_PROFILE",
         value_name = "NAME",
+        value_parser = clap::builder::NonEmptyStringValueParser::new(),
+        help_heading = GLOBAL_OPTIONS_HEADING,
         help = "Profile name to load from .hpc-compose/settings.toml"
     )]
     pub profile: Option<String>,
     #[arg(
         long,
         global = true,
+        env = "HPC_COMPOSE_SETTINGS_FILE",
         value_name = "PATH",
+        help_heading = GLOBAL_OPTIONS_HEADING,
         help = "Explicit settings file path; defaults to upward search for .hpc-compose/settings.toml"
     )]
     pub settings_file: Option<PathBuf>,
     #[arg(
         long,
         global = true,
-        help = "Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels"
+        env = "HPC_COMPOSE_OFFLINE",
+        value_parser = clap::builder::FalseyValueParser::new(),
+        help_heading = GLOBAL_OPTIONS_HEADING,
+        help = "Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels",
+        long_help = "Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels. Static authoring commands and explicit dry-run previews keep working. HPC_COMPOSE_OFFLINE accepts 1/true/yes/on (0, false, no, off, or empty disable it)."
     )]
     pub offline: bool,
+    /// True when `file` came from `HPC_COMPOSE_FILE` rather than `-f/--file`.
+    /// Commands that synthesize their own spec (`notebook`, `run --image`)
+    /// ignore an inherited environment default but still reject an explicit flag.
+    #[arg(skip)]
+    pub file_from_env: bool,
     #[command(subcommand)]
     pub command: Commands,
 }
 
 /// Common runtime launch flags shared across `up`, `test`, `dev`,
-/// `alloc`, and `run`.
+/// `alloc`, `run`, and `notebook`.
 #[derive(Debug, clap::Args)]
 pub struct RuntimeLaunchArgs {
     #[arg(
-        short = 'f',
         long,
-        value_name = "FILE",
-        help = FILE_ARG_HELP
+        help_heading = LAUNCH_HEADING,
+        help = "Keep failed preparation state on disk for later inspection"
     )]
-    pub file: Option<PathBuf>,
+    pub keep_failed_prep: bool,
+    #[arg(
+        long,
+        help_heading = LAUNCH_HEADING,
+        help = "Skip image import and prepare reuse checks"
+    )]
+    pub skip_prepare: bool,
+    #[arg(
+        long,
+        help_heading = LAUNCH_HEADING,
+        help = "Refresh imported and prepared artifacts before running"
+    )]
+    pub force_rebuild: bool,
+    #[arg(
+        long,
+        help_heading = LAUNCH_HEADING,
+        help = "Skip host and cluster preflight checks; up still reports static findings"
+    )]
+    pub no_preflight: bool,
     #[arg(
         long,
         value_name = "PATH",
         default_value = "enroot",
-        help_heading = "Tool overrides",
+        help_heading = TOOL_OVERRIDES_HEADING,
         help = "Path to the enroot executable"
     )]
     pub enroot_bin: String,
@@ -94,7 +146,7 @@ pub struct RuntimeLaunchArgs {
         long,
         value_name = "PATH",
         default_value = "apptainer",
-        help_heading = "Tool overrides",
+        help_heading = TOOL_OVERRIDES_HEADING,
         help = "Path to the apptainer executable"
     )]
     pub apptainer_bin: String,
@@ -102,7 +154,7 @@ pub struct RuntimeLaunchArgs {
         long,
         value_name = "PATH",
         default_value = "singularity",
-        help_heading = "Tool overrides",
+        help_heading = TOOL_OVERRIDES_HEADING,
         help = "Path to the singularity executable"
     )]
     pub singularity_bin: String,
@@ -110,31 +162,24 @@ pub struct RuntimeLaunchArgs {
         long,
         value_name = "PATH",
         default_value = "huggingface-cli",
-        help_heading = "Tool overrides",
+        help_heading = TOOL_OVERRIDES_HEADING,
         help = "Path to the huggingface-cli used by hf:// stage_in inside the job (default: huggingface-cli)"
     )]
     pub huggingface_cli_bin: String,
-    #[arg(
-        long,
-        help = "Keep failed preparation state on disk for later inspection"
-    )]
-    pub keep_failed_prep: bool,
-    #[arg(long, help = "Skip image import and prepare reuse checks")]
-    pub skip_prepare: bool,
-    #[arg(long, help = "Refresh imported and prepared artifacts before running")]
-    pub force_rebuild: bool,
-    #[arg(
-        long,
-        help = "Skip host and cluster preflight checks; up still reports static findings"
-    )]
-    pub no_preflight: bool,
 }
 
-/// The `--remote[=HOST]` follow-up delegation flag shared by the read-only
-/// inspection commands (`status`, `stats`, `pull`, `logs`, `ps`). Runs
-/// the command on the login node's staged checkout from a prior `up --remote`.
-/// (`up`'s own `--remote` has different help and delegation semantics, so it
-/// keeps its own field rather than flattening this.)
+const TARGET_HEADING: &str = "Target";
+const LAUNCH_HEADING: &str = "Launch";
+const WATCH_HEADING: &str = "Watch";
+const OUTPUT_HEADING: &str = "Output";
+const REMOTE_HEADING: &str = "Remote";
+const TOOL_OVERRIDES_HEADING: &str = "Tool overrides";
+
+/// The `--remote[=HOST]` follow-up delegation flag shared by the tracked-job
+/// commands (`status`, `stats`, `pull`, `logs`, `ps`, `watch`, `debug`,
+/// `cancel`, `down`). Runs the command on the login node's staged checkout
+/// from a prior `up --remote`. (`up`'s own `--remote` has different help and
+/// delegation semantics, so it keeps its own field rather than flattening this.)
 #[derive(Debug, clap::Args)]
 pub struct RemoteArgs {
     #[arg(
@@ -143,7 +188,9 @@ pub struct RemoteArgs {
         num_args = 0..=1,
         require_equals = true,
         default_missing_value = "",
-        help = "Run this command on the login node's staged checkout from a prior `up --remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config)"
+        help_heading = REMOTE_HEADING,
+        help = "Run this command on the login node's staged checkout from a prior `up --remote`",
+        long_help = "Run this command on the login node's staged checkout from a prior `up --remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config)."
     )]
     pub remote: Option<String>,
 }
@@ -217,18 +264,11 @@ pub enum Commands {
     )]
     Validate {
         #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
-        #[arg(
             long,
             help = "Fail when ${VAR:-default} or ${VAR-default} fallbacks are used because VAR is missing"
         )]
         strict_env: bool,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
     #[command(
@@ -238,8 +278,6 @@ pub enum Commands {
         after_help = LINT_HELP
     )]
     Lint {
-        #[arg(short = 'f', long, value_name = "FILE", help = FILE_ARG_HELP)]
-        file: Option<PathBuf>,
         #[arg(
             long,
             help = "Fail when ${VAR:-default} or ${VAR-default} fallbacks are used because VAR is missing"
@@ -261,7 +299,7 @@ pub enum Commands {
             help = "With --fix, print a unified diff of the proposed changes without writing"
         )]
         dry_run: bool,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
     #[command(
@@ -271,13 +309,6 @@ pub enum Commands {
         after_help = RENDER_HELP
     )]
     Render {
-        #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
         #[arg(
             short,
             long,
@@ -290,7 +321,7 @@ pub enum Commands {
             help = "Interleave provenance comments mapping script lines back to spec fields (preview-only)"
         )]
         annotate: bool,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
     #[command(
@@ -300,13 +331,6 @@ pub enum Commands {
         after_help = EXPLAIN_HELP
     )]
     Explain {
-        #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
         #[arg(
             long,
             value_name = "SPEC_PATH",
@@ -320,7 +344,7 @@ pub enum Commands {
             help = "Show the spec field(s) that produced script line N (1-based, matching render / plan --show-script line numbers)"
         )]
         line: Option<usize>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
     #[command(
@@ -331,45 +355,6 @@ pub enum Commands {
     )]
     Prepare {
         #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "enroot",
-            help_heading = "Tool overrides",
-            help = "Path to the enroot executable"
-        )]
-        enroot_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "apptainer",
-            help_heading = "Tool overrides",
-            help = "Path to the apptainer executable"
-        )]
-        apptainer_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "singularity",
-            help_heading = "Tool overrides",
-            help = "Path to the singularity executable"
-        )]
-        singularity_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "huggingface-cli",
-            help_heading = "Tool overrides",
-            help = "Path to the huggingface-cli used by hf:// stage_in inside the job (default: huggingface-cli)"
-        )]
-        huggingface_cli_bin: String,
-        #[arg(
             long,
             help = "Keep failed preparation state on disk for later inspection"
         )]
@@ -379,8 +364,40 @@ pub enum Commands {
             help = "Refresh imported and prepared artifacts before running"
         )]
         force_rebuild: bool,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "enroot",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the enroot executable"
+        )]
+        enroot_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "apptainer",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the apptainer executable"
+        )]
+        apptainer_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "singularity",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the singularity executable"
+        )]
+        singularity_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "huggingface-cli",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the huggingface-cli used by hf:// stage_in inside the job (default: huggingface-cli)"
+        )]
+        huggingface_cli_bin: String,
     },
     #[command(
         display_order = 450,
@@ -389,13 +406,6 @@ pub enum Commands {
         after_help = PREFLIGHT_HELP
     )]
     Preflight {
-        #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
         #[arg(long, help = "Treat warnings as failures")]
         strict: bool,
         #[arg(
@@ -403,13 +413,13 @@ pub enum Commands {
             help = "Submit a tiny Slurm job to actively probe shared filesystem visibility, rename atomicity, and compute-node headroom"
         )]
         fs_probes: bool,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
         #[arg(
             long,
             value_name = "PATH",
             default_value = "enroot",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the enroot executable"
         )]
         enroot_bin: String,
@@ -417,7 +427,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "sbatch",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the sbatch executable"
         )]
         sbatch_bin: String,
@@ -425,7 +435,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "scancel",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the scancel executable used to clean up timed-out filesystem probes"
         )]
         scancel_bin: String,
@@ -433,7 +443,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "srun",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the srun executable"
         )]
         srun_bin: String,
@@ -441,7 +451,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "scontrol",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the scontrol executable"
         )]
         scontrol_bin: String,
@@ -449,7 +459,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "apptainer",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the apptainer executable"
         )]
         apptainer_bin: String,
@@ -457,7 +467,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "singularity",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the singularity executable"
         )]
         singularity_bin: String,
@@ -469,13 +479,6 @@ pub enum Commands {
         after_help = INSPECT_HELP
     )]
     Inspect {
-        #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
         #[arg(
             long,
             conflicts_with = "dependencies",
@@ -497,7 +500,7 @@ pub enum Commands {
             help = "Dependency graph output format"
         )]
         dependencies_format: DependencyOutputFormat,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
     #[command(
@@ -507,14 +510,7 @@ pub enum Commands {
         after_help = CONFIG_HELP
     )]
     Config {
-        #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
         #[arg(long, help = "Show resolved interpolation variables and their sources")]
         variables: bool,
@@ -552,13 +548,6 @@ pub enum Commands {
     )]
     Plan {
         #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
-        #[arg(
             long,
             help = "Fail when ${VAR:-default} or ${VAR-default} fallbacks are used because VAR is missing"
         )]
@@ -578,26 +567,19 @@ pub enum Commands {
         annotate: bool,
         #[arg(long, help = "Show cache, runtime, and next-step planning hints")]
         explain: bool,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
     #[command(
         display_order = 460,
         about = "Check cluster readiness and tool availability",
-        long_about = "Run environment diagnostics without requiring a compose file. Checks Slurm, runtime backend tools, GPU, and cache directory availability. Use the cluster-report, mpi-smoke, and fabric-smoke subcommands for targeted probes."
+        long_about = "Run environment diagnostics without requiring a compose file. Checks Slurm, runtime backend tools, GPU, and cache directory availability. Use the cluster-report, mpi-smoke, and fabric-smoke subcommands for targeted probes.",
+        after_help = DOCTOR_HELP
     )]
     Doctor {
         #[command(subcommand)]
         command: Option<DoctorCommands>,
-        #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP,
-            hide = true
-        )]
-        file: Option<PathBuf>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
         #[arg(
             long,
@@ -666,49 +648,55 @@ pub enum Commands {
         timeout: String,
         #[arg(
             long,
+            global = true,
             value_name = "PATH",
             default_value = "sbatch",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the sbatch executable"
         )]
         sbatch_bin: String,
         #[arg(
             long,
+            global = true,
             value_name = "PATH",
             default_value = "srun",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the srun executable"
         )]
         srun_bin: String,
         #[arg(
             long,
+            global = true,
             value_name = "PATH",
             default_value = "scontrol",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the scontrol executable"
         )]
         scontrol_bin: String,
         #[arg(
             long,
+            global = true,
             value_name = "PATH",
             default_value = "enroot",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the enroot executable"
         )]
         enroot_bin: String,
         #[arg(
             long,
+            global = true,
             value_name = "PATH",
             default_value = "apptainer",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the apptainer executable"
         )]
         apptainer_bin: String,
         #[arg(
             long,
+            global = true,
             value_name = "PATH",
             default_value = "singularity",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the singularity executable"
         )]
         singularity_bin: String,
@@ -721,85 +709,65 @@ pub enum Commands {
     )]
     #[group(id = "up_output_mode", args = ["detach", "dry_run"], multiple = true)]
     Up {
-        #[command(flatten)]
-        launch: RuntimeLaunchArgs,
         #[arg(
             long,
-            help = "Stream the raw image-prepare tool output (enroot/apptainer) live instead of summarized phase lines. With --remote this enables verbose prepare on the login node, where a local HPC_COMPOSE_PREPARE_VERBOSE would not reach"
+            help_heading = LAUNCH_HEADING,
+            help = "Stream raw image-prepare tool output instead of summarized phase lines",
+            long_help = "Stream the raw image-prepare tool output (enroot/apptainer) live instead of summarized phase lines. With --remote this enables verbose prepare on the login node, where a local HPC_COMPOSE_PREPARE_VERBOSE would not reach."
         )]
         prepare_verbose: bool,
         #[arg(
             long,
             value_name = "OUTPUT",
+            help_heading = LAUNCH_HEADING,
             help = "Write the rendered launcher script to this path before submission or local launch"
         )]
         script_out: Option<PathBuf>,
         #[arg(
             long,
-            value_name = "PATH",
-            default_value = "sbatch",
-            help_heading = "Tool overrides",
-            help = "Path to the sbatch executable"
-        )]
-        sbatch_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "srun",
-            help_heading = "Tool overrides",
-            help = "Path to the srun executable"
-        )]
-        srun_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "squeue",
-            help_heading = "Tool overrides",
-            help = "Path to the squeue executable"
-        )]
-        squeue_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sacct",
-            help_heading = "Tool overrides",
-            help = "Path to the sacct executable"
-        )]
-        sacct_bin: String,
-        #[arg(
-            long,
+            help_heading = LAUNCH_HEADING,
             help = "Launch the plan locally on this Linux host instead of submitting it to Slurm",
             conflicts_with_all = ["sbatch_bin", "srun_bin", "squeue_bin", "sacct_bin"]
         )]
         local: bool,
         #[arg(
             long,
+            help_heading = LAUNCH_HEADING,
             help = "Allow submission even when resume config drift is detected"
         )]
         allow_resume_changes: bool,
         #[arg(
             long,
+            help_heading = LAUNCH_HEADING,
             help = "Print the resume config diff and exit without preparing or submitting"
         )]
         resume_diff_only: bool,
         #[arg(
             long,
-            help = "Report static findings and render an owner-only submission-script preview (written to ./hpc-compose.sbatch unless --script-out is set) without host probes, preparation, SSH, Slurm, launch, or tracking"
+            help_heading = LAUNCH_HEADING,
+            help = "Preview static findings, the allocation summary, and the submission script without submitting",
+            long_help = "Report static findings and the allocation summary, then render an owner-only submission-script preview without host probes, preparation, SSH, Slurm, launch, or tracking. The preview is written next to the compose file as hpc-compose.sbatch unless --script-out is set."
         )]
         dry_run: bool,
-        #[arg(long, help = "Submit or launch and return without watching logs")]
+        #[arg(
+            long,
+            help_heading = LAUNCH_HEADING,
+            help = "Submit or launch and return without watching logs"
+        )]
         detach: bool,
         #[arg(
             long,
             conflicts_with_all = ["detach", "dry_run", "local"],
-            help = "After Slurm submission, poll queue state until the job reaches RUNNING before opening the watch view"
+            help_heading = WATCH_HEADING,
+            help = "Wait in the queue view until the job reaches RUNNING, then open the watch view"
         )]
         watch_queue: bool,
         #[arg(
             long,
             value_name = "DURATION",
             requires = "watch_queue",
-            help = "Warn when --watch-queue stays PENDING longer than this duration; default is 10m, and 0 disables the warning"
+            help_heading = WATCH_HEADING,
+            help = "Warn when --watch-queue stays PENDING longer than this (default 10m; 0 disables)"
         )]
         queue_warn_after: Option<String>,
         #[arg(
@@ -807,6 +775,7 @@ pub enum Commands {
             value_enum,
             value_name = "MODE",
             default_value = "auto",
+            help_heading = WATCH_HEADING,
             help = "Watch output mode; use line to avoid alternate-screen controls for recording, piping, or assistive tools"
         )]
         watch_mode: WatchMode,
@@ -815,6 +784,7 @@ pub enum Commands {
             value_enum,
             value_name = "WHEN",
             default_value = "failure",
+            help_heading = WATCH_HEADING,
             help = "Keep the watch UI open after terminal states"
         )]
         hold_on_exit: HoldOnExit,
@@ -823,23 +793,39 @@ pub enum Commands {
             value_enum,
             value_name = "FORMAT",
             requires = "up_output_mode",
+            help_heading = OUTPUT_HEADING,
             help = "Output format for --detach or --dry-run"
         )]
         format: Option<OutputFormat>,
         #[arg(
             long,
-            help = "Include readiness-derived service endpoints (host/port/url) and suggested next commands in the JSON output (with --detach or --dry-run)"
+            help_heading = OUTPUT_HEADING,
+            help = "Include service endpoints and next commands in --detach/--dry-run JSON",
+            long_help = "Include readiness-derived service endpoints (host/port/url) and suggested next commands in the JSON output (with --detach or --dry-run)."
         )]
         print_endpoints: bool,
         #[arg(
             long,
             value_name = "SECONDS",
             conflicts_with = "no_metrics",
-            help = "Enable runtime metrics sampling and override x-slurm.metrics.interval_seconds for this run"
+            help_heading = LAUNCH_HEADING,
+            help = "Enable metrics sampling at this interval for this run",
+            long_help = "Enable runtime metrics sampling and override x-slurm.metrics.interval_seconds for this run."
         )]
         metrics_interval: Option<u64>,
-        #[arg(long, help = "Disable runtime metrics sampling for this run")]
+        #[arg(
+            long,
+            help_heading = LAUNCH_HEADING,
+            help = "Disable runtime metrics sampling for this run"
+        )]
         no_metrics: bool,
+        #[arg(
+            short = 'y',
+            long,
+            help_heading = REMOTE_HEADING,
+            help = "Skip interactive confirmation prompts (e.g. --remote sync deletions on the login node)"
+        )]
+        yes: bool,
         #[arg(
             long,
             value_name = "HOST",
@@ -847,7 +833,9 @@ pub enum Commands {
             require_equals = true,
             default_missing_value = "",
             conflicts_with_all = ["local", "watch_queue"],
-            help = "Delegate this submission to a login node over SSH: rsync the project there and run `hpc-compose up` remotely, streaming output back. With no value, uses the configured login_host. Accepts user@host; otherwise the user comes from HPC_COMPOSE_REMOTE_USER / login_user / your ~/.ssh/config. Port and identity come from ~/.ssh/config (or set HPC_COMPOSE_REMOTE_SSH_OPTS for ad-hoc ssh flags)"
+            help_heading = REMOTE_HEADING,
+            help = "Delegate this submission to a login node over SSH and stream output back",
+            long_help = "Delegate this submission to a login node over SSH: rsync the project there and run `hpc-compose up` remotely, streaming output back. With no value, uses the configured login_host. Accepts user@host; otherwise the user comes from HPC_COMPOSE_REMOTE_USER / login_user / your ~/.ssh/config. Port and identity come from ~/.ssh/config (or set HPC_COMPOSE_REMOTE_SSH_OPTS for ad-hoc ssh flags)."
         )]
         remote: Option<String>,
         #[arg(
@@ -855,9 +843,45 @@ pub enum Commands {
             value_enum,
             value_name = "MODE",
             default_value = "auto",
-            help = "With --remote, bootstrap/upgrade hpc-compose on the login node before delegating: auto installs the newest release when it is missing or older than the local version, force always reinstalls, never only probes and errors (override with HPC_COMPOSE_REMOTE_INSTALL)"
+            help_heading = REMOTE_HEADING,
+            help = "With --remote, install or upgrade hpc-compose on the login node first",
+            long_help = "With --remote, bootstrap/upgrade hpc-compose on the login node before delegating: auto installs the newest release when it is missing or older than the local version, force always reinstalls, never only probes and errors (override with HPC_COMPOSE_REMOTE_INSTALL)."
         )]
         remote_install: RemoteInstallMode,
+        #[command(flatten)]
+        launch: RuntimeLaunchArgs,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "sbatch",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the sbatch executable"
+        )]
+        sbatch_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "srun",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the srun executable"
+        )]
+        srun_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "squeue",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the squeue executable"
+        )]
+        squeue_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "sacct",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the sacct executable"
+        )]
+        sacct_bin: String,
     },
     #[command(
         name = "test",
@@ -867,27 +891,37 @@ pub enum Commands {
         after_help = TEST_HELP
     )]
     Test {
-        #[command(flatten)]
-        launch: RuntimeLaunchArgs,
-        #[arg(long, help = "Run the smoke test through the local Linux supervisor")]
+        #[arg(
+            long,
+            help_heading = LAUNCH_HEADING,
+            help = "Run the smoke test through the local Linux supervisor"
+        )]
         local: bool,
-        #[arg(long, help = "Submit the smoke test to Slurm")]
+        #[arg(
+            long,
+            help_heading = LAUNCH_HEADING,
+            help = "Submit the smoke test to Slurm"
+        )]
         submit: bool,
         #[arg(
             long,
             requires = "submit",
+            help_heading = LAUNCH_HEADING,
             help = "Run test --submit inside the checked-in local Slurm dev-cluster container"
         )]
         dev_cluster: bool,
         #[arg(
             long,
-            help = "Submit a synthetic preemption drill: signal, requeue, observe attempt 2, and evaluate resume assertions"
+            help_heading = LAUNCH_HEADING,
+            help = "Submit a synthetic preemption drill and evaluate resume assertions",
+            long_help = "Submit a synthetic preemption drill: signal, requeue, observe attempt 2, and evaluate resume assertions."
         )]
         preemption: bool,
         #[arg(
             long,
             value_name = "TIME",
             default_value = "00:01:00",
+            help_heading = LAUNCH_HEADING,
             help = "Walltime override for --submit and --preemption smoke tests"
         )]
         time: String,
@@ -895,26 +929,34 @@ pub enum Commands {
             long,
             value_name = "DURATION",
             default_value = "180s",
+            help_heading = LAUNCH_HEADING,
             help = "Maximum time to wait for the smoke test to reach a terminal result"
         )]
         timeout: String,
         #[arg(
             long,
             value_name = "DURATION",
-            help = "Checkpoint grace period between the synthetic preemption signal and requeue (default: 10s; only valid with --preemption)"
+            help_heading = LAUNCH_HEADING,
+            help = "Grace period between the synthetic preemption signal and requeue",
+            long_help = "Checkpoint grace period between the synthetic preemption signal and requeue (default: 10s; only valid with --preemption)."
         )]
         preemption_grace: Option<String>,
         #[arg(
             long,
             value_name = "OUTPUT",
+            help_heading = LAUNCH_HEADING,
             help = "Write the rendered launcher script to this path"
         )]
         script_out: Option<PathBuf>,
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
+        format: Option<OutputFormat>,
+        #[command(flatten)]
+        launch: RuntimeLaunchArgs,
         #[arg(
             long,
             value_name = "PATH",
             default_value = "sbatch",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the sbatch executable"
         )]
         sbatch_bin: String,
@@ -922,7 +964,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "srun",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the srun executable"
         )]
         srun_bin: String,
@@ -930,7 +972,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "squeue",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the squeue executable"
         )]
         squeue_bin: String,
@@ -938,7 +980,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "sacct",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the sacct executable"
         )]
         sacct_bin: String,
@@ -946,7 +988,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "scontrol",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the scontrol executable"
         )]
         scontrol_bin: String,
@@ -954,12 +996,10 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "scancel",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the scancel executable"
         )]
         scancel_bin: String,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
     },
     #[command(
         display_order = 114,
@@ -968,8 +1008,6 @@ pub enum Commands {
         after_help = DEV_HELP
     )]
     Dev {
-        #[command(flatten)]
-        launch: RuntimeLaunchArgs,
         #[arg(
             long = "watch-paths",
             alias = "watch-path",
@@ -997,6 +1035,8 @@ pub enum Commands {
             help = "Open the live watch TUI while file-watching restarts services in the background"
         )]
         tui: bool,
+        #[command(flatten)]
+        launch: RuntimeLaunchArgs,
     },
     #[command(
         display_order = 115,
@@ -1005,8 +1045,6 @@ pub enum Commands {
         after_help = ALLOC_HELP
     )]
     Alloc {
-        #[command(flatten)]
-        launch: RuntimeLaunchArgs,
         #[arg(
             value_name = "COMMAND",
             num_args = 0..,
@@ -1015,11 +1053,13 @@ pub enum Commands {
             help = "Optional command to run inside the allocation after --; defaults to $SHELL -l"
         )]
         command: Vec<String>,
+        #[command(flatten)]
+        launch: RuntimeLaunchArgs,
         #[arg(
             long,
             value_name = "PATH",
             default_value = "salloc",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the salloc executable"
         )]
         salloc_bin: String,
@@ -1027,7 +1067,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "srun",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the srun executable"
         )]
         srun_bin: String,
@@ -1035,7 +1075,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "scontrol",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the scontrol executable"
         )]
         scontrol_bin: String,
@@ -1048,21 +1088,15 @@ pub enum Commands {
     )]
     Status {
         #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
-        #[arg(
             long,
             value_name = "JOB_ID",
+            help_heading = TARGET_HEADING,
             help = "Tracked Slurm job id to inspect instead of the latest recorded submission"
         )]
         job_id: Option<String>,
         #[command(flatten)]
         remote: RemoteArgs,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
         #[arg(
             long,
@@ -1078,7 +1112,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "squeue",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the squeue executable"
         )]
         squeue_bin: String,
@@ -1086,7 +1120,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "sacct",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the sacct executable"
         )]
         sacct_bin: String,
@@ -1099,21 +1133,15 @@ pub enum Commands {
     )]
     Stats {
         #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
-        #[arg(
             long,
             value_name = "JOB_ID",
+            help_heading = TARGET_HEADING,
             help = "Tracked Slurm job id to inspect instead of the latest recorded submission"
         )]
         job_id: Option<String>,
         #[command(flatten)]
         remote: RemoteArgs,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<StatsOutputFormat>,
         #[arg(
             long,
@@ -1124,7 +1152,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "sstat",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the sstat executable"
         )]
         sstat_bin: String,
@@ -1132,7 +1160,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "squeue",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the squeue executable"
         )]
         squeue_bin: String,
@@ -1140,7 +1168,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "sacct",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the sacct executable"
         )]
         sacct_bin: String,
@@ -1190,12 +1218,14 @@ pub enum Commands {
         #[arg(
             long,
             conflicts_with_all = ["job_id_1", "job_id_2", "jobs"],
-            help = "Compare the current compose file's effective config against a tracked run's recorded snapshot"
+            help = "Compare the current compose file's effective config against a tracked run",
+            long_help = "Compare the current compose file's effective config (interpolated and profile-merged) against a tracked run's recorded config snapshot. Secret values are redacted on both sides."
         )]
         against_spec: bool,
         #[arg(
             long,
             value_name = "JOB_ID",
+            help_heading = TARGET_HEADING,
             requires = "against_spec",
             help = "Tracked run whose snapshot --against-spec compares against (default: the latest tracked run)"
         )]
@@ -1206,27 +1236,29 @@ pub enum Commands {
             help = "Exit non-zero when --against-spec finds any change (scripted pre-submit gate)"
         )]
         fail_on_change: bool,
-        #[arg(short = 'f', long, value_name = "FILE", help = FILE_ARG_HELP)]
-        file: Option<PathBuf>,
         #[arg(
             long,
             value_enum,
             value_name = "FORMAT",
-            help = "Pairwise output format (text, json)"
+            help_heading = OUTPUT_HEADING,
+            help = "Output format: text, json, or csv (csv only for --jobs matrices)",
+            long_help = "Output format. text and json work for every comparison mode; csv is only available for the N-way --jobs matrix and is rejected for pairwise and --against-spec comparisons."
         )]
-        format: Option<OutputFormat>,
+        format: Option<CsvOutputFormat>,
+        /// Deprecated spelling of `--format` kept so existing matrix scripts keep working.
         #[arg(
             long = "matrix-format",
             value_enum,
             value_name = "FORMAT",
-            help = "N-way matrix output format (text, csv, json)"
+            conflicts_with = "format",
+            hide = true
         )]
         matrix_format: Option<CsvOutputFormat>,
         #[arg(
             long,
             value_name = "PATH",
             default_value = "squeue",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the squeue executable"
         )]
         squeue_bin: String,
@@ -1234,7 +1266,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "sacct",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the sacct executable"
         )]
         sacct_bin: String,
@@ -1247,19 +1279,13 @@ pub enum Commands {
     )]
     Artifacts {
         #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
-        #[arg(
             long,
             value_name = "JOB_ID",
+            help_heading = TARGET_HEADING,
             help = "Tracked Slurm job id to export instead of the latest recorded submission"
         )]
         job_id: Option<String>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
         #[arg(
             long = "bundle",
@@ -1277,11 +1303,10 @@ pub enum Commands {
         after_help = PULL_HELP
     )]
     Pull {
-        #[arg(short = 'f', long, value_name = "FILE", help = FILE_ARG_HELP)]
-        file: Option<PathBuf>,
         #[arg(
             long,
             value_name = "JOB_ID",
+            help_heading = TARGET_HEADING,
             help = "Tracked Slurm job id to pull instead of the latest recorded submission"
         )]
         job_id: Option<String>,
@@ -1293,7 +1318,7 @@ pub enum Commands {
         into: Option<PathBuf>,
         #[command(flatten)]
         remote: RemoteArgs,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
     #[command(
@@ -1304,21 +1329,21 @@ pub enum Commands {
     )]
     Logs {
         #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
-        #[arg(
             long,
             value_name = "JOB_ID",
+            help_heading = TARGET_HEADING,
             help = "Tracked Slurm job id to read instead of the latest recorded submission"
         )]
         job_id: Option<String>,
         #[arg(
+            value_name = "SERVICE",
+            help = "Service name whose log should be printed (same as --service)"
+        )]
+        service_name: Option<String>,
+        #[arg(
             long,
             value_name = "SERVICE",
+            help_heading = TARGET_HEADING,
             help = "Service name whose log should be printed"
         )]
         service: Option<String>,
@@ -1333,7 +1358,8 @@ pub enum Commands {
         #[arg(
             long,
             value_name = "DURATION",
-            help = "Only print initial log tails for files updated within this coarse duration, e.g. 30s, 15m, 2h, or 1d"
+            help = "Only show initial tails of logs updated within this duration (30s, 15m, 2h, 1d)",
+            long_help = "Only print initial log tails for files updated within this coarse duration, e.g. 30s, 15m, 2h, or 1d. Follow mode still streams every new line."
         )]
         since: Option<String>,
         #[arg(
@@ -1362,16 +1388,16 @@ pub enum Commands {
             help = "Create or update the tmux session without attaching"
         )]
         no_attach: bool,
+        #[command(flatten)]
+        remote: RemoteArgs,
         #[arg(
             long,
             value_name = "PATH",
             requires = "tmux",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the tmux executable (defaults to tmux)"
         )]
         tmux_bin: Option<String>,
-        #[command(flatten)]
-        remote: RemoteArgs,
     },
     #[command(
         display_order = 240,
@@ -1381,27 +1407,21 @@ pub enum Commands {
     )]
     Ps {
         #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
-        #[arg(
             long,
             value_name = "JOB_ID",
+            help_heading = TARGET_HEADING,
             help = "Tracked Slurm job id to inspect instead of the latest recorded submission"
         )]
         job_id: Option<String>,
         #[command(flatten)]
         remote: RemoteArgs,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
         #[arg(
             long,
             value_name = "PATH",
             default_value = "squeue",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the squeue executable"
         )]
         squeue_bin: String,
@@ -1409,7 +1429,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "sacct",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the sacct executable"
         )]
         sacct_bin: String,
@@ -1422,21 +1442,16 @@ pub enum Commands {
     )]
     Watch {
         #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
-        #[arg(
             long,
             value_name = "JOB_ID",
+            help_heading = TARGET_HEADING,
             help = "Tracked Slurm job id to watch instead of the latest recorded submission"
         )]
         job_id: Option<String>,
         #[arg(
             long,
             value_name = "SERVICE",
+            help_heading = TARGET_HEADING,
             help = "Service to focus initially in the watch UI"
         )]
         service: Option<String>,
@@ -1444,30 +1459,18 @@ pub enum Commands {
             long,
             value_name = "LINES",
             default_value_t = 100,
+            help_heading = WATCH_HEADING,
             help = "Number of trailing log lines to seed into the watch view"
         )]
         lines: usize,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "squeue",
-            help_heading = "Tool overrides",
-            help = "Path to the squeue executable"
-        )]
-        squeue_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sacct",
-            help_heading = "Tool overrides",
-            help = "Path to the sacct executable"
-        )]
-        sacct_bin: String,
+        #[command(flatten)]
+        remote: RemoteArgs,
         #[arg(
             long,
             value_enum,
             value_name = "MODE",
             default_value = "auto",
+            help_heading = WATCH_HEADING,
             help = "Watch output mode; use line to avoid alternate-screen controls for recording, piping, or assistive tools"
         )]
         watch_mode: WatchMode,
@@ -1476,9 +1479,26 @@ pub enum Commands {
             value_enum,
             value_name = "WHEN",
             default_value = "failure",
+            help_heading = WATCH_HEADING,
             help = "Keep the watch UI open after terminal states"
         )]
         hold_on_exit: HoldOnExit,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "squeue",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the squeue executable"
+        )]
+        squeue_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "sacct",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the sacct executable"
+        )]
+        sacct_bin: String,
     },
     #[command(
         display_order = 200,
@@ -1488,21 +1508,16 @@ pub enum Commands {
     )]
     Debug {
         #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
-        #[arg(
             long,
             value_name = "JOB_ID",
+            help_heading = TARGET_HEADING,
             help = "Tracked Slurm job id to diagnose instead of the latest recorded submission"
         )]
         job_id: Option<String>,
         #[arg(
             long,
             value_name = "SERVICE",
+            help_heading = TARGET_HEADING,
             help = "Service whose log tail should be emphasized"
         )]
         service: Option<String>,
@@ -1515,13 +1530,15 @@ pub enum Commands {
         lines: usize,
         #[arg(long, help = "Rerun preflight and include its findings")]
         preflight: bool,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[command(flatten)]
+        remote: RemoteArgs,
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
         #[arg(
             long,
             value_name = "PATH",
             default_value = "squeue",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the squeue executable"
         )]
         squeue_bin: String,
@@ -1529,7 +1546,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "sacct",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the sacct executable"
         )]
         sacct_bin: String,
@@ -1537,7 +1554,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "enroot",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the enroot executable"
         )]
         enroot_bin: String,
@@ -1545,7 +1562,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "sbatch",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the sbatch executable"
         )]
         sbatch_bin: String,
@@ -1553,7 +1570,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "srun",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the srun executable"
         )]
         srun_bin: String,
@@ -1561,7 +1578,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "scontrol",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the scontrol executable"
         )]
         scontrol_bin: String,
@@ -1569,7 +1586,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "apptainer",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the apptainer executable"
         )]
         apptainer_bin: String,
@@ -1577,82 +1594,60 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "singularity",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the singularity executable"
         )]
         singularity_bin: String,
     },
     #[command(
         display_order = 340,
-        about = "Cancel a tracked Slurm job",
-        long_about = "Cancel a tracked Slurm job by explicit job id or by the latest submission recorded for the compose file.",
+        about = "Stop a tracked job but keep its metadata and logs",
+        long_about = "Stop a tracked Slurm job (scancel) or local supervisor by explicit job id or by the latest submission recorded for the compose file. Tracked metadata, logs, and runtime state are preserved so `logs`, `status`, `debug`, and `artifacts` keep working afterwards; use `down` to also export artifacts and remove tracked state.",
         after_help = CANCEL_HELP
     )]
     Cancel {
         #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
-        #[arg(
             long,
             value_name = "JOB_ID",
-            help = "Tracked Slurm job id to cancel instead of the latest recorded submission"
+            help_heading = TARGET_HEADING,
+            help = "Tracked Slurm job id to stop instead of the latest recorded submission"
         )]
         job_id: Option<String>,
+        #[command(flatten)]
+        remote: RemoteArgs,
+        #[arg(
+            short = 'y',
+            long,
+            help = "Confirm without prompting. An explicit --job-id that matches a tracked submission skips the prompt; the prompt appears when targeting the latest tracked job or a job id with no tracked metadata"
+        )]
+        yes: bool,
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
+        format: Option<OutputFormat>,
         #[arg(
             long,
             value_name = "PATH",
             default_value = "scancel",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the scancel executable"
         )]
         scancel_bin: String,
-        #[arg(long, help = "Also purge tracked cached image artifacts for this job")]
-        purge_cache: bool,
-        #[arg(
-            long,
-            help = "Skip auto-exporting tracked artifacts to x-slurm.artifacts.export_dir before reaping runtime state"
-        )]
-        no_export: bool,
-        #[arg(
-            long,
-            help = "Confirm this destructive action without prompting. Passing an explicit --job-id already skips the prompt (explicit intent), unless --purge-cache is also set; the prompt otherwise appears only when targeting the latest tracked job"
-        )]
-        yes: bool,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
     },
     #[command(
         display_order = 330,
-        about = "Cancel a tracked job and clean tracked state",
-        long_about = "Cancel a tracked Slurm job by compose context or job id, remove tracked metadata and runtime state for that job, and optionally purge its tracked cached image artifacts.",
+        about = "Stop a tracked job, export artifacts, and remove tracked state",
+        long_about = "Stop a tracked Slurm job (if still active) by compose context or job id, auto-export collected artifacts to x-slurm.artifacts.export_dir unless --no-export is set, then remove the tracked metadata, logs, and runtime state for that job, and optionally purge its tracked cached image artifacts. Use `cancel` to stop a job while keeping its logs and tracking.",
         after_help = DOWN_HELP
     )]
     Down {
         #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
-        #[arg(
             long,
             value_name = "JOB_ID",
-            help = "Tracked Slurm job id to cancel instead of the latest recorded submission"
+            help_heading = TARGET_HEADING,
+            help = "Tracked Slurm job id to tear down instead of the latest recorded submission"
         )]
         job_id: Option<String>,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "scancel",
-            help_heading = "Tool overrides",
-            help = "Path to the scancel executable"
-        )]
-        scancel_bin: String,
+        #[command(flatten)]
+        remote: RemoteArgs,
         #[arg(long, help = "Also purge tracked cached image artifacts for this job")]
         purge_cache: bool,
         #[arg(
@@ -1661,22 +1656,29 @@ pub enum Commands {
         )]
         no_export: bool,
         #[arg(
+            short = 'y',
             long,
-            help = "Confirm this destructive action without prompting. Passing an explicit --job-id already skips the prompt (explicit intent), unless --purge-cache is also set; the prompt otherwise appears only when targeting the latest tracked job"
+            help = "Confirm this destructive action without prompting. An explicit --job-id that matches a tracked submission skips the prompt unless --purge-cache is also set; the prompt appears when targeting the latest tracked job or a job id with no tracked metadata"
         )]
         yes: bool,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "scancel",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the scancel executable"
+        )]
+        scancel_bin: String,
     },
     #[command(
         display_order = 120,
         about = "Run a one-off command in one service environment",
-        long_about = "Submit a fresh one-off job using either one service's image, environment, mounts, working directory, and prepare rules, or an ephemeral image supplied with --image. Service mode uses: hpc-compose run [-f compose.yaml] SERVICE -- CMD. Image mode uses: hpc-compose run --image IMAGE [resources] -- CMD.",
+        long_about = "Submit a fresh one-off job using either one service's image, environment, mounts, working directory, and prepare rules, or an ephemeral image supplied with --image. Service mode uses: hpc-compose run [-f compose.yaml] SERVICE -- CMD, and the -- separator is required so hpc-compose flags are never mistaken for command arguments. Image mode uses: hpc-compose run --image IMAGE [resources] -- CMD.",
         after_help = RUN_HELP
     )]
     Run {
-        #[command(flatten)]
-        launch: RuntimeLaunchArgs,
         #[arg(
             value_name = "ARGS",
             required = true,
@@ -1759,9 +1761,27 @@ pub enum Commands {
         script_out: Option<PathBuf>,
         #[arg(
             long,
+            value_enum,
+            value_name = "MODE",
+            help_heading = WATCH_HEADING,
+            help = "Watch output mode; run defaults to line so command output stays in the terminal scrollback (auto when only --hold-on-exit is given)"
+        )]
+        watch_mode: Option<WatchMode>,
+        #[arg(
+            long,
+            value_enum,
+            value_name = "WHEN",
+            help_heading = WATCH_HEADING,
+            help = "Keep the watch UI open after terminal states (default: failure); without --watch-mode this selects auto"
+        )]
+        hold_on_exit: Option<HoldOnExit>,
+        #[command(flatten)]
+        launch: RuntimeLaunchArgs,
+        #[arg(
+            long,
             value_name = "PATH",
             default_value = "sbatch",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the sbatch executable"
         )]
         sbatch_bin: String,
@@ -1769,7 +1789,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "srun",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the srun executable"
         )]
         srun_bin: String,
@@ -1777,7 +1797,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "squeue",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the squeue executable"
         )]
         squeue_bin: String,
@@ -1785,7 +1805,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "sacct",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the sacct executable"
         )]
         sacct_bin: String,
@@ -1826,7 +1846,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "srun",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the srun executable"
         )]
         srun_bin: String,
@@ -1904,8 +1924,6 @@ pub enum Commands {
             help = "Extra argv forwarded to the server command after --"
         )]
         args: Vec<String>,
-        #[command(flatten)]
-        launch: RuntimeLaunchArgs,
         #[arg(long, value_name = "NAME", help = "Settings resource profile to apply")]
         resources: Option<String>,
         #[arg(long, value_name = "TIME", help = "Slurm time limit")]
@@ -1935,11 +1953,15 @@ pub enum Commands {
             help = "Write the rendered launcher script to this path"
         )]
         script_out: Option<PathBuf>,
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
+        format: Option<OutputFormat>,
+        #[command(flatten)]
+        launch: RuntimeLaunchArgs,
         #[arg(
             long,
             value_name = "PATH",
             default_value = "sbatch",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the sbatch executable"
         )]
         sbatch_bin: String,
@@ -1947,7 +1969,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "srun",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the srun executable"
         )]
         srun_bin: String,
@@ -1955,7 +1977,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "squeue",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the squeue executable"
         )]
         squeue_bin: String,
@@ -1963,12 +1985,10 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "sacct",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the sacct executable"
         )]
         sacct_bin: String,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
-        format: Option<OutputFormat>,
     },
     #[command(
         display_order = 300,
@@ -1997,8 +2017,9 @@ pub enum Commands {
         after_help = JOBS_HELP
     )]
     Jobs {
+        /// Defaults to `list` when omitted.
         #[command(subcommand)]
-        command: JobsCommands,
+        command: Option<JobsCommands>,
     },
     #[command(
         display_order = 320,
@@ -2007,13 +2028,6 @@ pub enum Commands {
         after_help = CLEAN_HELP
     )]
     Clean {
-        #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
         #[arg(
             long,
             value_name = "DAYS",
@@ -2034,14 +2048,18 @@ pub enum Commands {
         dry_run: bool,
         #[arg(long, help = "Also prune orphaned per-job enroot runtime dirs")]
         deep: bool,
-        #[arg(long, help = "Confirm this destructive action without prompting")]
+        #[arg(
+            short = 'y',
+            long,
+            help = "Confirm this destructive action without prompting"
+        )]
         yes: bool,
         #[arg(
             long,
             help = "Include recursive disk-usage totals for tracked job paths"
         )]
         disk_usage: bool,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
     #[command(
@@ -2051,7 +2069,7 @@ pub enum Commands {
         after_help = CONTEXT_HELP
     )]
     Context {
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
         #[arg(
             long,
@@ -2071,11 +2089,10 @@ pub enum Commands {
             help = "Service whose readiness port should be forwarded"
         )]
         service: String,
-        #[arg(short = 'f', long, value_name = "FILE", help = FILE_ARG_HELP)]
-        file: Option<PathBuf>,
         #[arg(
             long,
             value_name = "JOB_ID",
+            help_heading = TARGET_HEADING,
             help = "Tracked Slurm job id to reach instead of the latest recorded submission"
         )]
         job_id: Option<String>,
@@ -2087,16 +2104,23 @@ pub enum Commands {
         port: Option<u16>,
         #[arg(
             long,
+            value_name = "PORT",
+            help = "Laptop-side port for the tunnel (default: same as the forwarded port)",
+            long_help = "Laptop-side port to bind with `ssh -L LOCAL:COMPUTE:REMOTE`. Defaults to the forwarded service port; set it when that port is already in use locally. The printed URL uses this local port."
+        )]
+        local_port: Option<u16>,
+        #[arg(
+            long,
             help = "Run the port-forward in the foreground (Ctrl-C to stop) instead of printing the command"
         )]
         open: bool,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
         #[arg(
             long,
             value_name = "PATH",
             default_value = "squeue",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the squeue executable"
         )]
         squeue_bin: String,
@@ -2104,7 +2128,7 @@ pub enum Commands {
             long,
             value_name = "PATH",
             default_value = "sacct",
-            help_heading = "Tool overrides",
+            help_heading = TOOL_OVERRIDES_HEADING,
             help = "Path to the sacct executable"
         )]
         sacct_bin: String,
@@ -2128,7 +2152,7 @@ pub enum Commands {
 #[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]
 pub enum CompletionValueKind {
     Partition,
-    Qos,
+    Profile,
     Resources,
     Service,
     JobId,
@@ -2139,10 +2163,11 @@ pub enum CompletionValueKind {
 pub enum DoctorCommands {
     #[command(
         about = "Generate a best-effort cluster capability profile",
-        long_about = "Generate a best-effort cluster capability profile. Writes .hpc-compose/cluster.toml by default; use --out - to print TOML without writing the profile."
+        long_about = "Generate a best-effort cluster capability profile. Writes .hpc-compose/cluster.toml by default; use --out - to print TOML without writing the profile.",
+        after_help = DOCTOR_HELP
     )]
     ClusterReport {
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
         #[arg(
             long = "out",
@@ -2151,11 +2176,12 @@ pub enum DoctorCommands {
         )]
         out: Option<PathBuf>,
     },
-    #[command(about = "Render or run an MPI smoke probe for one service")]
+    #[command(
+        about = "Render or run an MPI smoke probe for one service",
+        after_help = DOCTOR_HELP
+    )]
     MpiSmoke {
-        #[arg(short = 'f', long, value_name = "FILE", help = FILE_ARG_HELP)]
-        file: Option<PathBuf>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
         #[arg(
             long,
@@ -2182,11 +2208,12 @@ pub enum DoctorCommands {
         )]
         timeout: String,
     },
-    #[command(about = "Render or run MPI and fabric smoke probes for one service")]
+    #[command(
+        about = "Render or run MPI and fabric smoke probes for one service",
+        after_help = DOCTOR_HELP
+    )]
     FabricSmoke {
-        #[arg(short = 'f', long, value_name = "FILE", help = FILE_ARG_HELP)]
-        file: Option<PathBuf>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
         #[arg(
             long,
@@ -2219,11 +2246,12 @@ pub enum DoctorCommands {
         )]
         timeout: String,
     },
-    #[command(about = "Explain or run one service readiness probe from the current host")]
+    #[command(
+        about = "Explain or run one service readiness probe from the current host",
+        after_help = DOCTOR_HELP
+    )]
     Readiness {
-        #[arg(short = 'f', long, value_name = "FILE", help = FILE_ARG_HELP)]
-        file: Option<PathBuf>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
         #[arg(
             long,
@@ -2265,7 +2293,7 @@ pub enum CacheCommands {
             help = "Cache directory to inspect instead of the default cache path"
         )]
         cache_dir: Option<PathBuf>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
     #[command(
@@ -2274,16 +2302,9 @@ pub enum CacheCommands {
         after_help = CACHE_INSPECT_HELP
     )]
     Inspect {
-        #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = FILE_ARG_HELP
-        )]
-        file: Option<PathBuf>,
         #[arg(long, value_name = "SERVICE", help = "Limit the report to one service")]
         service: Option<String>,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
     #[command(
@@ -2292,13 +2313,6 @@ pub enum CacheCommands {
         after_help = CACHE_PRUNE_HELP
     )]
     Prune {
-        #[arg(
-            short = 'f',
-            long,
-            value_name = "FILE",
-            help = "Compose specification file used to resolve the active context for --age or to define live cache references for --all-unused"
-        )]
-        file: Option<PathBuf>,
         #[arg(
             long,
             value_name = "CACHE_DIR",
@@ -2316,9 +2330,18 @@ pub enum CacheCommands {
             help = "Remove cached artifacts that the current compose plan no longer references; requires -f/--file"
         )]
         all_unused: bool,
-        #[arg(long, help = "Confirm this destructive action without prompting")]
+        #[arg(
+            long,
+            help = "Preview the cached artifacts that would be pruned without deleting anything"
+        )]
+        dry_run: bool,
+        #[arg(
+            short = 'y',
+            long,
+            help = "Confirm this destructive action without prompting"
+        )]
         yes: bool,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
 }
@@ -2330,7 +2353,7 @@ pub struct WorkspaceToolArgs {
         long,
         value_name = "PATH",
         default_value = "ws_find",
-        help_heading = "Tool overrides",
+        help_heading = TOOL_OVERRIDES_HEADING,
         help = "Path to the ws_find executable"
     )]
     pub ws_find_bin: String,
@@ -2338,7 +2361,7 @@ pub struct WorkspaceToolArgs {
         long,
         value_name = "PATH",
         default_value = "ws_allocate",
-        help_heading = "Tool overrides",
+        help_heading = TOOL_OVERRIDES_HEADING,
         help = "Path to the ws_allocate executable"
     )]
     pub ws_allocate_bin: String,
@@ -2346,7 +2369,7 @@ pub struct WorkspaceToolArgs {
         long,
         value_name = "PATH",
         default_value = "ws_extend",
-        help_heading = "Tool overrides",
+        help_heading = TOOL_OVERRIDES_HEADING,
         help = "Path to the ws_extend executable"
     )]
     pub ws_extend_bin: String,
@@ -2354,7 +2377,7 @@ pub struct WorkspaceToolArgs {
         long,
         value_name = "PATH",
         default_value = "ws_release",
-        help_heading = "Tool overrides",
+        help_heading = TOOL_OVERRIDES_HEADING,
         help = "Path to the ws_release executable"
     )]
     pub ws_release_bin: String,
@@ -2362,7 +2385,7 @@ pub struct WorkspaceToolArgs {
         long,
         value_name = "PATH",
         default_value = "ws_list",
-        help_heading = "Tool overrides",
+        help_heading = TOOL_OVERRIDES_HEADING,
         help = "Path to the ws_list executable"
     )]
     pub ws_list_bin: String,
@@ -2378,7 +2401,7 @@ pub enum WorkspaceCommands {
     Status {
         #[command(flatten)]
         tools: WorkspaceToolArgs,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
     #[command(
@@ -2395,7 +2418,7 @@ pub enum WorkspaceCommands {
         duration_days: Option<u32>,
         #[command(flatten)]
         tools: WorkspaceToolArgs,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
     #[command(
@@ -2412,7 +2435,7 @@ pub enum WorkspaceCommands {
         days: Option<u32>,
         #[command(flatten)]
         tools: WorkspaceToolArgs,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
     #[command(
@@ -2421,11 +2444,15 @@ pub enum WorkspaceCommands {
         after_help = WORKSPACE_RELEASE_HELP
     )]
     Release {
-        #[arg(long, help = "Confirm this destructive action without prompting")]
+        #[arg(
+            short = 'y',
+            long,
+            help = "Confirm this destructive action without prompting"
+        )]
         yes: bool,
         #[command(flatten)]
         tools: WorkspaceToolArgs,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
 }
@@ -2443,7 +2470,7 @@ pub enum JobsCommands {
             help = "Include recursive disk-usage totals for tracked job paths"
         )]
         disk_usage: bool,
-        #[arg(long, value_enum, value_name = "FORMAT", help = "Output format")]
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
 }

@@ -12,6 +12,7 @@ pub(super) fn check_cluster_profile(
     if warnings.is_empty() {
         report.items.push(Item {
             level: Level::Ok,
+            contextual: false,
             message: "cluster profile is compatible with this plan".to_string(),
             remediation: None,
         });
@@ -19,6 +20,7 @@ pub(super) fn check_cluster_profile(
         for warning in warnings {
             report.items.push(Item {
                 level: Level::Warn,
+                contextual: false,
                 message: warning.message,
                 remediation: warning.remediation,
             });
@@ -43,6 +45,7 @@ pub(super) fn check_distributed_profile_context(
     if !profile.distributed.env.is_empty() {
         report.items.push(Item {
             level: Level::Ok,
+            contextual: false,
             message: format!(
                 "cluster profile distributed env applies to multi-node services: {}",
                 profile
@@ -59,6 +62,7 @@ pub(super) fn check_distributed_profile_context(
     if let Some(port) = profile.distributed.rdzv_port {
         report.items.push(Item {
             level: Level::Ok,
+            contextual: false,
             message: format!("cluster profile distributed rendezvous port is fixed at {port}"),
             remediation: None,
         });
@@ -69,6 +73,7 @@ pub(super) fn check_distributed_profile_context(
         let span = profile.distributed.effective_rdzv_port_span();
         report.items.push(Item {
             level: Level::Ok,
+            contextual: false,
             message: format!(
                 "cluster profile distributed rendezvous ports derive from range {}..={}",
                 base,
@@ -96,6 +101,7 @@ pub(super) fn check_distributed_launch_hints(
         {
             report.items.push(Item {
                 level: Level::Warn,
+                contextual: false,
                 message: format!(
                     "multi-node service '{}' does not reference generated distributed rendezvous env",
                     service.name
@@ -115,6 +121,7 @@ pub(super) fn check_distributed_launch_hints(
         {
             report.items.push(Item {
                 level: Level::Warn,
+                contextual: false,
                 message: format!(
                     "multi-node service '{}' has no NCCL/UCX/OFI env and cluster profile has distributed env hints",
                     service.name
@@ -134,6 +141,7 @@ pub(super) fn check_distributed_launch_hints(
         {
             report.items.push(Item {
                 level: Level::Warn,
+                contextual: false,
                 message: format!(
                     "service '{}' sets nproc_per_node={nproc}, but GPU request implies {gpus} process(es) per node",
                     service.name
@@ -190,12 +198,14 @@ pub(super) fn check_site_policy(report: &mut Report, plan: &RuntimePlan, profile
         {
             report.items.push(Item {
                 level: Level::Ok,
+                contextual: false,
                 message: format!("cluster profile approves runtime.backend={backend}"),
                 remediation: None,
             });
         } else {
             report.items.push(Item {
                 level: Level::Warn,
+                contextual: false,
                 message: format!(
                     "runtime.backend={backend} is not listed in cluster profile containers.approved_backends"
                 ),
@@ -211,6 +221,7 @@ pub(super) fn check_site_policy(report: &mut Report, plan: &RuntimePlan, profile
         if slurm_policy_value(plan, key).is_none() {
             report.items.push(Item {
                 level: Level::Warn,
+                contextual: false,
                 message: format!(
                     "cluster profile recommends x-slurm.{key}={value}, but the spec does not set it"
                 ),
@@ -225,11 +236,13 @@ pub(super) fn check_site_policy(report: &mut Report, plan: &RuntimePlan, profile
         match slurm_policy_value(plan, key) {
             Some(actual) if actual == *expected => report.items.push(Item {
                 level: Level::Ok,
+                contextual: false,
                 message: format!("cluster profile required x-slurm.{key} is set to {expected}"),
                 remediation: None,
             }),
             Some(actual) => report.items.push(Item {
                 level: Level::Warn,
+                contextual: false,
                 message: format!(
                     "cluster profile requires x-slurm.{key}={expected}, but the spec sets {actual}"
                 ),
@@ -237,6 +250,7 @@ pub(super) fn check_site_policy(report: &mut Report, plan: &RuntimePlan, profile
             }),
             None => report.items.push(Item {
                 level: Level::Warn,
+                contextual: false,
                 message: format!(
                     "cluster profile requires x-slurm.{key}={expected}, but the spec does not set it"
                 ),

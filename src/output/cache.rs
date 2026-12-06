@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use hpc_compose::cache::CacheEntryKind;
 use hpc_compose::planner::ImageSource;
-use hpc_compose::term;
+use hpc_compose::term::{self, StyleContext};
 use serde::Serialize;
 
+use super::layout::{PLACEHOLDER, format_human_timestamp, write_kv_block};
 use super::yes_no;
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
@@ -40,107 +41,155 @@ pub(crate) struct CachePruneReport {
     pub(crate) schema_version: u32,
     pub(crate) cache_dir: PathBuf,
     pub(crate) mode: String,
+    /// `true` for a `--dry-run` preview: `removed_*` then list what *would* be
+    /// removed and nothing was deleted.
+    pub(crate) dry_run: bool,
     pub(crate) removed_count: usize,
     pub(crate) removed_paths: Vec<PathBuf>,
 }
 
 pub(crate) fn print_cache_inspect(report: &CacheInspectReport) -> Result<()> {
-    write_cache_inspect(&mut io::stdout(), report)
+    write_cache_inspect(&mut io::stdout(), &StyleContext::stdout(), report)
 }
 
+/// Writes one block per service: a `Service <name>` heading, the service's
+/// image and reuse expectation, then one aligned block per cache artifact.
 pub(super) fn write_cache_inspect(
     writer: &mut impl Write,
+    style: &StyleContext,
     report: &CacheInspectReport,
 ) -> Result<()> {
-    for service in &report.services {
-        writeln!(writer, "service: {}", service.service_name)?;
-        writeln!(writer, "source image: {}", service.source_image)?;
+    for (index, service) in report.services.iter().enumerate() {
+        if index > 0 {
+            writeln!(writer)?;
+        }
+        writeln!(
+            writer,
+            "{} {}",
+            style.heading("Service"),
+            style.heading(&service.service_name)
+        )?;
+        let mut pairs = vec![
+            ("source image", service.source_image.clone()),
+            (
+                "reuse expectation",
+                service.current_reuse_expectation.clone(),
+            ),
+        ];
+        if let Some(note) = &service.note {
+            pairs.push(("note", note.clone()));
+        }
+        write_kv_block(writer, style, 2, &pairs)?;
 
         if let Some(base_artifact) = &service.base_artifact {
-            writeln!(writer, "base artifact: {}", base_artifact.path.display())?;
-            if let Some(base_registry) = &service.base_registry {
-                writeln!(writer, "base registry: {base_registry}")?;
-            }
-            write_cache_artifact_block(writer, base_artifact)?;
+            write_cache_artifact_block(
+                writer,
+                style,
+                "Base artifact",
+                base_artifact,
+                service.base_registry.as_deref(),
+            )?;
         }
-
-        writeln!(
+        write_cache_artifact_block(
             writer,
-            "runtime artifact: {}",
-            service.runtime_artifact.path.display()
+            style,
+            "Runtime artifact",
+            &service.runtime_artifact,
+            None,
         )?;
-        write_cache_artifact_block(writer, &service.runtime_artifact)?;
-        writeln!(
-            writer,
-            "current reuse expectation: {}",
-            service.current_reuse_expectation
-        )?;
-        if let Some(note) = &service.note {
-            writeln!(writer, "note: {note}")?;
-        }
-        writeln!(writer)?;
     }
     Ok(())
 }
 
 fn write_cache_artifact_block(
     writer: &mut impl Write,
+    style: &StyleContext,
+    title: &str,
     artifact: &CacheArtifactInspect,
+    registry: Option<&str>,
 ) -> Result<()> {
-    writeln!(
-        writer,
-        "artifact present: {}",
-        yes_no(artifact.artifact_present)
-    )?;
-    writeln!(
-        writer,
-        "manifest path: {}",
-        artifact.manifest_path.display()
-    )?;
-    if let Some(manifest) = &artifact.manifest {
-        let kind = match manifest.kind {
-            CacheEntryKind::Base => "base",
-            CacheEntryKind::Prepared => "prepared",
-            CacheEntryKind::Dataset => "dataset",
-            CacheEntryKind::Model => "model",
-            CacheEntryKind::Source => "source",
-            CacheEntryKind::Unknown => "unknown",
-        };
-        writeln!(writer, "manifest kind: {kind}")?;
-        writeln!(writer, "manifest cache key: {}", manifest.cache_key)?;
-        writeln!(writer, "manifest source: {}", manifest.source_image)?;
-        writeln!(
-            writer,
-            "manifest services: {}",
-            manifest.service_names.join(",")
-        )?;
-        writeln!(writer, "manifest created_at: {}", manifest.created_at)?;
-        writeln!(writer, "manifest last_used_at: {}", manifest.last_used_at)?;
-        if manifest.kind == CacheEntryKind::Prepared {
-            writeln!(
-                writer,
-                "prepare root: {}",
-                manifest.prepare_root.unwrap_or(true)
-            )?;
-            writeln!(
-                writer,
-                "prepare commands: {}",
-                if manifest.prepare_commands.is_empty() {
-                    "0".to_string()
-                } else {
-                    manifest.prepare_commands.join(" | ")
-                }
-            )?;
-            writeln!(
-                writer,
-                "force rebuild due to mounts: {}",
-                yes_no(manifest.force_rebuild_due_to_mounts)
-            )?;
-        }
-    } else {
-        writeln!(writer, "manifest present: no")?;
+    writeln!(writer)?;
+    writeln!(writer, "  {}", style.heading(&format!("{title}:")))?;
+    let path = artifact.path.display().to_string();
+    let mut pairs = vec![
+        (
+            "path",
+            if path.is_empty() {
+                PLACEHOLDER.to_string()
+            } else {
+                path
+            },
+        ),
+        ("present", artifact_presence(style, artifact)),
+    ];
+    if let Some(registry) = registry {
+        pairs.push(("registry", registry.to_string()));
     }
+    let manifest_path = artifact.manifest_path.display().to_string();
+    let Some(manifest) = &artifact.manifest else {
+        pairs.push((
+            "manifest",
+            format!("{manifest_path}  {}", style.muted("(missing)")),
+        ));
+        write_kv_block(writer, style, 4, &pairs)?;
+        return Ok(());
+    };
+    let kind = match manifest.kind {
+        CacheEntryKind::Base => "base",
+        CacheEntryKind::Prepared => "prepared",
+        CacheEntryKind::Dataset => "dataset",
+        CacheEntryKind::Model => "model",
+        CacheEntryKind::Source => "source",
+        CacheEntryKind::Unknown => "unknown",
+    };
+    pairs.extend([
+        ("manifest", manifest_path),
+        ("kind", kind.to_string()),
+        ("cache key", manifest.cache_key.clone()),
+        ("source", manifest.source_image.clone()),
+        ("services", manifest.service_names.join(", ")),
+        ("created", format_human_timestamp(manifest.created_at)),
+        ("last used", format_human_timestamp(manifest.last_used_at)),
+    ]);
+    if manifest.kind == CacheEntryKind::Prepared {
+        pairs.push((
+            "prepare root",
+            yes_no(manifest.prepare_root.unwrap_or(true)).to_string(),
+        ));
+        pairs.push((
+            "prepare commands",
+            if manifest.prepare_commands.is_empty() {
+                style.muted("none")
+            } else {
+                manifest.prepare_commands.join("\n")
+            },
+        ));
+        pairs.push((
+            "rebuild on mounts",
+            yes_no(manifest.force_rebuild_due_to_mounts).to_string(),
+        ));
+    }
+    write_kv_block(writer, style, 4, &pairs)?;
     Ok(())
+}
+
+/// `yes (1.2 GiB)` when the artifact exists on disk, otherwise a warning-toned
+/// `no`.
+fn artifact_presence(style: &StyleContext, artifact: &CacheArtifactInspect) -> String {
+    if !artifact.artifact_present {
+        return style.warning("no");
+    }
+    match std::fs::metadata(&artifact.path) {
+        Ok(metadata) if metadata.is_file() => format!(
+            "{}  {}",
+            style.success("yes"),
+            style.muted(&format!(
+                "({})",
+                crate::memory::format_binary_bytes(metadata.len())
+            ))
+        ),
+        _ => style.success("yes"),
+    }
 }
 
 pub(crate) fn source_image_display(source: &ImageSource) -> String {
@@ -150,6 +199,32 @@ pub(crate) fn source_image_display(source: &ImageSource) -> String {
         ImageSource::Remote(remote) => remote.clone(),
         ImageSource::Host => "host".to_string(),
     }
+}
+
+pub(crate) fn print_prune_preview(cache_dir: &Path, selected: &[PathBuf], total_bytes: u64) {
+    println!(
+        "{}",
+        term::styled_label("cache dir", &cache_dir.display().to_string())
+    );
+    println!(
+        "{}",
+        term::styled_label(
+            "would remove",
+            &format!(
+                "{} ({})",
+                selected.len(),
+                crate::memory::format_binary_bytes(total_bytes)
+            )
+        )
+    );
+    for path in selected {
+        println!(
+            "{}: {}",
+            term::styled_warning("would prune"),
+            term::styled_dim(&path.display().to_string())
+        );
+    }
+    println!("dry run: no cached artifacts were deleted");
 }
 
 pub(crate) fn print_prune_result(cache_dir: &Path, removed: &[PathBuf]) {

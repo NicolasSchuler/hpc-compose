@@ -173,8 +173,10 @@ services:
     );
     assert_success(&output);
     let stdout = stdout_text(&output);
-    assert!(stdout.contains("Submitted batch job 42424"));
-    assert!(stdout.contains("cache dir:"));
+    // Raw sbatch chatter moves to stderr; stdout carries the result block.
+    assert!(stderr_text(&output).contains("Submitted batch job 42424"));
+    assert!(submitted_headline(&stdout, "42424"), "{stdout}");
+    assert!(kv_value(&stdout, "cache").is_some(), "{stdout}");
 }
 
 #[test]
@@ -247,8 +249,10 @@ srun = "{}"
     );
     assert_success(&output);
     let stdout = stdout_text(&output);
-    assert!(stdout.contains("Submitted batch job 12345"));
-    assert!(stdout.contains("cache dir:"));
+    // Raw sbatch chatter moves to stderr; stdout carries the result block.
+    assert!(stderr_text(&output).contains("Submitted batch job 12345"));
+    assert!(submitted_headline(&stdout, "12345"), "{stdout}");
+    assert!(kv_value(&stdout, "cache").is_some(), "{stdout}");
 }
 
 #[test]
@@ -598,7 +602,7 @@ dir = "/tmp/hpc-compose-settings-cache"
         ],
     );
     assert_failure(&output);
-    assert!(stderr_text(&output).contains("not shared"));
+    assert!(stdout_text(&output).contains("not shared"));
 }
 
 #[test]
@@ -1049,4 +1053,211 @@ services:
     );
     assert_success(&output);
     assert!(stdout_text(&output).contains("spec is valid"));
+}
+
+/// The global `-f/--file` resolves as: flag, then `HPC_COMPOSE_FILE`, then the
+/// active context, then `./compose.yaml`, then `./compose.yml`.
+#[test]
+fn global_file_flag_env_default_and_compose_yml_fallback_select_the_spec() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let body = "services:\n  app:\n    image: alpine:3.20\n    command: [\"true\"]\n";
+    let project = tmpdir.path().join("project");
+    fs::create_dir_all(&project).expect("project");
+    let yml = write_compose(&project, "compose.yml", body);
+
+    // Only compose.yml exists: discovery falls back to it.
+    let fallback = run_cli(&project, &["validate"]);
+    assert_success(&fallback);
+
+    // compose.yaml wins over compose.yml when both exist.
+    write_compose(&project, "compose.yaml", "services: [not, a, mapping]\n");
+    let preferred = run_cli(&project, &["validate"]);
+    assert_eq!(
+        preferred.status.code(),
+        Some(2),
+        "{}",
+        stderr_text(&preferred)
+    );
+    fs::remove_file(project.join("compose.yaml")).expect("remove compose.yaml");
+
+    // HPC_COMPOSE_FILE selects the spec from a directory with no compose file.
+    let elsewhere = tmpdir.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("elsewhere");
+    let from_env = run_cli_with_env(
+        &elsewhere,
+        &["validate"],
+        &[("HPC_COMPOSE_FILE", yml.to_str().expect("path"))],
+    );
+    assert_success(&from_env);
+
+    // An explicit -f overrides the environment default.
+    let flag_wins = run_cli_with_env(
+        &elsewhere,
+        &["validate", "-f", yml.to_str().expect("path")],
+        &[("HPC_COMPOSE_FILE", "definitely-missing.yaml")],
+    );
+    assert_success(&flag_wins);
+
+    // `notebook` builds its own spec: an exported HPC_COMPOSE_FILE is ignored
+    // there, while an explicit -f is rejected (covered in cli_exit_codes).
+    let script_out = elsewhere.join("notebook.sbatch");
+    let notebook = run_cli_with_env(
+        &elsewhere,
+        &[
+            "notebook",
+            "--dry-run",
+            "--no-preflight",
+            "--script-out",
+            script_out.to_str().expect("path"),
+        ],
+        &[("HPC_COMPOSE_FILE", yml.to_str().expect("path"))],
+    );
+    assert_success(&notebook);
+}
+
+/// `context` reports where the compose file came from: `HPC_COMPOSE_FILE` alone
+/// is the process environment, and an explicit `-f` overriding it is the CLI.
+#[test]
+fn context_reports_environment_source_for_compose_file_default() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let body = "services:\n  app:\n    image: alpine:3.20\n    command: [\"true\"]\n";
+    let from_env_file = write_compose(tmpdir.path(), "from-env.yaml", body);
+    let from_flag_file = write_compose(tmpdir.path(), "from-flag.yaml", body);
+    let env = [("HPC_COMPOSE_FILE", from_env_file.to_str().expect("path"))];
+
+    let from_env = run_cli_with_env(tmpdir.path(), &["context", "--format", "json"], &env);
+    assert_success(&from_env);
+    let payload: Value = serde_json::from_str(&stdout_text(&from_env)).expect("context json");
+    assert_eq!(
+        payload["compose_file"]["source"],
+        Value::from("process_env")
+    );
+    assert!(
+        payload["compose_file"]["value"]
+            .as_str()
+            .is_some_and(|value| value.ends_with("from-env.yaml")),
+        "{payload}"
+    );
+
+    let from_flag = run_cli_with_env(
+        tmpdir.path(),
+        &[
+            "context",
+            "--format",
+            "json",
+            "-f",
+            from_flag_file.to_str().expect("path"),
+        ],
+        &env,
+    );
+    assert_success(&from_flag);
+    let payload: Value = serde_json::from_str(&stdout_text(&from_flag)).expect("context json");
+    assert_eq!(payload["compose_file"]["source"], Value::from("cli"));
+    assert!(
+        payload["compose_file"]["value"]
+            .as_str()
+            .is_some_and(|value| value.ends_with("from-flag.yaml")),
+        "{payload}"
+    );
+}
+
+/// An exported but empty `HPC_COMPOSE_FILE`, `HPC_COMPOSE_PROFILE`, or
+/// `HPC_COMPOSE_SETTINGS_FILE` counts as unset instead of failing to parse;
+/// an explicit empty flag stays a usage error.
+#[test]
+fn empty_global_option_environment_values_count_as_unset() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        "services:\n  app:\n    image: alpine:3.20\n    command: [\"true\"]\n",
+    );
+    let empty = [
+        ("HPC_COMPOSE_FILE", ""),
+        ("HPC_COMPOSE_PROFILE", ""),
+        ("HPC_COMPOSE_SETTINGS_FILE", ""),
+    ];
+
+    for (variable, _) in empty {
+        let validate = run_cli_with_env(tmpdir.path(), &["validate"], &[(variable, "")]);
+        assert_success(&validate);
+    }
+
+    let context = run_cli_with_env(tmpdir.path(), &["context", "--format", "json"], &empty);
+    assert_success(&context);
+    let payload: Value = serde_json::from_str(&stdout_text(&context)).expect("context json");
+    assert_eq!(payload["compose_file"]["source"], Value::from("builtin"));
+    assert_eq!(payload["selected_profile"], Value::Null);
+    assert_eq!(payload["settings_path"], Value::Null);
+
+    for flag in ["--file", "--profile", "--settings-file"] {
+        let output = run_cli(tmpdir.path(), &["validate", flag, ""]);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "explicit empty {flag} must be a usage error\nstderr:\n{}",
+            stderr_text(&output)
+        );
+        assert!(
+            stderr_text(&output).contains("a value is required"),
+            "{}",
+            stderr_text(&output)
+        );
+    }
+}
+
+/// The hidden completion endpoint still answers when global flags, including
+/// `-f/--file` and `-v`/`--debug`, come before it.
+#[test]
+fn completion_values_endpoint_accepts_global_flags_before_it() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let compose = write_compose(
+        tmpdir.path(),
+        "stack.yaml",
+        "services:\n  app:\n    image: alpine:3.20\n    command: [\"true\"]\n  db:\n    image: alpine:3.20\n    command: [\"true\"]\n",
+    );
+    let compose = compose.to_str().expect("path");
+    let attached_long = format!("--file={compose}");
+    let attached_short = format!("-f{compose}");
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["-f", compose],
+        vec!["--file", compose],
+        vec![attached_long.as_str()],
+        vec![attached_short.as_str()],
+        vec!["-v", "--debug", "--verbose", "-f", compose],
+        vec!["-qvv", "--color", "never", "-f", compose],
+    ];
+    for globals in cases {
+        let mut args = globals.clone();
+        args.extend(["__complete-values", "--kind", "service"]);
+        let output = run_cli(tmpdir.path(), &args);
+        assert_success(&output);
+        assert_eq!(stdout_text(&output), "app\ndb\n", "{args:?}");
+    }
+}
+
+/// `plan` ends with copyable next steps; `-q` keeps stdout to the plan itself.
+#[test]
+fn plan_prints_next_steps_unless_quiet() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let compose = write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        "services:\n  app:\n    image: alpine:3.20\n    command: [\"true\"]\n",
+    );
+    let compose = compose.to_str().expect("path");
+
+    let plan = run_cli(tmpdir.path(), &["plan", "-f", compose]);
+    assert_success(&plan);
+    let text = stdout_text(&plan);
+    assert!(text.contains("Next:"), "{text}");
+    assert!(text.contains("hpc-compose up --dry-run"), "{text}");
+
+    let quiet = run_cli(tmpdir.path(), &["-q", "plan", "-f", compose]);
+    assert_success(&quiet);
+    assert!(
+        !stdout_text(&quiet).contains("Next:"),
+        "{}",
+        stdout_text(&quiet)
+    );
 }

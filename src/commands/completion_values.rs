@@ -35,7 +35,7 @@ fn collect_completion_values(
     let context = resolve_context_quiet(options, file.clone());
     match kind {
         CompletionValueKind::Partition => partition_candidates(context.as_ref(), file.as_ref()),
-        CompletionValueKind::Qos => qos_candidates(context.as_ref(), file.as_ref()),
+        CompletionValueKind::Profile => settings_profile_candidates(options),
         CompletionValueKind::Resources => resource_profile_candidates(context.as_ref()),
         CompletionValueKind::Service => service_candidates(context.as_ref(), file.as_ref()),
         CompletionValueKind::JobId => job_id_candidates(context.as_ref(), file.as_ref()),
@@ -68,25 +68,26 @@ fn partition_candidates(
     candidates
 }
 
-fn qos_candidates(context: Option<&ResolvedContext>, file: Option<&PathBuf>) -> BTreeSet<String> {
-    let mut candidates = BTreeSet::new();
-    if let Some(context) = context {
-        for profile in context.resource_profiles.values() {
-            insert_optional(&mut candidates, profile.qos.as_deref());
-        }
-    }
-    if let Some(profile) = load_cluster_profile_quiet(context, file) {
-        for qos in profile.qos {
-            insert_candidate(&mut candidates, qos);
-        }
-        for partition in profile.partitions {
-            insert_optional(&mut candidates, partition.default_qos.as_deref());
-            for qos in partition.qos {
-                insert_candidate(&mut candidates, qos);
-            }
-        }
-    }
-    candidates
+/// Profile names from the explicit `--settings-file` or the discovered
+/// `.hpc-compose/settings.toml`. Read directly rather than through the resolved
+/// context so completion still works when the selected profile is invalid.
+fn settings_profile_candidates(options: &GlobalCommandOptions) -> BTreeSet<String> {
+    let settings_path = match options.settings_file.clone() {
+        Some(path) => Some(path),
+        None => env::current_dir()
+            .ok()
+            .and_then(|cwd| hpc_compose::context::discover_settings_path(&cwd)),
+    };
+    settings_path
+        .and_then(|path| hpc_compose::context::load_settings(&path).ok())
+        .map(|settings| {
+            settings
+                .profiles
+                .into_keys()
+                .filter(|name| valid_candidate(name))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn resource_profile_candidates(context: Option<&ResolvedContext>) -> BTreeSet<String> {
@@ -331,6 +332,30 @@ mod tests {
         write_candidates(&mut output, &candidates, "gpu").expect("write candidates");
 
         assert_eq!(String::from_utf8(output).expect("utf8"), "gpu\ngpu-long\n");
+    }
+
+    #[test]
+    fn profile_completion_lists_settings_profiles_even_when_selection_is_invalid() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let settings = tmpdir.path().join("settings.toml");
+        fs::write(
+            &settings,
+            "version = 1\n[profiles.dev]\n[profiles.gpu-long]\n",
+        )
+        .expect("write settings");
+        let options = GlobalCommandOptions {
+            settings_file: Some(settings),
+            profile: Some("missing".to_string()),
+            ..GlobalCommandOptions::default()
+        };
+
+        let candidates =
+            collect_completion_values(&options, CompletionValueKind::Profile, None, None);
+
+        assert_eq!(
+            candidates,
+            BTreeSet::from(["dev".to_string(), "gpu-long".to_string()])
+        );
     }
 
     #[test]

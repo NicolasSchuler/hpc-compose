@@ -117,6 +117,17 @@ pub(super) fn build_ps_status_snapshot(
     build_status_snapshot_core(spec_path, job_id, options, false, None, false)
 }
 
+/// [`build_ps_status_snapshot`] reusing an already-probed Slurm scheduler
+/// status instead of re-probing (the watch UI probes on its own cadence).
+pub(super) fn build_ps_status_snapshot_with_status(
+    spec_path: &Path,
+    job_id: Option<&str>,
+    options: &SchedulerOptions,
+    prefetched: Option<(SchedulerStatus, Option<QueueDiagnostics>)>,
+) -> Result<StatusSnapshot> {
+    build_status_snapshot_core(spec_path, job_id, options, false, prefetched, false)
+}
+
 fn build_status_snapshot_core(
     spec_path: &Path,
     job_id: Option<&str>,

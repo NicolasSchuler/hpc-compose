@@ -13,21 +13,24 @@
 
 use std::env;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow, bail};
 use hpc_compose::cli::{HoldOnExit, OutputFormat, RemoteInstallMode, WatchMode};
 use hpc_compose::context::ResolvedContext;
+use sha2::{Digest, Sha256};
 
 use super::MetricsOverrides;
 use super::ssh_hint::{CONTROL_MASTER_SSH_OPTS, NONINTERACTIVE_SSH_OPTS, OTP_MULTIPLEX_NOTE};
 use crate::domain::extract_human_sbatch_job_id;
 use crate::exit::ExitCodeError;
+use crate::memory::format_binary_bytes;
 use crate::path_util::repo_root_or_cwd;
+use crate::progress::ProgressReporter;
 use crate::shell_quote;
-use crate::term;
+use crate::term::StyleContext;
 
 /// Optional env var of extra ssh options (whitespace-split) appended to every
 /// ssh/rsync connection for this run — e.g. `-p 2222 -i ~/.ssh/cluster` for a
@@ -135,7 +138,10 @@ fn validate_remote_destination(destination: &str) -> Result<()> {
 
 /// Remote staging directory (relative to the login node's home), derived from
 /// the project directory name so repeated runs of the same project reuse it.
-/// Sanitized to a shell- and filesystem-safe basename.
+/// Sanitized to a shell- and filesystem-safe basename and suffixed with a short
+/// hash of the full local project path, so two different projects that share a
+/// basename (`/a/app` and `/b/app`) never sync into — and `--delete` — the same
+/// remote stage.
 pub(crate) fn remote_stage_path(project_dir: &Path) -> String {
     let name = project_dir
         .file_name()
@@ -152,7 +158,12 @@ pub(crate) fn remote_stage_path(project_dir: &Path) -> String {
             }
         })
         .collect();
-    format!(".hpc-compose-remote/{safe}")
+    let digest = Sha256::digest(project_dir.to_string_lossy().as_bytes());
+    // 12 hex digits (48 bits) keep accidental collisions between projects
+    // that share a basename negligible; a collision would let one project's
+    // `--delete` sync wipe another's stage.
+    let hash12 = &hex::encode(digest)[..12];
+    format!(".hpc-compose-remote/{safe}-{hash12}")
 }
 
 /// Options that preserve the local `up` CLI contract when delegating the actual
@@ -179,6 +190,9 @@ pub(crate) struct RemoteUpOptions {
     /// Forward `--prepare-verbose` so the login node streams raw image-prepare
     /// output (the `HPC_COMPOSE_PREPARE_VERBOSE` env does not cross SSH).
     pub prepare_verbose: bool,
+    /// Skip the confirmation prompt when the rsync preview shows that files on
+    /// the login node would be deleted. Not forwarded to the remote `up`.
+    pub yes: bool,
 }
 
 fn output_format_arg(format: OutputFormat) -> &'static str {
@@ -357,10 +371,12 @@ pub(crate) fn build_remote_command(
     parts.join(" ")
 }
 
-/// Runs the delegated `up` over ssh, streaming its stdout back live while
-/// capturing the submitted Slurm job id (from `Submitted batch job N`) so the
-/// follow-up hints can carry the real id instead of a `<job-id>` placeholder.
-/// stderr stays inherited so remote progress still flows through unchanged.
+/// Runs the delegated `up` over ssh, relaying its stdout and stderr back live
+/// while capturing the submitted job id so the follow-up hints can carry the
+/// real id instead of a `<job-id>` placeholder. The id comes from the remote
+/// result line (`✓ Job <id> submitted`, `+ Job <id> submitted` in ASCII mode)
+/// or from raw sbatch chatter (`Submitted batch job <id>`), which the remote
+/// `up` echoes on stderr; a stdout match wins over a stderr one.
 fn run_delegate_capturing_job_id(
     ssh_bin: &str,
     ssh_args: &[String],
@@ -368,36 +384,159 @@ fn run_delegate_capturing_job_id(
     let mut child = Command::new(ssh_bin)
         .args(ssh_args)
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .context("failed to run ssh")?;
-    let mut job_id = None;
-    if let Some(stdout) = child.stdout.take() {
-        let mut sink = io::stdout();
-        for line in BufReader::new(stdout).lines() {
-            let line = line.context("failed to read delegated hpc-compose output")?;
-            if job_id.is_none() {
-                job_id = extract_human_sbatch_job_id(&line).map(str::to_owned);
-            }
-            let _ = writeln!(sink, "{line}");
-            let _ = sink.flush();
-        }
-    }
+    let stderr_relay = child
+        .stderr
+        .take()
+        .map(|pipe| std::thread::spawn(move || relay_capturing_job_id(pipe, io::stderr())));
+    let stdout_job_id = match child.stdout.take() {
+        Some(pipe) => relay_capturing_job_id(pipe, io::stdout())
+            .context("failed to read delegated hpc-compose output")?,
+        None => None,
+    };
+    let stderr_job_id = stderr_relay
+        .and_then(|handle| handle.join().ok())
+        .and_then(Result::ok)
+        .flatten();
     let status = child.wait().context("failed to wait for delegated ssh")?;
-    Ok((status, job_id))
+    Ok((status, stdout_job_id.or(stderr_job_id)))
 }
 
-/// Rewrites a local follow-up argv (`status`/`ps`/`stats`/`logs`/`pull`
-/// plus its flags) for delegation to the remote staged checkout: drops the `--remote` flag,
-/// rewrites local compose/settings paths to stage-relative paths, and forwards
-/// every other argument — the subcommand name, `--job-id`, `--format`,
-/// `--follow`, … — verbatim, so new flags work without touching this code.
+/// Upper bound on the bytes of one line retained for job-id scanning; the
+/// relay itself forwards every byte regardless.
+const DELEGATE_SCAN_LINE_BYTES: usize = 16 * 1024;
+
+/// Forwards `pipe` to `sink` chunk by chunk (so remote progress without a
+/// trailing newline still appears promptly) and returns the first job id
+/// found on a complete line.
+fn relay_capturing_job_id(mut pipe: impl Read, mut sink: impl Write) -> io::Result<Option<String>> {
+    let mut job_id = None;
+    let mut line = Vec::new();
+    let mut chunk = [0_u8; 8192];
+    loop {
+        let read = match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        let _ = sink.write_all(&chunk[..read]);
+        let _ = sink.flush();
+        for &byte in &chunk[..read] {
+            if byte == b'\n' {
+                if job_id.is_none() {
+                    job_id = delegated_job_id_from_line(&String::from_utf8_lossy(&line));
+                }
+                line.clear();
+            } else if line.len() < DELEGATE_SCAN_LINE_BYTES {
+                line.push(byte);
+            }
+        }
+    }
+    if job_id.is_none() && !line.is_empty() {
+        job_id = delegated_job_id_from_line(&String::from_utf8_lossy(&line));
+    }
+    Ok(job_id)
+}
+
+/// Extracts a Slurm job id from one line of delegated `up` output: the legacy
+/// `Submitted batch job <digits>` (anywhere in the line) or the result line
+/// `Job <digits> submitted`, optionally led by a status glyph and wrapped in
+/// ANSI color codes.
+fn delegated_job_id_from_line(line: &str) -> Option<String> {
+    let plain = strip_ansi_escapes(line);
+    if let Some(job_id) = extract_human_sbatch_job_id(&plain) {
+        return Some(job_id.to_string());
+    }
+    let tokens = plain.split_whitespace().collect::<Vec<_>>();
+    let start = match tokens.first() {
+        Some(&"Job") => 0,
+        Some(glyph) if !glyph.chars().any(|ch| ch.is_ascii_alphanumeric()) => 1,
+        _ => return None,
+    };
+    match tokens.get(start..start + 3) {
+        Some(["Job", id, "submitted"])
+            if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            Some((*id).to_string())
+        }
+        _ => None,
+    }
+}
+
+/// Removes ANSI CSI escape sequences (`ESC [ ... final-byte`) from `text`.
+fn strip_ansi_escapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' && chars.peek() == Some(&'[') {
+            chars.next();
+            for next in chars.by_ref() {
+                if ('@'..='~').contains(&next) {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Per-command adjustments applied when a follow-up argv is delegated with
+/// `--remote`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FollowupAdjustments {
+    /// Append `--yes`: a destructive `cancel`/`down` was already confirmed on
+    /// the laptop, and the SSH session has no terminal to prompt on.
+    pub(crate) assume_yes: bool,
+    /// Pin `--watch-mode line`: the alternate-screen watch TUI cannot be relayed
+    /// over a non-interactive SSH session.
+    pub(crate) force_line_watch: bool,
+}
+
+/// Local `HPC_COMPOSE_*` defaults that must be spelled out as flags because the
+/// environment does not cross SSH.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct FollowupEnvDefaults<'a> {
+    profile: Option<&'a str>,
+    settings_file: bool,
+}
+
+fn is_short_flag_cluster_with(arg: &str, short: char) -> bool {
+    arg.strip_prefix('-').is_some_and(|rest| {
+        !rest.starts_with('-') && !rest.starts_with('f') && rest.contains(short)
+    })
+}
+
+/// Rewrites a local follow-up argv (`status`/`ps`/`stats`/`logs`/`pull`/
+/// `watch`/`debug`/`cancel`/`down` plus its flags) for delegation to the remote
+/// staged checkout: drops the `--remote` flag, rewrites local compose/settings
+/// paths to stage-relative paths, forwards environment-only defaults as flags,
+/// applies `adjust`, and forwards every other argument — the subcommand name,
+/// `--job-id`, `--format`, `--follow`, … — verbatim, so new flags work without
+/// touching this code.
 fn rewrite_followup_args(
     raw: &[String],
     spec_rel: &str,
     staged_settings_rel: Option<&str>,
+    env_defaults: FollowupEnvDefaults<'_>,
+    adjust: FollowupAdjustments,
 ) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(raw.len());
+    // Everything after a `--` separator is positional payload: never rewrite
+    // it, and inject the pinned flags before the separator so they stay flags.
+    let (raw, trailing) = match raw.iter().position(|arg| arg == "--") {
+        Some(index) => (&raw[..index], Some(&raw[index..])),
+        None => (raw, None),
+    };
+    let mut out: Vec<String> = Vec::with_capacity(raw.len() + 4);
     let mut saw_file = false;
+    let mut saw_settings = false;
+    let mut saw_profile = false;
+    let mut saw_yes = false;
+    let mut saw_watch_mode = false;
     let mut iter = raw.iter();
     while let Some(arg) = iter.next() {
         // `--remote` uses require_equals, so the bare form carries no separate
@@ -412,33 +551,62 @@ fn rewrite_followup_args(
             saw_file = true;
             continue;
         }
-        if arg.starts_with("-f=") || arg.starts_with("--file=") {
+        // `--file=PATH`, `-f=PATH`, and the attached short form `-fPATH`.
+        if arg.starts_with("--file=") || (arg.starts_with("-f") && !arg.starts_with("--")) {
             out.push("-f".to_string());
             out.push(spec_rel.to_string());
             saw_file = true;
             continue;
         }
-        if arg == "--settings-file" {
-            iter.next(); // drop the local path
+        if arg == "--settings-file" || arg.starts_with("--settings-file=") {
+            if arg == "--settings-file" {
+                iter.next(); // drop the local path
+            }
             if let Some(settings_rel) = staged_settings_rel {
                 out.push("--settings-file".to_string());
                 out.push(settings_rel.to_string());
             }
+            saw_settings = true;
             continue;
         }
-        if arg.starts_with("--settings-file=") {
-            if let Some(settings_rel) = staged_settings_rel {
-                out.push("--settings-file".to_string());
-                out.push(settings_rel.to_string());
+        if adjust.force_line_watch && (arg == "--watch-mode" || arg.starts_with("--watch-mode=")) {
+            if arg == "--watch-mode" {
+                iter.next(); // replaced below
             }
+            out.push("--watch-mode".to_string());
+            out.push("line".to_string());
+            saw_watch_mode = true;
             continue;
         }
+        saw_profile |= arg == "--profile" || arg.starts_with("--profile=");
+        saw_yes |= arg == "--yes" || is_short_flag_cluster_with(arg, 'y');
         out.push(arg.clone());
     }
     if !saw_file {
         // The user relied on default compose discovery; pin the staged path.
         out.push("-f".to_string());
         out.push(spec_rel.to_string());
+    }
+    if !saw_profile && let Some(profile) = env_defaults.profile {
+        out.push("--profile".to_string());
+        out.push(profile.to_string());
+    }
+    if !saw_settings
+        && env_defaults.settings_file
+        && let Some(settings_rel) = staged_settings_rel
+    {
+        out.push("--settings-file".to_string());
+        out.push(settings_rel.to_string());
+    }
+    if adjust.force_line_watch && !saw_watch_mode {
+        out.push("--watch-mode".to_string());
+        out.push("line".to_string());
+    }
+    if adjust.assume_yes && !saw_yes {
+        out.push("--yes".to_string());
+    }
+    if let Some(trailing) = trailing {
+        out.extend(trailing.iter().cloned());
     }
     out
 }
@@ -451,66 +619,130 @@ fn rewrite_followup_args(
 /// dir and streams the output back. `pull --remote` therefore prints the rsync
 /// command from the login-node context; the user still runs that command from
 /// the laptop to copy artifacts locally.
-/// Dispatch helper for the read-only follow-up commands
-/// (`status`/`ps`/`stats`/`logs`/`pull`). When `--remote` was supplied,
-/// delegate to [`remote_followup`] and return `Some(result)`; otherwise return
-/// `None` so the caller runs the command against local tracking state. The
-/// caller resolves the context first, so context-dependent argument validation
-/// keeps running ahead of the remote branch exactly as before.
+/// Dispatch helper for the tracked-job follow-up commands
+/// (`status`/`ps`/`stats`/`logs`/`pull`/`watch`/`debug`/`cancel`/`down`). When
+/// `--remote` was supplied, delegate to [`remote_followup`] and return
+/// `Some(result)`; otherwise return `None` so the caller runs the command
+/// against local tracking state. The caller resolves the context first, so
+/// context-dependent argument validation keeps running ahead of the remote
+/// branch exactly as before.
 pub(crate) fn maybe_remote_followup(
     context: &ResolvedContext,
     remote: Option<&str>,
+    adjust: FollowupAdjustments,
+    quiet: bool,
 ) -> Option<Result<()>> {
-    remote.map(|remote_flag| remote_followup(context, remote_flag))
+    remote.map(|remote_flag| remote_followup(context, remote_flag, adjust, quiet))
 }
 
-pub(crate) fn remote_followup(context: &ResolvedContext, remote_flag: &str) -> Result<()> {
-    let bare_host = resolve_remote_host(remote_flag, context.login_host.as_deref())?;
-    let env_user = env::var(REMOTE_USER_ENV).ok();
-    let host = apply_login_user(
-        &bare_host,
-        context.login_user.as_deref(),
-        env_user.as_deref(),
-    );
-    validate_remote_destination(&host)?;
-    let compose_file = context.compose_file.value.clone();
-    let project_dir = remote_stage_root(context, &compose_file)?;
-    let spec_rel = compose_file
-        .strip_prefix(&project_dir)
-        .map(|rel| rel.to_string_lossy().to_string())
-        .map_err(|_| {
-            anyhow!(
-                "--remote: compose file '{}' is outside staged project '{}'",
-                compose_file.display(),
-                project_dir.display()
-            )
-        })?;
-    if spec_rel.is_empty() {
-        bail!("--remote: compose file path has no file name");
-    }
-    let staged_settings_rel = context
-        .settings_path
-        .as_ref()
-        .map(|settings_path| {
-            settings_path
-                .strip_prefix(&project_dir)
-                .map(|rel| rel.to_string_lossy().to_string())
-                .with_context(|| {
-                    format!(
-                        "--remote cannot forward settings file '{}' because it is outside the staged project '{}'",
-                        settings_path.display(),
-                        project_dir.display()
-                    )
-                })
+/// The validated login-node destination and staged paths a remote follow-up
+/// runs against. Resolved before any confirmation prompt so the prompt names
+/// the exact host and stage the delegated command will touch.
+#[derive(Debug, Clone)]
+pub(crate) struct RemoteFollowupTarget {
+    bare_host: String,
+    host: String,
+    spec_rel: String,
+    staged_settings_rel: Option<String>,
+    stage: String,
+}
+
+impl RemoteFollowupTarget {
+    /// Resolves and validates the SSH destination (flag or `login_host`, plus
+    /// the login user) and the staged compose/settings paths.
+    pub(crate) fn resolve(context: &ResolvedContext, remote_flag: &str) -> Result<Self> {
+        let bare_host = resolve_remote_host(remote_flag, context.login_host.as_deref())?;
+        let env_user = env::var(REMOTE_USER_ENV).ok();
+        let host = apply_login_user(
+            &bare_host,
+            context.login_user.as_deref(),
+            env_user.as_deref(),
+        );
+        validate_remote_destination(&host)?;
+        let compose_file = context.compose_file.value.clone();
+        let project_dir = remote_stage_root(context, &compose_file)?;
+        let spec_rel = compose_file
+            .strip_prefix(&project_dir)
+            .map(|rel| rel.to_string_lossy().to_string())
+            .map_err(|_| {
+                anyhow!(
+                    "--remote: compose file '{}' is outside staged project '{}'",
+                    compose_file.display(),
+                    project_dir.display()
+                )
+            })?;
+        if spec_rel.is_empty() {
+            bail!("--remote: compose file path has no file name");
+        }
+        let staged_settings_rel = context
+            .settings_path
+            .as_ref()
+            .map(|settings_path| {
+                settings_path
+                    .strip_prefix(&project_dir)
+                    .map(|rel| rel.to_string_lossy().to_string())
+                    .with_context(|| {
+                        format!(
+                            "--remote cannot forward settings file '{}' because it is outside the staged project '{}'",
+                            settings_path.display(),
+                            project_dir.display()
+                        )
+                    })
+            })
+            .transpose()?;
+        let stage = remote_stage_path(&project_dir);
+        Ok(Self {
+            bare_host,
+            host,
+            spec_rel,
+            staged_settings_rel,
+            stage,
         })
-        .transpose()?;
-    let stage = remote_stage_path(&project_dir);
+    }
+
+    /// Context lines for a destructive remote confirmation prompt.
+    pub(crate) fn confirmation_details(&self) -> Vec<String> {
+        vec![
+            format!("login node: {}", self.host),
+            format!("stage: {}:{}", self.host, self.stage),
+        ]
+    }
+}
+
+pub(crate) fn remote_followup(
+    context: &ResolvedContext,
+    remote_flag: &str,
+    adjust: FollowupAdjustments,
+    quiet: bool,
+) -> Result<()> {
+    let target = RemoteFollowupTarget::resolve(context, remote_flag)?;
+    remote_followup_to(context, &target, adjust, quiet)
+}
+
+/// Runs the follow-up on an already-resolved destination. The `Remote
+/// follow-up` banner goes to stderr only for interactive text output: `--quiet`
+/// and JSON mode (whose stderr must stay NDJSON) suppress it.
+pub(crate) fn remote_followup_to(
+    context: &ResolvedContext,
+    target: &RemoteFollowupTarget,
+    adjust: FollowupAdjustments,
+    quiet: bool,
+) -> Result<()> {
+    let RemoteFollowupTarget {
+        bare_host,
+        host,
+        spec_rel,
+        staged_settings_rel,
+        stage,
+    } = target;
+    let show_banner = !quiet
+        && crate::diagnostics::current_notice_format() != crate::diagnostics::NoticeFormat::Json;
     ensure_control_master_dir()?;
     let extra_opts = parse_extra_ssh_opts(env::var(REMOTE_SSH_OPTS_ENV).ok().as_deref());
     let base_ssh_args = build_base_ssh_args(&extra_opts);
     let ssh_bin = context.binaries.ssh.value.as_str();
     let required = parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0));
-    let remote_bin = probe_remote_binary(ssh_bin, &base_ssh_args, &host, required)?
+    let remote_bin = probe_remote_binary(ssh_bin, &base_ssh_args, host, required)?
         .map(|binary| binary.path)
         .ok_or_else(|| {
             anyhow!(
@@ -521,23 +753,39 @@ pub(crate) fn remote_followup(context: &ResolvedContext, remote_flag: &str) -> R
         })?;
 
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    let env_profile = env::var("HPC_COMPOSE_PROFILE")
+        .ok()
+        .filter(|value| !value.is_empty());
+    let env_defaults = FollowupEnvDefaults {
+        profile: env_profile.as_deref(),
+        settings_file: env::var_os("HPC_COMPOSE_SETTINGS_FILE").is_some_and(|v| !v.is_empty()),
+    };
     let mut parts = vec![
         "cd".to_string(),
-        shell_quote::quote(&stage),
+        shell_quote::quote(stage),
         "&&".to_string(),
         shell_quote::quote(&remote_bin),
     ];
     parts.extend(
-        rewrite_followup_args(&raw, &spec_rel, staged_settings_rel.as_deref())
-            .iter()
-            .map(|arg| shell_quote::quote(arg)),
+        rewrite_followup_args(
+            &raw,
+            spec_rel,
+            staged_settings_rel.as_deref(),
+            env_defaults,
+            adjust,
+        )
+        .iter()
+        .map(|arg| shell_quote::quote(arg)),
     );
     let remote_cmd = parts.join(" ");
 
-    eprintln!("{}", term::styled_section_header("Remote follow-up"));
-    eprintln!("  host:  {host}");
-    eprintln!("  stage: {host}:{stage}");
-    eprintln!("{}", term::styled_dim(OTP_MULTIPLEX_NOTE));
+    if show_banner {
+        let style = StyleContext::stderr();
+        eprintln!("{}", style.heading("Remote follow-up"));
+        eprintln!("  {}  {host}", style.muted("host:"));
+        eprintln!("  {} {host}:{stage}", style.muted("stage:"));
+        eprintln!("{}", style.muted(OTP_MULTIPLEX_NOTE));
+    }
 
     let mut args = base_ssh_args;
     args.push("--".to_string());
@@ -553,15 +801,89 @@ pub(crate) fn remote_followup(context: &ResolvedContext, remote_flag: &str) -> R
     )
 }
 
+/// How the live project sync reports progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RsyncProgress {
+    /// No progress flags (`--quiet` runs and the dry-run deletion preview).
+    None,
+    /// rsync's own single-line whole-transfer progress (`--info=progress2`),
+    /// drawn on an interactive terminal by rsync >= 3.1.
+    Live,
+    /// A captured transfer summary (`--stats`), condensed into one line after
+    /// the sync; used when stderr is not interactive or rsync is too old.
+    Stats,
+}
+
+/// Picks the sync progress style. `supports_progress2` probes the local rsync
+/// and only runs for interactive, non-quiet invocations, so scripted and CI
+/// runs never spawn an extra `rsync --version`.
+fn choose_rsync_progress(
+    show_progress: bool,
+    interactive: bool,
+    supports_progress2: impl FnOnce() -> bool,
+) -> RsyncProgress {
+    if !show_progress {
+        RsyncProgress::None
+    } else if interactive && supports_progress2() {
+        RsyncProgress::Live
+    } else {
+        RsyncProgress::Stats
+    }
+}
+
+/// Whether `rsync --version` reports 3.1 or newer (the first release with
+/// `--info=progress2`). openrsync and Apple's rsync 2.6.9 report older
+/// versions and fall back to `--stats`.
+fn rsync_supports_info_progress2(rsync_bin: &str) -> bool {
+    Command::new(rsync_bin)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| parse_version(&String::from_utf8_lossy(&output.stdout)))
+        .is_some_and(|version| version >= (3, 1, 0))
+}
+
+/// Condenses `rsync --stats` output into `N files updated (X transferred)`.
+/// Handles both the rsync 3 (`regular files`) and 2.6 spellings and the
+/// thousands separators rsync 3.1+ prints.
+fn summarize_rsync_stats(stdout: &str) -> Option<String> {
+    let field = |prefixes: &[&str]| {
+        stdout.lines().find_map(|line| {
+            let line = line.trim();
+            prefixes
+                .iter()
+                .find_map(|prefix| line.strip_prefix(prefix))
+                .and_then(|rest| rest.split_whitespace().next())
+                .and_then(|value| value.replace(',', "").parse::<u64>().ok())
+        })
+    };
+    let files = field(&[
+        "Number of regular files transferred:",
+        "Number of files transferred:",
+    ])?;
+    let bytes = field(&["Total transferred file size:"]).unwrap_or(0);
+    let plural = if files == 1 { "" } else { "s" };
+    Some(format!(
+        "{files} file{plural} updated ({} transferred)",
+        format_binary_bytes(bytes)
+    ))
+}
+
 /// rsync arguments to mirror the local project into the remote stage dir. The
 /// trailing slash on the source copies its contents into `stage/`. Heavy and
 /// machine-local trees are always excluded; an optional `.hpcignore` adds more.
+/// `progress` adds `--info=progress2` or `--stats` before the operands.
 pub(crate) fn build_rsync_args(
     project_dir: &Path,
     host: &str,
     stage: &str,
     ssh_command: &str,
     hpcignore: Option<&Path>,
+    protect_filters: &[String],
+    progress: RsyncProgress,
 ) -> Vec<String> {
     let mut args = vec![
         "-az".to_string(),
@@ -594,10 +916,187 @@ pub(crate) fn build_rsync_args(
         args.push("--exclude-from".to_string());
         args.push(ignore.to_string_lossy().to_string());
     }
+    args.extend(protect_filters.iter().cloned());
+    match progress {
+        RsyncProgress::None => {}
+        RsyncProgress::Live => args.push("--info=progress2".to_string()),
+        RsyncProgress::Stats => args.push("--stats".to_string()),
+    }
     args.push("--".to_string());
     args.push(format!("{}/", project_dir.display()));
     args.push(format!("{host}:{stage}/"));
     args
+}
+
+/// Drops `--delete` from the option part (before the `--` operand separator)
+/// of a live rsync invocation.
+fn without_rsync_delete(args: Vec<String>) -> Vec<String> {
+    let separator = args
+        .iter()
+        .rposition(|arg| arg == "--")
+        .unwrap_or(args.len());
+    args.into_iter()
+        .enumerate()
+        .filter(|(index, arg)| *index >= separator || arg != "--delete")
+        .map(|(_, arg)| arg)
+        .collect()
+}
+
+/// The same rsync invocation as a no-op preview: `--dry-run --itemize-changes`
+/// is inserted before the `--` operand separator so the output lists every
+/// `*deleting` path the live `--delete` sync would remove on the login node.
+fn rsync_preview_args(live_args: &[String]) -> Vec<String> {
+    let separator = live_args
+        .iter()
+        .rposition(|arg| arg == "--")
+        .unwrap_or(live_args.len());
+    let mut args = live_args[..separator].to_vec();
+    args.push("--dry-run".to_string());
+    args.push("--itemize-changes".to_string());
+    args.extend_from_slice(&live_args[separator..]);
+    args
+}
+
+/// Parses `rsync --itemize-changes` output into the paths it would delete.
+fn parse_rsync_deletions(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("*deleting"))
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Maximum number of remote paths listed in the deletion confirmation preview.
+const REMOTE_DELETE_PREVIEW_LIMIT: usize = 20;
+
+fn remote_deletion_details(host: &str, stage: &str, deletions: &[String]) -> Vec<String> {
+    let mut details = vec![
+        format!("login node: {host}"),
+        format!("remote stage: {host}:{stage}"),
+        format!(
+            "will delete: {} path(s) on the login node that no longer exist locally",
+            deletions.len()
+        ),
+    ];
+    for path in deletions.iter().take(REMOTE_DELETE_PREVIEW_LIMIT) {
+        details.push(format!("will delete: {stage}/{path}"));
+    }
+    let hidden = deletions.len().saturating_sub(REMOTE_DELETE_PREVIEW_LIMIT);
+    if hidden > 0 {
+        details.push(format!("... and {hidden} more"));
+    }
+    details.push(
+        "keep remote-only files by listing them in .hpcignore or declaring x-slurm.artifacts.export_dir"
+            .to_string(),
+    );
+    details
+}
+
+/// rsync protect filters (`P` rules shield paths from `--delete` without
+/// changing what is transferred) for remote-only outputs that a sync from the
+/// laptop must never wipe:
+///
+/// - a relative `x-slurm.artifacts.export_dir` under the staged project, where
+///   `down`/`artifacts` export results on the login node; `${...}` templated
+///   tails are cut at the first templated component (`./results/${SLURM_JOB_ID}`
+///   protects `results/`). Every ancestor directory of a nested export dir is
+///   protected too, so rsync never offers to delete (or fails to delete) a
+///   parent that exists only on the login node;
+/// - the default rendered batch script, which the remote `up` rewrites on every
+///   submission next to the compose file.
+///
+/// The export dir is read with the resolved context's interpolation variables.
+/// A spec that cannot be loaded is an error: the caller must not run a deleting
+/// sync without knowing which remote results to protect.
+fn remote_protect_filters(
+    context: &ResolvedContext,
+    compose_file: &Path,
+    project_dir: &Path,
+) -> Result<Vec<String>> {
+    let spec = hpc_compose::spec::ComposeSpec::load_with_interpolation_vars(
+        compose_file,
+        &context.interpolation_vars,
+    )
+    .with_context(|| {
+        format!(
+            "failed to load '{}' to find x-slurm.artifacts.export_dir",
+            compose_file.display()
+        )
+    })?;
+    let mut filters = Vec::new();
+    let compose_dir = compose_file.parent().unwrap_or(project_dir);
+    if let Some(export_dir) = spec
+        .slurm
+        .artifacts
+        .as_ref()
+        .and_then(|artifacts| artifacts.export_dir.as_deref())
+        && let Some(rel) = export_dir_protect_prefix(export_dir, compose_dir, project_dir)
+    {
+        let segments = rel.split('/').collect::<Vec<_>>();
+        for depth in 1..=segments.len() {
+            filters.push(rsync_protect_rule(&segments[..depth], "/"));
+        }
+        filters.push(rsync_protect_rule(&segments, "/**"));
+    }
+    filters.extend(rendered_script_protect_filter(compose_file, project_dir));
+    Ok(filters)
+}
+
+/// The protect rule for the default rendered batch script alone, used when the
+/// export dir cannot be resolved.
+fn rendered_script_protect_filter(compose_file: &Path, project_dir: &Path) -> Option<String> {
+    let script = crate::path_util::default_script_path(compose_file);
+    let rel = script.strip_prefix(project_dir).ok()?;
+    let rel = rel.to_string_lossy();
+    let segments = rel.split('/').collect::<Vec<_>>();
+    Some(rsync_protect_rule(&segments, ""))
+}
+
+/// Builds an anchored `--filter=P /<segments><suffix>` rule. rsync treats a
+/// pattern as a wildcard pattern (where `\` escapes) only when it contains
+/// `*`, `?`, or `[`; in that case every literal `\ * ? [ ]` in the path is
+/// backslash-escaped so a directory named `run[1]` or `a*b` matches only
+/// itself.
+fn rsync_protect_rule(segments: &[&str], suffix: &str) -> String {
+    let path = segments.join("/");
+    let is_wildcard = |text: &str| text.contains(['*', '?', '[']);
+    let path = if is_wildcard(&path) || is_wildcard(suffix) {
+        let mut escaped = String::with_capacity(path.len());
+        for ch in path.chars() {
+            if matches!(ch, '\\' | '*' | '?' | '[' | ']') {
+                escaped.push('\\');
+            }
+            escaped.push(ch);
+        }
+        escaped
+    } else {
+        path
+    };
+    format!("--filter=P /{path}{suffix}")
+}
+
+/// The static, project-relative directory prefix of a relative export dir, or
+/// `None` when it is absolute, fully templated, or resolves outside (or to) the
+/// staged project root.
+fn export_dir_protect_prefix(
+    export_dir: &str,
+    compose_dir: &Path,
+    project_dir: &Path,
+) -> Option<String> {
+    let export_dir = export_dir.trim();
+    if export_dir.is_empty() || Path::new(export_dir).is_absolute() {
+        return None;
+    }
+    let static_prefix: PathBuf = Path::new(export_dir)
+        .components()
+        .take_while(|component| !component.as_os_str().to_string_lossy().contains('$'))
+        .collect();
+    let resolved = lexical_join(compose_dir, &static_prefix);
+    let rel = resolved.strip_prefix(project_dir).ok()?;
+    let rel = rel.to_string_lossy().trim_matches('/').to_string();
+    (!rel.is_empty()).then_some(rel)
 }
 
 /// Parse [`REMOTE_SSH_OPTS_ENV`] into individual ssh arguments (whitespace-split).
@@ -903,20 +1402,23 @@ fn ensure_remote_binary(
     base_ssh_args: &[String],
     host: &str,
     mode: RemoteInstallMode,
+    quiet: bool,
 ) -> Result<String> {
     let required = parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0));
     let probe = probe_remote_binary(ssh_bin, base_ssh_args, host, required)?;
     match remote_binary_action(mode, probe.as_ref(), required)? {
         RemoteAction::Use => {
             let binary = probe.expect("RemoteAction::Use implies a probed binary");
-            eprintln!(
-                "  remote hpc-compose: {}{}",
-                binary.path,
-                binary
-                    .version
-                    .map(|version| format!(" ({})", fmt_ver(version)))
-                    .unwrap_or_default()
-            );
+            if !quiet {
+                eprintln!(
+                    "      remote hpc-compose: {}{}",
+                    binary.path,
+                    binary
+                        .version
+                        .map(|version| format!(" ({})", fmt_ver(version)))
+                        .unwrap_or_default()
+                );
+            }
             // Version-collision guard: an unreleased local build and the published
             // release share the same X.Y.Z, so the probe "Use"s a remote that may
             // lack the local tree's new spec fields/flags. The SemVer check cannot
@@ -943,8 +1445,8 @@ fn ensure_remote_binary(
             };
             eprintln!(
                 "{}",
-                term::styled_dim(&format!(
-                    "  remote hpc-compose: {reason}; installing newest release into ~/.local/bin"
+                StyleContext::stderr().muted(&format!(
+                    "      remote hpc-compose: {reason}; installing newest release into ~/.local/bin"
                 ))
             );
             install_remote_binary(ssh_bin, base_ssh_args, host)?;
@@ -976,14 +1478,16 @@ fn ensure_remote_binary(
                     manual_install_hint()
                 );
             }
-            eprintln!(
-                "  installed remote hpc-compose: {}{}",
-                installed.path,
-                installed
-                    .version
-                    .map(|version| format!(" ({})", fmt_ver(version)))
-                    .unwrap_or_default()
-            );
+            if !quiet {
+                eprintln!(
+                    "      installed remote hpc-compose: {}{}",
+                    installed.path,
+                    installed
+                        .version
+                        .map(|version| format!(" ({})", fmt_ver(version)))
+                        .unwrap_or_default()
+                );
+            }
             Ok(installed.path)
         }
     }
@@ -1079,6 +1583,47 @@ fn warn_volumes_outside_stage(compose_file: &Path, project_dir: &Path) {
     }
 }
 
+/// Number of `[n/N]` phases `up --remote` reports.
+const REMOTE_UP_STEPS: usize = 4;
+
+/// Runs the live project sync. rsync's own output (progress or stats) never
+/// reaches stdout, which belongs to the delegated command's results.
+fn run_live_rsync(
+    rsync_bin: &str,
+    args: &[String],
+    progress: RsyncProgress,
+    style: &StyleContext,
+) -> Result<std::process::ExitStatus> {
+    const RSYNC_FAILED: &str = "failed to run rsync (is rsync installed on this host?)";
+    match progress {
+        RsyncProgress::None | RsyncProgress::Live => Command::new(rsync_bin)
+            .args(args)
+            .stdout(Stdio::from(io::stderr()))
+            .status()
+            .context(RSYNC_FAILED),
+        RsyncProgress::Stats => {
+            let spinner = ProgressReporter::interactive(true)
+                .then(|| ProgressReporter::new(true).start("transferring files"));
+            let output = Command::new(rsync_bin)
+                .args(args)
+                .stdin(Stdio::null())
+                .stderr(Stdio::inherit())
+                .output();
+            if let Some(spinner) = spinner {
+                spinner.clear();
+            }
+            let output = output.context(RSYNC_FAILED)?;
+            if output.status.success()
+                && let Some(summary) =
+                    summarize_rsync_stats(&String::from_utf8_lossy(&output.stdout))
+            {
+                eprintln!("      {}", style.muted(&summary));
+            }
+            Ok(output.status)
+        }
+    }
+}
+
 pub(crate) fn remote_up(
     context: &ResolvedContext,
     remote_flag: &str,
@@ -1086,10 +1631,11 @@ pub(crate) fn remote_up(
     options: RemoteUpOptions,
 ) -> Result<()> {
     if local {
-        bail!(
+        return Err(crate::exit::UsageError::new(
             "up --remote cannot be combined with --local: --local launches on this host, \
-             --remote delegates submission to the login node"
-        );
+             --remote delegates submission to the login node",
+        )
+        .into());
     }
 
     let bare_host = resolve_remote_host(remote_flag, context.login_host.as_deref())?;
@@ -1105,12 +1651,13 @@ pub(crate) fn remote_up(
     // Warn when only a compose subdir is staged: without a repo-root
     // .hpc-compose/settings.toml the source tree above the compose file is hidden
     // from the remote job (a common --remote pitfall).
-    if context.settings_base_dir.is_none() {
+    let quiet = options.quiet;
+    if context.settings_base_dir.is_none() && !quiet {
         let repo_root = repo_root_or_cwd(&project_dir);
         if repo_root != project_dir {
             eprintln!(
                 "{}",
-                term::styled_dim(&format!(
+                StyleContext::stderr().muted(&format!(
                     "  note: staging only '{}'; add a repo-root .hpc-compose/settings.toml \
                      to stage the whole repo",
                     project_dir.display()
@@ -1137,6 +1684,7 @@ pub(crate) fn remote_up(
     let install_env = env::var(REMOTE_INSTALL_ENV).ok();
     let install_mode = resolve_install_mode(options.install_mode, install_env.as_deref());
     let dry_run = options.dry_run;
+    let assume_yes = options.yes;
     let up_flags = forwarded_up_flags(options)?;
     let stage = remote_stage_path(&project_dir);
     ensure_control_master_dir()?;
@@ -1152,18 +1700,74 @@ pub(crate) fn remote_up(
     let ssh_command = format!("{} {}", ssh_bin, base_ssh_args.join(" "));
     let hpcignore_path = project_dir.join(".hpcignore");
     let hpcignore = hpcignore_path.exists().then_some(hpcignore_path.as_path());
-    let rsync_args = build_rsync_args(&project_dir, &host, &stage, &ssh_command, hpcignore);
+    // When the spec cannot be read locally, fall back to protecting only the
+    // rendered script; a sync that would then delete anything is refused
+    // below rather than run without export-dir protection.
+    let (protect_filters, protect_error) =
+        match remote_protect_filters(context, &compose_file, &project_dir) {
+            Ok(filters) => (filters, None),
+            Err(err) => (
+                rendered_script_protect_filter(&compose_file, &project_dir)
+                    .into_iter()
+                    .collect(),
+                Some(err),
+            ),
+        };
+    let json = options
+        .format
+        .is_some_and(|format| format == OutputFormat::Json)
+        || crate::diagnostics::current_notice_format() == crate::diagnostics::NoticeFormat::Json;
+    let show_progress = !quiet;
+    let rsync_progress = choose_rsync_progress(
+        show_progress,
+        ProgressReporter::interactive(show_progress),
+        || rsync_supports_info_progress2(rsync_bin),
+    );
+    let mut rsync_args = build_rsync_args(
+        &project_dir,
+        &host,
+        &stage,
+        &ssh_command,
+        hpcignore,
+        &protect_filters,
+        rsync_progress,
+    );
+    // The deletion preview parses itemized output, so it never carries the
+    // live sync's progress flags.
+    let preview_args = rsync_preview_args(&build_rsync_args(
+        &project_dir,
+        &host,
+        &stage,
+        &ssh_command,
+        hpcignore,
+        &protect_filters,
+        RsyncProgress::None,
+    ));
 
     // Progress goes to stderr so the remote command's stdout (e.g. "Submitted
-    // batch job N") stays clean for callers that parse it.
-    eprintln!("{}", term::styled_section_header("Remote submit"));
-    eprintln!("  host:    {host}");
-    eprintln!("  stage:   {host}:{stage}");
-    eprintln!("  syncing: {}", project_dir.display());
-    eprintln!("{}", term::styled_dim(OTP_MULTIPLEX_NOTE));
+    // batch job N") stays clean for callers that parse it. Steps are plain
+    // lines rather than spinners: ssh may prompt for a password or OTP, and
+    // the delegated `up` streams its own progress.
+    let style = StyleContext::stderr();
+    let remote_step = |index: usize, label: &str| {
+        if show_progress {
+            eprintln!(
+                "{} {label}",
+                style.muted(&format!("[{index}/{REMOTE_UP_STEPS}]"))
+            );
+        }
+    };
+    if show_progress {
+        eprintln!("{}", style.heading("Remote submit"));
+        eprintln!("  {}    {host}", style.muted("host:"));
+        eprintln!("  {}   {host}:{stage}", style.muted("stage:"));
+        eprintln!("  {} {}", style.muted("syncing:"), project_dir.display());
+        eprintln!("{}", style.muted(OTP_MULTIPLEX_NOTE));
+    }
 
     // 1. Create the remote stage dir (rsync does not portably create the
     // intermediate parent), then mirror the project into it.
+    remote_step(1, &format!("Connecting to {host}"));
     let mut mkdir_args = base_ssh_args.clone();
     mkdir_args.push("--".to_string());
     mkdir_args.push(host.clone());
@@ -1185,12 +1789,47 @@ pub(crate) fn remote_up(
     // any OTP), probe the login node's hpc-compose and bootstrap/upgrade it
     // before the expensive rsync, so an old/missing binary fails fast and gets
     // fixed rather than surfacing a raw shell error after a multi-GB sync.
-    let remote_bin = ensure_remote_binary(ssh_bin, &base_ssh_args, &host, install_mode)?;
+    remote_step(2, "Checking remote hpc-compose");
+    let remote_bin = ensure_remote_binary(ssh_bin, &base_ssh_args, &host, install_mode, quiet)?;
 
-    let rsync_status = Command::new(rsync_bin)
-        .args(&rsync_args)
-        .status()
+    // Preview the mirror first: `--delete` removes login-node files that are
+    // missing locally (e.g. results written by an earlier remote run), so any
+    // deletion must be shown and confirmed before the live sync runs.
+    remote_step(3, &format!("Syncing project to {host}:{stage}"));
+    let preview = Command::new(rsync_bin)
+        .args(&preview_args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
         .context("failed to run rsync (is rsync installed on this host?)")?;
+    if !preview.status.success() {
+        return Err(crate::exit::EnvironmentError::new(format!(
+            "rsync preview to {host} failed; check the destination and your ~/.ssh/config"
+        ))
+        .into());
+    }
+    let deletions = parse_rsync_deletions(&String::from_utf8_lossy(&preview.stdout));
+    if deletions.is_empty() {
+        // Nothing to delete was previewed, so the live sync runs without
+        // `--delete`: a file a running job writes into the stage between the
+        // preview and the transfer can never be removed unprompted.
+        rsync_args = without_rsync_delete(rsync_args);
+    } else {
+        if let Some(err) = protect_error {
+            return Err(err.context(format!(
+                "refusing a deleting sync to {host}:{stage}: the remote x-slurm.artifacts.export_dir \
+                 could not be resolved, so exported results there cannot be protected from rsync \
+                 --delete; fix the spec locally or list remote-only paths in .hpcignore"
+            )));
+        }
+        crate::commands::confirm::confirm_destructive_action_with_details(
+            "remote sync will delete files on the login node that do not exist locally",
+            &remote_deletion_details(&host, &stage, &deletions),
+            assume_yes,
+        )?;
+    }
+
+    let rsync_status = run_live_rsync(rsync_bin, &rsync_args, rsync_progress, &style)?;
     if !rsync_status.success() {
         // The transport to the login node failed: exit 3.
         return Err(crate::exit::EnvironmentError::new(format!(
@@ -1202,7 +1841,13 @@ pub(crate) fn remote_up(
     // 3. Delegate to the login node's hpc-compose, streaming output back.
     let remote_command =
         build_remote_command(&remote_bin, &stage, &spec_rel, &global_flags, &up_flags);
-    eprintln!("  delegating: ssh {host} '{remote_command}'");
+    remote_step(4, &format!("Running up on {host}"));
+    if show_progress {
+        eprintln!(
+            "{}",
+            style.muted(&format!("      ssh {host} '{remote_command}'"))
+        );
+    }
     let mut ssh_args = base_ssh_args.clone();
     ssh_args.push("--".to_string());
     ssh_args.push(host.clone());
@@ -1216,10 +1861,10 @@ pub(crate) fn remote_up(
             // A real submission produced a Slurm job id above; point the user at
             // the remote-aware follow-ups so they do not need to know the internal
             // remote staging paths. Skipped for dry runs (no job was submitted).
-            if !dry_run {
+            if !dry_run && show_progress && !json {
                 eprintln!(
                     "{}",
-                    term::styled_dim(&remote_followup_hints(
+                    StyleContext::stderr().muted(&remote_followup_hints(
                         &host,
                         &display_compose_path(&compose_file),
                         submitted_job_id.as_deref(),
@@ -1249,17 +1894,35 @@ fn display_compose_path(compose_file: &Path) -> String {
 fn remote_followup_hints(host: &str, compose_display: &str, job_id: Option<&str>) -> String {
     // The real id when we captured it (copy-pasteable); otherwise a placeholder
     // the user fills from the `Submitted batch job N` line above.
-    let target = job_id.unwrap_or("<job-id>");
+    let target = job_id.map_or_else(|| "<job-id>".to_string(), shell_word_for_hint);
+    let host = shell_word_for_hint(host);
+    let compose = shell_word_for_hint(compose_display);
     let line = |cmd: &str| {
-        format!("  hpc-compose {cmd:<6} --remote={host} -f {compose_display} --job-id {target}")
+        format!("  hpc-compose {cmd:<6} --remote={host} -f {compose} --job-id {target}")
     };
     format!(
-        "Next (run these from your laptop):\n{}\n{}\n{}\n{}",
+        "Next (run these from your laptop):\n{}\n{}\n{}\n{}\nStop the job:\n{}",
         line("status"),
         line("stats"),
         line("logs"),
         line("pull"),
+        line("cancel"),
     )
+}
+
+/// One copy-pasteable shell word for a suggested command: shell-safe tokens
+/// (including `user@host`) stay bare, anything else is single-quoted.
+fn shell_word_for_hint(value: &str) -> String {
+    if !value.is_empty()
+        && value.chars().all(|ch| {
+            ch.is_ascii_alphanumeric()
+                || matches!(ch, '/' | '.' | '_' | '-' | ':' | '@' | '+' | ',')
+        })
+    {
+        value.to_string()
+    } else {
+        shell_quote::quote(value)
+    }
 }
 
 #[cfg(test)]
@@ -1287,6 +1950,7 @@ mod tests {
             install_mode: RemoteInstallMode::Auto,
             metrics_overrides: MetricsOverrides::default(),
             prepare_verbose: false,
+            yes: false,
         }
     }
 
@@ -1360,14 +2024,256 @@ mod tests {
 
     #[test]
     fn remote_stage_path_sanitizes_the_project_name() {
-        assert_eq!(
-            remote_stage_path(Path::new("/home/me/my proj!")),
-            ".hpc-compose-remote/my-proj-"
+        let stage = remote_stage_path(Path::new("/home/me/my proj!"));
+        let suffix = stage
+            .strip_prefix(".hpc-compose-remote/my-proj--")
+            .expect("sanitized basename prefix");
+        assert_eq!(suffix.len(), 12, "stage: {stage}");
+        assert!(suffix.chars().all(|c| c.is_ascii_hexdigit()), "{stage}");
+        assert!(
+            remote_stage_path(Path::new("/home/me/specs"))
+                .starts_with(".hpc-compose-remote/specs-")
         );
+        // Deterministic so repeated runs reuse the same stage.
         assert_eq!(
             remote_stage_path(Path::new("/home/me/specs")),
-            ".hpc-compose-remote/specs"
+            remote_stage_path(Path::new("/home/me/specs"))
         );
+    }
+
+    #[test]
+    fn remote_stage_path_separates_projects_sharing_a_basename() {
+        let a = remote_stage_path(Path::new("/a/app"));
+        let b = remote_stage_path(Path::new("/b/app"));
+        assert!(a.starts_with(".hpc-compose-remote/app-"), "{a}");
+        assert!(b.starts_with(".hpc-compose-remote/app-"), "{b}");
+        assert_ne!(a, b, "same basename must not share a --delete stage");
+    }
+
+    #[test]
+    fn parse_rsync_deletions_reads_itemized_deleting_lines() {
+        let stdout = "\
+*deleting   results/12345/metrics.json
+*deleting   old dir/
+<f+++++++++ compose.yaml
+cd+++++++++ src/
+*deleting\x20\x20\x20
+";
+        assert_eq!(
+            parse_rsync_deletions(stdout),
+            vec!["results/12345/metrics.json", "old dir/"]
+        );
+        assert!(parse_rsync_deletions("<f.st...... compose.yaml\n").is_empty());
+    }
+
+    #[test]
+    fn rsync_preview_args_insert_dry_run_before_operands() {
+        let live = build_rsync_args(
+            Path::new("/p"),
+            "h",
+            "s",
+            "ssh",
+            None,
+            &[],
+            RsyncProgress::None,
+        );
+        let preview = rsync_preview_args(&live);
+        let separator = preview.iter().position(|arg| arg == "--").expect("--");
+        assert!(preview[..separator].contains(&"--dry-run".to_string()));
+        assert!(preview[..separator].contains(&"--itemize-changes".to_string()));
+        assert!(preview[..separator].contains(&"--delete".to_string()));
+        assert_eq!(&preview[separator..], &live[live.len() - 3..]);
+    }
+
+    #[test]
+    fn remote_deletion_details_cap_listed_paths() {
+        let deletions = (0..25).map(|i| format!("f{i}")).collect::<Vec<_>>();
+        let details =
+            remote_deletion_details("login01", ".hpc-compose-remote/app-abc123", &deletions);
+        assert!(
+            details
+                .iter()
+                .any(|d| d.contains("will delete: 25 path(s)"))
+        );
+        assert!(
+            details
+                .iter()
+                .any(|d| d == "will delete: .hpc-compose-remote/app-abc123/f0")
+        );
+        assert!(!details.iter().any(|d| d.ends_with("/f20")));
+        assert!(details.iter().any(|d| d == "... and 5 more"));
+    }
+
+    #[test]
+    fn export_dir_protect_prefix_keeps_static_relative_parent() {
+        let project = Path::new("/home/me/proj");
+        let compose_dir = Path::new("/home/me/proj/specs");
+        assert_eq!(
+            export_dir_protect_prefix("./results/${SLURM_JOB_ID}", project, project).as_deref(),
+            Some("results")
+        );
+        assert_eq!(
+            export_dir_protect_prefix("out/runs", compose_dir, project).as_deref(),
+            Some("specs/out/runs")
+        );
+        assert_eq!(
+            export_dir_protect_prefix("../results", compose_dir, project).as_deref(),
+            Some("results")
+        );
+        // Absolute, escaping, fully templated, or project-root dirs are skipped.
+        assert_eq!(
+            export_dir_protect_prefix("/shared/results", project, project),
+            None
+        );
+        assert_eq!(
+            export_dir_protect_prefix("../../elsewhere", compose_dir, project),
+            None
+        );
+        assert_eq!(
+            export_dir_protect_prefix("${OUT}/x", project, project),
+            None
+        );
+        assert_eq!(export_dir_protect_prefix("./", project, project), None);
+    }
+
+    #[test]
+    fn remote_protect_filters_cover_export_dir_and_rendered_script() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let project = tmpdir.path();
+        let compose = project.join("compose.yaml");
+        fs::write(
+            &compose,
+            "services:\n  app:\n    image: redis:7\nx-slurm:\n  artifacts:\n    export_dir: ./results/${SLURM_JOB_ID}\n    paths:\n      - /hpc-compose/job/metrics/**\n",
+        )
+        .expect("compose");
+        let context = resolve(&ResolveRequest {
+            cwd: project.to_path_buf(),
+            compose_file_override: Some(compose.clone()),
+            ..ResolveRequest::default()
+        })
+        .expect("resolve context");
+        let filters = remote_protect_filters(&context, &compose, project).expect("filters");
+        assert!(
+            filters.contains(&"--filter=P /results/".to_string()),
+            "{filters:?}"
+        );
+        assert!(
+            filters.contains(&"--filter=P /results/**".to_string()),
+            "{filters:?}"
+        );
+        assert!(
+            filters.contains(&"--filter=P /hpc-compose.sbatch".to_string()),
+            "{filters:?}"
+        );
+        let args = build_rsync_args(
+            project,
+            "h",
+            "s",
+            "ssh",
+            None,
+            &filters,
+            RsyncProgress::None,
+        );
+        let separator = args.iter().position(|arg| arg == "--").expect("--");
+        assert!(args[..separator].contains(&"--filter=P /results/**".to_string()));
+    }
+
+    #[test]
+    fn remote_followup_target_names_login_node_and_stage_for_confirmation() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let project = tmpdir.path();
+        let compose = project.join("compose.yaml");
+        fs::write(&compose, "services:\n  app:\n    image: redis:7\n").expect("compose");
+        let context = resolve(&ResolveRequest {
+            cwd: project.to_path_buf(),
+            compose_file_override: Some(compose.clone()),
+            ..ResolveRequest::default()
+        })
+        .expect("resolve context");
+
+        // Resolved before any prompt, so the confirmation shows exactly the
+        // host and stage the delegated cancel/down will touch.
+        let target =
+            RemoteFollowupTarget::resolve(&context, "alice@login.example").expect("target");
+        let stage = remote_stage_path(&remote_stage_root(&context, &compose).expect("stage root"));
+        assert_eq!(
+            target.confirmation_details(),
+            vec![
+                "login node: alice@login.example".to_string(),
+                format!("stage: alice@login.example:{stage}"),
+            ]
+        );
+        // An unusable destination fails during resolution, before prompting.
+        assert!(RemoteFollowupTarget::resolve(&context, "-oProxyCommand=evil").is_err());
+    }
+
+    #[test]
+    fn remote_protect_filters_use_context_vars_and_protect_every_ancestor() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let project = tmpdir.path();
+        let compose = project.join("compose.yaml");
+        fs::write(
+            &compose,
+            "services:\n  app:\n    image: redis:7\nx-slurm:\n  artifacts:\n    export_dir: ./${OUT_ROOT}/${SLURM_JOB_ID}\n    paths:\n      - /hpc-compose/job/metrics/**\n",
+        )
+        .expect("compose");
+        let mut context = resolve(&ResolveRequest {
+            cwd: project.to_path_buf(),
+            compose_file_override: Some(compose.clone()),
+            ..ResolveRequest::default()
+        })
+        .expect("resolve context");
+        context
+            .interpolation_vars
+            .insert("OUT_ROOT".to_string(), "out/run[1]".to_string());
+        let filters = remote_protect_filters(&context, &compose, project).expect("filters");
+        // Each ancestor is protected so rsync never offers `*deleting out/`;
+        // wildcard rules escape the literal `[`/`]` in the directory name.
+        assert_eq!(
+            filters,
+            vec![
+                "--filter=P /out/",
+                "--filter=P /out/run\\[1\\]/",
+                "--filter=P /out/run\\[1\\]/**",
+                "--filter=P /hpc-compose.sbatch",
+            ],
+        );
+        assert_eq!(
+            rsync_protect_rule(&["a\\b", "c"], "/"),
+            "--filter=P /a\\b/c/",
+            "a pattern without wildcards keeps backslashes literal"
+        );
+        assert_eq!(
+            rsync_protect_rule(&["a\\b", "x*y?"], "/**"),
+            "--filter=P /a\\\\b/x\\*y\\?/**"
+        );
+
+        // A spec that cannot be loaded is an error, never silently unprotected.
+        fs::write(&compose, "services: [\n").expect("broken compose");
+        assert!(remote_protect_filters(&context, &compose, project).is_err());
+        assert_eq!(
+            rendered_script_protect_filter(&compose, project).as_deref(),
+            Some("--filter=P /hpc-compose.sbatch")
+        );
+    }
+
+    #[test]
+    fn live_rsync_without_previewed_deletions_drops_delete_before_operands() {
+        let live = build_rsync_args(
+            Path::new("/p/--delete"),
+            "h",
+            "s",
+            "ssh",
+            None,
+            &[],
+            RsyncProgress::None,
+        );
+        assert!(live.contains(&"--delete".to_string()));
+        let safe = without_rsync_delete(live.clone());
+        let separator = safe.iter().position(|arg| arg == "--").expect("--");
+        assert!(!safe[..separator].contains(&"--delete".to_string()));
+        assert_eq!(&safe[separator..], &live[live.len() - 3..]);
+        assert_eq!(safe.len(), live.len() - 1);
     }
 
     #[test]
@@ -1414,6 +2320,7 @@ mod tests {
             install_mode: RemoteInstallMode::Auto,
             metrics_overrides: MetricsOverrides::default(),
             prepare_verbose: false,
+            yes: true,
         })
         .unwrap();
         assert_eq!(
@@ -1456,6 +2363,7 @@ mod tests {
             install_mode: RemoteInstallMode::Auto,
             metrics_overrides: metrics,
             prepare_verbose: false,
+            yes: false,
         }
     }
 
@@ -1793,8 +2701,11 @@ mod tests {
         assert!(with_id.contains(
             "hpc-compose stats  --remote=vy3326@haicore.scc.kit.edu -f hpc/uv.hpc-compose.yaml --job-id 1653779"
         ));
-        // All four follow-up commands are advertised.
-        for cmd in ["status", "stats", "logs", "pull"] {
+        // All follow-up commands, plus the stop line, are advertised.
+        assert!(with_id.contains(
+            "Stop the job:\n  hpc-compose cancel --remote=vy3326@haicore.scc.kit.edu -f hpc/uv.hpc-compose.yaml --job-id 1653779"
+        ));
+        for cmd in ["status", "stats", "logs", "pull", "cancel"] {
             assert!(
                 with_id.contains(&format!("hpc-compose {cmd}")),
                 "missing {cmd} hint"
@@ -1825,6 +2736,120 @@ mod tests {
 
         assert!(status.success());
         assert_eq!(job_id.as_deref(), Some("1653779"));
+    }
+
+    #[test]
+    fn delegated_job_id_reads_result_line_and_legacy_marker() {
+        for (line, expected) in [
+            ("✓ Job 4242 submitted  (2 services)", Some("4242")),
+            ("+ Job 4242 submitted  (1 service)", Some("4242")),
+            ("Job 77 submitted", Some("77")),
+            (
+                "\u{1b}[32m✓\u{1b}[39m Job \u{1b}[1m88\u{1b}[22m submitted  \u{1b}[2m(1 service)\u{1b}[22m",
+                Some("88"),
+            ),
+            ("Submitted batch job 991", Some("991")),
+            ("  Submitted batch job 992 on cluster alpha", Some("992")),
+            ("Job abc submitted", None),
+            ("✓ Job 5 launched locally", None),
+            ("Welcome to cluster 2026, Job 12 submitted elsewhere", None),
+        ] {
+            assert_eq!(
+                delegated_job_id_from_line(line).as_deref(),
+                expected,
+                "{line:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delegated_output_captures_job_id_from_stdout_result_or_stderr_legacy_line() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let write_fake = |name: &str, body: &str| {
+            let path = tmpdir.path().join(name);
+            fs::write(&path, body).expect("write fake ssh");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            path
+        };
+
+        // Modern remote `up`: result line on stdout, raw sbatch chatter on stderr.
+        let modern = write_fake(
+            "fake-ssh-modern",
+            "#!/bin/sh\nprintf 'Submitted batch job 4242\\n' >&2\nprintf '%s\\n' '✓ Job 4242 submitted  (1 service)'\n",
+        );
+        let (_, job_id) = run_delegate_capturing_job_id(modern.to_str().expect("path"), &[])
+            .expect("capture modern output");
+        assert_eq!(job_id.as_deref(), Some("4242"));
+
+        // Only stderr carries an id (stdout has no result line).
+        let stderr_only = write_fake(
+            "fake-ssh-stderr",
+            "#!/bin/sh\nprintf 'Submitted batch job 5150\\n' >&2\nprintf 'watching\\n'\n",
+        );
+        let (_, job_id) = run_delegate_capturing_job_id(stderr_only.to_str().expect("path"), &[])
+            .expect("capture stderr output");
+        assert_eq!(job_id.as_deref(), Some("5150"));
+    }
+
+    #[test]
+    fn remote_followup_hints_quote_paths_with_spaces() {
+        let hints = remote_followup_hints("login01", "my specs/app's compose.yaml", Some("42"));
+        assert!(
+            hints.contains(
+                "hpc-compose status --remote=login01 -f 'my specs/app'\"'\"'s compose.yaml' --job-id 42"
+            ),
+            "{hints}"
+        );
+    }
+
+    #[test]
+    fn rewrite_followup_args_keeps_payload_after_separator_verbatim() {
+        let raw = vec![
+            "logs".to_string(),
+            "--remote=login".to_string(),
+            "--grep".to_string(),
+            "x".to_string(),
+            "--".to_string(),
+            "-f".to_string(),
+            "--yes".to_string(),
+            "--remote".to_string(),
+        ];
+        assert_eq!(
+            rewrite_followup_args(
+                &raw,
+                "c.yaml",
+                Some("cfg/settings.toml"),
+                FollowupEnvDefaults {
+                    profile: Some("dev"),
+                    settings_file: true,
+                },
+                FollowupAdjustments {
+                    assume_yes: true,
+                    force_line_watch: true,
+                },
+            ),
+            vec![
+                "logs",
+                "--grep",
+                "x",
+                "-f",
+                "c.yaml",
+                "--profile",
+                "dev",
+                "--settings-file",
+                "cfg/settings.toml",
+                "--watch-mode",
+                "line",
+                "--yes",
+                "--",
+                "-f",
+                "--yes",
+                "--remote",
+            ]
+        );
     }
 
     #[test]
@@ -1861,7 +2886,13 @@ mod tests {
             "json".to_string(),
         ];
         assert_eq!(
-            rewrite_followup_args(&raw, "hpc/haicore/uv.hpc-compose.yaml", None),
+            rewrite_followup_args(
+                &raw,
+                "hpc/haicore/uv.hpc-compose.yaml",
+                None,
+                FollowupEnvDefaults::default(),
+                FollowupAdjustments::default()
+            ),
             vec![
                 "stats",
                 "-f",
@@ -1882,14 +2913,26 @@ mod tests {
             "--follow".to_string(),
         ];
         assert_eq!(
-            rewrite_followup_args(&raw, "compose.yaml", None),
+            rewrite_followup_args(
+                &raw,
+                "compose.yaml",
+                None,
+                FollowupEnvDefaults::default(),
+                FollowupAdjustments::default()
+            ),
             vec!["logs", "-f", "compose.yaml", "--follow"]
         );
 
         // No -f at all: the staged spec path is appended so discovery is pinned.
         let raw = vec!["status".to_string(), "--remote=host".to_string()];
         assert_eq!(
-            rewrite_followup_args(&raw, "x.yaml", None),
+            rewrite_followup_args(
+                &raw,
+                "x.yaml",
+                None,
+                FollowupEnvDefaults::default(),
+                FollowupAdjustments::default()
+            ),
             vec!["status", "-f", "x.yaml"]
         );
     }
@@ -1905,7 +2948,13 @@ mod tests {
             "/Users/me/project/compose.yaml".to_string(),
         ];
         assert_eq!(
-            rewrite_followup_args(&raw, "compose.yaml", Some(".hpc-compose/settings.toml")),
+            rewrite_followup_args(
+                &raw,
+                "compose.yaml",
+                Some(".hpc-compose/settings.toml"),
+                FollowupEnvDefaults::default(),
+                FollowupAdjustments::default()
+            ),
             vec![
                 "--settings-file",
                 ".hpc-compose/settings.toml",
@@ -1921,7 +2970,13 @@ mod tests {
             "--remote".to_string(),
         ];
         assert_eq!(
-            rewrite_followup_args(&raw, "subdir/compose.yaml", Some("settings/cluster.toml")),
+            rewrite_followup_args(
+                &raw,
+                "subdir/compose.yaml",
+                Some("settings/cluster.toml"),
+                FollowupEnvDefaults::default(),
+                FollowupAdjustments::default()
+            ),
             vec![
                 "logs",
                 "--settings-file",
@@ -1929,6 +2984,119 @@ mod tests {
                 "-f",
                 "subdir/compose.yaml",
             ]
+        );
+    }
+
+    #[test]
+    fn rewrite_followup_args_applies_remote_parity_adjustments() {
+        // cancel/down: confirmed locally, so the remote run gets --yes once.
+        let raw = vec![
+            "-f".to_string(),
+            "/laptop/compose.yaml".to_string(),
+            "cancel".to_string(),
+            "--remote".to_string(),
+            "--job-id".to_string(),
+            "42".to_string(),
+        ];
+        let confirmed = FollowupAdjustments {
+            assume_yes: true,
+            force_line_watch: false,
+        };
+        assert_eq!(
+            rewrite_followup_args(
+                &raw,
+                "compose.yaml",
+                None,
+                FollowupEnvDefaults::default(),
+                confirmed
+            ),
+            vec!["-f", "compose.yaml", "cancel", "--job-id", "42", "--yes"]
+        );
+        let raw = vec!["down".to_string(), "-y".to_string(), "--remote".to_string()];
+        assert_eq!(
+            rewrite_followup_args(
+                &raw,
+                "c.yaml",
+                None,
+                FollowupEnvDefaults::default(),
+                confirmed
+            ),
+            vec!["down", "-y", "-f", "c.yaml"]
+        );
+
+        // watch: an explicit mode is replaced and a missing one is pinned to line.
+        let line_only = FollowupAdjustments {
+            assume_yes: false,
+            force_line_watch: true,
+        };
+        let raw = vec![
+            "watch".to_string(),
+            "--watch-mode=auto".to_string(),
+            "--remote=login".to_string(),
+            "-fc.yaml".to_string(),
+        ];
+        assert_eq!(
+            rewrite_followup_args(
+                &raw,
+                "c.yaml",
+                None,
+                FollowupEnvDefaults::default(),
+                line_only
+            ),
+            vec!["watch", "--watch-mode", "line", "-f", "c.yaml"]
+        );
+        let raw = vec!["watch".to_string(), "--remote".to_string()];
+        assert_eq!(
+            rewrite_followup_args(
+                &raw,
+                "c.yaml",
+                None,
+                FollowupEnvDefaults::default(),
+                line_only
+            ),
+            vec!["watch", "-f", "c.yaml", "--watch-mode", "line"]
+        );
+
+        // HPC_COMPOSE_PROFILE / HPC_COMPOSE_SETTINGS_FILE do not cross SSH, so
+        // they are spelled out unless the argv already names them.
+        let env_defaults = FollowupEnvDefaults {
+            profile: Some("dev"),
+            settings_file: true,
+        };
+        let raw = vec!["status".to_string(), "--remote".to_string()];
+        assert_eq!(
+            rewrite_followup_args(
+                &raw,
+                "c.yaml",
+                Some("cfg/settings.toml"),
+                env_defaults,
+                FollowupAdjustments::default()
+            ),
+            vec![
+                "status",
+                "-f",
+                "c.yaml",
+                "--profile",
+                "dev",
+                "--settings-file",
+                "cfg/settings.toml"
+            ]
+        );
+        let raw = vec![
+            "--profile".to_string(),
+            "prod".to_string(),
+            "status".to_string(),
+            "--remote".to_string(),
+        ];
+        assert_eq!(
+            rewrite_followup_args(
+                &raw,
+                "c.yaml",
+                None,
+                env_defaults,
+                FollowupAdjustments::default()
+            ),
+            vec!["--profile", "prod", "status", "-f", "c.yaml"]
         );
     }
 
@@ -1996,6 +3164,8 @@ mod tests {
             ".hpc-compose-remote/specs",
             "ssh -o ControlMaster=auto",
             None,
+            &[],
+            RsyncProgress::None,
         );
         assert!(args.contains(&"-az".to_string()));
         assert!(args.contains(&"ssh -o ControlMaster=auto".to_string()));
@@ -2028,12 +3198,68 @@ mod tests {
             "s",
             "ssh",
             Some(Path::new("/p/.hpcignore")),
+            &[],
+            RsyncProgress::None,
         );
         let idx = args
             .iter()
             .position(|a| a == "--exclude-from")
             .expect("exclude-from present");
         assert_eq!(args[idx + 1], "/p/.hpcignore");
+    }
+
+    #[test]
+    fn build_rsync_args_uses_live_progress_on_terminals_and_stats_elsewhere() {
+        let build =
+            |progress| build_rsync_args(Path::new("/p"), "h", "s", "ssh", None, &[], progress);
+        // Interactive terminal with rsync >= 3.1: rsync draws its own
+        // whole-transfer progress line.
+        let live = build(choose_rsync_progress(true, true, || true));
+        assert!(live.contains(&"--info=progress2".to_string()));
+        assert!(!live.contains(&"--stats".to_string()));
+        // Progress flags stay options: they precede the `--` operand separator.
+        let separator = live.iter().position(|arg| arg == "--").expect("separator");
+        let flag = live
+            .iter()
+            .position(|arg| arg == "--info=progress2")
+            .expect("progress flag");
+        assert!(flag < separator);
+        // Non-interactive stderr (CI, pipes): a condensed --stats summary, and
+        // the rsync version is never probed.
+        let stats = build(choose_rsync_progress(true, false, || {
+            panic!("non-interactive runs must not probe rsync")
+        }));
+        assert!(stats.contains(&"--stats".to_string()));
+        assert!(!stats.contains(&"--info=progress2".to_string()));
+        // An interactive terminal with an rsync too old for progress2.
+        assert_eq!(
+            choose_rsync_progress(true, true, || false),
+            RsyncProgress::Stats
+        );
+        // --quiet: no progress flags at all.
+        let quiet = build(choose_rsync_progress(false, true, || {
+            panic!("quiet runs must not probe rsync")
+        }));
+        assert!(!quiet.contains(&"--stats".to_string()));
+        assert!(!quiet.contains(&"--info=progress2".to_string()));
+    }
+
+    #[test]
+    fn summarize_rsync_stats_reads_rsync3_and_rsync2_spellings() {
+        let rsync3 = "\nNumber of files: 12 (reg: 10, dir: 2)\nNumber of created files: 1\n\
+                      Number of regular files transferred: 3\nTotal file size: 9,999 bytes\n\
+                      Total transferred file size: 2,048 bytes\n";
+        assert_eq!(
+            summarize_rsync_stats(rsync3).as_deref(),
+            Some("3 files updated (2.0 KiB transferred)")
+        );
+        let rsync2 = "Number of files: 4\nNumber of files transferred: 1\n\
+                      Total transferred file size: 10 bytes\n";
+        assert_eq!(
+            summarize_rsync_stats(rsync2).as_deref(),
+            Some("1 file updated (10 B transferred)")
+        );
+        assert_eq!(summarize_rsync_stats("no stats here"), None);
     }
 
     #[test]

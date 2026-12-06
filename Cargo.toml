@@ -50,12 +50,8 @@ harness = false
 
 [dependencies]
 anyhow = "1.0.100"
-clap = { version = "4.6.1", features = ["derive", "wrap_help"] }
+clap = { version = "4.6.1", features = ["derive", "wrap_help", "env"] }
 clap_complete = "4"
-# Exact pin: comfy-table's rendered table layout can shift across releases and is
-# asserted by the output tests, so bump deliberately and re-check those tests.
-# (Cargo.lock pins it regardless; the exact requirement just makes intent explicit.)
-comfy-table = "=7.2.2"
 crossterm = "0.29"
 flate2 = "1.1.5"
 hex = "0.4.3"

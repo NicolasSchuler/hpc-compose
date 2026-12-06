@@ -72,7 +72,7 @@ pub(crate) fn debug(
         );
         preflight_failed = report.has_errors();
         if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
-            output::print_report(&report, true);
+            output::print_report("Preflight", &report, true);
         }
         preflight_json = Some(
             serde_json::to_value(report.grouped())
@@ -92,6 +92,8 @@ pub(crate) fn debug(
                 failed_service: None,
                 exit_code: None,
                 log_path: None,
+                likely_cause: None,
+                fix: None,
                 next_command: format!("hpc-compose plan{command_context}"),
             },
             status: None,
@@ -106,7 +108,9 @@ pub(crate) fn debug(
         };
         emit_debug_report(&report, output_format)?;
         if preflight_failed {
-            return Err(crate::exit::EnvironmentError::new("preflight failed").into());
+            return Err(crate::exit::already_reported(
+                crate::exit::EnvironmentError::new("preflight failed"),
+            ));
         }
         return Ok(());
     };
@@ -143,10 +147,19 @@ pub(crate) fn debug(
             .filter(|entry| entry.service_name == service_name)
             .collect::<Vec<_>>();
         if matching.is_empty() {
+            let candidates = status_snapshot
+                .services
+                .iter()
+                .map(|entry| entry.service_name.as_str())
+                .collect::<Vec<_>>();
             bail!(
-                "service '{}' does not exist in tracked job {}",
-                service_name,
-                record.job_id
+                "{}",
+                crate::suggest::unknown_name_in(
+                    "service",
+                    service_name,
+                    &format!("tracked job {}", record.job_id),
+                    &candidates,
+                )
             );
         }
         matching
@@ -166,13 +179,19 @@ pub(crate) fn debug(
         });
     }
     let command_context = output::command_context_args(&context, &debug_compose_file);
+    let diagnosis = output::diagnose_tracked_run(
+        status_snapshot.scheduler.attributed_state(),
+        &status_snapshot.services,
+        status_snapshot.queue_diagnostics.as_ref(),
+    );
     let (next_command, recommendation) = debug_guidance(
         &command_context,
         &status_snapshot,
         service.as_deref(),
         run_preflight_again,
+        diagnosis.as_ref(),
     );
-    let summary = build_debug_summary(&status_snapshot, next_command);
+    let summary = build_debug_summary(&status_snapshot, next_command, diagnosis);
     let report = DebugReport {
         schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
         tracked: true,
@@ -189,7 +208,9 @@ pub(crate) fn debug(
     };
     emit_debug_report(&report, output_format)?;
     if preflight_failed {
-        return Err(crate::exit::EnvironmentError::new("preflight failed").into());
+        return Err(crate::exit::already_reported(
+            crate::exit::EnvironmentError::new("preflight failed"),
+        ));
     }
     Ok(())
 }
@@ -230,11 +251,12 @@ fn resolved_binary_overrides(context: &ResolvedContext) -> BinaryOverrides {
 fn build_debug_summary(
     status: &hpc_compose::job::StatusSnapshot,
     next_command: String,
+    diagnosis: Option<crate::terminal_state::RunDiagnosis>,
 ) -> DebugSummary {
-    let failed = status.services.iter().find(|service| {
-        service.status.as_deref() == Some("failed")
-            || service.last_exit_code.is_some_and(|code| code != 0)
-    });
+    let failed = output::first_failed_service(&status.services);
+    let (likely_cause, fix) = diagnosis
+        .map(|diagnosis| (Some(diagnosis.likely_cause), Some(diagnosis.fix)))
+        .unwrap_or_default();
     DebugSummary {
         scheduler_state: Some(status.scheduler.state.clone()),
         failed_service: failed.map(|service| service.service_name.clone()),
@@ -245,6 +267,8 @@ fn build_debug_summary(
                 .present
                 .then(|| status.batch_log.path.clone())
         }),
+        likely_cause,
+        fix,
         next_command,
     }
 }
@@ -277,7 +301,8 @@ fn emit_debug_report(report: &DebugReport, output_format: OutputFormat) -> Resul
             }
             print_debug_summary(&report.summary);
             if let Some(status) = report.status.as_ref() {
-                output::print_status_snapshot(status)
+                // The diagnosis already leads the debug summary above.
+                output::print_status_snapshot(status, None)
                     .context("failed to write debug status output")?;
             }
             if let Some(ps) = report.ps.as_ref() {
@@ -285,7 +310,8 @@ fn emit_debug_report(report: &DebugReport, output_format: OutputFormat) -> Resul
                     "{}",
                     hpc_compose::term::styled_section_header("Per-service state:")
                 );
-                output::print_ps_snapshot(ps).context("failed to write debug ps output")?;
+                output::print_ps_snapshot(ps, true, None)
+                    .context("failed to write debug ps output")?;
             }
             if let Some(batch_log) = report.batch_log.as_ref() {
                 print_debug_log_tail("Batch log", batch_log);
@@ -323,10 +349,16 @@ fn print_debug_summary(summary: &DebugSummary) {
     if let Some(exit_code) = summary.exit_code {
         println!("  exit code: {exit_code}");
     }
+    if let Some(cause) = summary.likely_cause.as_deref() {
+        println!("  likely cause: {cause}");
+    }
+    if let Some(fix) = summary.fix.as_deref() {
+        println!("  fix: {fix}");
+    }
+    println!("  next command: {}", summary.next_command);
     if let Some(path) = summary.log_path.as_ref() {
         println!("  relevant log: {}", path.display());
     }
-    println!("  next command: {}", summary.next_command);
 }
 
 fn print_debug_log_tail(label: &str, log: &DebugLogTail) {
@@ -355,11 +387,16 @@ fn tail_file_lines(path: &Path, lines: usize) -> Result<Vec<String>> {
     Ok(hpc_compose::job::tail_lines(path, lines).unwrap_or_default())
 }
 
+/// Chooses the debug summary's next command and closing recommendation. A
+/// diagnosed failure (out of memory, timeout, cancellation, node failure, a
+/// signal or missing-command exit code) gets its specific next step; other
+/// states fall back to the generic failed/terminal/active guidance.
 fn debug_guidance(
     command_context: &str,
     snapshot: &hpc_compose::job::StatusSnapshot,
     service: Option<&str>,
     preflight_was_run: bool,
+    diagnosis: Option<&crate::terminal_state::RunDiagnosis>,
 ) -> (String, String) {
     let target = format!(
         "{command_context} --job-id {}",
@@ -374,6 +411,30 @@ fn debug_guidance(
         })
         .unwrap_or_default();
     let logs = format!("hpc-compose logs{target}{service_arg}");
+    if let Some(diagnosis) = diagnosis {
+        let step = match diagnosis.next_step {
+            // `debug --preflight` already ran: the logs are the next stop.
+            crate::terminal_state::NextStep::Preflight if preflight_was_run => {
+                crate::terminal_state::NextStep::Logs
+            }
+            step => step,
+        };
+        let failed_service = service.or_else(|| {
+            output::first_failed_service(&snapshot.services)
+                .map(|failed| failed.service_name.as_str())
+        });
+        let next = output::diagnosis_next_command(
+            step,
+            command_context,
+            &snapshot.record.job_id,
+            failed_service,
+        );
+        let recommendation = format!(
+            "Likely cause: {}. Fix: {}. Next: `{next}`.",
+            diagnosis.likely_cause, diagnosis.fix
+        );
+        return (next, recommendation);
+    }
     if snapshot.scheduler.failed {
         let next = if preflight_was_run {
             logs
@@ -446,6 +507,8 @@ mod tests {
                 failed_service: None,
                 exit_code: None,
                 log_path: None,
+                likely_cause: None,
+                fix: None,
                 next_command: "hpc-compose up -f compose.yaml".to_string(),
             },
             status: None,

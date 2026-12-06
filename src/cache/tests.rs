@@ -405,6 +405,117 @@ fn prune_unused_removes_non_referenced_artifacts() {
     assert!(!drop.exists());
 }
 
+/// Spells an absolute path relative to the current directory without
+/// changing it (tests run in parallel, so `set_current_dir` is off limits).
+fn relative_to_cwd(absolute: &Path) -> PathBuf {
+    let cwd = std::env::current_dir().expect("cwd");
+    let mut relative = PathBuf::new();
+    for _ in cwd.components().skip(1) {
+        relative.push("..");
+    }
+    relative.push(absolute.strip_prefix("/").expect("absolute path"));
+    relative
+}
+
+fn seed_prepared(path: &Path, service: &RuntimeService, key: &str) {
+    fs::write(path, key).expect("artifact");
+    upsert_prepared_manifest(
+        path,
+        &service.name,
+        &service.source,
+        key,
+        service.prepare.as_ref().expect("prepare"),
+    )
+    .expect("manifest");
+}
+
+fn plan_referencing(cache_dir: &Path, images: &[PathBuf]) -> RuntimePlan {
+    RuntimePlan {
+        name: "demo".into(),
+        cache_dir: cache_dir.to_path_buf(),
+        runtime: crate::spec::RuntimeConfig::default(),
+        slurm: crate::spec::SlurmConfig::default(),
+        ordered_services: images
+            .iter()
+            .map(|image| RuntimeService {
+                runtime_image: image.clone(),
+                ..runtime_service()
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn all_unused_prune_matches_references_across_relative_and_symlinked_cache_dirs() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let real_cache = tmpdir.path().join("real-cache");
+    fs::create_dir_all(&real_cache).expect("cache dir");
+    let service = runtime_service();
+    let keep = real_cache.join("keep.sqsh");
+    let drop = real_cache.join("drop.sqsh");
+    seed_prepared(&keep, &service, "keep-key");
+    seed_prepared(&drop, &service, "drop-key");
+    // The plan names the artifact through an absolute path; the user passes
+    // `--cache-dir` as a relative spelling of the same directory.
+    let plan = plan_referencing(&real_cache, std::slice::from_ref(&keep));
+    let relative_cache = relative_to_cwd(&real_cache);
+    assert!(relative_cache.is_relative());
+    let preview = plan_prune_all_unused(&relative_cache, &plan).expect("plan relative");
+    assert_eq!(
+        preview.artifact_paths(),
+        vec![relative_cache.join("drop.sqsh")],
+        "the referenced artifact must not be classified as unused"
+    );
+
+    // A symlinked spelling on the referencing side resolves the same way.
+    #[cfg(unix)]
+    {
+        let link = tmpdir.path().join("cache-link");
+        std::os::unix::fs::symlink(&real_cache, &link).expect("symlink");
+        let plan = plan_referencing(&link, &[link.join("keep.sqsh")]);
+        let preview = plan_prune_all_unused(&real_cache, &plan).expect("plan symlink");
+        assert_eq!(preview.artifact_paths(), vec![drop.clone()]);
+    }
+
+    let result = execute_prune_plan(&preview).expect("execute");
+    assert_eq!(result.removed, vec![relative_cache.join("drop.sqsh")]);
+    assert!(keep.exists(), "referenced artifact survives");
+    assert!(!drop.exists());
+}
+
+#[test]
+fn executing_a_prune_plan_deletes_only_the_previewed_candidates() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let service = runtime_service();
+    let stale = tmpdir.path().join("stale.sqsh");
+    seed_prepared(&stale, &service, "stale-key");
+    let plan = plan_referencing(tmpdir.path(), &[]);
+
+    let unused_preview = plan_prune_all_unused(tmpdir.path(), &plan).expect("plan unused");
+    let age_preview = plan_prune_by_age(tmpdir.path(), 0).expect("plan age");
+    assert_eq!(unused_preview.artifact_paths(), vec![stale.clone()]);
+    assert_eq!(age_preview.artifact_paths(), vec![stale.clone()]);
+
+    // Created while the user reads the confirmation prompt: it matches both
+    // criteria, but it was never shown, so it must not be deleted.
+    let fresh = tmpdir.path().join("fresh.sqsh");
+    seed_prepared(&fresh, &service, "fresh-key");
+
+    let result = execute_prune_plan(&unused_preview).expect("execute unused");
+    assert_eq!(result.removed, vec![stale.clone()]);
+    assert!(!stale.exists());
+    assert!(
+        fresh.exists(),
+        "artifact created after the preview survives"
+    );
+
+    // The age preview's only candidate is gone already; re-checking under the
+    // lock skips it instead of failing or deleting something else.
+    let result = execute_prune_plan(&age_preview).expect("execute age");
+    assert!(result.removed.is_empty());
+    assert!(fresh.exists());
+}
+
 #[test]
 fn scan_cache_derives_artifact_path_from_manifest_location() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");

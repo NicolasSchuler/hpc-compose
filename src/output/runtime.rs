@@ -88,6 +88,13 @@ pub(crate) struct DebugSummary {
     pub(crate) failed_service: Option<String>,
     pub(crate) exit_code: Option<i64>,
     pub(crate) log_path: Option<PathBuf>,
+    /// What the scheduler state, exit code, or pending reason most likely
+    /// means (for example an out-of-memory kill). Omitted for healthy runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) likely_cause: Option<String>,
+    /// The user-level remediation for `likely_cause`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fix: Option<String>,
     pub(crate) next_command: String,
 }
 

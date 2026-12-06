@@ -2,12 +2,18 @@ use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 
 pub(crate) fn confirm_destructive_action(action: &str, yes: bool) -> Result<()> {
     confirm_destructive_action_with_details(action, &[], yes)
 }
 
+/// Prompts on stderr before a destructive action. The prompt is only shown when
+/// both stdin (to read the answer) and stderr (where the preview and prompt are
+/// written) are terminals; otherwise `--yes` is required and its absence is a
+/// usage error (exit code 2) so scripts fail fast instead of hanging. Under
+/// `--format json` that non-interactive preview is written as NDJSON notices,
+/// keeping stderr machine-readable line by line.
 pub(crate) fn confirm_destructive_action_with_details(
     action: &str,
     details: &[String],
@@ -19,10 +25,24 @@ pub(crate) fn confirm_destructive_action_with_details(
         action,
         details,
         yes,
-        io::stdin().is_terminal(),
+        ConfirmTerminals {
+            stdin: io::stdin().is_terminal(),
+            stderr: io::stderr().is_terminal(),
+            json: crate::diagnostics::current_notice_format()
+                == crate::diagnostics::NoticeFormat::Json,
+        },
         &mut stdin,
         &mut stderr,
     )
+}
+
+/// Where the confirmation runs: which streams are terminals, and whether
+/// stderr carries NDJSON notices (`--format json`).
+#[derive(Debug, Clone, Copy)]
+struct ConfirmTerminals {
+    stdin: bool,
+    stderr: bool,
+    json: bool,
 }
 
 pub(crate) fn estimate_paths_bytes(paths: &[PathBuf]) -> u64 {
@@ -36,16 +56,24 @@ fn confirm_destructive_action_with_io(
     action: &str,
     details: &[String],
     yes: bool,
-    stdin_is_terminal: bool,
+    terminals: ConfirmTerminals,
     input: &mut impl BufRead,
     output: &mut impl Write,
 ) -> Result<()> {
     if yes {
         return Ok(());
     }
-    write_confirmation_details(output, details)?;
-    if !stdin_is_terminal {
-        bail!("{action} requires --yes when stdin is not a terminal");
+    let interactive = terminals.stdin && terminals.stderr;
+    if !interactive && terminals.json {
+        write_confirmation_details_ndjson(output, details)?;
+    } else {
+        write_confirmation_details(output, details)?;
+    }
+    if !interactive {
+        return Err(crate::exit::UsageError::new(format!(
+            "{action} requires --yes when stdin or stderr is not a terminal"
+        ))
+        .into());
     }
 
     write!(output, "{action}. Continue? [y/N] ").context("failed to write confirmation prompt")?;
@@ -59,7 +87,10 @@ fn confirm_destructive_action_with_io(
         .context("failed to read confirmation response")?;
     match answer.trim().to_ascii_lowercase().as_str() {
         "y" | "yes" => Ok(()),
-        _ => bail!("aborted: {action}"),
+        // The user saw the prompt and declined: one summary line, exit 1.
+        _ => Err(crate::exit::already_reported(anyhow::anyhow!(
+            "aborted: {action}"
+        ))),
     }
 }
 
@@ -82,6 +113,22 @@ fn estimate_path_bytes(path: &Path) -> u64 {
         .fold(0_u64, u64::saturating_add)
 }
 
+/// The non-interactive preview under `--format json`: one `diagnostic-notice`
+/// object per detail, so a wrapper reading stderr line by line still sees what
+/// `--yes` would approve.
+fn write_confirmation_details_ndjson(output: &mut impl Write, details: &[String]) -> Result<()> {
+    for detail in details {
+        let notice = crate::diagnostics::Notice::informational(format!(
+            "destructive action preview: {detail}"
+        ))
+        .with_code("destructive_action_preview");
+        let line =
+            serde_json::to_string(&notice).context("failed to serialize confirmation details")?;
+        writeln!(output, "{line}").context("failed to write confirmation details")?;
+    }
+    Ok(())
+}
+
 fn write_confirmation_details(output: &mut impl Write, details: &[String]) -> Result<()> {
     if details.is_empty() {
         return Ok(());
@@ -101,6 +148,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn json_mode_non_terminal_preview_is_ndjson_only() {
+        let details = vec![
+            "cache dir: /shared/cache".to_string(),
+            "will delete: 2 cached artifact(s), 1.0 KiB".to_string(),
+        ];
+        for (stdin, stderr) in [(false, false), (true, false), (false, true)] {
+            let mut input = Cursor::new(Vec::<u8>::new());
+            let mut output = Vec::new();
+            let err = confirm_destructive_action_with_io(
+                "prune cached artifacts by age",
+                &details,
+                false,
+                ConfirmTerminals {
+                    stdin,
+                    stderr,
+                    json: true,
+                },
+                &mut input,
+                &mut output,
+            )
+            .expect_err("missing --yes");
+            assert_eq!(crate::exit::exit_code_for(&err), 2);
+            let output = String::from_utf8(output).expect("utf8");
+            let lines = output.lines().collect::<Vec<_>>();
+            assert_eq!(lines.len(), details.len(), "{output}");
+            for (line, detail) in lines.iter().zip(&details) {
+                let notice: serde_json::Value =
+                    serde_json::from_str(line).unwrap_or_else(|_| panic!("not NDJSON: {line}"));
+                assert_eq!(notice["code"], "destructive_action_preview");
+                assert_eq!(notice["level"], "notice");
+                assert_eq!(
+                    notice["message"],
+                    format!("destructive action preview: {detail}")
+                );
+            }
+        }
+
+        // A person at a terminal still gets the readable preview and prompt.
+        let mut input = Cursor::new(b"n\n".to_vec());
+        let mut output = Vec::new();
+        let _ = confirm_destructive_action_with_io(
+            "prune cached artifacts by age",
+            &details,
+            false,
+            ConfirmTerminals {
+                stdin: true,
+                stderr: true,
+                json: true,
+            },
+            &mut input,
+            &mut output,
+        );
+        let output = String::from_utf8(output).expect("utf8");
+        assert!(
+            output.starts_with("destructive action preview:\n"),
+            "{output}"
+        );
+        assert!(output.contains("[y/N]"), "{output}");
+    }
+
+    #[test]
     fn yes_bypasses_confirmation() {
         let mut input = Cursor::new(Vec::<u8>::new());
         let mut output = Vec::new();
@@ -108,7 +216,11 @@ mod tests {
             "delete files",
             &[],
             true,
-            false,
+            ConfirmTerminals {
+                stdin: false,
+                stderr: false,
+                json: false,
+            },
             &mut input,
             &mut output,
         )
@@ -124,12 +236,48 @@ mod tests {
             "delete files",
             &[],
             false,
-            false,
+            ConfirmTerminals {
+                stdin: false,
+                stderr: false,
+                json: false,
+            },
             &mut input,
             &mut output,
         )
         .expect_err("non-tty destructive action should require --yes");
         assert!(err.to_string().contains("requires --yes"));
+        assert!(
+            err.downcast_ref::<crate::exit::UsageError>().is_some(),
+            "missing --yes in non-interactive mode is a usage error (exit 2)"
+        );
+        assert_eq!(crate::exit::exit_code_for(&err), 2);
+    }
+
+    #[test]
+    fn redirected_stderr_requires_yes_even_with_terminal_stdin() {
+        // A prompt written to a redirected stderr is invisible to the user, so
+        // a terminal stdin alone must not be enough to block on input.
+        let mut input = Cursor::new(b"y\n".to_vec());
+        let mut output = Vec::new();
+        let err = confirm_destructive_action_with_io(
+            "delete files",
+            &[],
+            false,
+            ConfirmTerminals {
+                stdin: true,
+                stderr: false,
+                json: false,
+            },
+            &mut input,
+            &mut output,
+        )
+        .expect_err("redirected stderr should require --yes");
+        assert!(err.to_string().contains("requires --yes"));
+        assert_eq!(crate::exit::exit_code_for(&err), 2);
+        assert!(
+            !String::from_utf8(output).expect("utf8").contains("[y/N]"),
+            "no prompt may be written when stderr is not a terminal"
+        );
     }
 
     #[test]
@@ -140,7 +288,11 @@ mod tests {
             "delete files",
             &[],
             false,
-            true,
+            ConfirmTerminals {
+                stdin: true,
+                stderr: true,
+                json: false,
+            },
             &mut input,
             &mut output,
         )
@@ -153,7 +305,11 @@ mod tests {
             "delete files",
             &[],
             false,
-            true,
+            ConfirmTerminals {
+                stdin: true,
+                stderr: true,
+                json: false,
+            },
             &mut input,
             &mut output,
         )
@@ -170,7 +326,11 @@ mod tests {
             "delete files",
             &details,
             false,
-            false,
+            ConfirmTerminals {
+                stdin: false,
+                stderr: false,
+                json: false,
+            },
             &mut input,
             &mut output,
         )

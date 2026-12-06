@@ -86,11 +86,22 @@ authorization_tier = "explicit-destructive"
 effects = ["local-read", "local-write", "local-delete"]
 summary = "Delete old or unused cache entries."
 
+[[commands.overrides]]
+flags = ["--dry-run"]
+authorization_tier = "automatic-read-only"
+remove_effects = ["local-write", "local-delete"]
+description = "Previews the cache entries that would be pruned without deleting anything."
+
 [[commands]]
 path = "cancel"
 authorization_tier = "explicit-destructive"
-effects = ["local-read", "local-write", "local-delete", "scheduler-cancel"]
-summary = "Cancel a tracked job and reap tracked state."
+effects = ["local-read", "scheduler-cancel"]
+summary = "Stop a job but keep its tracked metadata and logs."
+
+[[commands.overrides]]
+flags = ["--remote"]
+add_effects = ["network-or-ssh"]
+description = "Confirms locally, then delegates the cancel to the login node over SSH with --yes."
 
 [[commands]]
 path = "clean"
@@ -137,6 +148,11 @@ path = "debug"
 authorization_tier = "automatic-read-only"
 effects = ["local-read", "scheduler-read", "sensitive-output"]
 summary = "Collect tracked state, scheduler state, and log tails for diagnosis."
+
+[[commands.overrides]]
+flags = ["--remote"]
+add_effects = ["network-or-ssh"]
+description = "Delegates the diagnosis over SSH."
 
 [[commands]]
 path = "dev"
@@ -216,6 +232,11 @@ authorization_tier = "explicit-destructive"
 effects = ["local-read", "local-write", "local-delete", "scheduler-cancel"]
 summary = "Cancel a tracked job, export by default, and reap tracked state."
 
+[[commands.overrides]]
+flags = ["--remote"]
+add_effects = ["network-or-ssh"]
+description = "Confirms locally, then delegates the teardown to the login node over SSH with --yes."
+
 [[commands]]
 path = "explain"
 authorization_tier = "automatic-read-only"
@@ -231,8 +252,8 @@ summary = "Show normalized topology, resources, mounts, and dependencies."
 [[commands]]
 path = "jobs"
 authorization_tier = "automatic-read-only"
-effects = []
-summary = "Command group; a subcommand is required."
+effects = ["local-read"]
+summary = "Scan for and list tracked jobs; bare `jobs` is the same as `jobs list`."
 
 [[commands]]
 path = "jobs list"
@@ -463,6 +484,11 @@ effects = ["local-read", "local-write", "executes-user-code", "network-or-ssh", 
 summary = "Run the full prepare, submit or local launch, tracking, and watch workflow."
 
 [[commands.overrides]]
+flags = ["--remote", "--yes"]
+authorization_tier = "explicit-destructive"
+description = "--yes also pre-approves the rsync --delete that removes files from the login-node stage that no longer exist locally; without it the sync deletions are confirmed interactively."
+
+[[commands.overrides]]
 flags = ["--dry-run"]
 authorization_tier = "scoped-local-mutation"
 remove_effects = ["executes-user-code", "network-or-ssh", "scheduler-read", "scheduler-submit", "scheduler-cancel", "polls"]
@@ -497,6 +523,11 @@ path = "watch"
 authorization_tier = "automatic-read-only"
 effects = ["local-read", "scheduler-read", "polls", "sensitive-output"]
 summary = "Continuously display scheduler state and logs for a tracked run."
+
+[[commands.overrides]]
+flags = ["--remote"]
+add_effects = ["network-or-ssh"]
+description = "Delegates the watch over SSH in line mode."
 
 [[commands]]
 path = "workspace"

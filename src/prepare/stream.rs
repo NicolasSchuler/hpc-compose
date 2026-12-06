@@ -293,6 +293,19 @@ impl BoundedStderrTail {
     }
 }
 
+/// Error returned when Ctrl-C stopped a prepare subprocess. Returning (rather
+/// than exiting) lets callers remove staging files and release build locks.
+/// How often verbose prepare checks its child and the Ctrl-C flag.
+const VERBOSE_CHILD_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+fn interrupted_prepare_error(context: &str) -> anyhow::Error {
+    crate::interrupt::InterruptedError::new(
+        "prepare",
+        format!("stopped while trying to {context}; no job was submitted"),
+    )
+    .into()
+}
+
 /// Runs a prepare subprocess, reading [`super::options::PREPARE_VERBOSE_ENV`]
 /// for backwards-compatible unit tests and delegating to
 /// [`run_streamed_command_with_verbose`].
@@ -347,9 +360,29 @@ pub(super) fn run_streamed_command_with_verbose(
     // (including carriage-return progress bars) streams straight through.
     if verbose {
         command.stdin(Stdio::null());
-        let status = command
-            .status()
+        let mut child = command
+            .spawn()
             .with_context(|| format!("failed to execute '{bin}' while trying to {context}"))?;
+        // Poll instead of blocking in wait(2) so Ctrl-C is honoured even when
+        // the tool ignores SIGINT (or runs in its own process group): the
+        // child is killed and reaped before the interrupted error returns.
+        let status = loop {
+            if let Some(status) = child
+                .try_wait()
+                .with_context(|| format!("failed to wait for '{bin}' while trying to {context}"))?
+            {
+                break status;
+            }
+            if crate::interrupt::is_interrupted() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(interrupted_prepare_error(context));
+            }
+            thread::sleep(VERBOSE_CHILD_POLL_INTERVAL);
+        };
+        if crate::interrupt::is_interrupted() {
+            return Err(interrupted_prepare_error(context));
+        }
         if !status.success() {
             bail!("failed to {} (see the streamed output above)", context);
         }
@@ -397,9 +430,18 @@ pub(super) fn run_streamed_command_with_verbose(
     };
 
     let mut last_bytes = 0u64;
+    let mut interrupted = false;
     let status = loop {
         while let Ok(line) = rx.try_recv() {
             forward(&line, stream);
+        }
+        stream.reporter.tick();
+        if !interrupted && crate::interrupt::is_interrupted() {
+            // The terminal usually delivered SIGINT to the child too; kill it
+            // explicitly so a tool that ignores SIGINT cannot outlive Ctrl-C,
+            // then keep draining so the reader threads reach EOF.
+            interrupted = true;
+            let _ = child.kill();
         }
         if let Some(target) = stream.target
             && let Ok(meta) = fs::metadata(target)
@@ -451,6 +493,9 @@ pub(super) fn run_streamed_command_with_verbose(
     let captured_stderr = stderr_handle
         .and_then(|handle| handle.join().ok())
         .unwrap_or_default();
+    if interrupted || crate::interrupt::is_interrupted() {
+        return Err(interrupted_prepare_error(context));
+    }
     if !status.success() {
         return Err(StreamedCommandFailure {
             context: context.to_string(),

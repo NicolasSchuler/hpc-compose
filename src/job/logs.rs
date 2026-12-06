@@ -1,13 +1,14 @@
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use regex::Regex;
+use unicode_width::UnicodeWidthStr;
 
-use crate::term;
+use crate::term::StyleContext;
 use crate::time_util::{system_time_to_unix, unix_timestamp_now};
 
 use super::model::{SchedulerSource, SubmissionBackend, SubmissionRecord};
@@ -21,13 +22,263 @@ use super::status::build_status_snapshot;
 
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
+/// Longest single sleep between interrupt checks, so Ctrl-C detaches promptly
+/// even while the queue poll interval has backed off to 30 seconds.
+const INTERRUPT_CHECK_SLICE: Duration = Duration::from_millis(200);
+
 pub(crate) fn poll_interval() -> Duration {
+    poll_interval_override().unwrap_or(DEFAULT_POLL_INTERVAL)
+}
+
+/// The internal test/debug poll override (`HPC_COMPOSE_INTERNAL_POLL_MS`).
+fn poll_interval_override() -> Option<Duration> {
     std::env::var("HPC_COMPOSE_INTERNAL_POLL_MS")
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
         .filter(|ms| *ms > 0)
         .map(|ms| Duration::from_millis(ms.clamp(10, 60_000)))
-        .unwrap_or(DEFAULT_POLL_INTERVAL)
+}
+
+/// Progressive queue polling schedule: poll every second for the first ten
+/// seconds (most jobs either start immediately or not at all), then back off to
+/// 5 s until two minutes, 15 s until ten minutes, and 30 s after that, so a
+/// long queue wait does not hammer `squeue`/`sacct` on a shared login node.
+#[must_use]
+pub fn queue_backoff_interval(waited: Duration) -> Duration {
+    match waited.as_secs() {
+        0..10 => Duration::from_secs(1),
+        10..120 => Duration::from_secs(5),
+        120..600 => Duration::from_secs(15),
+        _ => Duration::from_secs(30),
+    }
+}
+
+/// The queue-wait poll interval, honoring the internal fast-poll override so
+/// fake-scheduler tests are not slowed down by the production backoff.
+fn queue_wait_poll_interval(waited: Duration) -> Duration {
+    poll_interval_override().unwrap_or_else(|| queue_backoff_interval(waited))
+}
+
+/// Sleeps for `duration` in short slices, returning early once Ctrl-C was
+/// pressed (see [`crate::interrupt`]).
+fn sleep_unless_interrupted(duration: Duration) {
+    let deadline = Instant::now() + duration;
+    loop {
+        if crate::interrupt::is_interrupted() {
+            return;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return;
+        }
+        thread::sleep(remaining.min(INTERRUPT_CHECK_SLICE));
+    }
+}
+
+/// Plain-English explanation for a Slurm pending reason code, or `None` for
+/// reasons without a curated explanation. Matching follows Slurm's reason
+/// vocabulary: exact codes, plus the `QOSMax*`/`QOSGrp*`/`AssocMax*`/
+/// `AssocGrp*` limit families and `ReqNodeNotAvail, UnavailableNodes:...`.
+#[must_use]
+pub fn translate_pending_reason(reason: &str) -> Option<&'static str> {
+    let reason = reason.trim();
+    let code = reason
+        .split(|ch: char| ch == ',' || ch.is_whitespace())
+        .next()
+        .unwrap_or_default();
+    let explanation = match code {
+        "Priority" => "queued behind higher-priority jobs",
+        "Resources" => "waiting for enough nodes or resources to free up",
+        "ReqNodeNotAvail" => "requested nodes are unavailable (down, drained, or reserved)",
+        "PartitionTimeLimit" => {
+            "requested walltime exceeds the partition limit; lower x-slurm.time or pick another partition"
+        }
+        "PartitionDown" | "PartitionInactive" => {
+            "the partition is down or inactive; the job starts once it is back"
+        }
+        "DependencyNeverSatisfied" => {
+            "a job dependency can never be satisfied; cancel and resubmit"
+        }
+        "Dependency" => "waiting for a job dependency to finish",
+        "BeginTime" => "waiting for its requested begin time",
+        "JobHeldUser" => "held by the user; release it with `scontrol release <job-id>`",
+        "JobHeldAdmin" => "held by an administrator",
+        "Reservation" => "waiting for its advance reservation to start",
+        "BadConstraints" => "no node can satisfy the requested constraints",
+        code if code.starts_with("QOSMax") || code.starts_with("QOSGrp") => {
+            "a QOS limit is reached; the job starts when usage drops below it"
+        }
+        code if code.starts_with("AssocMax") || code.starts_with("AssocGrp") => {
+            "an account limit is reached; the job starts when usage drops below it"
+        }
+        _ => return None,
+    };
+    Some(explanation)
+}
+
+/// Formats queue diagnostics as indented human lines (`  pending reason: ...`,
+/// `  eligible time: ...`, `  start time: ...`), adding the plain-English
+/// pending-reason explanation and marking the start time as Slurm's estimate.
+#[must_use]
+pub fn queue_diagnostic_lines(diagnostics: Option<&QueueDiagnostics>) -> Vec<String> {
+    let Some(diagnostics) = diagnostics else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    if let Some(reason) = &diagnostics.pending_reason {
+        match translate_pending_reason(reason) {
+            Some(explanation) => lines.push(format!("  pending reason: {reason} ({explanation})")),
+            None => lines.push(format!("  pending reason: {reason}")),
+        }
+    }
+    if let Some(eligible_time) = &diagnostics.eligible_time {
+        lines.push(format!("  eligible time: {eligible_time}"));
+    }
+    if let Some(start_time) = &diagnostics.start_time {
+        lines.push(format!("  start time: {start_time} (estimated)"));
+    }
+    lines
+}
+
+/// Formats the one-time `--queue-warn-after` warning for a job that is still
+/// pending, including queue diagnostics when Slurm reports them.
+#[must_use]
+pub fn pending_queue_warning_message(
+    job_id: &str,
+    waited_seconds: u64,
+    diagnostics: Option<&QueueDiagnostics>,
+) -> String {
+    let mut detail = format!(
+        "job {job_id} still PENDING after {}",
+        format_walltime_duration(waited_seconds)
+    );
+    if let Some(diagnostics) = diagnostics {
+        let mut parts = Vec::new();
+        if let Some(reason) = &diagnostics.pending_reason {
+            parts.push(format!("pending reason: {reason}"));
+        }
+        if let Some(eligible_time) = &diagnostics.eligible_time {
+            parts.push(format!("eligible time: {eligible_time}"));
+        }
+        if let Some(start_time) = &diagnostics.start_time {
+            parts.push(format!("start time: {start_time}"));
+        }
+        if !parts.is_empty() {
+            detail.push_str("; ");
+            detail.push_str(&parts.join("; "));
+        }
+    }
+    detail
+}
+
+/// One queue poll as seen by a [`QueueWaitReporter`].
+#[derive(Debug, Clone, Copy)]
+pub struct QueueWaitUpdate<'a> {
+    /// The tracked Slurm job id.
+    pub job_id: &'a str,
+    /// The reconciled scheduler status for this poll.
+    pub status: &'a SchedulerStatus,
+    /// Pending reason, eligible time, and estimated start time when available.
+    pub diagnostics: Option<&'a QueueDiagnostics>,
+    /// Time spent waiting since [`wait_for_job_start`] began.
+    pub waited: Duration,
+}
+
+/// Observer for the queue wait between `sbatch` and job start. The job module
+/// reports scheduler transitions; the binary renders them (spinner or plain
+/// lines on stderr). All methods default to no-ops so quiet and JSON callers
+/// can pass [`NoopQueueWaitReporter`].
+#[allow(unused_variables)]
+pub trait QueueWaitReporter {
+    /// The wait for `job_id` began.
+    fn on_waiting(&self, job_id: &str) {}
+    /// The scheduler state (or the source reporting it) changed.
+    fn on_state_change(&self, update: &QueueWaitUpdate<'_>) {}
+    /// The pending reason or estimated start time changed while the job stayed
+    /// in the same state.
+    fn on_reason_change(&self, update: &QueueWaitUpdate<'_>) {}
+    /// A poll completed without any state or reason change.
+    fn on_tick(&self, update: &QueueWaitUpdate<'_>) {}
+    /// The job stayed pending past `--queue-warn-after`; `message` is the
+    /// formatted one-time warning.
+    fn on_pending_warning(&self, message: &str) {}
+    /// The wait ended: the job started, finished, or became untrackable.
+    fn on_done(&self, status: &SchedulerStatus) {}
+}
+
+/// A [`QueueWaitReporter`] that ignores every event (`--quiet`, `--format json`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoopQueueWaitReporter;
+
+impl QueueWaitReporter for NoopQueueWaitReporter {}
+
+/// Per-service log prefixes for streamed output. On a terminal every prefix is
+/// padded to the widest selected service name so log bodies line up; piped or
+/// redirected output keeps the compact `[name] line` form that scripts grep.
+#[derive(Debug, Clone)]
+struct LogPrefixer {
+    style: StyleContext,
+    width: usize,
+}
+
+impl LogPrefixer {
+    fn for_stdout(selected: &[(String, PathBuf)]) -> Self {
+        let width = if io::stdout().is_terminal() {
+            selected
+                .iter()
+                .map(|(name, _)| name.width())
+                .max()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        Self {
+            style: StyleContext::stdout(),
+            width,
+        }
+    }
+
+    fn prefix(&self, service: &str) -> String {
+        padded_service_prefix(&self.style, service, self.width)
+    }
+}
+
+/// `[service]` (colored with the non-status palette) followed by enough spaces
+/// to align bodies when `width` exceeds the service name's display width.
+fn padded_service_prefix(style: &StyleContext, service: &str, width: usize) -> String {
+    let padding = width.saturating_sub(service.width());
+    format!(
+        "{}{}",
+        style.service_log_prefix(service),
+        " ".repeat(padding)
+    )
+}
+
+/// A styled `scheduler state: STATE (source)` transition line for line-mode
+/// watch output: the state keeps its semantic color and verdict glyph.
+fn scheduler_state_line(style: &StyleContext, state: &str, source: SchedulerSource) -> String {
+    let line = format!(
+        "{} {} {}",
+        style.muted("scheduler state:"),
+        style.scheduler_state(state),
+        style.muted(&format!("({})", scheduler_source_label(source)))
+    );
+    match style.scheduler_state_glyph(state) {
+        Some(glyph) => format!("{glyph} {line}"),
+        None => line,
+    }
+}
+
+fn queue_wait_interrupted(record: &SubmissionRecord, state: Option<&str>) -> anyhow::Error {
+    let state = state.unwrap_or("PENDING");
+    crate::interrupt::InterruptedError::new(
+        "queue wait",
+        format!(
+            "job {} is still {state} on the cluster; detaching does not cancel it",
+            record.job_id
+        ),
+    )
+    .into()
 }
 
 /// Final outcome returned by `watch_submission`.
@@ -67,23 +318,35 @@ pub struct LogPrintOptions {
 }
 
 /// Polls scheduler state until a submitted Slurm job is ready for the normal watch view.
+///
+/// Every poll is reported to `reporter` (state transitions, pending-reason or
+/// start-estimate changes, quiet ticks, and the one-time `--queue-warn-after`
+/// warning); pass [`NoopQueueWaitReporter`] for `--quiet`/`--format json`.
+/// Polling backs off progressively (see [`queue_backoff_interval`]). Returns as
+/// soon as the job is RUNNING or already terminal; callers must check
+/// [`SchedulerStatus::terminal`] before assuming the job started. A Ctrl-C
+/// (while an interrupt guard is installed) stops the wait with an interrupted
+/// error that states the job keeps its place in the queue.
 pub fn wait_for_job_start(
     record: &SubmissionRecord,
     options: &SchedulerOptions,
     pending_warn_after_seconds: Option<u64>,
+    reporter: &dyn QueueWaitReporter,
 ) -> Result<SchedulerStatus> {
-    let mut stdout = io::stdout();
-    writeln!(stdout, "waiting for job {} to start...", record.job_id)
-        .context("failed to write queue wait output")?;
-    stdout
-        .flush()
-        .context("failed to flush queue wait output")?;
-
+    reporter.on_waiting(&record.job_id);
+    let started = Instant::now();
     let mut last_state: Option<(String, SchedulerSource)> = None;
+    let mut last_diagnostics: Option<QueueDiagnostics> = None;
     let mut last_visible_at: Option<u64> = None;
     let mut pending_warning_emitted = false;
 
     loop {
+        if crate::interrupt::is_interrupted() {
+            return Err(queue_wait_interrupted(
+                record,
+                last_state.as_ref().map(|(state, _)| state.as_str()),
+            ));
+        }
         let (raw_status, queue_diagnostics) =
             probe_scheduler_status_with_queue_diagnostics(&record.job_id, options);
         let now = unix_timestamp_now();
@@ -92,51 +355,67 @@ pub fn wait_for_job_start(
         }
         let status =
             reconcile_scheduler_status(raw_status, record.submitted_at, last_visible_at, now);
+        let pending = JobState::parse(&status.state) == JobState::Pending;
+        let update = QueueWaitUpdate {
+            job_id: &record.job_id,
+            status: &status,
+            diagnostics: queue_diagnostics.as_ref(),
+            waited: started.elapsed(),
+        };
         let state_key = (status.state.clone(), status.source);
-        let state_changed = last_state.as_ref() != Some(&state_key);
-        if state_changed {
-            writeln!(
-                stdout,
-                "queue state: {} ({})",
-                status.state,
-                scheduler_source_label(status.source)
-            )
-            .context("failed to write queue wait state")?;
-            if let Some(detail) = &status.detail {
-                writeln!(stdout, "note: {detail}").context("failed to write queue wait detail")?;
-            }
-            write_queue_diagnostics(&mut stdout, queue_diagnostics.as_ref())?;
-            stdout
-                .flush()
-                .context("failed to flush queue wait output")?;
+        if last_state.as_ref() != Some(&state_key) {
+            reporter.on_state_change(&update);
             last_state = Some(state_key);
+        } else if pending && queue_reason_changed(last_diagnostics.as_ref(), update.diagnostics) {
+            reporter.on_reason_change(&update);
+        } else {
+            reporter.on_tick(&update);
         }
+        last_diagnostics = queue_diagnostics.clone();
 
-        if JobState::parse(&status.state) == JobState::Pending
+        if pending
             && !pending_warning_emitted
-            && pending_warn_after_seconds.is_some_and(|seconds| {
-                seconds > 0 && now.saturating_sub(record.submitted_at) >= seconds
-            })
+            && let Some(seconds) = pending_warn_after_seconds.filter(|seconds| *seconds > 0)
+            && now.saturating_sub(record.submitted_at) >= seconds
         {
-            warn_pending_queue_wait(
-                record,
-                pending_warn_after_seconds,
+            reporter.on_pending_warning(&pending_queue_warning_message(
+                &record.job_id,
+                seconds,
                 queue_diagnostics.as_ref(),
-            );
+            ));
             pending_warning_emitted = true;
         }
 
         if JobState::parse(&status.state) == JobState::Running || status.terminal {
+            reporter.on_done(&status);
             return Ok(status);
         }
         match status.source {
             SchedulerSource::LocalOnly if is_transitional_local_only(&status) => {
-                thread::sleep(poll_interval());
+                sleep_unless_interrupted(poll_interval());
             }
-            SchedulerSource::LocalOnly => return Ok(status),
-            _ => thread::sleep(poll_interval()),
+            SchedulerSource::LocalOnly => {
+                reporter.on_done(&status);
+                return Ok(status);
+            }
+            _ => sleep_unless_interrupted(queue_wait_poll_interval(started.elapsed())),
         }
     }
+}
+
+/// True when the pending reason or Slurm's start estimate differs between two
+/// consecutive polls.
+fn queue_reason_changed(
+    previous: Option<&QueueDiagnostics>,
+    current: Option<&QueueDiagnostics>,
+) -> bool {
+    let reason = |diagnostics: Option<&QueueDiagnostics>| {
+        diagnostics.and_then(|diagnostics| diagnostics.pending_reason.clone())
+    };
+    let start = |diagnostics: Option<&QueueDiagnostics>| {
+        diagnostics.and_then(|diagnostics| diagnostics.start_time.clone())
+    };
+    reason(previous) != reason(current) || start(previous) != start(current)
 }
 
 /// Prints tracked service logs, optionally following them until interrupted.
@@ -151,12 +430,14 @@ pub fn print_logs(record: &SubmissionRecord, options: &LogPrintOptions) -> Resul
         .since_seconds
         .map(|seconds| unix_timestamp_now().saturating_sub(seconds));
     let selected = selected_service_logs(record, options.service.as_deref())?;
+    let prefixer = LogPrefixer::for_stdout(&selected);
     let mut stdout = io::stdout();
     emit_initial_tail_filtered(
         &selected,
         options.lines,
         grep.as_ref(),
         since_cutoff,
+        &prefixer,
         &mut stdout,
     )?;
     if !options.follow {
@@ -166,15 +447,22 @@ pub fn print_logs(record: &SubmissionRecord, options: &LogPrintOptions) -> Resul
 
     let mut cursors = build_cursors(&selected);
     loop {
-        let emitted = drain_log_cursors_filtered(&mut cursors, grep.as_ref(), &mut stdout)?;
+        let emitted =
+            drain_log_cursors_filtered(&mut cursors, grep.as_ref(), &prefixer, &mut stdout)?;
         stdout.flush().context("failed to flush log output")?;
+        if crate::interrupt::is_interrupted() {
+            return Ok(());
+        }
         if !emitted {
-            thread::sleep(poll_interval());
+            sleep_unless_interrupted(poll_interval());
         }
     }
 }
 
 /// Streams tracked logs and scheduler state changes until the job finishes.
+///
+/// Ctrl-C (while an interrupt guard is installed) detaches with
+/// [`WatchOutcome::Interrupted`]; the job itself keeps running.
 pub fn watch_submission(
     record: &SubmissionRecord,
     service: Option<&str>,
@@ -186,17 +474,26 @@ pub fn watch_submission(
     }
 
     let selected = selected_service_logs(record, service)?;
+    let prefixer = LogPrefixer::for_stdout(&selected);
+    let style = prefixer.style;
     let mut stdout = io::stdout();
     writeln!(stdout, "watching job {}...", record.job_id).ok();
-    emit_initial_tail(&selected, lines, &mut stdout)?;
+    emit_initial_tail_filtered(&selected, lines, None, None, &prefixer, &mut stdout)?;
     let mut cursors = build_cursors(&selected);
     let mut last_state: Option<(String, SchedulerSource)> = None;
     let mut last_visible_at: Option<u64> = None;
     let mut last_progress_minute: Option<u64> = None;
     let mut last_queue_diagnostics = None;
+    // The most recent (always non-terminal) status, reported when Ctrl-C
+    // arrives between polls so detaching never waits on another scheduler RPC.
+    let mut last_status: Option<SchedulerStatus> = None;
 
     loop {
-        let _ = drain_log_cursors(&mut cursors, &mut stdout)?;
+        let _ = drain_log_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
+        if let Some(outcome) = detach_before_next_poll(&mut last_status) {
+            stdout.flush().ok();
+            return Ok(outcome);
+        }
         let (raw_status, queue_diagnostics) =
             probe_scheduler_status_with_queue_diagnostics(&record.job_id, options);
         let now = unix_timestamp_now();
@@ -205,18 +502,21 @@ pub fn watch_submission(
         }
         let status =
             reconcile_scheduler_status(raw_status, record.submitted_at, last_visible_at, now);
+        if crate::interrupt::is_interrupted() && !status.terminal {
+            stdout.flush().ok();
+            return Ok(WatchOutcome::Interrupted(status));
+        }
         let state_key = (status.state.clone(), status.source);
         let state_changed = last_state.as_ref() != Some(&state_key);
         if state_changed {
             writeln!(
                 stdout,
-                "scheduler state: {} ({})",
-                status.state,
-                scheduler_source_label(status.source)
+                "{}",
+                scheduler_state_line(&style, &status.state, status.source)
             )
             .ok();
             if let Some(detail) = &status.detail {
-                writeln!(stdout, "note: {detail}").ok();
+                writeln!(stdout, "{}", style.muted(&format!("note: {detail}"))).ok();
             }
             stdout.flush().ok();
             last_state = Some(state_key);
@@ -248,79 +548,47 @@ pub fn watch_submission(
 
         match status.source {
             SchedulerSource::LocalOnly if is_transitional_local_only(&status) => {
-                thread::sleep(poll_interval());
+                last_status = Some(status);
+                sleep_unless_interrupted(poll_interval());
             }
             SchedulerSource::LocalOnly => return Ok(WatchOutcome::Unknown(status)),
             _ if status.terminal && status.failed => {
-                let _ = drain_log_cursors(&mut cursors, &mut stdout)?;
+                let _ = drain_log_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
                 stdout.flush().ok();
                 return Ok(WatchOutcome::Failed(status));
             }
             _ if status.terminal => {
-                let _ = drain_log_cursors(&mut cursors, &mut stdout)?;
+                let _ = drain_log_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
                 stdout.flush().ok();
                 return Ok(WatchOutcome::Completed(status));
             }
-            _ => thread::sleep(poll_interval()),
+            _ => {
+                last_status = Some(status);
+                sleep_unless_interrupted(poll_interval());
+            }
         }
     }
+}
+
+/// Ctrl-C check at the top of a line-mode watch iteration, after buffered logs
+/// were drained: once interrupted, detach with the status from the previous
+/// poll instead of probing the scheduler again. Before the first poll there is
+/// no status yet, so the caller probes once and checks again afterwards.
+fn detach_before_next_poll(last_status: &mut Option<SchedulerStatus>) -> Option<WatchOutcome> {
+    if !crate::interrupt::is_interrupted() {
+        return None;
+    }
+    last_status.take().map(WatchOutcome::Interrupted)
 }
 
 fn write_queue_diagnostics(
     writer: &mut impl Write,
     diagnostics: Option<&QueueDiagnostics>,
 ) -> Result<()> {
-    let Some(diagnostics) = diagnostics else {
-        return Ok(());
-    };
-    if let Some(reason) = &diagnostics.pending_reason {
-        writeln!(writer, "  pending reason: {reason}")
-            .context("failed to write queue pending reason")?;
-    }
-    if let Some(eligible_time) = &diagnostics.eligible_time {
-        writeln!(writer, "  eligible time: {eligible_time}")
-            .context("failed to write queue eligible time")?;
-    }
-    if let Some(start_time) = &diagnostics.start_time {
-        writeln!(writer, "  start time: {start_time}")
-            .context("failed to write queue start time")?;
+    for line in queue_diagnostic_lines(diagnostics) {
+        writeln!(writer, "{line}").context("failed to write queue diagnostics")?;
     }
     Ok(())
-}
-
-fn warn_pending_queue_wait(
-    record: &SubmissionRecord,
-    pending_warn_after_seconds: Option<u64>,
-    diagnostics: Option<&QueueDiagnostics>,
-) {
-    let Some(seconds) = pending_warn_after_seconds else {
-        return;
-    };
-    if seconds == 0 {
-        return;
-    }
-    let mut detail = format!(
-        "job {} still PENDING after {}",
-        record.job_id,
-        format_walltime_duration(seconds)
-    );
-    if let Some(diagnostics) = diagnostics {
-        let mut parts = Vec::new();
-        if let Some(reason) = &diagnostics.pending_reason {
-            parts.push(format!("pending reason: {reason}"));
-        }
-        if let Some(eligible_time) = &diagnostics.eligible_time {
-            parts.push(format!("eligible time: {eligible_time}"));
-        }
-        if let Some(start_time) = &diagnostics.start_time {
-            parts.push(format!("start time: {start_time}"));
-        }
-        if !parts.is_empty() {
-            detail.push_str("; ");
-            detail.push_str(&parts.join("; "));
-        }
-    }
-    crate::diagnostics::warn(detail);
 }
 
 fn watch_local_submission(
@@ -330,27 +598,37 @@ fn watch_local_submission(
     lines: usize,
 ) -> Result<WatchOutcome> {
     let selected = selected_service_logs(record, service)?;
+    let prefixer = LogPrefixer::for_stdout(&selected);
+    let style = prefixer.style;
     let mut stdout = io::stdout();
     writeln!(stdout, "watching job {}...", record.job_id).ok();
-    emit_initial_tail(&selected, lines, &mut stdout)?;
+    emit_initial_tail_filtered(&selected, lines, None, None, &prefixer, &mut stdout)?;
     let mut cursors = build_cursors(&selected);
     let mut last_state: Option<String> = None;
     let mut last_progress_minute: Option<u64> = None;
+    let mut last_status: Option<SchedulerStatus> = None;
 
     loop {
-        let _ = drain_log_cursors(&mut cursors, &mut stdout)?;
+        let _ = drain_log_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
+        if let Some(outcome) = detach_before_next_poll(&mut last_status) {
+            stdout.flush().ok();
+            return Ok(outcome);
+        }
         let snapshot = build_status_snapshot(&record.compose_file, Some(&record.job_id), options)?;
+        if crate::interrupt::is_interrupted() && !snapshot.scheduler.terminal {
+            stdout.flush().ok();
+            return Ok(WatchOutcome::Interrupted(snapshot.scheduler));
+        }
         let state_changed = last_state.as_ref() != Some(&snapshot.scheduler.state);
         if state_changed {
             writeln!(
                 stdout,
-                "scheduler state: {} ({})",
-                snapshot.scheduler.state,
-                scheduler_source_label(snapshot.scheduler.source)
+                "{}",
+                scheduler_state_line(&style, &snapshot.scheduler.state, snapshot.scheduler.source)
             )
             .ok();
             if let Some(detail) = &snapshot.scheduler.detail {
-                writeln!(stdout, "note: {detail}").ok();
+                writeln!(stdout, "{}", style.muted(&format!("note: {detail}"))).ok();
             }
             stdout.flush().ok();
             last_state = Some(snapshot.scheduler.state.clone());
@@ -378,7 +656,7 @@ fn watch_local_submission(
         }
 
         if snapshot.scheduler.terminal {
-            let _ = drain_log_cursors(&mut cursors, &mut stdout)?;
+            let _ = drain_log_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
             stdout.flush().ok();
             return Ok(if snapshot.scheduler.failed {
                 WatchOutcome::Failed(snapshot.scheduler)
@@ -387,7 +665,8 @@ fn watch_local_submission(
             });
         }
 
-        thread::sleep(poll_interval());
+        last_status = Some(snapshot.scheduler);
+        sleep_unless_interrupted(poll_interval());
     }
 }
 
@@ -399,17 +678,12 @@ pub fn selected_service_logs(
     if let Some(service) = service {
         let path = record.service_logs.get(service).cloned().with_context(|| {
             let available: Vec<&str> = record.service_logs.keys().map(String::as_str).collect();
-            let mut message = format!(
-                "service '{service}' does not exist in tracked job {}",
-                record.job_id
-            );
-            if let Some(suggestion) = crate::suggest::nearest_default(service, &available) {
-                message.push_str(&format!("; did you mean '{suggestion}'?"));
-            }
-            if !available.is_empty() {
-                message.push_str(&format!(" (available: {})", available.join(", ")));
-            }
-            message
+            crate::suggest::unknown_name_in(
+                "service",
+                service,
+                &format!("tracked job {}", record.job_id),
+                &available,
+            )
         })?;
         return Ok(vec![(service.to_string(), path)]);
     }
@@ -420,12 +694,17 @@ pub fn selected_service_logs(
     Ok(selected)
 }
 
+#[cfg(test)]
 fn emit_initial_tail(
     selected: &[(String, PathBuf)],
     lines: usize,
     writer: &mut impl Write,
 ) -> Result<()> {
-    emit_initial_tail_filtered(selected, lines, None, None, writer)
+    let prefixer = LogPrefixer {
+        style: StyleContext::plain(),
+        width: 0,
+    };
+    emit_initial_tail_filtered(selected, lines, None, None, &prefixer, writer)
 }
 
 fn emit_initial_tail_filtered(
@@ -433,6 +712,7 @@ fn emit_initial_tail_filtered(
     lines: usize,
     grep: Option<&Regex>,
     since_cutoff: Option<u64>,
+    prefixer: &LogPrefixer,
     writer: &mut impl Write,
 ) -> Result<()> {
     let tailed = selected
@@ -457,12 +737,8 @@ fn emit_initial_tail_filtered(
     for index in 0..max_len {
         for (service, lines) in &tailed {
             if let Some(line) = lines.get(index) {
-                writeln!(
-                    writer,
-                    "{} {line}",
-                    term::styled_service_log_prefix(service)
-                )
-                .context("failed to write log output")?;
+                writeln!(writer, "{} {line}", prefixer.prefix(service))
+                    .context("failed to write log output")?;
             }
         }
     }
@@ -497,13 +773,19 @@ fn build_cursors(selected: &[(String, PathBuf)]) -> Vec<LogCursor> {
     cursors
 }
 
+#[cfg(test)]
 fn drain_log_cursors(cursors: &mut [LogCursor], writer: &mut impl Write) -> Result<bool> {
-    drain_log_cursors_filtered(cursors, None, writer)
+    let prefixer = LogPrefixer {
+        style: StyleContext::plain(),
+        width: 0,
+    };
+    drain_log_cursors_filtered(cursors, None, &prefixer, writer)
 }
 
 fn drain_log_cursors_filtered(
     cursors: &mut [LogCursor],
     grep: Option<&Regex>,
+    prefixer: &LogPrefixer,
     writer: &mut impl Write,
 ) -> Result<bool> {
     let mut emitted = false;
@@ -512,12 +794,8 @@ fn drain_log_cursors_filtered(
             if grep.is_some_and(|grep| !grep.is_match(&line)) {
                 continue;
             }
-            writeln!(
-                writer,
-                "{} {line}",
-                term::styled_service_log_prefix(&cursor.service_name)
-            )
-            .context("failed to write log output")?;
+            writeln!(writer, "{} {line}", prefixer.prefix(&cursor.service_name))
+                .context("failed to write log output")?;
             emitted = true;
         }
     }
@@ -743,7 +1021,7 @@ mod tests {
             selected_service_logs(&record, Some("missing"))
                 .expect_err("missing service")
                 .to_string()
-                .contains("does not exist")
+                .contains("service 'missing' not found in tracked job")
         );
 
         let mut rendered = Vec::new();
@@ -961,6 +1239,165 @@ mod tests {
         assert!(rendered.contains("api-two"));
         assert!(rendered.contains("worker-only"));
         assert!(rendered.find("api-one") < rendered.find("api-two"));
+    }
+
+    #[test]
+    fn translate_pending_reason_explains_common_slurm_codes() {
+        let cases = [
+            ("Priority", Some("queued behind higher-priority jobs")),
+            (
+                "Resources",
+                Some("waiting for enough nodes or resources to free up"),
+            ),
+            (
+                "ReqNodeNotAvail, UnavailableNodes:gpu[01-04]",
+                Some("requested nodes are unavailable (down, drained, or reserved)"),
+            ),
+            (
+                "PartitionTimeLimit",
+                Some(
+                    "requested walltime exceeds the partition limit; lower x-slurm.time or pick another partition",
+                ),
+            ),
+            (
+                "PartitionDown",
+                Some("the partition is down or inactive; the job starts once it is back"),
+            ),
+            (
+                "PartitionInactive",
+                Some("the partition is down or inactive; the job starts once it is back"),
+            ),
+            (
+                "DependencyNeverSatisfied",
+                Some("a job dependency can never be satisfied; cancel and resubmit"),
+            ),
+            ("Dependency", Some("waiting for a job dependency to finish")),
+            ("BeginTime", Some("waiting for its requested begin time")),
+            (
+                "JobHeldUser",
+                Some("held by the user; release it with `scontrol release <job-id>`"),
+            ),
+            ("JobHeldAdmin", Some("held by an administrator")),
+            (
+                "Reservation",
+                Some("waiting for its advance reservation to start"),
+            ),
+            (
+                "BadConstraints",
+                Some("no node can satisfy the requested constraints"),
+            ),
+            (
+                "QOSMaxGRESPerUser",
+                Some("a QOS limit is reached; the job starts when usage drops below it"),
+            ),
+            (
+                "QOSGrpCpuLimit",
+                Some("a QOS limit is reached; the job starts when usage drops below it"),
+            ),
+            (
+                "AssocGrpGRES",
+                Some("an account limit is reached; the job starts when usage drops below it"),
+            ),
+            (
+                "AssocMaxJobsLimit",
+                Some("an account limit is reached; the job starts when usage drops below it"),
+            ),
+            ("  Priority  ", Some("queued behind higher-priority jobs")),
+            ("None", None),
+            ("SomethingNew", None),
+            ("", None),
+        ];
+        for (reason, expected) in cases {
+            assert_eq!(translate_pending_reason(reason), expected, "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn queue_backoff_interval_polls_fast_first_then_backs_off() {
+        let schedule = [
+            (0, 1),
+            (9, 1),
+            (10, 5),
+            (119, 5),
+            (120, 15),
+            (599, 15),
+            (600, 30),
+            (86_400, 30),
+        ];
+        for (waited, expected) in schedule {
+            assert_eq!(
+                queue_backoff_interval(Duration::from_secs(waited)),
+                Duration::from_secs(expected),
+                "after {waited}s"
+            );
+        }
+    }
+
+    #[test]
+    fn queue_diagnostic_lines_translate_reason_and_mark_estimates() {
+        assert!(queue_diagnostic_lines(None).is_empty());
+        let diagnostics = QueueDiagnostics {
+            pending_reason: Some("Priority".into()),
+            eligible_time: Some("2026-12-06T10:00:00".into()),
+            start_time: Some("2026-12-06T12:30:00".into()),
+        };
+        assert_eq!(
+            queue_diagnostic_lines(Some(&diagnostics)),
+            vec![
+                "  pending reason: Priority (queued behind higher-priority jobs)".to_string(),
+                "  eligible time: 2026-12-06T10:00:00".to_string(),
+                "  start time: 2026-12-06T12:30:00 (estimated)".to_string(),
+            ]
+        );
+        let unknown = QueueDiagnostics {
+            pending_reason: Some("Unlisted".into()),
+            eligible_time: None,
+            start_time: None,
+        };
+        assert_eq!(
+            queue_diagnostic_lines(Some(&unknown)),
+            vec!["  pending reason: Unlisted".to_string()]
+        );
+    }
+
+    #[test]
+    fn line_mode_prefixes_pad_to_a_shared_column() {
+        let style = StyleContext::plain();
+        assert_eq!(padded_service_prefix(&style, "api", 6), "[api]   ");
+        assert_eq!(padded_service_prefix(&style, "worker", 6), "[worker]");
+        // Unpadded (non-terminal stdout) output stays byte-identical to the
+        // historical `[service]` prefix that scripts grep for.
+        assert_eq!(padded_service_prefix(&style, "api", 0), "[api]");
+        let state = scheduler_state_line(&style, "RUNNING", SchedulerSource::Squeue);
+        assert_eq!(state, "* scheduler state: RUNNING (squeue)");
+        let unknown = scheduler_state_line(&style, "local-only", SchedulerSource::LocalOnly);
+        assert!(
+            unknown.starts_with("scheduler state: local-only"),
+            "{unknown}"
+        );
+    }
+
+    #[test]
+    fn line_watch_detaches_with_the_previous_status_once_interrupted() {
+        let running = SchedulerStatus {
+            state: "RUNNING".into(),
+            source: SchedulerSource::Squeue,
+            terminal: false,
+            failed: false,
+            detail: None,
+        };
+        let mut last_status = Some(running.clone());
+        assert_eq!(detach_before_next_poll(&mut last_status), None);
+        assert_eq!(last_status.as_ref(), Some(&running), "kept while running");
+
+        let _interrupt = crate::interrupt::test_support::SimulatedInterrupt::start();
+        assert_eq!(
+            detach_before_next_poll(&mut last_status),
+            Some(WatchOutcome::Interrupted(running))
+        );
+        // Before the first poll there is no status to report: the caller
+        // probes once and applies its post-probe interrupt check.
+        assert_eq!(detach_before_next_poll(&mut None), None);
     }
 
     #[test]

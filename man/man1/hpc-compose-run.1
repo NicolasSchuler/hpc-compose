@@ -8,35 +8,8 @@ hpc\-compose run [OPTIONS] <ARGS>...
 .fi
 .SH DESCRIPTION
 .PP
-Submit a fresh one\-off job using either one service's image, environment, mounts, working directory, and prepare rules, or an ephemeral image supplied with \-\-image. Service mode uses: hpc\-compose run [\-f compose.yaml] SERVICE \-\- CMD. Image mode uses: hpc\-compose run \-\-image IMAGE [resources] \-\- CMD.
+Submit a fresh one\-off job using either one service's image, environment, mounts, working directory, and prepare rules, or an ephemeral image supplied with \-\-image. Service mode uses: hpc\-compose run [\-f compose.yaml] SERVICE \-\- CMD, and the \-\- separator is required so hpc\-compose flags are never mistaken for command arguments. Image mode uses: hpc\-compose run \-\-image IMAGE [resources] \-\- CMD.
 .SH OPTIONS
-.TP
-\fB-f\fR, \fB--file\fR \fIFILE\fR
-Compose specification file to read; if omitted, use the active context compose file or fall back to compose.yaml.
-.TP
-\fB--enroot\-bin\fR \fIPATH\fR
-Path to the enroot executable. Default: enroot.
-.TP
-\fB--apptainer\-bin\fR \fIPATH\fR
-Path to the apptainer executable. Default: apptainer.
-.TP
-\fB--singularity\-bin\fR \fIPATH\fR
-Path to the singularity executable. Default: singularity.
-.TP
-\fB--huggingface\-cli\-bin\fR \fIPATH\fR
-Path to the huggingface\-cli used by hf:// stage_in inside the job (default: huggingface\-cli). Default: huggingface\-cli.
-.TP
-\fB--keep\-failed\-prep\fR
-Keep failed preparation state on disk for later inspection.
-.TP
-\fB--skip\-prepare\fR
-Skip image import and prepare reuse checks.
-.TP
-\fB--force\-rebuild\fR
-Refresh imported and prepared artifacts before running.
-.TP
-\fB--no\-preflight\fR
-Skip host and cluster preflight checks; up still reports static findings.
 .TP
 \fIARGS\fR
 Service plus command in service mode, or command argv in \-\-image mode.
@@ -77,6 +50,36 @@ Run the ephemeral image locally through the local Linux launcher.
 \fB--script\-out\fR \fIOUTPUT\fR
 Write the rendered launcher script to this path before submission.
 .TP
+\fB--watch\-mode\fR \fIMODE\fR
+Watch output mode; run defaults to line so command output stays in the terminal scrollback (auto when only \-\-hold\-on\-exit is given). Possible values: auto, tui, line.
+.TP
+\fB--hold\-on\-exit\fR \fIWHEN\fR
+Keep the watch UI open after terminal states (default: failure); without \-\-watch\-mode this selects auto. Possible values: never, failure, always.
+.TP
+\fB--keep\-failed\-prep\fR
+Keep failed preparation state on disk for later inspection.
+.TP
+\fB--skip\-prepare\fR
+Skip image import and prepare reuse checks.
+.TP
+\fB--force\-rebuild\fR
+Refresh imported and prepared artifacts before running.
+.TP
+\fB--no\-preflight\fR
+Skip host and cluster preflight checks; up still reports static findings.
+.TP
+\fB--enroot\-bin\fR \fIPATH\fR
+Path to the enroot executable. Default: enroot.
+.TP
+\fB--apptainer\-bin\fR \fIPATH\fR
+Path to the apptainer executable. Default: apptainer.
+.TP
+\fB--singularity\-bin\fR \fIPATH\fR
+Path to the singularity executable. Default: singularity.
+.TP
+\fB--huggingface\-cli\-bin\fR \fIPATH\fR
+Path to the huggingface\-cli used by hf:// stage_in inside the job (default: huggingface\-cli). Default: huggingface\-cli.
+.TP
 \fB--sbatch\-bin\fR \fIPATH\fR
 Path to the sbatch executable. Default: sbatch.
 .TP
@@ -89,10 +92,13 @@ Path to the squeue executable. Default: squeue.
 \fB--sacct\-bin\fR \fIPATH\fR
 Path to the sacct executable. Default: sacct.
 .TP
+\fB-f\fR, \fB--file\fR \fIFILE\fR
+Compose specification file to read. When omitted, hpc\-compose uses the active context compose file, then ./compose.yaml, then ./compose.yml. Accepted before or after the subcommand; HPC_COMPOSE_FILE sets a default that an explicit \-f/\-\-file overrides. Environment: HPC_COMPOSE_FILE.
+.TP
 \fB--color\fR \fIWHEN\fR
 Controls colored output. Default: auto. Possible values: auto, always, never.
 .TP
-\fB--quiet\fR
+\fB-q\fR, \fB--quiet\fR
 Suppress progress indicators and non\-essential labels.
 .TP
 \fB-v\fR, \fB--verbose\fR
@@ -102,13 +108,13 @@ Increase diagnostic verbosity; repeat for debug\-level logs.
 Enable debug\-level diagnostics (equivalent to \-vv unless RUST_LOG is set).
 .TP
 \fB--profile\fR \fINAME\fR
-Profile name to load from .hpc\-compose/settings.toml.
+Profile name to load from .hpc\-compose/settings.toml. Environment: HPC_COMPOSE_PROFILE.
 .TP
 \fB--settings\-file\fR \fIPATH\fR
-Explicit settings file path; defaults to upward search for .hpc\-compose/settings.toml.
+Explicit settings file path; defaults to upward search for .hpc\-compose/settings.toml. Environment: HPC_COMPOSE_SETTINGS_FILE.
 .TP
 \fB--offline\fR
-Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels.
+Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels. Static authoring commands and explicit dry\-run previews keep working. HPC_COMPOSE_OFFLINE accepts 1/true/yes/on (0, false, no, off, or empty disable it). Environment: HPC_COMPOSE_OFFLINE.
 .TP
 \fB-h\fR, \fB--help\fR
 Print help (see a summary with '\-h').
@@ -117,6 +123,7 @@ Print help (see a summary with '\-h').
 hpc\-compose run \-f compose.yaml app \-\- python \-m pytest
 hpc\-compose run \-f compose.yaml app \-\- bash
 hpc\-compose run \-\-image docker://python:3.12 \-\- python \-V
+hpc\-compose run \-\-image docker://python:3.12 \-\-dataset /scratch/data \-\-output ./results \-\- python infer.py
 .fi
 .SH SEE ALSO
 hpc\-compose(1), hpc\-compose\-alloc(1), hpc\-compose\-artifacts(1), hpc\-compose\-cache(1), hpc\-compose\-cancel(1), hpc\-compose\-clean(1), hpc\-compose\-completions(1), hpc\-compose\-config(1), hpc\-compose\-context(1), hpc\-compose\-debug(1), hpc\-compose\-dev(1), hpc\-compose\-diff(1), hpc\-compose\-doctor(1), hpc\-compose\-down(1), hpc\-compose\-explain(1), hpc\-compose\-inspect(1), hpc\-compose\-jobs(1), hpc\-compose\-lint(1), hpc\-compose\-logs(1), hpc\-compose\-notebook(1), hpc\-compose\-plan(1), hpc\-compose\-preflight(1), hpc\-compose\-prepare(1), hpc\-compose\-ps(1), hpc\-compose\-pull(1), hpc\-compose\-reach(1), hpc\-compose\-render(1), hpc\-compose\-schema(1), hpc\-compose\-shell(1), hpc\-compose\-stats(1), hpc\-compose\-status(1), hpc\-compose\-test(1), hpc\-compose\-up(1), hpc\-compose\-validate(1), hpc\-compose\-watch(1), hpc\-compose\-workspace(1)

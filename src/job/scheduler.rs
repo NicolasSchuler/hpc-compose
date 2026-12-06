@@ -209,6 +209,9 @@ pub struct QueueDiagnostics {
 #[derive(Debug, Default)]
 pub(super) struct QueueDiagnosticsProbe {
     pub(super) state: Option<String>,
+    /// The raw state text when Slurm appended an attribution to it, such as
+    /// sacct's `CANCELLED by 43`; `state` keeps only the first token.
+    pub(super) attributed_state: Option<String>,
     pub(super) pending_reason: Option<String>,
     pub(super) eligible_time: Option<String>,
     pub(super) start_time: Option<String>,
@@ -455,11 +458,14 @@ fn probe_squeue_queue_diagnostics_result(job_id: &str, binary: &str) -> QueuePro
         return QueueProbeResult::Probe(None);
     };
     let mut fields = row.split('|').map(str::trim);
-    let state = fields.next().and_then(normalize_scheduler_state_field);
+    let raw_state = fields.next();
+    let state = raw_state.and_then(normalize_scheduler_state_field);
+    let attributed_state = raw_state.and_then(attributed_state_field);
     let pending_reason = fields.next().and_then(normalize_scheduler_metadata);
     let start_time = fields.next().and_then(normalize_scheduler_metadata);
     QueueProbeResult::Probe(Some(QueueDiagnosticsProbe {
         state,
+        attributed_state,
         pending_reason,
         start_time,
         ..QueueDiagnosticsProbe::default()
@@ -496,12 +502,15 @@ fn probe_sacct_queue_diagnostics_result(job_id: &str, binary: &str) -> QueueProb
         return QueueProbeResult::Probe(None);
     };
     let mut fields = row.split('|').map(str::trim);
-    let state = fields.next().and_then(normalize_scheduler_state_field);
+    let raw_state = fields.next();
+    let state = raw_state.and_then(normalize_scheduler_state_field);
+    let attributed_state = raw_state.and_then(attributed_state_field);
     let eligible_time = fields.next().and_then(normalize_scheduler_metadata);
     let start_time = fields.next().and_then(normalize_scheduler_metadata);
     let pending_reason = fields.next().and_then(normalize_scheduler_metadata);
     QueueProbeResult::Probe(Some(QueueDiagnosticsProbe {
         state,
+        attributed_state,
         pending_reason,
         eligible_time,
         start_time,
@@ -916,7 +925,7 @@ fn assemble_status_components(
     sacct: Option<&QueueDiagnosticsProbe>,
     unavailable: &[String],
 ) -> (SchedulerStatus, Option<QueueDiagnostics>) {
-    let scheduler = scheduler_status_from_probe(squeue, SchedulerSource::Squeue)
+    let mut scheduler = scheduler_status_from_probe(squeue, SchedulerSource::Squeue)
         .or_else(|| scheduler_status_from_probe(sacct, SchedulerSource::Sacct))
         .unwrap_or_else(|| SchedulerStatus {
             state: JobState::Unknown.as_str().to_string(),
@@ -933,6 +942,13 @@ fn assemble_status_components(
                 )
             }),
         });
+    // squeue's `%T` never carries the `by <uid>` attribution; sacct's State
+    // does, so keep it when both report the same state.
+    if scheduler.detail.is_none() {
+        scheduler.detail = sacct
+            .and_then(|probe| probe.attributed_state.clone())
+            .filter(|raw| state_attribution_matches(raw, &scheduler.state));
+    }
     let queue_diagnostics = build_status_queue_diagnostics(&scheduler, squeue, sacct);
     (scheduler, queue_diagnostics)
 }
@@ -1026,13 +1042,16 @@ fn probe_squeue_batch(
         let Some(job_id) = fields.next().filter(|id| !id.is_empty()) else {
             continue;
         };
-        let state = fields.next().and_then(normalize_scheduler_state_field);
+        let raw_state = fields.next();
+        let state = raw_state.and_then(normalize_scheduler_state_field);
+        let attributed_state = raw_state.and_then(attributed_state_field);
         let pending_reason = fields.next().and_then(normalize_scheduler_metadata);
         let start_time = fields.next().and_then(normalize_scheduler_metadata);
         probes_by_job_id
             .entry(job_id.to_string())
             .or_insert(QueueDiagnosticsProbe {
                 state,
+                attributed_state,
                 pending_reason,
                 start_time,
                 ..QueueDiagnosticsProbe::default()
@@ -1076,7 +1095,9 @@ fn probe_sacct_batch(
         let Some(job_id) = fields.next().filter(|id| !id.is_empty()) else {
             continue;
         };
-        let state = fields.next().and_then(normalize_scheduler_state_field);
+        let raw_state = fields.next();
+        let state = raw_state.and_then(normalize_scheduler_state_field);
+        let attributed_state = raw_state.and_then(attributed_state_field);
         let eligible_time = fields.next().and_then(normalize_scheduler_metadata);
         let start_time = fields.next().and_then(normalize_scheduler_metadata);
         let pending_reason = fields.next().and_then(normalize_scheduler_metadata);
@@ -1084,6 +1105,7 @@ fn probe_sacct_batch(
             .entry(job_id.to_string())
             .or_insert(QueueDiagnosticsProbe {
                 state,
+                attributed_state,
                 pending_reason,
                 eligible_time,
                 start_time,
@@ -1129,8 +1151,37 @@ fn scheduler_status_from_probe(
     probe: Option<&QueueDiagnosticsProbe>,
     source: SchedulerSource,
 ) -> Option<SchedulerStatus> {
-    let state = probe.and_then(|probe| probe.state.clone())?;
-    Some(build_scheduler_status(state, source))
+    let probe = probe?;
+    let mut status = build_scheduler_status(probe.state.clone()?, source);
+    status.detail = probe
+        .attributed_state
+        .clone()
+        .filter(|raw| state_attribution_matches(raw, &status.state));
+    Some(status)
+}
+
+/// Whether `raw` is `state` followed by Slurm's `by <who>` attribution.
+fn state_attribution_matches(raw: &str, state: &str) -> bool {
+    let mut tokens = raw.split_whitespace();
+    tokens
+        .next()
+        .is_some_and(|first| normalize_scheduler_state(first) == state.to_ascii_uppercase())
+        && tokens
+            .next()
+            .is_some_and(|token| token.eq_ignore_ascii_case("by"))
+}
+
+impl SchedulerStatus {
+    /// The state with Slurm's attribution kept (`CANCELLED by 43`) when the
+    /// scheduler reported one, so diagnosis can tell an administrator's or a
+    /// policy's cancel from the user's own; otherwise just [`Self::state`].
+    #[must_use]
+    pub(crate) fn attributed_state(&self) -> &str {
+        match self.detail.as_deref() {
+            Some(detail) if state_attribution_matches(detail, &self.state) => detail,
+            _ => &self.state,
+        }
+    }
 }
 
 pub(crate) fn build_local_scheduler_status(
@@ -1256,6 +1307,18 @@ fn normalize_scheduler_metadata(raw: &str) -> Option<String> {
         return None;
     }
     Some(trimmed.to_string())
+}
+
+/// The raw state field when Slurm appended an attribution (`CANCELLED by 43`,
+/// the uid that cancelled the job), so diagnosis can name who stopped it.
+fn attributed_state_field(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let mut tokens = trimmed.split_whitespace();
+    tokens.next()?;
+    tokens
+        .next()
+        .is_some_and(|token| token.eq_ignore_ascii_case("by"))
+        .then(|| trimmed.to_string())
 }
 
 fn normalize_scheduler_state(raw: &str) -> String {
@@ -1430,6 +1493,51 @@ pub(crate) fn is_terminal_state(state: &str) -> bool {
     JobState::parse(state).is_terminal()
 }
 
+/// A non-zero `scancel` exit, kept typed so callers can tell a job Slurm no
+/// longer knows about (already finished or purged) from a real failure such
+/// as a permission, authentication, or controller-transport error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScancelFailure {
+    pub(crate) job_id: String,
+    /// scancel's stderr (or stdout when stderr was empty), trimmed.
+    pub(crate) detail: String,
+}
+
+impl ScancelFailure {
+    /// Whether Slurm reported that the job is already finished, completing,
+    /// or unknown, so there is nothing left to cancel.
+    pub(crate) fn job_already_gone(&self) -> bool {
+        scancel_detail_means_job_gone(&self.detail)
+    }
+}
+
+impl std::fmt::Display for ScancelFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.detail.is_empty() {
+            write!(f, "scancel failed for job {}", self.job_id)
+        } else {
+            write!(f, "scancel failed for job {}: {}", self.job_id, self.detail)
+        }
+    }
+}
+
+impl std::error::Error for ScancelFailure {}
+
+/// Recognizes Slurm's "nothing to cancel" replies (`Invalid job id specified`,
+/// `Job/step already completing or completed`, `Job has already finished`).
+/// Permission, authentication, and connection errors never match.
+fn scancel_detail_means_job_gone(detail: &str) -> bool {
+    let detail = detail.to_ascii_lowercase();
+    [
+        "invalid job id specified",
+        "already completing or completed",
+        "job has already finished",
+        "already finished",
+    ]
+    .iter()
+    .any(|marker| detail.contains(marker))
+}
+
 pub(crate) fn cancel_job(job_id: &str, scancel_bin: &str) -> Result<String> {
     let output = Command::new(scancel_bin)
         .arg(job_id)
@@ -1439,10 +1547,11 @@ pub(crate) fn cancel_job(job_id: &str, scancel_bin: &str) -> Result<String> {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let detail = if !stderr.is_empty() { stderr } else { stdout };
-        if detail.is_empty() {
-            bail!("scancel failed for job {job_id}");
+        return Err(ScancelFailure {
+            job_id: job_id.to_string(),
+            detail,
         }
-        bail!("scancel failed for job {job_id}: {detail}");
+        .into());
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -1799,16 +1908,104 @@ done
     }
 
     #[test]
+    fn scancel_failure_classifies_only_absent_jobs_as_gone() {
+        for detail in [
+            "scancel: error: Kill job error on job id 42: Invalid job id specified",
+            "scancel: error: Kill job error on job id 42: Job/step already completing or completed",
+            "scancel: error: Job has already finished",
+        ] {
+            let failure = ScancelFailure {
+                job_id: "42".into(),
+                detail: detail.into(),
+            };
+            assert!(failure.job_already_gone(), "{detail}");
+        }
+        for detail in [
+            "scancel: error: Kill job error on job id 42: Access/permission denied",
+            "scancel: error: Unable to contact slurm controller (connect failure)",
+            "Authentication failure",
+            "",
+        ] {
+            let failure = ScancelFailure {
+                job_id: "42".into(),
+                detail: detail.into(),
+            };
+            assert!(!failure.job_already_gone(), "{detail:?}");
+        }
+        assert_eq!(
+            ScancelFailure {
+                job_id: "42".into(),
+                detail: String::new(),
+            }
+            .to_string(),
+            "scancel failed for job 42"
+        );
+    }
+
+    #[test]
+    fn sacct_cancel_attribution_survives_into_the_scheduler_status() {
+        assert_eq!(
+            attributed_state_field(" CANCELLED by 43 ").as_deref(),
+            Some("CANCELLED by 43")
+        );
+        assert_eq!(attributed_state_field("CANCELLED+"), None);
+        assert_eq!(attributed_state_field("COMPLETED"), None);
+
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let sacct = write_fake_probe(
+            tmpdir.path(),
+            "sacct",
+            "CANCELLED by 43|Unknown|Unknown|None",
+        );
+        let QueueProbeResult::Probe(Some(sacct_probe)) =
+            probe_sacct_queue_diagnostics_result("12345", sacct.to_str().expect("sacct path"))
+        else {
+            panic!("expected sacct probe");
+        };
+        assert_eq!(sacct_probe.state.as_deref(), Some("CANCELLED"));
+        assert_eq!(
+            sacct_probe.attributed_state.as_deref(),
+            Some("CANCELLED by 43")
+        );
+
+        // sacct alone.
+        let (status, _) = assemble_status_components(None, Some(&sacct_probe), &[]);
+        assert_eq!(status.state, "CANCELLED");
+        assert_eq!(status.attributed_state(), "CANCELLED by 43");
+
+        // squeue still lists the job as CANCELLED (no attribution in `%T`);
+        // sacct's attribution for the same state is kept.
+        let squeue_probe = QueueDiagnosticsProbe {
+            state: Some("CANCELLED".into()),
+            ..QueueDiagnosticsProbe::default()
+        };
+        let (status, _) = assemble_status_components(Some(&squeue_probe), Some(&sacct_probe), &[]);
+        assert_eq!(status.source, SchedulerSource::Squeue);
+        assert_eq!(status.attributed_state(), "CANCELLED by 43");
+
+        // A different state never borrows the attribution.
+        let running = QueueDiagnosticsProbe {
+            state: Some("RUNNING".into()),
+            ..QueueDiagnosticsProbe::default()
+        };
+        let (status, _) = assemble_status_components(Some(&running), Some(&sacct_probe), &[]);
+        assert_eq!(status.attributed_state(), "RUNNING");
+        assert!(status.detail.is_none());
+    }
+
+    #[test]
     fn scheduler_helpers_cover_probe_and_service_status_paths() {
         let pending_scheduler = build_scheduler_status("PENDING".into(), SchedulerSource::Squeue);
         let squeue = QueueDiagnosticsProbe {
             state: Some("PENDING".into()),
+            attributed_state: None,
             pending_reason: Some("Resources".into()),
             eligible_time: None,
             start_time: Some("2026-04-10T12:00:00".into()),
         };
         let sacct = QueueDiagnosticsProbe {
             state: Some("PENDING".into()),
+            attributed_state: None,
             pending_reason: Some("Priority".into()),
             eligible_time: Some("2026-04-10T11:55:00".into()),
             start_time: None,
@@ -1831,6 +2028,7 @@ done
             &running_scheduler,
             Some(&QueueDiagnosticsProbe {
                 state: Some("RUNNING".into()),
+                attributed_state: None,
                 pending_reason: Some("ignored".into()),
                 eligible_time: None,
                 start_time: Some("2026-04-10T12:01:00".into()),
@@ -1849,6 +2047,7 @@ done
         let sacct_status = scheduler_status_from_probe(
             Some(&QueueDiagnosticsProbe {
                 state: Some("COMPLETED".into()),
+                attributed_state: None,
                 pending_reason: None,
                 eligible_time: None,
                 start_time: None,

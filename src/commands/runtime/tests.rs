@@ -550,6 +550,7 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
         Some(OutputFormat::Json),
         false,
         true,
+        false,
     )
     .expect_err("status should require tracked metadata");
     assert!(status_err.to_string().contains("tracked job '12345'"));
@@ -568,6 +569,7 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
         Some(OutputFormat::Json),
         Vec::new(),
         false,
+        true,
     )
     .expect_err("artifacts should require a tracked submission");
     assert!(
@@ -941,6 +943,54 @@ fn local_submit_support_and_warning_helpers_cover_non_linux_paths() {
 }
 
 #[test]
+fn smoke_job_cancellation_is_confirmed_only_when_the_stop_succeeded() {
+    use super::smoke_test::cancel_smoke_job;
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let compose = write_local_compose(tmpdir.path());
+    let runtime_plan = load::load_runtime_plan_from_path(&compose).expect("runtime plan");
+    let script_path = tmpdir.path().join("smoke.local.sh");
+    let mut context = context_for(&compose, tmpdir.path());
+
+    // Local run without a recorded supervisor: nothing was stopped, so the
+    // smoke test must not claim it cancelled the job.
+    let local = build_submission_record_with_backend(
+        &compose,
+        tmpdir.path(),
+        &script_path,
+        &runtime_plan,
+        "local-smoke-1",
+        SubmissionBackend::Local,
+    )
+    .expect("local record");
+    assert!(!cancel_smoke_job(&context, &local, "was interrupted"));
+
+    // Slurm: only a successful scancel counts.
+    let slurm = build_submission_record_with_backend(
+        &compose,
+        tmpdir.path(),
+        &script_path,
+        &runtime_plan,
+        "4545",
+        SubmissionBackend::Slurm,
+    )
+    .expect("slurm record");
+    assert!(!cancel_smoke_job(&context, &slurm, "timed out"));
+    let failing = tmpdir.path().join("scancel-fail");
+    fs::write(&failing, "#!/bin/sh\nexit 1\n").expect("failing scancel");
+    let succeeding = tmpdir.path().join("scancel-ok");
+    fs::write(&succeeding, "#!/bin/sh\nexit 0\n").expect("succeeding scancel");
+    for script in [&failing, &succeeding] {
+        fs::set_permissions(script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("chmod");
+    }
+    context.binaries.scancel = resolved_string(failing.to_str().expect("path"));
+    assert!(!cancel_smoke_job(&context, &slurm, "timed out"));
+    context.binaries.scancel = resolved_string(succeeding.to_str().expect("path"));
+    assert!(cancel_smoke_job(&context, &slurm, "timed out"));
+}
+
+#[test]
 fn local_watch_cancel_and_rollback_helpers_cover_terminal_paths() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let compose = write_local_compose(tmpdir.path());
@@ -974,7 +1024,15 @@ fn local_watch_cancel_and_rollback_helpers_cover_terminal_paths() {
     )
     .expect("write state");
 
-    print_local_launch_details(&record, &runtime_plan, &script_path);
+    print_tracked_submission(
+        &context_for(&compose, tmpdir.path()),
+        &runtime_plan,
+        &script_path,
+        &record,
+        "launched locally",
+        false,
+    )
+    .expect("print local launch result");
 
     let watch = watch_with_fallback(
         &record,
@@ -994,12 +1052,14 @@ fn local_watch_cancel_and_rollback_helpers_cover_terminal_paths() {
         hpc_compose::job::WatchOutcome::Completed(_)
     ));
 
+    let local_context = context_for(&compose, tmpdir.path());
     cancel(
-        context_for(&compose, tmpdir.path()),
-        Some(record.job_id.clone()),
-        false,
-        false,
+        local_context.clone(),
+        CancelTarget::resolve(&local_context, Some(&record.job_id)).expect("target"),
+        CancelMode::Teardown,
+        TeardownOptions::default(),
         Some(OutputFormat::Json),
+        true,
     )
     .expect("cancel local without pid");
 
@@ -1007,31 +1067,76 @@ fn local_watch_cancel_and_rollback_helpers_cover_terminal_paths() {
     if let Some(parent) = state_path.parent() {
         fs::create_dir_all(parent).expect("recreate state dir");
     }
-    let mut sleeper = Command::new("sleep")
+    let write_running_state = |pid: u32, job_status: &str| {
+        fs::write(
+            &state_path,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "backend": SubmissionBackend::Local,
+                "job_status": job_status,
+                "job_exit_code": serde_json::Value::Null,
+                "supervisor_pid": pid,
+                "services": [],
+            }))
+            .expect("running state json"),
+        )
+        .expect("write running state");
+    };
+
+    // A recycled PID that now runs an unrelated program is never signaled.
+    let mut unrelated = Command::new("sleep")
         .arg("30")
         .spawn()
-        .expect("spawn sleep");
-    fs::write(
-        &state_path,
-        serde_json::to_vec_pretty(&serde_json::json!({
-            "backend": SubmissionBackend::Local,
-            "job_status": "RUNNING",
-            "job_exit_code": serde_json::Value::Null,
-            "supervisor_pid": sleeper.id(),
-            "services": [],
-        }))
-        .expect("running state json"),
-    )
-    .expect("write running state");
+        .expect("spawn unrelated sleep");
+    write_running_state(unrelated.id(), "RUNNING");
     cancel(
-        context_for(&compose, tmpdir.path()),
-        Some(record.job_id.clone()),
-        false,
-        false,
+        local_context.clone(),
+        CancelTarget::resolve(&local_context, Some(&record.job_id)).expect("target"),
+        CancelMode::StopOnly,
+        TeardownOptions::default(),
         None,
+        true,
+    )
+    .expect("cancel with recycled pid");
+    assert!(
+        unrelated.try_wait().expect("poll unrelated").is_none(),
+        "an unrelated process reusing the supervisor pid must not be signaled"
+    );
+
+    // The real supervisor runs `bash <launcher script>` and is stopped.
+    fs::write(&script_path, "while :; do sleep 1; done\n").expect("launcher script");
+    let mut supervisor = Command::new("bash")
+        .arg(&script_path)
+        .spawn()
+        .expect("spawn supervisor");
+    // A terminal runtime state means the supervisor already finished: even a
+    // live matching PID is left alone.
+    write_running_state(supervisor.id(), "COMPLETED");
+    cancel(
+        local_context.clone(),
+        CancelTarget::resolve(&local_context, Some(&record.job_id)).expect("target"),
+        CancelMode::StopOnly,
+        TeardownOptions::default(),
+        None,
+        true,
+    )
+    .expect("cancel terminal local");
+    assert!(
+        supervisor.try_wait().expect("poll supervisor").is_none(),
+        "a job recorded as terminal must not be signaled"
+    );
+    write_running_state(supervisor.id(), "RUNNING");
+    cancel(
+        local_context.clone(),
+        CancelTarget::resolve(&local_context, Some(&record.job_id)).expect("target"),
+        CancelMode::StopOnly,
+        TeardownOptions::default(),
+        None,
+        true,
     )
     .expect("cancel running local");
-    sleeper.wait().expect("wait for cancelled sleep");
+    supervisor.wait().expect("wait for cancelled supervisor");
+    unrelated.kill().expect("kill unrelated sleep");
+    unrelated.wait().expect("reap unrelated sleep");
 
     let reservation_compose = tmpdir.path().join("compose-reservation.yaml");
     let local_image = tmpdir.path().join("local.sqsh");
@@ -1150,6 +1255,7 @@ fn runtime_wrappers_cover_success_paths_with_local_tracking() {
         Some(OutputFormat::Json),
         false,
         false,
+        false,
     )
     .expect("status");
     stats(
@@ -1163,6 +1269,7 @@ fn runtime_wrappers_cover_success_paths_with_local_tracking() {
         context.clone(),
         Some(record.job_id.clone()),
         Some(OutputFormat::Json),
+        false,
     )
     .expect("ps");
     logs(
@@ -1187,12 +1294,34 @@ fn runtime_wrappers_cover_success_paths_with_local_tracking() {
     .expect("watch");
     cancel(
         context.clone(),
-        Some(record.job_id.clone()),
-        false,
-        false,
+        CancelTarget::resolve(&context, Some(&record.job_id)).expect("target"),
+        CancelMode::StopOnly,
+        TeardownOptions::default(),
         Some(OutputFormat::Json),
+        true,
     )
     .expect("cancel");
+    assert!(
+        jobs_dir_for(&record.compose_file)
+            .join(format!("{}.json", record.job_id))
+            .exists(),
+        "cancel must keep the tracked record"
+    );
+    cancel(
+        context.clone(),
+        CancelTarget::resolve(&context, Some(&record.job_id)).expect("target"),
+        CancelMode::Teardown,
+        TeardownOptions::default(),
+        Some(OutputFormat::Json),
+        true,
+    )
+    .expect("down");
+    assert!(
+        !jobs_dir_for(&record.compose_file)
+            .join(format!("{}.json", record.job_id))
+            .exists(),
+        "down must remove the tracked record"
+    );
     jobs_list(true, Some(OutputFormat::Json)).expect("jobs list");
     clean(
         context,

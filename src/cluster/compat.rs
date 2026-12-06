@@ -52,9 +52,15 @@ impl ClusterProfile {
             .iter()
             .find(|partition| partition.name == requested_partition)
         else {
+            let candidates = self
+                .partitions
+                .iter()
+                .map(|partition| partition.name.as_str())
+                .collect::<Vec<_>>();
             warnings.push(ClusterValidationWarning {
                 message: format!(
-                    "x-slurm.partition='{requested_partition}' is not present in the cluster profile"
+                    "x-slurm.partition='{requested_partition}' is not present in the cluster profile{}",
+                    crate::suggest::suggestion_suffix(requested_partition, &candidates)
                 ),
                 remediation: Some(
                     "Run 'hpc-compose doctor cluster-report' on the target cluster or choose an available partition.".to_string(),
@@ -123,8 +129,19 @@ impl ClusterProfile {
                 .iter()
                 .any(|known| known == "ALL" || known == qos)
         {
+            let mut candidates = self.qos.iter().map(String::as_str).collect::<Vec<_>>();
+            candidates.extend(
+                partition
+                    .qos
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|known| *known != "ALL" && !self.qos.iter().any(|qos| qos == known)),
+            );
             warnings.push(ClusterValidationWarning {
-                message: format!("x-slurm.qos='{qos}' is not present in the cluster profile"),
+                message: format!(
+                    "x-slurm.qos='{qos}' is not present in the cluster profile{}",
+                    crate::suggest::suggestion_suffix(qos, &candidates)
+                ),
                 remediation: Some(
                     "Choose an available QOS for the target account/partition.".to_string(),
                 ),
@@ -142,10 +159,16 @@ impl ClusterProfile {
             };
             let requested = mpi.mpi_type.as_srun_value();
             if !self.mpi_types.iter().any(|known| known == requested) {
+                let candidates = self
+                    .mpi_types
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>();
                 warnings.push(ClusterValidationWarning {
                     message: format!(
-                        "service '{}' requests MPI type '{requested}', but the cluster profile does not list it",
-                        service.name
+                        "service '{}' requests MPI type '{requested}', but the cluster profile does not list it{}",
+                        service.name,
+                        crate::suggest::suggestion_suffix(requested, &candidates)
                     ),
                     remediation: Some(
                         "Use one of the MPI types reported by srun --mpi=list.".to_string(),

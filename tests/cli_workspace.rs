@@ -241,13 +241,7 @@ fn workspace_offline_rejection_precedes_context_and_tool_invocation() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         stderr_text(&output),
-        concat!(
-            "hpc_compose::error\n",
-            "\n",
-            "  × --offline forbids workspace tool calls; use static authoring commands such\n",
-            "  │ as validate, plan, render, inspect, or an explicit dry-run preview\n",
-            "\n",
-        )
+        "error: --offline forbids workspace tool calls; use static authoring commands such as validate, plan, render, inspect, or an explicit dry-run preview\n"
     );
     assert!(!missing_settings.exists());
     assert_eq!(

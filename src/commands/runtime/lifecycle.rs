@@ -6,13 +6,14 @@ use hpc_compose::cli::OutputFormat;
 use hpc_compose::context::{ResolvedContext, ValueSource};
 use hpc_compose::job::{
     ArtifactExportOptions, CleanupMode, CleanupReport, SubmissionBackend, SubmissionRecord,
-    build_cleanup_report, build_deep_cleanup_report, export_artifacts, remove_submission_record,
+    build_cleanup_report, build_deep_cleanup_report, jobs_dir_for, remove_submission_record,
     run_cleanup_report, run_deep_cleanup_report, runtime_job_root_for_record, scan_job_inventory,
 };
 
+use super::local::stop_local_supervisor;
 use super::{
-    cached_artifacts_for_teardown, cancel_job_with_text_output, kill_pid_if_running,
-    latest_record_path, purge_cached_artifacts, read_local_supervisor_pid, resolve_tracked_record,
+    cached_artifacts_for_teardown, cancel_job_with_text_output, latest_record_path,
+    purge_cached_artifacts, resolve_tracked_record,
 };
 use crate::commands::load;
 use crate::output;
@@ -26,6 +27,7 @@ use crate::output;
 fn maybe_auto_export_artifacts(
     record: Option<&SubmissionRecord>,
     no_export: bool,
+    show_progress: bool,
 ) -> Result<Option<std::path::PathBuf>> {
     if no_export {
         return Ok(None);
@@ -38,7 +40,8 @@ fn maybe_auto_export_artifacts(
     {
         return Ok(None);
     }
-    let report = export_artifacts(
+    let report = super::export_artifacts_with_progress(
+        show_progress,
         &record.compose_file,
         Some(&record.job_id),
         &ArtifactExportOptions::default(),
@@ -52,20 +55,69 @@ fn maybe_auto_export_artifacts(
     Ok(Some(report.export_dir))
 }
 
+/// What `cancel`/`down` do after stopping the scheduler job or local supervisor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CancelMode {
+    /// `cancel`: stop the job and keep tracked metadata, logs, and runtime state
+    /// so follow-up commands (`logs`, `status`, `debug`, `artifacts`) still work.
+    StopOnly,
+    /// `down`: stop the job, auto-export artifacts unless `--no-export`, remove
+    /// tracked metadata/logs/runtime state, and optionally purge cached images.
+    Teardown,
+}
+
+/// Teardown knobs that only apply to [`CancelMode::Teardown`].
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct TeardownOptions {
+    pub purge_cache: bool,
+    pub no_export: bool,
+}
+
+/// The job `cancel`/`down` act on, resolved exactly once. Resolving before the
+/// confirmation prompt and passing the same target into [`cancel`] pins the
+/// approved job: a concurrent submission that becomes the newest tracked
+/// record while the prompt is open can never redirect the cancel.
+#[derive(Debug, Clone)]
+pub(crate) struct CancelTarget {
+    /// Tracked metadata, or `None` for an explicit `--job-id` that has none.
+    pub(crate) record: Option<SubmissionRecord>,
+    /// The scheduler job id (or local job id) to stop.
+    pub(crate) job_id: String,
+}
+
+impl CancelTarget {
+    /// Resolves the tracked submission targeted by `cancel`/`down`. An explicit
+    /// `--job-id` without tracked metadata yields `record: None`; with no job id
+    /// the newest tracked submission for the compose file is used, and having
+    /// none is an error.
+    pub(crate) fn resolve(context: &ResolvedContext, job_id: Option<&str>) -> Result<Self> {
+        let record = resolve_tracked_record(context, job_id)?;
+        let job_id = record
+            .as_ref()
+            .map(|record| record.job_id.clone())
+            .or_else(|| job_id.map(ToOwned::to_owned))
+            .context("missing job id for cancel")?;
+        Ok(Self { record, job_id })
+    }
+}
+
 pub(crate) fn cancel(
     context: ResolvedContext,
-    job_id: Option<String>,
-    purge_cache: bool,
-    no_export: bool,
+    target: CancelTarget,
+    mode: CancelMode,
+    teardown: TeardownOptions,
     format: Option<OutputFormat>,
+    quiet: bool,
 ) -> Result<()> {
-    let record = resolve_tracked_record(&context, job_id.as_deref())?;
-    let resolved_job_id = record
-        .as_ref()
-        .map(|record| record.job_id.clone())
-        .or(job_id)
-        .context("missing job id for cancel")?;
-    let cache_paths = if purge_cache {
+    let teardown = match mode {
+        CancelMode::StopOnly => TeardownOptions::default(),
+        CancelMode::Teardown => teardown,
+    };
+    let CancelTarget {
+        record,
+        job_id: resolved_job_id,
+    } = target;
+    let cache_paths = if teardown.purge_cache {
         cached_artifacts_for_teardown(record.as_ref())?
     } else {
         Vec::new()
@@ -75,174 +127,222 @@ pub(crate) fn cancel(
     // runtime root and its collected payload. Without this, a job with
     // x-slurm.artifacts.export_dir configured silently loses its results if the
     // user forgets to run `hpc-compose artifacts` first. --no-export opts out.
-    if let Some(export_dir) = maybe_auto_export_artifacts(record.as_ref(), no_export)? {
+    // `cancel` (StopOnly) keeps the runtime root, so there is nothing to rescue.
+    let json = matches!(output::resolve_output_format(format), OutputFormat::Json);
+    if mode == CancelMode::Teardown
+        && let Some(export_dir) =
+            maybe_auto_export_artifacts(record.as_ref(), teardown.no_export, !json && !quiet)?
+    {
         hpc_compose::diagnostics::notice(format!(
             "exported tracked artifacts to {} before teardown (pass --no-export to skip)",
             export_dir.display()
         ));
     }
 
-    if record
+    let local_record = record
         .as_ref()
-        .is_some_and(|record| record.backend == SubmissionBackend::Local)
-    {
-        let record = record.as_ref().expect("checked above");
-        let cancelled = if let Some(pid) = read_local_supervisor_pid(record)? {
-            kill_pid_if_running(pid)
-                .with_context(|| format!("failed to cancel local job {resolved_job_id}"))?
-        } else {
-            false
-        };
-        remove_submission_record(record)?;
-        let purged_cache_paths = if purge_cache {
-            purge_cached_artifacts(&cache_paths)?
-        } else {
-            Vec::new()
-        };
-        return match output::resolve_output_format(format) {
-            OutputFormat::Text => {
-                if cancelled {
-                    println!("cancelled job: {resolved_job_id}");
-                } else {
-                    println!("local job is not running: {resolved_job_id}");
-                }
-                println!(
-                    "removed tracked metadata: {}",
-                    latest_record_path(record).display()
-                );
-                for path in &purged_cache_paths {
-                    println!("purged cache artifact: {}", path.display());
-                }
-                Ok(())
+        .filter(|record| record.backend == SubmissionBackend::Local);
+    let (cancelled, command_stdout) = if let Some(local_record) = local_record {
+        let cancelled = stop_local_supervisor(local_record, json)?;
+        if !json {
+            if cancelled {
+                println!("cancelled job: {resolved_job_id}");
+            } else {
+                println!("local job is not running: {resolved_job_id}");
             }
-            OutputFormat::Json => {
-                println!(
-                    "{}",
-                    crate::output::to_pretty_json(&output::CancelOutput {
-                        schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
-                        job_id: resolved_job_id,
-                        cancelled,
-                        command_stdout: None,
-                        tracking_removed: Some(true),
-                        purged_cache_paths,
-                    })
-                    .context("failed to serialize cancel output")?
-                );
-                Ok(())
-            }
+        }
+        (cancelled, None)
+    } else {
+        let scancel = &context.binaries.scancel.value;
+        let result = if json {
+            crate::job::cancel_job(&resolved_job_id, scancel)
+                .map(|stdout| (true, (!stdout.is_empty()).then_some(stdout)))
+        } else {
+            cancel_job_with_text_output(&resolved_job_id, scancel).map(|()| (true, None))
         };
-    }
+        match result {
+            Ok(outcome) => outcome,
+            // `down` on a tracked job that Slurm already finished or purged must
+            // not strand its metadata: there is nothing left to cancel, so
+            // continue with teardown. Permission, auth, and transport errors
+            // still fail and keep the record.
+            Err(err)
+                if mode == CancelMode::Teardown
+                    && record.is_some()
+                    && err
+                        .downcast_ref::<crate::job::ScancelFailure>()
+                        .is_some_and(crate::job::ScancelFailure::job_already_gone) =>
+            {
+                hpc_compose::diagnostics::notice(format!(
+                    "{err}; Slurm no longer tracks job {resolved_job_id}, so teardown continues and removes its tracked metadata"
+                ));
+                (false, None)
+            }
+            Err(err) => return Err(err),
+        }
+    };
 
-    match output::resolve_output_format(format) {
-        OutputFormat::Text => {
-            cancel_job_with_text_output(&resolved_job_id, &context.binaries.scancel.value)?;
-            let tracking_removed = if let Some(record) = record.as_ref() {
-                remove_submission_record(record)?;
+    let tracking_removed = match (mode, record.as_ref()) {
+        (CancelMode::Teardown, Some(record)) => {
+            remove_submission_record(record)?;
+            if !json {
                 println!(
                     "removed tracked metadata: {}",
                     latest_record_path(record).display()
                 );
-                true
-            } else {
-                false
-            };
-            let purged_cache_paths = if purge_cache {
-                purge_cached_artifacts(&cache_paths)?
-            } else {
-                Vec::new()
-            };
-            for path in &purged_cache_paths {
-                println!("purged cache artifact: {}", path.display());
             }
-            if !tracking_removed {
-                println!("note: no tracked metadata was found for job {resolved_job_id}");
-            }
-            Ok(())
+            true
         }
-        OutputFormat::Json => {
-            let stdout = crate::job::cancel_job(&resolved_job_id, &context.binaries.scancel.value)?;
-            let tracking_removed = if let Some(record) = record.as_ref() {
-                remove_submission_record(record)?;
-                Some(true)
-            } else {
-                Some(false)
-            };
-            let purged_cache_paths = if purge_cache {
-                purge_cached_artifacts(&cache_paths)?
-            } else {
-                Vec::new()
-            };
+        _ => false,
+    };
+    let purged_cache_paths = if teardown.purge_cache {
+        purge_cached_artifacts(&cache_paths)?
+    } else {
+        Vec::new()
+    };
+
+    if json {
+        println!(
+            "{}",
+            crate::output::to_pretty_json(&output::CancelOutput {
+                schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
+                job_id: resolved_job_id,
+                cancelled,
+                command_stdout,
+                tracking_removed: Some(tracking_removed),
+                purged_cache_paths,
+            })
+            .context("failed to serialize cancel output")?
+        );
+        return Ok(());
+    }
+    for path in &purged_cache_paths {
+        println!("purged cache artifact: {}", path.display());
+    }
+    match (mode, record.as_ref()) {
+        (_, None) => {
+            println!("note: no tracked metadata was found for job {resolved_job_id}");
+        }
+        (CancelMode::StopOnly, Some(record)) => {
+            let context_args = output::command_context_args(&context, &record.compose_file);
             println!(
-                "{}",
-                crate::output::to_pretty_json(&output::CancelOutput {
-                    schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
-                    job_id: resolved_job_id,
-                    cancelled: true,
-                    command_stdout: (!stdout.is_empty()).then_some(stdout),
-                    tracking_removed,
-                    purged_cache_paths,
-                })
-                .context("failed to serialize cancel output")?
+                "note: tracked metadata and logs were kept; inspect with `hpc-compose logs{context_args} --job-id {resolved_job_id}` or `hpc-compose debug{context_args} --job-id {resolved_job_id}`, and remove them with `hpc-compose down{context_args} --job-id {resolved_job_id}`"
             );
-            Ok(())
         }
+        (CancelMode::Teardown, Some(_)) => {}
+    }
+    Ok(())
+}
+
+/// The prompt text for `cancel`/`down`, naming whether the target is the
+/// implicit latest job, a tracked job, or an id with no tracked metadata.
+pub(crate) fn cancel_confirmation_action(
+    mode: CancelMode,
+    job_id: Option<&str>,
+    tracked: bool,
+    purge_cache: bool,
+) -> String {
+    let verb = match mode {
+        CancelMode::StopOnly => "cancel",
+        CancelMode::Teardown => "tear down",
+    };
+    let target = match job_id {
+        None => "the latest tracked job".to_string(),
+        Some(id) if tracked => format!("tracked job {id}"),
+        Some(id) => format!("untracked job {id}"),
+    };
+    if mode == CancelMode::Teardown && purge_cache {
+        format!("{verb} {target} and purge tracked cache artifacts")
+    } else {
+        format!("{verb} {target}")
     }
 }
 
+/// Builds the confirmation preview for `cancel`/`down`. Context lines (job id,
+/// compose file, submit dir) are kept separate from the destructive lines, which
+/// are prefixed `will delete:`/`will purge:` and carry human-readable sizes.
 pub(crate) fn cancel_confirmation_details(
-    context: &ResolvedContext,
+    record: Option<&SubmissionRecord>,
     job_id: Option<&str>,
-    purge_cache: bool,
-    no_export: bool,
+    mode: CancelMode,
+    teardown: TeardownOptions,
 ) -> Result<Vec<String>> {
-    let record = resolve_tracked_record(context, job_id)?;
     let resolved_job_id = record
-        .as_ref()
         .map(|record| record.job_id.clone())
         .or_else(|| job_id.map(ToOwned::to_owned))
         .context("missing job id for cancel")?;
-    let scheduler_action = match record.as_ref().map(|record| record.backend) {
-        Some(SubmissionBackend::Local) => "local supervisor cancellation".to_string(),
-        _ => format!("scancel {}", resolved_job_id),
+    let scheduler_action = match record.map(|record| record.backend) {
+        Some(SubmissionBackend::Local) => "stop the local supervisor".to_string(),
+        _ => format!("scancel {resolved_job_id}"),
     };
     let mut details = vec![
         format!("job id: {resolved_job_id}"),
         format!("scheduler action: {scheduler_action}"),
     ];
-    if let Some(record) = record.as_ref() {
-        details.push(format!(
-            "tracked metadata: {}",
-            latest_record_path(record).display()
-        ));
-        details.push(format!("compose file: {}", record.compose_file.display()));
-        details.push(format!("submit dir: {}", record.submit_dir.display()));
-        details.push(format!(
-            "runtime root: {}",
-            runtime_job_root_for_record(record).display()
-        ));
-        if no_export {
-            details.push("artifact export: skipped by --no-export".to_string());
-        } else if record.artifact_export_dir.is_some() {
-            details.push("artifact export: auto-export if collected artifacts exist".to_string());
-        } else {
-            details.push("artifact export: not configured".to_string());
+    let Some(record) = record else {
+        details.push(
+            "tracked metadata: not found; no tracked submission in this project has this job id, so double-check it before cancelling"
+                .to_string(),
+        );
+        return Ok(details);
+    };
+    details.push(format!("compose file: {}", record.compose_file.display()));
+    details.push(format!("submit dir: {}", record.submit_dir.display()));
+    match mode {
+        CancelMode::StopOnly => {
+            details.push(format!(
+                "kept: tracked metadata {}",
+                latest_record_path(record).display()
+            ));
+            details.push(format!(
+                "kept: runtime root and logs {}",
+                runtime_job_root_for_record(record).display()
+            ));
         }
-    } else {
-        details.push("tracked metadata: not found".to_string());
-        details.push("artifact export: unavailable without tracked metadata".to_string());
-    }
-    if purge_cache {
-        let cache_paths = cached_artifacts_for_teardown(record.as_ref())?;
-        details.push(format!("purge cache paths: {}", cache_paths.len()));
-        details.push(format!(
-            "estimated purge bytes: {}",
-            crate::commands::confirm::estimate_paths_bytes(&cache_paths)
-        ));
-        for path in cache_paths {
-            details.push(format!("purge path: {}", path.display()));
+        CancelMode::Teardown => {
+            if teardown.no_export {
+                details.push("artifact export: skipped by --no-export".to_string());
+            } else if let Some(export_dir) = record.artifact_export_dir.as_deref() {
+                details.push(format!(
+                    "artifact export: auto-export collected artifacts to {export_dir} first"
+                ));
+            } else {
+                details.push("artifact export: not configured".to_string());
+            }
+            let runtime_root = runtime_job_root_for_record(record);
+            details.push(format!(
+                "will delete: runtime root and logs {} ({})",
+                runtime_root.display(),
+                crate::memory::format_binary_bytes(crate::commands::confirm::estimate_paths_bytes(
+                    std::slice::from_ref(&runtime_root)
+                ))
+            ));
+            if record.batch_log_managed {
+                details.push(format!(
+                    "will delete: batch log {}",
+                    record.batch_log.display()
+                ));
+            }
+            details.push(format!(
+                "will delete: tracked metadata {}",
+                jobs_dir_for(&record.compose_file)
+                    .join(format!("{}.json", record.job_id))
+                    .display()
+            ));
+            if teardown.purge_cache {
+                let cache_paths = cached_artifacts_for_teardown(Some(record))?;
+                details.push(format!(
+                    "will purge: {} cached artifact(s), {}",
+                    cache_paths.len(),
+                    crate::memory::format_binary_bytes(
+                        crate::commands::confirm::estimate_paths_bytes(&cache_paths)
+                    )
+                ));
+                for path in cache_paths {
+                    details.push(format!("will purge: {}", path.display()));
+                }
+            }
         }
-    } else {
-        details.push("purge cache: no".to_string());
     }
     Ok(details)
 }

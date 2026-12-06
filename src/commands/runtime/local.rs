@@ -248,6 +248,99 @@ pub(super) fn kill_pid_if_running(pid: u32) -> Result<bool> {
     }
 }
 
+/// What a recorded local supervisor PID refers to right now. PIDs are recycled,
+/// so a stale state file can name an unrelated process; `cancel`/`down` must
+/// only signal a process that is still running the recorded launcher script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum LocalSupervisorProcess {
+    /// No process with this PID exists.
+    NotRunning,
+    /// The PID is running the recorded launcher script.
+    Ours,
+    /// The PID belongs to a different program; carries its command line.
+    Unrelated(String),
+    /// The command line could not be inspected (no `/proc`, no `ps`); the
+    /// caller keeps the previous behavior and signals the PID.
+    Unknown,
+}
+
+/// Classifies `pid` against the launcher script recorded for a local job by
+/// reading `/proc/<pid>/cmdline` (Linux) or `ps -p <pid> -o command=`.
+pub(super) fn inspect_local_supervisor(pid: u32, script_path: &Path) -> LocalSupervisorProcess {
+    if !crate::job::pid_is_running(pid) {
+        return LocalSupervisorProcess::NotRunning;
+    }
+    let command_line = match read_process_command_line(pid) {
+        ProcessCommandLine::Gone => return LocalSupervisorProcess::NotRunning,
+        ProcessCommandLine::Unavailable => return LocalSupervisorProcess::Unknown,
+        ProcessCommandLine::Line(line) => line,
+    };
+    if command_line_runs_script(&command_line, script_path) {
+        LocalSupervisorProcess::Ours
+    } else {
+        LocalSupervisorProcess::Unrelated(command_line)
+    }
+}
+
+enum ProcessCommandLine {
+    Gone,
+    Unavailable,
+    Line(String),
+}
+
+fn read_process_command_line(pid: u32) -> ProcessCommandLine {
+    match fs::read(format!("/proc/{pid}/cmdline")) {
+        Ok(raw) if !raw.is_empty() => {
+            let line = raw
+                .split(|byte| *byte == 0)
+                .filter(|part| !part.is_empty())
+                .map(|part| String::from_utf8_lossy(part).into_owned())
+                .collect::<Vec<_>>()
+                .join(" ");
+            return ProcessCommandLine::Line(line);
+        }
+        // An empty cmdline is a zombie or kernel thread; fall through to ps.
+        Ok(_) => {}
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound && Path::new("/proc/self").exists() =>
+        {
+            return ProcessCommandLine::Gone;
+        }
+        Err(_) => {}
+    }
+    match Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "command="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            let line = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if line.is_empty() {
+                ProcessCommandLine::Unavailable
+            } else {
+                ProcessCommandLine::Line(line)
+            }
+        }
+        // `ps -p` exits non-zero when the PID does not exist.
+        Ok(_) => ProcessCommandLine::Gone,
+        Err(_) => ProcessCommandLine::Unavailable,
+    }
+}
+
+/// The supervisor is spawned as `bash <script>`, so its command line names the
+/// launcher script; matching on the file name tolerates a relative spelling.
+fn command_line_runs_script(command_line: &str, script_path: &Path) -> bool {
+    let full = script_path.to_string_lossy();
+    if !full.is_empty() && command_line.contains(full.as_ref()) {
+        return true;
+    }
+    script_path
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .is_some_and(|name| !name.is_empty() && command_line.contains(name.as_ref()))
+}
+
 pub(super) fn rollback_local_tracking(record: &SubmissionRecord, supervisor_pid: Option<u32>) {
     if let Some(pid) = supervisor_pid
         && let Err(err) = kill_pid(pid)
@@ -297,20 +390,31 @@ pub(super) fn spawn_local_supervisor(
     Ok(child.id())
 }
 
-pub(super) fn print_local_launch_details(
-    record: &SubmissionRecord,
+/// Prints the result block for a tracked submission (Slurm or local): one
+/// verdict line, aligned paths, and suggested next commands. Under `--quiet`
+/// only the job id is printed.
+pub(super) fn print_tracked_submission(
+    context: &ResolvedContext,
     plan: &RuntimePlan,
     script_path: &Path,
-) {
-    println!("launched local job: {}", record.job_id);
-    println!("rendered script: {}", script_path.display());
-    println!("cache dir: {}", plan.cache_dir.display());
-    println!("batch log: {}", record.batch_log.display());
-    for service in &plan.ordered_services {
-        if let Some(path) = record.service_logs.get(&service.name) {
-            println!("log  service '{}': {}", service.name, path.display());
-        }
-    }
+    record: &SubmissionRecord,
+    verb: &'static str,
+    quiet: bool,
+) -> Result<()> {
+    let tracked_metadata_path = latest_record_path(record);
+    let command_context = output::command_context_args(context, &record.compose_file);
+    output::print_submit_result(
+        &output::SubmitResult {
+            plan,
+            script_path,
+            record: Some(record),
+            tracked_metadata_path: Some(&tracked_metadata_path),
+            verb,
+            command_context: &command_context,
+        },
+        quiet,
+    )
+    .context("failed to write submission output")
 }
 
 pub(super) fn read_local_supervisor_pid(record: &SubmissionRecord) -> Result<Option<u32>> {
@@ -324,6 +428,53 @@ pub(super) fn read_local_supervisor_pid(record: &SubmissionRecord) -> Result<Opt
         .get("supervisor_pid")
         .and_then(|value| value.as_u64())
         .and_then(|value| u32::try_from(value).ok()))
+}
+
+/// Stops a recorded local supervisor, returning whether a signal was sent.
+/// A job whose runtime state is already terminal is never signaled, and a
+/// recorded PID that now runs a different program (PID reuse) is left alone.
+/// `json` suppresses the PID-reuse warning so JSON stdout stays clean.
+pub(super) fn stop_local_supervisor(record: &SubmissionRecord, json: bool) -> Result<bool> {
+    if local_runtime_state_is_terminal(record)? {
+        return Ok(false);
+    }
+    let Some(pid) = read_local_supervisor_pid(record)? else {
+        return Ok(false);
+    };
+    match inspect_local_supervisor(pid, &record.script_path) {
+        LocalSupervisorProcess::NotRunning => Ok(false),
+        LocalSupervisorProcess::Unrelated(command_line) => {
+            if !json {
+                hpc_compose::diagnostics::warn(format!(
+                    "recorded supervisor pid {pid} for local job {} now runs an unrelated process ({command_line}); not signaling it",
+                    record.job_id
+                ));
+            }
+            Ok(false)
+        }
+        LocalSupervisorProcess::Ours | LocalSupervisorProcess::Unknown => kill_pid_if_running(pid)
+            .with_context(|| format!("failed to cancel local job {}", record.job_id)),
+    }
+}
+
+/// Whether the local runtime state already records a terminal outcome (a
+/// terminal `job_status` or a `job_exit_code`), in which case the supervisor
+/// has finished and its recorded PID must not be signaled.
+pub(super) fn local_runtime_state_is_terminal(record: &SubmissionRecord) -> Result<bool> {
+    let state_path = state_path_for_record(record);
+    let Ok(raw) = fs::read_to_string(&state_path) else {
+        return Ok(false);
+    };
+    let value: serde_json::Value = serde_json::from_str(&raw)
+        .with_context(|| format!("failed to parse {}", state_path.display()))?;
+    let terminal_status = value
+        .get("job_status")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|status| hpc_compose::job::JobState::parse(status).is_terminal());
+    let exit_recorded = value
+        .get("job_exit_code")
+        .is_some_and(|code| !code.is_null());
+    Ok(terminal_status || exit_recorded)
 }
 
 pub(super) struct PreparedLocalLaunch {
@@ -407,15 +558,16 @@ where
             |report| report.has_errors(),
         )?;
         if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
-            output::print_report(&report, false);
+            output::print_report("Preflight", &report, false);
         } else {
             crate::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
-            return Err(crate::exit::EnvironmentError::new(
-                "preflight failed; fix the reported errors before local launch",
-            )
-            .into());
+            return Err(crate::exit::already_reported(
+                crate::exit::EnvironmentError::new(
+                    "preflight failed; fix the reported errors before local launch",
+                ),
+            ));
         }
     } else {
         crate::diagnostics::emit_report_notices(
@@ -434,7 +586,6 @@ where
                 &prepare_progress,
             )
         })?;
-        prepare_progress.finish_from_summary(&summary);
         if !quiet && output_format == OutputFormat::Text {
             output::print_prepare_summary(&summary);
         }
@@ -530,18 +681,14 @@ pub(super) fn print_local_launch_outcome(
 ) -> Result<()> {
     match prepared.output_format {
         OutputFormat::Text => {
-            print_local_launch_details(
+            print_tracked_submission(
+                context,
+                &prepared.runtime_plan,
+                &prepared.script_path,
                 &outcome.record,
-                &prepared.runtime_plan,
-                &prepared.script_path,
-            );
-            output::print_submit_summary_box(
-                &prepared.runtime_plan,
-                &outcome.record.job_id,
-                &prepared.script_path,
-                Some(&latest_record_path(&outcome.record)),
-                &output::command_context_args(context, &outcome.record.compose_file),
-            );
+                "launched locally",
+                false,
+            )?;
         }
         OutputFormat::Json => {
             println!(

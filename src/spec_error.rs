@@ -65,7 +65,7 @@ pub(crate) enum SpecError {
     },
 
     #[error(
-        "unsupported hpc-compose spec version '{version}'; this build supports version '{supported}'. {help_text}"
+        "unsupported hpc-compose spec version '{version}'; this build supports version '{supported}'"
     )]
     #[diagnostic(code(hpc_compose::spec::unsupported_version), help("{help_text}"))]
     UnsupportedSpecVersion {
@@ -74,9 +74,7 @@ pub(crate) enum SpecError {
         help_text: String,
     },
 
-    #[error(
-        "top-level 'version' must be string \"1\" or integer 1, got {got}. Use `version: \"1\"` or omit `version` for v1 specs."
-    )]
+    #[error("top-level 'version' must be string \"1\" or integer 1, got {got}")]
     #[diagnostic(
         code(hpc_compose::spec::invalid_version),
         help("Use `version: \"1\"` or omit `version` for v1 specs.")
@@ -400,7 +398,7 @@ pub(crate) enum SpecError {
     #[diagnostic(
         code(hpc_compose::spec::file_not_found),
         help(
-            "No spec file at that path. Create a `compose.yaml` (see the shipped specs under `examples/`) or pass `-f <path>` to point elsewhere."
+            "No spec file at that path. Without -f, hpc-compose uses the active context compose file, then ./compose.yaml, then ./compose.yml. Create one (see the shipped specs under `examples/`), pass `-f <path>`, or set HPC_COMPOSE_FILE."
         )
     )]
     SpecFileNotFound { path: PathBuf },

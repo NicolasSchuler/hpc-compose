@@ -12,14 +12,19 @@ use std::path::Path;
 #[cfg(test)]
 use anyhow::Result;
 
+#[cfg(test)]
+pub(crate) use manifest::acquire_image_artifact_build_lock;
 pub use manifest::{
     CacheEntryKind, CacheEntryManifest, cache_key_for_service, load_manifest_if_exists,
     manifest_path_for, parse_remote_registry, touch_manifest, upsert_base_manifest,
     upsert_prepared_manifest,
 };
-pub(crate) use manifest::{acquire_image_artifact_build_lock, image_artifact_is_committed};
+pub(crate) use manifest::{
+    acquire_image_artifact_build_lock_with_wait_notice, image_artifact_is_committed,
+};
 pub use prune::{
-    CachePruneResult, plan_prune_all_unused, prune_all_unused, prune_by_age, scan_cache,
+    CachePrunePlan, CachePruneResult, execute_prune_plan, plan_prune_all_unused, plan_prune_by_age,
+    prune_all_unused, prune_by_age, scan_cache,
 };
 
 #[cfg(test)]

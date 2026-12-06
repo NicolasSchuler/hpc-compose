@@ -337,7 +337,12 @@ fn runtime_observability_documents_watch_ui_controls_and_line_mode() {
             .expect("runtime observability docs");
     for expected in [
         "Keybindings:",
-        "`j`, `Down`, `Tab`",
+        "`Tab`",
+        "`j` / `Down`",
+        "`n` / `N`",
+        "`e` / `E`",
+        "`Ctrl-L`",
+        "`Home` / `End`",
         "`/`",
         "`Space`",
         "`PgUp` / `PgDn`",

@@ -7,7 +7,7 @@ use hpc_compose::job::{
     ArtifactExportOptions, MetricsProbeOptions, SchedulerOptions, StatsOptions,
     build_array_status_snapshot, build_job_diff_report, build_job_matrix_report,
     build_metrics_probe_report, build_ps_snapshot, build_spec_diff_report, build_stats_snapshot,
-    build_status_snapshot_with_array, export_artifacts, parse_log_since_duration, print_logs,
+    build_status_snapshot_with_array, parse_log_since_duration, print_logs,
     serialize_metrics_probe_report, validate_metrics_probe_options,
 };
 
@@ -21,6 +21,7 @@ pub(crate) fn status(
     format: Option<OutputFormat>,
     array: bool,
     verify: bool,
+    quiet: bool,
 ) -> Result<()> {
     let lookup_job_id = if array {
         job_id
@@ -66,7 +67,13 @@ pub(crate) fn status(
     }
     match output::resolve_output_format(format) {
         OutputFormat::Text => {
-            output::print_status_snapshot(&snapshot).context("failed to write status output")?;
+            let command_context =
+                output::command_context_args(&context, &snapshot.record.compose_file);
+            output::print_status_snapshot(&snapshot, Some(&command_context))
+                .context("failed to write status output")?;
+            if quiet {
+                return Ok(());
+            }
             let job_id = snapshot.record.job_id.as_str();
             let export_dir_configured = snapshot
                 .record
@@ -161,8 +168,11 @@ pub(crate) fn artifacts(
     format: Option<OutputFormat>,
     bundles: Vec<String>,
     tarball: bool,
+    quiet: bool,
 ) -> Result<()> {
-    let report = export_artifacts(
+    let output_format = output::resolve_output_format(format);
+    let report = super::export_artifacts_with_progress(
+        !quiet && output_format == OutputFormat::Text,
         &context.compose_file.value,
         job_id.as_deref(),
         &ArtifactExportOptions {
@@ -170,7 +180,7 @@ pub(crate) fn artifacts(
             tarball,
         },
     )?;
-    match output::resolve_output_format(format) {
+    match output_format {
         OutputFormat::Text => {
             output::print_artifact_export_report(&report)
                 .context("failed to write artifacts output")?;
@@ -193,9 +203,10 @@ pub(crate) fn diff(
     format: Option<OutputFormat>,
 ) -> Result<()> {
     let (Some(job_id_1), Some(job_id_2)) = (job_id_1, job_id_2) else {
-        bail!(
-            "pairwise diff requires two tracked job ids; pass both (e.g. 'hpc-compose diff 12345 12346'), or use --jobs a,b,c for an N-way matrix"
-        );
+        return Err(crate::exit::UsageError::new(
+            "pairwise diff requires two tracked job ids; pass both (e.g. 'hpc-compose diff 12345 12346'), or use --jobs a,b,c for an N-way matrix",
+        )
+        .into());
     };
     let left = resolve_tracked_record(&context, Some(&job_id_1))?
         .with_context(|| format!("tracked job '{job_id_1}' was not found"))?;
@@ -359,7 +370,7 @@ pub(crate) fn logs(
             lines,
         )?;
         if tmux_opts.no_attach && !tmux_opts.quiet {
-            println!("tmux session: {session_name}");
+            super::tmux::print_detached_dashboard_hints(tmux_bin, &session_name);
         }
         return Ok(());
     }
@@ -380,6 +391,7 @@ pub(crate) fn ps(
     context: ResolvedContext,
     job_id: Option<String>,
     format: Option<OutputFormat>,
+    verbose: bool,
 ) -> Result<()> {
     let record = match job_id.as_deref() {
         Some(_) => resolve_tracked_record(&context, job_id.as_deref())?,
@@ -396,13 +408,16 @@ pub(crate) fn ps(
         compose_file,
         job_id.as_deref(),
         &SchedulerOptions {
-            squeue_bin: context.binaries.squeue.value,
-            sacct_bin: context.binaries.sacct.value,
+            squeue_bin: context.binaries.squeue.value.clone(),
+            sacct_bin: context.binaries.sacct.value.clone(),
         },
     )?;
     match output::resolve_output_format(format) {
         OutputFormat::Text => {
-            output::print_ps_snapshot(&snapshot).context("failed to write ps output")?;
+            let command_context =
+                output::command_context_args(&context, &snapshot.record.compose_file);
+            output::print_ps_snapshot(&snapshot, verbose, Some(&command_context))
+                .context("failed to write ps output")?;
         }
         OutputFormat::Json => {
             println!(
@@ -431,8 +446,8 @@ pub(crate) fn watch(
         watch_with_fallback(
             &record,
             &SchedulerOptions {
-                squeue_bin: context.binaries.squeue.value,
-                sacct_bin: context.binaries.sacct.value,
+                squeue_bin: context.binaries.squeue.value.clone(),
+                sacct_bin: context.binaries.sacct.value.clone(),
             },
             service.as_deref(),
             lines,
@@ -440,6 +455,7 @@ pub(crate) fn watch(
             hold_on_exit,
             watch_prefs,
         )?,
+        &output::command_context_args(&context, &record.compose_file),
     )
 }
 

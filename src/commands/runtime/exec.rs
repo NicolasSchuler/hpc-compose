@@ -1,14 +1,17 @@
 use super::notebook::{
-    NotebookArgs, NotebookConnection, build_connection, build_connection_output,
-    build_notebook_service_spec, build_server_command, generate_token, preset_for, readiness_spec,
-    resolve_image,
+    NotebookArgs, NotebookConnection, NotebookManageCommands, build_connection,
+    build_connection_output, build_notebook_service_spec, build_server_command, connection_lines,
+    generate_token, notebook_followup_commands, preset_for, readiness_spec, resolve_image,
+    strip_terminal_controls,
 };
 use super::resources::{
     build_ephemeral_runtime_plan, build_synthetic_service_plan, parse_env_entries,
     push_slurm_salloc_options, push_slurm_srun_options, slurm_from_resource_options,
 };
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -18,9 +21,10 @@ use anyhow::{Context, Result, bail};
 use hpc_compose::cli::{HoldOnExit, WatchMode};
 use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::{
-    SchedulerOptions, SubmissionBackend, SubmissionKind, SubmissionRecordBuildOptions,
-    build_status_snapshot, build_submission_record_with_backend_and_options,
-    build_submission_record_with_options, wait_for_job_start, write_submission_record,
+    SchedulerOptions, SchedulerStatus, SubmissionBackend, SubmissionKind, SubmissionRecord,
+    SubmissionRecordBuildOptions, build_status_snapshot,
+    build_submission_record_with_backend_and_options, build_submission_record_with_options,
+    probe_scheduler_status, wait_for_job_start, write_submission_record,
 };
 use hpc_compose::planner::{ExecutionSpec, apply_resource_profile_defaults};
 use hpc_compose::preflight::Options as PreflightOptions;
@@ -36,16 +40,16 @@ use super::{
     PrepareFlags, ResourceCliOptions, active_allocation_job_id, allocation_bootstrap_script,
     collect_submit_provenance, default_ephemeral_run_script_path, default_run_script_path,
     enrich_sbatch_failure, ensure_batch_submission_supported, ensure_local_submit_supported,
-    generate_local_job_id, latest_record_path, load_discovered_cluster_profile,
-    local_render_options, print_local_launch_details, requested_walltime, rollback_local_tracking,
-    sbatch_cli_args, spawn_local_supervisor, tracked_cached_artifacts,
-    warn_local_ignored_scheduler_settings, watch_with_fallback, write_local_runtime_state_stub,
+    generate_local_job_id, load_discovered_cluster_profile, local_render_options,
+    print_tracked_submission, requested_walltime, rollback_local_tracking, sbatch_cli_args,
+    spawn_local_supervisor, tracked_cached_artifacts, warn_local_ignored_scheduler_settings,
+    watch_with_fallback, write_local_runtime_state_stub,
 };
 use crate::commands::load;
 use crate::domain::extract_human_sbatch_job_id;
 use crate::output;
 use crate::output::runtime::NotebookDryRunOutput;
-use crate::progress::{PrepareProgress, ProgressReporter};
+use crate::progress::{PrepareProgress, ProgressReporter, QueueWaitProgress};
 use crate::{term, watch_ui};
 use hpc_compose::cli::OutputFormat;
 
@@ -100,15 +104,16 @@ pub(crate) fn alloc(
             |report| report.has_errors(),
         )?;
         if !quiet || report.has_errors() {
-            output::print_report(&report, false);
+            output::print_report("Preflight", &report, false);
         } else {
             crate::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
-            return Err(crate::exit::EnvironmentError::new(
-                "preflight failed; fix the reported errors before opening an allocation",
-            )
-            .into());
+            return Err(crate::exit::already_reported(
+                crate::exit::EnvironmentError::new(
+                    "preflight failed; fix the reported errors before opening an allocation",
+                ),
+            ));
         }
     } else {
         crate::diagnostics::emit_report_notices(
@@ -126,7 +131,6 @@ pub(crate) fn alloc(
                 &prepare_progress,
             )
         })?;
-        prepare_progress.finish_from_summary(&summary);
         if !quiet {
             output::print_prepare_summary(&summary);
         }
@@ -161,12 +165,39 @@ pub(crate) fn alloc(
     Ok(())
 }
 
+/// Watch-view options for `run`, matching `up --watch-mode/--hold-on-exit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RunWatchOptions {
+    pub(crate) watch_mode: WatchMode,
+    pub(crate) hold_on_exit: HoldOnExit,
+}
+
+impl RunWatchOptions {
+    /// Resolves `run`'s watch flags. Unlike `up`, `run` defaults to line mode
+    /// so a short command's output lands in the terminal scrollback. An
+    /// explicit `--watch-mode` always wins; `--hold-on-exit` alone selects
+    /// `auto`, since holding the final view only applies to the TUI.
+    #[must_use]
+    pub(crate) fn resolve(watch_mode: Option<WatchMode>, hold_on_exit: Option<HoldOnExit>) -> Self {
+        let watch_mode = match (watch_mode, hold_on_exit) {
+            (Some(mode), _) => mode,
+            (None, Some(_)) => WatchMode::Auto,
+            (None, None) => WatchMode::Line,
+        };
+        Self {
+            watch_mode,
+            hold_on_exit: hold_on_exit.unwrap_or(HoldOnExit::Failure),
+        }
+    }
+}
+
 pub(crate) fn run_service(
     context: ResolvedContext,
     service_name: String,
     command: Vec<String>,
     script_out: Option<PathBuf>,
     flags: PrepareFlags,
+    watch: RunWatchOptions,
     quiet: bool,
 ) -> Result<()> {
     let PrepareFlags {
@@ -186,10 +217,19 @@ pub(crate) fn run_service(
         .find(|candidate| candidate.name == service_name)
         .cloned()
     else {
+        let candidates = runtime_plan
+            .ordered_services
+            .iter()
+            .map(|candidate| candidate.name.as_str())
+            .collect::<Vec<_>>();
         bail!(
-            "service '{}' does not exist in {}",
-            service_name,
-            file.display()
+            "{}",
+            crate::suggest::unknown_name_in(
+                "service",
+                &service_name,
+                &file.display().to_string(),
+                &candidates
+            )
         );
     };
     service.depends_on.clear();
@@ -231,15 +271,16 @@ pub(crate) fn run_service(
             |report| report.has_errors(),
         )?;
         if !quiet || report.has_errors() {
-            output::print_report(&report, false);
+            output::print_report("Preflight", &report, false);
         } else {
             crate::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
-            return Err(crate::exit::EnvironmentError::new(
-                "preflight failed; fix the reported errors before running",
-            )
-            .into());
+            return Err(crate::exit::already_reported(
+                crate::exit::EnvironmentError::new(
+                    "preflight failed; fix the reported errors before running",
+                ),
+            ));
         }
     } else {
         crate::diagnostics::emit_report_notices(
@@ -261,7 +302,6 @@ pub(crate) fn run_service(
                 &prepare_progress,
             )
         })?;
-        prepare_progress.finish_from_summary(&summary);
         if !quiet {
             output::print_prepare_summary(&summary);
         }
@@ -298,7 +338,6 @@ pub(crate) fn run_service(
     })?;
 
     if let Some(job_id) = active_allocation_job_id.as_deref() {
-        println!("using active Slurm allocation {job_id}");
         let record = build_submission_record_with_options(
             &file,
             &submit_dir,
@@ -318,13 +357,14 @@ pub(crate) fn run_service(
         )?;
         write_submission_record(&record)
             .context("failed to persist tracking metadata for in-allocation run")?;
-        output::print_submit_summary_box(
+        print_tracked_submission(
+            &context,
             &runtime_plan,
-            &record.job_id,
             &script_path,
-            Some(&latest_record_path(&record)),
-            &output::command_context_args(&context, &record.compose_file),
-        );
+            &record,
+            "started in the active allocation",
+            quiet,
+        )?;
         let status = Command::new("bash")
             .arg(&script_path)
             .current_dir(&submit_dir)
@@ -355,12 +395,11 @@ pub(crate) fn run_service(
     }
 
     let stdout = String::from_utf8_lossy(&output_result.stdout);
-    print!("{stdout}");
-    output::print_submit_details(&runtime_plan, &script_path, stdout.trim())?;
+    output::echo_sbatch_stdout(&stdout, quiet);
 
     let Some(job_id) = extract_human_sbatch_job_id(stdout.trim()) else {
-        println!(
-            "note: sbatch output did not include a numeric Slurm job id, so this run is not trackable"
+        crate::diagnostics::warn(
+            "sbatch output did not include a numeric Slurm job id, so this run is not trackable",
         );
         return Ok(());
     };
@@ -383,13 +422,14 @@ pub(crate) fn run_service(
         },
     )?;
     write_submission_record(&record)?;
-    output::print_submit_summary_box(
+    print_tracked_submission(
+        &context,
         &runtime_plan,
-        &record.job_id,
         &script_path,
-        Some(&latest_record_path(&record)),
-        &output::command_context_args(&context, &record.compose_file),
-    );
+        &record,
+        "submitted",
+        quiet,
+    )?;
     output::finish_watch(
         &record,
         watch_with_fallback(
@@ -400,10 +440,11 @@ pub(crate) fn run_service(
             },
             Some(&service_name),
             100,
-            WatchMode::Auto,
-            HoldOnExit::Failure,
+            watch.watch_mode,
+            watch.hold_on_exit,
             watch_ui::WatchPrefs::from_context(&context),
         )?,
+        &output::command_context_args(&context, &record.compose_file),
     )
 }
 
@@ -418,6 +459,7 @@ pub(crate) fn run_ephemeral(
     script_out: Option<PathBuf>,
     flags: PrepareFlags,
     local: bool,
+    watch: RunWatchOptions,
     quiet: bool,
 ) -> Result<()> {
     let PrepareFlags {
@@ -511,15 +553,16 @@ pub(crate) fn run_ephemeral(
             |report| report.has_errors(),
         )?;
         if !quiet || report.has_errors() {
-            output::print_report(&report, false);
+            output::print_report("Preflight", &report, false);
         } else {
             crate::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
-            return Err(crate::exit::EnvironmentError::new(
-                "preflight failed; fix the reported errors before running",
-            )
-            .into());
+            return Err(crate::exit::already_reported(
+                crate::exit::EnvironmentError::new(
+                    "preflight failed; fix the reported errors before running",
+                ),
+            ));
         }
     } else {
         crate::diagnostics::emit_report_notices(
@@ -537,7 +580,6 @@ pub(crate) fn run_ephemeral(
                 &prepare_progress,
             )
         })?;
-        prepare_progress.finish_from_summary(&summary);
         if !quiet {
             output::print_prepare_summary(&summary);
         }
@@ -615,14 +657,14 @@ pub(crate) fn run_ephemeral(
             rollback_local_tracking(&record, Some(supervisor_pid));
             return Err(err);
         }
-        print_local_launch_details(&record, &runtime_plan, &script_path);
-        output::print_submit_summary_box(
+        print_tracked_submission(
+            &context,
             &runtime_plan,
-            &record.job_id,
             &script_path,
-            Some(&latest_record_path(&record)),
-            &output::command_context_args(&context, &record.compose_file),
-        );
+            &record,
+            "launched locally",
+            quiet,
+        )?;
         return output::finish_watch(
             &record,
             watch_with_fallback(
@@ -633,10 +675,11 @@ pub(crate) fn run_ephemeral(
                 },
                 Some("run"),
                 100,
-                WatchMode::Auto,
-                HoldOnExit::Failure,
+                watch.watch_mode,
+                watch.hold_on_exit,
                 watch_ui::WatchPrefs::from_context(&context),
             )?,
+            &output::command_context_args(&context, &record.compose_file),
         );
     }
 
@@ -656,12 +699,11 @@ pub(crate) fn run_ephemeral(
     }
 
     let stdout = String::from_utf8_lossy(&output_result.stdout);
-    print!("{stdout}");
-    output::print_submit_details(&runtime_plan, &script_path, stdout.trim())?;
+    output::echo_sbatch_stdout(&stdout, quiet);
 
     let Some(job_id) = extract_human_sbatch_job_id(stdout.trim()) else {
-        println!(
-            "note: sbatch output did not include a numeric Slurm job id, so this run is not trackable"
+        crate::diagnostics::warn(
+            "sbatch output did not include a numeric Slurm job id, so this run is not trackable",
         );
         return Ok(());
     };
@@ -675,13 +717,14 @@ pub(crate) fn run_ephemeral(
         &record_options,
     )?;
     write_submission_record(&record)?;
-    output::print_submit_summary_box(
+    print_tracked_submission(
+        &context,
         &runtime_plan,
-        &record.job_id,
         &script_path,
-        Some(&latest_record_path(&record)),
-        &output::command_context_args(&context, &record.compose_file),
-    );
+        &record,
+        "submitted",
+        quiet,
+    )?;
     output::finish_watch(
         &record,
         watch_with_fallback(
@@ -692,10 +735,11 @@ pub(crate) fn run_ephemeral(
             },
             Some("run"),
             100,
-            WatchMode::Auto,
-            HoldOnExit::Failure,
+            watch.watch_mode,
+            watch.hold_on_exit,
             watch_ui::WatchPrefs::from_context(&context),
         )?,
+        &output::command_context_args(&context, &record.compose_file),
     )
 }
 
@@ -786,10 +830,39 @@ pub(crate) fn current_hostname() -> Option<String> {
 /// Returns the full log text at match time so the caller can scrape the
 /// connection URL. Reuses the same regex-on-log approach as
 /// `readiness_util::wait_for_log`.
-fn wait_for_notebook_log(log_path: &Path, pattern: &str, timeout: Duration) -> Result<String> {
+/// How often the readiness wait re-checks scheduler state, so a notebook job
+/// that crashes before printing its URL fails fast instead of waiting for the
+/// full readiness timeout.
+const NOTEBOOK_SCHEDULER_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Number of trailing log lines included when a notebook job ends early.
+const NOTEBOOK_FAILURE_LOG_TAIL_LINES: usize = 20;
+
+/// Most bytes read from the end of each log for a notebook failure report,
+/// which also bounds how much of that log the error message can carry.
+const NOTEBOOK_FAILURE_LOG_TAIL_BYTES: u64 = 8 * 1024;
+
+/// Scheduler handle for the notebook readiness wait; `None` for `--local`,
+/// whose supervisor is not visible to squeue/sacct.
+struct NotebookSchedulerWatch<'a> {
+    record: &'a SubmissionRecord,
+    options: &'a SchedulerOptions,
+    /// Quoted ` -f FILE [--settings-file ..] [--profile ..]` for follow-up hints.
+    context_args: &'a str,
+    /// Values redacted from log excerpts in a failure report.
+    redacted_values: &'a BTreeSet<String>,
+}
+
+fn wait_for_notebook_log(
+    log_path: &Path,
+    pattern: &str,
+    timeout: Duration,
+    scheduler: Option<NotebookSchedulerWatch<'_>>,
+) -> Result<String> {
     let regex = regex::Regex::new(pattern)
         .with_context(|| format!("notebook readiness pattern '{pattern}' is not a valid regex"))?;
     let started = Instant::now();
+    let mut last_scheduler_check = Instant::now();
     loop {
         match fs::read_to_string(log_path) {
             Ok(content) if regex.is_match(&content) => return Ok(content),
@@ -797,9 +870,33 @@ fn wait_for_notebook_log(log_path: &Path, pattern: &str, timeout: Duration) -> R
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => bail!("failed to read notebook log {}: {err}", log_path.display()),
         }
+        if let Some(watch) = scheduler.as_ref()
+            && last_scheduler_check.elapsed() >= NOTEBOOK_SCHEDULER_CHECK_INTERVAL
+        {
+            last_scheduler_check = Instant::now();
+            let status = probe_scheduler_status(&watch.record.job_id, watch.options);
+            if status.terminal {
+                return Err(notebook_job_ended_error(
+                    watch.record,
+                    &status,
+                    log_path,
+                    watch.redacted_values,
+                ));
+            }
+        }
         if started.elapsed() >= timeout {
+            let job_hint = scheduler
+                .as_ref()
+                .map(|watch| {
+                    format!(
+                        "; job {id} may still be running — stop it with `hpc-compose cancel{args} --job-id {id}`",
+                        id = watch.record.job_id,
+                        args = watch.context_args,
+                    )
+                })
+                .unwrap_or_default();
             bail!(
-                "notebook did not become ready within {}s; inspect the log at {} and the tracked job with `hpc-compose status`",
+                "notebook did not become ready within {}s; inspect the log at {} and the tracked job with `hpc-compose status`{job_hint}",
                 timeout.as_secs(),
                 log_path.display()
             );
@@ -808,16 +905,128 @@ fn wait_for_notebook_log(log_path: &Path, pattern: &str, timeout: Duration) -> R
     }
 }
 
-fn print_notebook_connection(connection: &NotebookConnection) {
-    println!();
-    println!("{}", term::styled_section_header("Notebook ready"));
-    println!(
-        "{}",
-        term::styled_success(&format!("Open: {}", connection.url))
+/// The last [`NOTEBOOK_FAILURE_LOG_TAIL_LINES`] lines within the final
+/// [`NOTEBOOK_FAILURE_LOG_TAIL_BYTES`] of a log, made safe to print: terminal
+/// control sequences are stripped and `redacted_values` (the notebook token
+/// and resolved secrets) are replaced. A line cut by the byte window is
+/// dropped rather than shown partially, so a cut secret cannot leak a
+/// fragment that no longer matches its redaction. Best effort: a missing or
+/// unreadable log yields nothing.
+fn notebook_failure_log_tail(path: &Path, redacted_values: &BTreeSet<String>) -> Vec<String> {
+    let Ok(mut file) = fs::File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(len) = file.metadata().map(|metadata| metadata.len()) else {
+        return Vec::new();
+    };
+    let start = len.saturating_sub(NOTEBOOK_FAILURE_LOG_TAIL_BYTES);
+    let mut bytes = Vec::new();
+    if file.seek(SeekFrom::Start(start)).is_err()
+        || file
+            .take(NOTEBOOK_FAILURE_LOG_TAIL_BYTES)
+            .read_to_end(&mut bytes)
+            .is_err()
+    {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let text = if start > 0 {
+        text.split_once('\n').map_or("", |(_, rest)| rest)
+    } else {
+        &text
+    };
+    let lines = text.lines().collect::<Vec<_>>();
+    lines[lines.len().saturating_sub(NOTEBOOK_FAILURE_LOG_TAIL_LINES)..]
+        .iter()
+        .map(|line| {
+            crate::redaction::redact_freeform_string(
+                &strip_terminal_controls(line),
+                redacted_values,
+                false,
+            )
+        })
+        .collect()
+}
+
+/// Values a notebook failure report must never print: every resolved secret
+/// plus the notebook's own access token.
+fn notebook_redacted_values(context: &ResolvedContext, token: &str) -> BTreeSet<String> {
+    let mut values = context.secret_values();
+    if !token.is_empty() {
+        values.insert(token.to_string());
+    }
+    values
+}
+
+/// Builds the error for a notebook job that reached a terminal scheduler state
+/// (FAILED, CANCELLED, TIMEOUT, OUT_OF_MEMORY, or even COMPLETED) before its
+/// server became ready, including the (bounded, sanitized, and redacted) tail
+/// of the service and batch logs.
+fn notebook_job_ended_error(
+    record: &SubmissionRecord,
+    status: &SchedulerStatus,
+    log_path: &Path,
+    redacted_values: &BTreeSet<String>,
+) -> anyhow::Error {
+    let mut message = format!(
+        "notebook job {} ended with scheduler state {} before the server became ready",
+        record.job_id, status.state
     );
-    if let Some(hint) = connection.tunnel_hint.as_deref() {
-        println!();
-        println!("{}", hint);
+    if let Some(detail) = status.detail.as_deref() {
+        message.push_str(&format!(" ({detail})"));
+    }
+    for (label, path) in [
+        ("notebook log", log_path),
+        ("batch log", record.batch_log.as_path()),
+    ] {
+        // Best effort: an unreadable log must not mask the job failure itself.
+        let tail = notebook_failure_log_tail(path, redacted_values);
+        if !tail.is_empty() {
+            message.push_str(&format!("\n{label} ({}):\n", path.display()));
+            for line in tail {
+                message.push_str(&format!("  {line}\n"));
+            }
+        }
+    }
+    message.push_str(&format!(
+        "\ninspect with `hpc-compose logs -f {file} --job-id {id}` or `hpc-compose debug -f {file} --job-id {id}`",
+        file = record.compose_file.display(),
+        id = record.job_id,
+    ));
+    anyhow::anyhow!(message)
+}
+
+/// The `--format json` error for Ctrl-C during the notebook queue wait. It
+/// replaces the human detach summary on stderr, so it names the job that
+/// keeps its place in the queue and the exact reattach and cancel commands.
+fn notebook_queue_wait_interrupted(
+    job_id: &str,
+    command_context: &str,
+) -> crate::interrupt::InterruptedError {
+    let target = format!(
+        "{command_context} --job-id {}",
+        crate::shell_quote::quote_if_needed_for_display(job_id)
+    );
+    crate::interrupt::InterruptedError::new(
+        "queue wait",
+        format!(
+            "notebook job {job_id} keeps its place in the queue; reattach with `hpc-compose watch{target}` or stop it with `hpc-compose cancel{target}`"
+        ),
+    )
+}
+
+fn print_notebook_connection(connection: &NotebookConnection, context_args: &str, job_id: &str) {
+    let [status, stop] = notebook_followup_commands(context_args, job_id);
+    println!();
+    for line in connection_lines(
+        connection,
+        &NotebookManageCommands {
+            status: &status,
+            stop: &stop,
+        },
+        &term::StyleContext::stdout(),
+    ) {
+        println!("{line}");
     }
 }
 
@@ -846,11 +1055,15 @@ pub(crate) fn notebook(
     // live log view that cannot coexist with a single JSON document.
     let json_mode = matches!(output::resolve_output_format(format), OutputFormat::Json);
     if json_mode && follow {
-        bail!("--format json is incompatible with --follow (which streams a live log view)");
+        return Err(crate::exit::UsageError::new(
+            "--format json is incompatible with --follow (which streams a live log view)",
+        )
+        .into());
     }
     let preset = preset_for(nb_args.kind);
     let image = resolve_image(&nb_args, &preset)?;
     let token = nb_args.token.clone().unwrap_or_else(generate_token);
+    let redacted_values = notebook_redacted_values(&context, &token);
     let command = build_server_command(&nb_args, &token);
     let readiness = readiness_spec(&preset);
     let service = build_notebook_service_spec(&nb_args, &image, command.clone(), readiness);
@@ -906,15 +1119,16 @@ pub(crate) fn notebook(
             |report| report.has_errors(),
         )?;
         if !json_mode && (!quiet || report.has_errors()) {
-            output::print_report(&report, false);
+            output::print_report("Preflight", &report, false);
         } else {
             crate::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
-            return Err(crate::exit::EnvironmentError::new(
-                "preflight failed; fix the reported errors before launching the notebook",
-            )
-            .into());
+            return Err(crate::exit::already_reported(
+                crate::exit::EnvironmentError::new(
+                    "preflight failed; fix the reported errors before launching the notebook",
+                ),
+            ));
         }
     } else {
         crate::diagnostics::emit_report_notices(
@@ -932,7 +1146,6 @@ pub(crate) fn notebook(
                 &prepare_progress,
             )
         })?;
-        prepare_progress.finish_from_summary(&summary);
         if !quiet && !json_mode {
             output::print_prepare_summary(&summary);
         }
@@ -1042,9 +1255,6 @@ pub(crate) fn notebook(
             rollback_local_tracking(&record, Some(supervisor_pid));
             return Err(err);
         }
-        if !json_mode {
-            print_local_launch_details(&record, &runtime_plan, &script_path);
-        }
         record
     } else {
         super::ensure_default_batch_log_dir(&submit_dir, &runtime_plan)?;
@@ -1063,8 +1273,7 @@ pub(crate) fn notebook(
         }
         let stdout = String::from_utf8_lossy(&output_result.stdout);
         if !json_mode {
-            print!("{stdout}");
-            output::print_submit_details(&runtime_plan, &script_path, stdout.trim())?;
+            output::echo_sbatch_stdout(&stdout, quiet);
         }
         let Some(job_id) = extract_human_sbatch_job_id(stdout.trim()) else {
             bail!(
@@ -1080,19 +1289,69 @@ pub(crate) fn notebook(
             &record_options,
         )?;
         write_submission_record(&record)?;
-        // Wait until the allocation is RUNNING before polling the log.
-        wait_for_job_start(&record, &scheduler_options, None)?;
+        // Wait until the allocation is RUNNING before polling the log. Queue
+        // progress goes to stderr and is silenced for --quiet/--format json so
+        // stdout carries only the final JSON document.
+        let start_status = {
+            let _interrupt_guard = crate::interrupt::InterruptGuard::install();
+            let queue_progress = QueueWaitProgress::new(!json_mode && !quiet, None);
+            wait_for_job_start(&record, &scheduler_options, None, &queue_progress).map_err(
+                |err| {
+                    if err
+                        .downcast_ref::<crate::interrupt::InterruptedError>()
+                        .is_none()
+                    {
+                        return err;
+                    }
+                    let command_context =
+                        output::command_context_args(&context, &record.compose_file);
+                    if json_mode {
+                        // stderr carries only NDJSON under --format json, so the
+                        // reattach/cancel guidance rides in the final error
+                        // object instead of a human detach summary.
+                        notebook_queue_wait_interrupted(&record.job_id, &command_context).into()
+                    } else {
+                        output::print_detach_summary(
+                            &record,
+                            &queue_progress.last_state(),
+                            &command_context,
+                        );
+                        crate::interrupt::InterruptedError::new("queue wait", "").into()
+                    }
+                },
+            )?
+        };
+        if start_status.terminal {
+            let log_path = record
+                .service_logs
+                .get("notebook")
+                .cloned()
+                .unwrap_or_else(|| record.batch_log.clone());
+            return Err(notebook_job_ended_error(
+                &record,
+                &start_status,
+                &log_path,
+                &redacted_values,
+            ));
+        }
         record
     };
 
     if !json_mode {
-        output::print_submit_summary_box(
+        // The connection details printed below are the notebook's real result,
+        // so the submission block stays visible even under --quiet.
+        print_tracked_submission(
+            &context,
             &runtime_plan,
-            &record.job_id,
             &script_path,
-            Some(&latest_record_path(&record)),
-            &output::command_context_args(&context, &record.compose_file),
-        );
+            &record,
+            if local {
+                "launched locally"
+            } else {
+                "submitted"
+            },
+            false,
+        )?;
     }
 
     // Readiness gate --------------------------------------------------------
@@ -1109,7 +1368,18 @@ pub(crate) fn notebook(
             ))
         );
     }
-    let log_text = wait_for_notebook_log(log_path, preset.readiness_log_pattern, ready_timeout)?;
+    let context_args = output::command_context_args(&context, &file);
+    let log_text = wait_for_notebook_log(
+        log_path,
+        preset.readiness_log_pattern,
+        ready_timeout,
+        (!local).then_some(NotebookSchedulerWatch {
+            record: &record,
+            options: &scheduler_options,
+            context_args: &context_args,
+            redacted_values: &redacted_values,
+        }),
+    )?;
 
     let (compute_node, login_node) = if local {
         (None, None)
@@ -1147,18 +1417,17 @@ pub(crate) fn notebook(
         );
         println!("{}", crate::output::to_pretty_json(&out)?);
     } else {
-        print_notebook_connection(&connection);
-        println!(
-            "{}",
-            term::styled_dim(&format!(
-                "manage with: `hpc-compose status -f {}` / `hpc-compose cancel -f {}`",
-                file.display(),
-                file.display()
-            ))
-        );
+        print_notebook_connection(&connection, &context_args, &record.job_id);
     }
 
     if follow {
+        // Line mode keeps the connection steps above in the scrollback; the
+        // alternate-screen TUI would hide them while the notebook runs.
+        println!(
+            "{} {}",
+            term::StyleContext::stdout().muted("notebook:"),
+            connection.url
+        );
         return output::finish_watch(
             &record,
             watch_with_fallback(
@@ -1166,10 +1435,11 @@ pub(crate) fn notebook(
                 &scheduler_options,
                 Some("notebook"),
                 100,
-                WatchMode::Auto,
+                WatchMode::Line,
                 HoldOnExit::Failure,
                 watch_ui::WatchPrefs::from_context(&context),
             )?,
+            &output::command_context_args(&context, &record.compose_file),
         );
     }
     Ok(())
@@ -1177,9 +1447,148 @@ pub(crate) fn notebook(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::fs;
     use std::path::PathBuf;
 
-    use super::NotebookDryRunOutput;
+    use hpc_compose::cli::{HoldOnExit, WatchMode};
+    use hpc_compose::job::{SchedulerSource, SchedulerStatus, SubmissionBackend};
+
+    use super::{
+        NOTEBOOK_FAILURE_LOG_TAIL_BYTES, NOTEBOOK_FAILURE_LOG_TAIL_LINES, NotebookDryRunOutput,
+        RunWatchOptions, notebook_job_ended_error, notebook_queue_wait_interrupted,
+    };
+
+    #[test]
+    fn notebook_job_ended_error_redacts_sanitizes_and_bounds_log_tails() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let root = tmpdir.path();
+        let image = root.join("local.sqsh");
+        fs::write(&image, "sqsh").expect("image");
+        let compose = root.join("nb.yaml");
+        fs::write(
+            &compose,
+            format!(
+                "name: nb\nservices:\n  notebook:\n    image: {}\n    command: /bin/true\nx-slurm:\n  cache_dir: {}\n",
+                image.display(),
+                root.join("cache").display()
+            ),
+        )
+        .expect("compose");
+        let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
+        let record = hpc_compose::job::build_submission_record_with_backend(
+            &compose,
+            root,
+            &root.join("nb.sbatch"),
+            &plan,
+            "4242",
+            SubmissionBackend::Slurm,
+        )
+        .expect("record");
+
+        let token = "0123456789abcdef0123456789abcdef";
+        let secret = "hf-secret-value-123";
+        let notebook_log = root.join("notebook.log");
+        let mut log = (0..2_000)
+            .map(|index| format!("filler line {index}\n"))
+            .collect::<String>();
+        log.push_str(&format!(
+            "[I] Jupyter Server is running at http://node07:8888/lab?token={token}\n"
+        ));
+        log.push_str("\x1b]0;retitled\x07\x1b[2J\x1b[31mcleared screen\x1b[0m\n");
+        log.push_str(&format!("HF_TOKEN={secret}\n"));
+        log.push_str("Traceback: boom\n");
+        fs::write(&notebook_log, log).expect("notebook log");
+        // A huge line right before the last one: the byte window cuts it, so
+        // it is dropped instead of shown partially.
+        fs::create_dir_all(record.batch_log.parent().expect("batch dir")).expect("batch dir");
+        fs::write(
+            &record.batch_log,
+            format!("{}\nlast batch line {token}\n", "z".repeat(100 * 1024)),
+        )
+        .expect("batch log");
+
+        let status = SchedulerStatus {
+            state: "FAILED".into(),
+            source: SchedulerSource::Sacct,
+            terminal: true,
+            failed: true,
+            detail: None,
+        };
+        let redacted = BTreeSet::from([token.to_string(), secret.to_string()]);
+        let message =
+            notebook_job_ended_error(&record, &status, &notebook_log, &redacted).to_string();
+
+        assert!(
+            message.starts_with(
+                "notebook job 4242 ended with scheduler state FAILED before the server became ready"
+            ),
+            "{message}"
+        );
+        assert!(!message.contains(token), "{message}");
+        assert!(!message.contains(secret), "{message}");
+        assert!(message.contains("lab?token=<redacted>"), "{message}");
+        assert!(message.contains("HF_TOKEN=<redacted>"), "{message}");
+        assert!(message.contains("last batch line <redacted>"), "{message}");
+        assert!(
+            !message.chars().any(|ch| ch.is_control() && ch != '\n'),
+            "terminal controls must be stripped: {message:?}"
+        );
+        assert!(message.contains("  cleared screen\n"), "{message}");
+        assert!(message.contains("  Traceback: boom\n"), "{message}");
+        assert!(!message.contains("zzzz"), "a cut line is never shown");
+        let notebook_section = message.split("batch log").next().expect("notebook section");
+        assert_eq!(
+            notebook_section.matches("\n  ").count(),
+            NOTEBOOK_FAILURE_LOG_TAIL_LINES
+        );
+        assert!(
+            message.len() < 2 * NOTEBOOK_FAILURE_LOG_TAIL_BYTES as usize,
+            "log excerpts are bounded: {} bytes",
+            message.len()
+        );
+        assert!(message.contains("hpc-compose logs -f "), "{message}");
+        assert!(message.contains("--job-id 4242"), "{message}");
+    }
+
+    #[test]
+    fn notebook_queue_wait_interrupt_names_the_job_and_follow_ups() {
+        let err = notebook_queue_wait_interrupted("4242", " -f 'nb.yaml'");
+        assert_eq!(err.phase, "queue wait");
+        assert_eq!(
+            err.to_string(),
+            "interrupted during queue wait; notebook job 4242 keeps its place in the queue; reattach with `hpc-compose watch -f 'nb.yaml' --job-id 4242` or stop it with `hpc-compose cancel -f 'nb.yaml' --job-id 4242`"
+        );
+    }
+
+    #[test]
+    fn run_watch_defaults_to_line_mode_unless_flags_ask_for_the_tui() {
+        let resolve = RunWatchOptions::resolve;
+        let options = |watch_mode, hold_on_exit| RunWatchOptions {
+            watch_mode,
+            hold_on_exit,
+        };
+        assert_eq!(
+            resolve(None, None),
+            options(WatchMode::Line, HoldOnExit::Failure)
+        );
+        // Holding the final view only exists in the TUI, so it implies auto.
+        assert_eq!(
+            resolve(None, Some(HoldOnExit::Always)),
+            options(WatchMode::Auto, HoldOnExit::Always)
+        );
+        // An explicit mode always wins.
+        for mode in [WatchMode::Auto, WatchMode::Tui, WatchMode::Line] {
+            assert_eq!(
+                resolve(Some(mode), None),
+                options(mode, HoldOnExit::Failure)
+            );
+            assert_eq!(
+                resolve(Some(mode), Some(HoldOnExit::Never)),
+                options(mode, HoldOnExit::Never)
+            );
+        }
+    }
 
     #[test]
     fn notebook_dry_run_output_preserves_exact_pretty_json_bytes() {

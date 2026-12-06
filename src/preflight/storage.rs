@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::options::Options;
-use super::shared_fs_probe::{run_shared_fs_probe, shared_fs_probe_targets};
+use super::shared_fs_probe::{FsProbeReporter, run_shared_fs_probe, shared_fs_probe_targets};
 use super::tools::check_binary;
 use crate::diagnostics::{Item, Level, Report};
 use crate::domain::{MountParts, split_mount_parts};
@@ -25,12 +25,14 @@ pub(super) fn check_runtime_root_policy(report: &mut Report, plan: &RuntimePlan)
     if let Some(issue) = runtime_root_policy_issue(&resolved) {
         report.items.push(Item {
             level: Level::Error,
+            contextual: false,
             message: issue,
             remediation: Some("Set x-slurm.runtime_root to a shared workspace or another filesystem visible from both login and compute nodes.".to_string()),
         });
     } else {
         report.items.push(Item {
             level: Level::Ok,
+            contextual: false,
             message: format!(
                 "runtime root passes shared-path policy: {}",
                 resolved.display()
@@ -44,12 +46,14 @@ pub(super) fn check_cache_path_policy(report: &mut Report, plan: &RuntimePlan) {
     if let Some(issue) = cache_path_policy_issue(&plan.cache_dir) {
         report.items.push(Item {
             level: Level::Error,
+            contextual: false,
             message: issue,
             remediation: Some("Set x-slurm.cache_dir to a shared workspace or another filesystem visible from both login and compute nodes.".to_string()),
         });
     } else {
         report.items.push(Item {
             level: Level::Ok,
+            contextual: false,
             message: format!(
                 "cache directory passes shared-path policy: {}",
                 plan.cache_dir.display()
@@ -74,6 +78,7 @@ pub(super) fn check_cache_path_policy(report: &mut Report, plan: &RuntimePlan) {
         };
         report.items.push(Item {
             level: Level::Warn,
+            contextual: false,
             message,
             remediation: Some("Prepare runs on the login node, but compute nodes must reuse the same cache at runtime. Choose a shared filesystem path such as workspace, project, or other shared storage; a local HOME path can prepare successfully and still fail at runtime.".to_string()),
         });
@@ -84,6 +89,7 @@ pub(super) fn check_cache_dir_access(report: &mut Report, cache_dir: &Path) {
     if let Err(err) = fs::create_dir_all(cache_dir) {
         report.items.push(Item {
             level: Level::Error,
+            contextual: false,
             message: format!(
                 "cache directory '{}' is not creatable: {err}",
                 cache_dir.display()
@@ -102,12 +108,14 @@ pub(super) fn check_cache_dir_access(report: &mut Report, cache_dir: &Path) {
             let _ = fs::remove_file(&probe);
             report.items.push(Item {
                 level: Level::Ok,
+                contextual: false,
                 message: format!("cache directory is writable: {}", cache_dir.display()),
                 remediation: None,
             });
         }
         Err(err) => report.items.push(Item {
             level: Level::Error,
+            contextual: false,
             message: format!(
                 "cache directory '{}' is not writable: {err}",
                 cache_dir.display()
@@ -131,6 +139,7 @@ pub(super) fn check_local_and_mount_paths(report: &mut Report, plan: &RuntimePla
             if path.exists() && path.is_file() {
                 report.items.push(Item {
                     level: Level::Ok,
+                    contextual: false,
                     message: format!(
                         "{label} for service '{}' is present: {}",
                         service.name,
@@ -141,6 +150,7 @@ pub(super) fn check_local_and_mount_paths(report: &mut Report, plan: &RuntimePla
             } else {
                 report.items.push(Item {
                     level: Level::Error,
+                    contextual: false,
                     message: format!(
                         "{label} for service '{}' does not exist: {}",
                         service.name,
@@ -201,6 +211,7 @@ pub(super) fn check_disk_space(report: &mut Report, cache_dir: &Path) {
         let gib = avail as f64 / (1024.0 * 1024.0 * 1024.0);
         report.items.push(Item {
             level: Level::Warn,
+            contextual: false,
             message: format!(
                 "cache filesystem at '{}' has only {gib:.1} GiB available",
                 cache_dir.display()
@@ -213,11 +224,17 @@ pub(super) fn check_disk_space(report: &mut Report, cache_dir: &Path) {
     }
 }
 
-pub(super) fn check_shared_fs_probes(report: &mut Report, plan: &RuntimePlan, options: &Options) {
+pub(super) fn check_shared_fs_probes(
+    report: &mut Report,
+    plan: &RuntimePlan,
+    options: &Options,
+    reporter: &dyn FsProbeReporter,
+) {
     let targets = shared_fs_probe_targets(plan);
     if targets.is_empty() {
         report.items.push(Item {
             level: Level::Warn,
+            contextual: false,
             message: "shared filesystem probes were requested, but no shared filesystem paths were found".to_string(),
             remediation: Some(
                 "Set x-slurm.cache_dir, x-slurm.runtime_root, resume, or shared scratch paths before running active filesystem probes."
@@ -235,16 +252,24 @@ pub(super) fn check_shared_fs_probes(report: &mut Report, plan: &RuntimePlan, op
         return;
     }
 
-    for target in targets {
+    let total = targets.len();
+    for (index, target) in targets.into_iter().enumerate() {
+        // After Ctrl-C the running probe was cancelled; skip the rest.
+        if crate::interrupt::is_interrupted() {
+            break;
+        }
+        reporter.probe_started(index + 1, total, target.label, &target.path);
         match run_shared_fs_probe(
             &target,
             &options.sbatch_bin,
             &options.scancel_bin,
             options.fs_probe_timeout,
+            reporter,
         ) {
             Ok(outcome) => {
                 report.items.push(Item {
                     level: Level::Ok,
+                    contextual: false,
                     message: format!(
                         "shared filesystem probe passed for {}: {} (compute saw login write, login saw compute write, rename atomicity ok{})",
                         target.label,
@@ -259,6 +284,7 @@ pub(super) fn check_shared_fs_probes(report: &mut Report, plan: &RuntimePlan, op
                     let gib = avail as f64 / (1024.0 * 1024.0 * 1024.0);
                     report.items.push(Item {
                         level: Level::Warn,
+                        contextual: false,
                         message: format!(
                             "shared filesystem probe for {} saw only {gib:.1} GiB available on compute: {}",
                             target.label,
@@ -273,6 +299,7 @@ pub(super) fn check_shared_fs_probes(report: &mut Report, plan: &RuntimePlan, op
             }
             Err(err) => report.items.push(Item {
                 level: Level::Error,
+                contextual: false,
                 message: format!(
                     "shared filesystem probe failed for {} '{}': {err}",
                     target.label,
@@ -303,6 +330,7 @@ pub(super) fn check_resume_path(report: &mut Report, plan: &RuntimePlan) {
     if is_node_local_path(resume_dir) {
         report.items.push(Item {
             level: Level::Warn,
+            contextual: false,
             message: format!(
                 "resume directory uses a node-local temporary root and may not survive requeue/resume safely: {}",
                 resume_path.display()
@@ -317,6 +345,7 @@ pub(super) fn check_resume_path(report: &mut Report, plan: &RuntimePlan) {
 
     report.items.push(Item {
         level: Level::Ok,
+        contextual: false,
         message: format!(
             "resume directory is configured on host storage: {}",
             resume_path.display()
@@ -331,6 +360,7 @@ fn check_mount_path(report: &mut Report, service_name: &str, mount: &str, kind: 
     if path.exists() {
         report.items.push(Item {
             level: Level::Ok,
+            contextual: false,
             message: format!(
                 "{kind} for service '{service_name}' is present: {}",
                 path.display()
@@ -352,6 +382,7 @@ fn check_mount_path(report: &mut Report, service_name: &str, mount: &str, kind: 
         };
         report.items.push(Item {
             level: Level::Error,
+            contextual: false,
             message: format!(
                 "{kind} for service '{service_name}' is missing: {}",
                 path.display()
@@ -374,6 +405,7 @@ pub(super) fn check_skip_prepare_readiness(report: &mut Report, plan: &RuntimePl
         if service.runtime_image.exists() {
             report.items.push(Item {
                 level: Level::Ok,
+                contextual: false,
                 message: format!(
                     "skip-prepare can reuse runtime image for service '{}': {}",
                     service.name,
@@ -384,6 +416,7 @@ pub(super) fn check_skip_prepare_readiness(report: &mut Report, plan: &RuntimePl
         } else {
             report.items.push(Item {
                 level: Level::Error,
+                contextual: false,
                 message: format!(
                     "skip-prepare requested, but the runtime image for service '{}' has not been \
                      prepared yet: {}",

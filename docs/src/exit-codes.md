@@ -9,11 +9,14 @@
 | `0` | Success | The command completed successfully. |
 | `1` | Generic failure | An unexpected error, local I/O failure, or an external tool reporting an error, with no more specific category. |
 | `2` | Usage or validation error | An invalid flag or argument combination, or an invalid spec. |
-| `3` | Preflight / environment not ready | A readiness check failed or the cluster is unreachable. |
+| `3` | Preflight / environment not ready | `preflight` or `doctor` found blockers, a readiness check failed, or the cluster is unreachable. |
 | `4` | Lint findings present | `lint` found findings that failed the gate. |
+| `130` | Interrupted | You pressed Ctrl-C during a long-running phase. |
 | *child* | Propagated child status | A direct-execution command's child process exited nonzero. |
 
-Codes `1`–`4` are what `hpc-compose` emits for its *own* failures. Direct-execution commands instead surface the status of a child process they ran on your behalf (see [Child process status](#child-process-status)).
+Under `--format json`, a failing command also writes the exit code into a final JSON error object on stderr; see [JSON Output Stability](json-output-stability.md#errors-and-notices-on-stderr).
+
+Codes `1`–`4` are what `hpc-compose` emits for its *own* failures; `130` follows the shell convention for a process stopped by Ctrl-C (`128 + SIGINT`). Direct-execution commands instead surface the status of a child process they ran on your behalf (see [Child process status](#child-process-status)).
 
 ## Which command produces which code
 
@@ -34,12 +37,22 @@ Most `1` exits are unexpected failures, but a few commands use it as a deliberat
 
 - `preflight` exits `3` when it finds errors, or warnings under `--strict`.
 - The inline preflight gate that `up`, `alloc`, `run`, `shell`, `notebook`, `dev`, and `debug` run before launching also exits `3` on errors, matching the standalone command.
-- `doctor` exits `3` when a smoke or readiness probe fails.
+- `doctor` exits `3` when its host checks find blockers, for example a missing `sbatch`/`srun`, no usable container runtime, the backend the compose file selects being unavailable, or a cache directory that cannot be written. The JSON report is still printed in full on stdout. It also exits `3` when a smoke or readiness probe fails.
 - `up --remote` and the remote follow-up commands (`status`/`stats`/`logs`/`pull --remote`) exit `3` when the login node is unreachable — the `ssh`, `rsync`, or version probe connection fails.
 
 ### Code 4 — lint findings
 
 `lint` exits `4` when findings fail the gate: any error-level finding, or a warning-level finding without `--allow-warnings`. Pass `--allow-warnings` to treat warnings as advisory, which exits `0` when there are no error-level findings.
+
+### Code 130 — interrupted
+
+`up`, `prepare`, `watch`, `test --submit`/`--preemption`, `preflight --fs-probes`, and `doctor` smoke probes stop cleanly on Ctrl-C: build locks are released, staging files are removed, and the command exits `130` with one line naming the phase it stopped in. What happens to cluster work depends on the phase:
+
+- Before `sbatch` runs (preflight, prepare, render), no job was submitted.
+- During the queue wait or `watch`, the job keeps running; `hpc-compose` prints the `watch`, `logs`, and `cancel` commands for it.
+- `test --submit`/`--preemption`, `preflight --fs-probes`, and `doctor` smoke probes cancel their own short-lived job and say so.
+
+A second Ctrl-C terminates immediately without cleanup.
 
 ### Child process status
 

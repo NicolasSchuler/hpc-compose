@@ -125,18 +125,40 @@
         "local-write",
         "local-delete"
       ],
-      "summary": "Delete old or unused cache entries."
+      "summary": "Delete old or unused cache entries.",
+      "overrides": [
+        {
+          "flags": [
+            "--dry-run"
+          ],
+          "authorization_tier": "automatic-read-only",
+          "remove_effects": [
+            "local-write",
+            "local-delete"
+          ],
+          "description": "Previews the cache entries that would be pruned without deleting anything."
+        }
+      ]
     },
     {
       "path": "cancel",
       "authorization_tier": "explicit-destructive",
       "effects": [
         "local-read",
-        "local-write",
-        "local-delete",
         "scheduler-cancel"
       ],
-      "summary": "Cancel a tracked job and reap tracked state."
+      "summary": "Stop a job but keep its tracked metadata and logs.",
+      "overrides": [
+        {
+          "flags": [
+            "--remote"
+          ],
+          "add_effects": [
+            "network-or-ssh"
+          ],
+          "description": "Confirms locally, then delegates the cancel to the login node over SSH with --yes."
+        }
+      ]
     },
     {
       "path": "clean",
@@ -215,7 +237,18 @@
         "scheduler-read",
         "sensitive-output"
       ],
-      "summary": "Collect tracked state, scheduler state, and log tails for diagnosis."
+      "summary": "Collect tracked state, scheduler state, and log tails for diagnosis.",
+      "overrides": [
+        {
+          "flags": [
+            "--remote"
+          ],
+          "add_effects": [
+            "network-or-ssh"
+          ],
+          "description": "Delegates the diagnosis over SSH."
+        }
+      ]
     },
     {
       "path": "dev",
@@ -358,7 +391,18 @@
         "local-delete",
         "scheduler-cancel"
       ],
-      "summary": "Cancel a tracked job, export by default, and reap tracked state."
+      "summary": "Cancel a tracked job, export by default, and reap tracked state.",
+      "overrides": [
+        {
+          "flags": [
+            "--remote"
+          ],
+          "add_effects": [
+            "network-or-ssh"
+          ],
+          "description": "Confirms locally, then delegates the teardown to the login node over SSH with --yes."
+        }
+      ]
     },
     {
       "path": "explain",
@@ -379,8 +423,10 @@
     {
       "path": "jobs",
       "authorization_tier": "automatic-read-only",
-      "effects": [],
-      "summary": "Command group; a subcommand is required."
+      "effects": [
+        "local-read"
+      ],
+      "summary": "Scan for and list tracked jobs; bare `jobs` is the same as `jobs list`."
     },
     {
       "path": "jobs list",
@@ -819,6 +865,14 @@
       "overrides": [
         {
           "flags": [
+            "--remote",
+            "--yes"
+          ],
+          "authorization_tier": "explicit-destructive",
+          "description": "--yes also pre-approves the rsync --delete that removes files from the login-node stage that no longer exist locally; without it the sync deletions are confirmed interactively."
+        },
+        {
+          "flags": [
             "--dry-run"
           ],
           "authorization_tier": "scoped-local-mutation",
@@ -889,7 +943,18 @@
         "polls",
         "sensitive-output"
       ],
-      "summary": "Continuously display scheduler state and logs for a tracked run."
+      "summary": "Continuously display scheduler state and logs for a tracked run.",
+      "overrides": [
+        {
+          "flags": [
+            "--remote"
+          ],
+          "add_effects": [
+            "network-or-ssh"
+          ],
+          "description": "Delegates the watch over SSH in line mode."
+        }
+      ]
     },
     {
       "path": "workspace",

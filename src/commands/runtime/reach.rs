@@ -19,14 +19,70 @@ use crate::output::runtime::ReachOutput;
 use crate::readiness_analysis::readiness_endpoint;
 use crate::{output, term};
 
+/// Port overrides for `reach`: `remote` is the service port on the compute
+/// node (`--port`), `local` the laptop-side tunnel port (`--local-port`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ReachPorts {
+    pub(crate) remote: Option<u16>,
+    pub(crate) local: Option<u16>,
+}
+
+/// The parts of a readiness URL that `reach` rewrites: everything between
+/// `scheme://` and the first `/`, `?`, or `#` is the authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReadinessUrlParts<'a> {
+    scheme: &'a str,
+    /// The authority's explicit port, if it has a valid one.
+    port: Option<u16>,
+    /// Path, query, and fragment, verbatim (possibly empty).
+    suffix: &'a str,
+}
+
+/// Splits `scheme://[userinfo@]host[:port][/path][?query][#fragment]`,
+/// accepting bracketed IPv6 hosts. Returns `None` without a `://` separator.
+fn split_readiness_url(url: &str) -> Option<ReadinessUrlParts<'_>> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, suffix) = rest.split_at(authority_end);
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host_port)| host_port);
+    let port = match host_port.strip_prefix('[') {
+        Some(bracketed) => bracketed
+            .split_once(']')
+            .and_then(|(_, after_host)| after_host.strip_prefix(':')),
+        None => host_port.rsplit_once(':').map(|(_, port)| port),
+    }
+    .and_then(|port| port.parse().ok());
+    Some(ReadinessUrlParts {
+        scheme,
+        port,
+        suffix,
+    })
+}
+
+/// Points a readiness URL at the laptop end of the tunnel: the authority
+/// becomes `127.0.0.1:<local_port>` (the compute-node host, any userinfo, and
+/// the remote port are dropped) while the scheme, path, query, and fragment
+/// are kept. A string without `://` is returned unchanged.
+fn with_local_port(url: &str, local_port: u16) -> String {
+    match split_readiness_url(url) {
+        Some(ReadinessUrlParts { scheme, suffix, .. }) => {
+            format!("{scheme}://127.0.0.1:{local_port}{suffix}")
+        }
+        None => url.to_string(),
+    }
+}
+
 pub(crate) fn reach(
     context: ResolvedContext,
     service: String,
     job_id: Option<String>,
-    port: Option<u16>,
+    ports: ReachPorts,
     open: bool,
     format: Option<OutputFormat>,
 ) -> Result<()> {
+    let port = ports.remote;
     let json = matches!(output::resolve_output_format(format), OutputFormat::Json);
     if open && json {
         bail!("reach --open cannot be combined with --format json (it runs an interactive ssh)");
@@ -71,13 +127,19 @@ pub(crate) fn reach(
                 .url
                 .clone()
                 .unwrap_or_else(|| format!("http://127.0.0.1:{}", endpoint.port));
-            (endpoint.port, url)
+            // The URL's own authority port wins: it is read correctly even
+            // when a query or fragment directly follows the port.
+            let port = split_readiness_url(&url)
+                .and_then(|parts| parts.port)
+                .unwrap_or(endpoint.port);
+            (port, url)
         }
         (None, None) => bail!(
             "service '{service}' has no TCP or HTTP readiness port to forward; pass --port <PORT>"
         ),
     };
-    let local_port = remote_port;
+    let local_port = ports.local.unwrap_or(remote_port);
+    let url = with_local_port(&url, local_port);
 
     // Compute node from tracked status; login host from settings or the host.
     let scheduler_options = SchedulerOptions {
@@ -103,9 +165,13 @@ pub(crate) fn reach(
         );
     }
 
-    let compute = compute_node.as_deref().unwrap_or("<compute-node>");
     let login = login_host.as_deref().unwrap_or("<login-node>");
-    let ssh_command = ssh_forward_command(local_port, remote_port, compute, login);
+    let ssh_command = ssh_forward_command(
+        local_port,
+        remote_port,
+        compute_node.as_deref().unwrap_or("<compute-node>"),
+        login,
+    );
 
     if json {
         let out = ReachOutput {
@@ -126,13 +192,47 @@ pub(crate) fn reach(
         return Ok(());
     }
 
+    // Without a compute node the forward cannot work; never print or run a
+    // command that still contains the `<compute-node>` placeholder.
+    let Some(compute) = compute_node.as_deref() else {
+        let mut rerun = format!(
+            "hpc-compose reach{} {} --job-id {}",
+            output::command_context_args(&context, &record.compose_file),
+            crate::shell_quote::quote_if_needed_for_display(&service),
+            record.job_id
+        );
+        if let Some(port) = ports.remote {
+            rerun.push_str(&format!(" --port {port}"));
+        }
+        if let Some(port) = ports.local {
+            rerun.push_str(&format!(" --local-port {port}"));
+        }
+        if open {
+            rerun.push_str(" --open");
+        }
+        let message = compute_node_unknown_message(
+            &record.job_id,
+            &snapshot.scheduler.state,
+            snapshot.scheduler.terminal,
+            &rerun,
+        );
+        if open {
+            bail!(message);
+        }
+        println!("{message}");
+        return Ok(());
+    };
+
     if open {
         return run_reach_forward(
             &context.binaries.ssh.value,
-            local_port,
-            remote_port,
-            compute,
-            login,
+            ReachForward {
+                local_port,
+                remote_port,
+                compute,
+                login,
+                url: &url,
+            },
         );
     }
 
@@ -147,17 +247,47 @@ pub(crate) fn reach(
     Ok(())
 }
 
-/// Runs the port-forward in the foreground (Ctrl-C to stop). Never daemonized.
-fn run_reach_forward(
-    ssh_bin: &str,
+/// Explains why `reach` has no compute node to forward to, keyed on the
+/// scheduler state, with the command to re-run once the node is known.
+fn compute_node_unknown_message(job_id: &str, state: &str, terminal: bool, rerun: &str) -> String {
+    if terminal {
+        format!(
+            "job {job_id} is no longer running (state: {state}); there is no compute node to reach"
+        )
+    } else if term::classify_scheduler_state(state) == term::SchedulerTone::Running {
+        format!(
+            "job {job_id} is running but its compute node is not reported yet (state: {state}); re-run `{rerun}` in a moment"
+        )
+    } else {
+        format!(
+            "job {job_id} is not running yet (state: {state}); waiting for node assignment, re-run `{rerun}` once it is RUNNING"
+        )
+    }
+}
+
+/// One foreground port-forward: laptop `local_port` to `compute:remote_port`
+/// through `login`, reachable at `url` once up.
+struct ReachForward<'a> {
     local_port: u16,
     remote_port: u16,
-    compute: &str,
-    login: &str,
-) -> Result<()> {
+    compute: &'a str,
+    login: &'a str,
+    url: &'a str,
+}
+
+/// Runs the port-forward in the foreground (Ctrl-C to stop). Never daemonized.
+fn run_reach_forward(ssh_bin: &str, forward: ReachForward<'_>) -> Result<()> {
+    let ReachForward {
+        local_port,
+        remote_port,
+        compute,
+        login,
+        url,
+    } = forward;
     println!(
         "forwarding 127.0.0.1:{local_port} -> {compute}:{remote_port} via {login} (Ctrl-C to stop)"
     );
+    println!("open {url} in your browser once the tunnel is up");
     let forward = format!("{local_port}:{compute}:{remote_port}");
     let mut args: Vec<&str> = vec!["-N"];
     args.extend(CONTROL_MASTER_SSH_OPTS);
@@ -177,7 +307,109 @@ fn run_reach_forward(
 
 #[cfg(test)]
 mod tests {
-    use super::ReachOutput;
+    use super::{
+        ReachOutput, ReadinessUrlParts, compute_node_unknown_message, split_readiness_url,
+        with_local_port,
+    };
+
+    #[test]
+    fn compute_node_unknown_message_never_suggests_a_placeholder_command() {
+        let rerun = "hpc-compose reach -f 'c.yaml' api --job-id 42";
+        assert_eq!(
+            compute_node_unknown_message("42", "PENDING", false, rerun),
+            "job 42 is not running yet (state: PENDING); waiting for node assignment, re-run `hpc-compose reach -f 'c.yaml' api --job-id 42` once it is RUNNING"
+        );
+        assert_eq!(
+            compute_node_unknown_message("42", "RUNNING", false, rerun),
+            "job 42 is running but its compute node is not reported yet (state: RUNNING); re-run `hpc-compose reach -f 'c.yaml' api --job-id 42` in a moment"
+        );
+        assert_eq!(
+            compute_node_unknown_message("42", "COMPLETED", true, rerun),
+            "job 42 is no longer running (state: COMPLETED); there is no compute node to reach"
+        );
+        for state in ["PENDING", "RUNNING", "unknown"] {
+            assert!(!compute_node_unknown_message("42", state, false, rerun).contains('<'));
+        }
+    }
+
+    #[test]
+    fn local_port_rewrites_the_url_authority_to_loopback() {
+        let cases = [
+            (
+                "http://127.0.0.1:8000/health",
+                18000,
+                "http://127.0.0.1:18000/health",
+            ),
+            ("http://127.0.0.1:8000", 8000, "http://127.0.0.1:8000"),
+            (
+                "http://localhost/v1:8000",
+                9000,
+                "http://127.0.0.1:9000/v1:8000",
+            ),
+            // A compute-node host never reaches the laptop-facing URL, and a
+            // query or fragment right after the port stays intact.
+            (
+                "http://worker:18000/health?ready=1",
+                18000,
+                "http://127.0.0.1:18000/health?ready=1",
+            ),
+            (
+                "http://worker:18000?ready=1",
+                19000,
+                "http://127.0.0.1:19000?ready=1",
+            ),
+            (
+                "https://gpu042:8443#/dashboard",
+                9443,
+                "https://127.0.0.1:9443#/dashboard",
+            ),
+            ("https://gpu042", 8443, "https://127.0.0.1:8443"),
+            (
+                "http://10.1.2.3:8000/v1/models?x=1#top",
+                8000,
+                "http://127.0.0.1:8000/v1/models?x=1#top",
+            ),
+            (
+                "http://[2001:db8::7]:8080/metrics",
+                18080,
+                "http://127.0.0.1:18080/metrics",
+            ),
+            (
+                "http://user:pass@node07:8000/p",
+                8000,
+                "http://127.0.0.1:8000/p",
+            ),
+            ("not a url", 9000, "not a url"),
+        ];
+        for (url, local_port, expected) in cases {
+            assert_eq!(with_local_port(url, local_port), expected, "{url}");
+        }
+    }
+
+    #[test]
+    fn readiness_url_split_reads_the_remote_port_before_query_or_fragment() {
+        let port = |url: &str| split_readiness_url(url).and_then(|parts| parts.port);
+        assert_eq!(port("http://worker:18000?ready=1"), Some(18000));
+        assert_eq!(port("http://worker:18000#ready"), Some(18000));
+        assert_eq!(port("http://worker:18000/health"), Some(18000));
+        assert_eq!(port("http://[::1]:8082/health"), Some(8082));
+        assert_eq!(port("http://user:pass@node:7000"), Some(7000));
+        // No explicit (or a malformed) port leaves the scheme default to the
+        // readiness endpoint.
+        assert_eq!(port("http://worker/health"), None);
+        assert_eq!(port("http://[2001:db8::7]/"), None);
+        assert_eq!(port("https://node.invalid:nope/health"), None);
+        assert_eq!(port("http://[::1]trailing:8083/health"), None);
+        assert_eq!(split_readiness_url("not a url"), None);
+        assert_eq!(
+            split_readiness_url("http://worker:18000?ready=1"),
+            Some(ReadinessUrlParts {
+                scheme: "http",
+                port: Some(18000),
+                suffix: "?ready=1",
+            })
+        );
+    }
 
     #[test]
     fn reach_output_preserves_exact_pretty_json_bytes() {

@@ -1,37 +1,340 @@
-use std::cell::RefCell;
-use std::collections::HashMap;
+//! Live progress rendering on stderr.
+//!
+//! Every renderer resolves one [`ProgressMode`]:
+//!
+//! - `Hidden` for `--quiet` and `--format json`;
+//! - `Plain` when stderr is not an interactive terminal, `TERM` is unset or
+//!   `dumb`, `CI` is set, or `NO_COLOR` is set: stable `[run]`/`[done]` lines
+//!   (which CI logs and integration tests rely on) plus periodic heartbeats so
+//!   a long silent phase never looks hung;
+//! - `Spinner` otherwise: braille (UTF-8) or `|/-\` (ASCII) spinners with a live
+//!   compact elapsed column pinned to the right edge.
+//!
+//! A spinner whose indicatif draw target turns out hidden is demoted to `Plain`,
+//! so progress never silently disappears.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::fmt;
 use std::io::{self, IsTerminal, Write};
 use std::time::{Duration, Instant};
 
+use hpc_compose::job::{
+    JobState, QueueWaitReporter, QueueWaitUpdate, SchedulerStatus, queue_diagnostic_lines,
+    scheduler_source_label, translate_pending_reason,
+};
+use hpc_compose::planner::ImageSource;
 use hpc_compose::prepare::{ArtifactAction, PrepareReporter, PrepareSummary};
 use hpc_compose::runtime_plan::RuntimePlan;
-use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
+use hpc_compose::spec::RuntimeBackend;
+use indicatif::{MultiProgress, ProgressBar, ProgressState, ProgressStyle};
 
 use crate::memory::format_binary_bytes;
-use crate::term;
+use crate::term::StyleContext;
 
+/// How progress is rendered for one command invocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProgressMode {
+pub(crate) enum ProgressMode {
+    /// No progress output at all (`--quiet`, `--format json`).
     Hidden,
+    /// Line-oriented `[run]`/`[done]` output plus heartbeats.
     Plain,
+    /// Animated spinners with live elapsed time.
     Spinner,
 }
 
+/// Pure progress-mode policy. `term`, `ci`, and `no_color` are the raw values
+/// of `TERM`, `CI`, and `NO_COLOR`; `CI` and `NO_COLOR` count only when set to
+/// a non-empty value (per <https://no-color.org/>).
+#[must_use]
+pub(crate) fn resolve_progress_mode(
+    enabled: bool,
+    stderr_is_tty: bool,
+    term: Option<&str>,
+    ci: Option<&str>,
+    no_color: Option<&str>,
+) -> ProgressMode {
+    let set = |value: Option<&str>| value.is_some_and(|value| !value.is_empty());
+    if !enabled {
+        ProgressMode::Hidden
+    } else if !stderr_is_tty
+        || term.is_none_or(|term| term.is_empty() || term == "dumb")
+        || set(ci)
+        || set(no_color)
+    {
+        ProgressMode::Plain
+    } else {
+        ProgressMode::Spinner
+    }
+}
+
+fn detect_progress_mode(enabled: bool) -> ProgressMode {
+    let var = |name: &str| std::env::var(name).ok();
+    resolve_progress_mode(
+        enabled,
+        io::stderr().is_terminal(),
+        var("TERM").as_deref(),
+        var("CI").as_deref(),
+        var("NO_COLOR").as_deref(),
+    )
+}
+
+/// Position of a step inside a [`PipelineStepper`] (`[index/total]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StepIndex {
+    index: usize,
+    total: usize,
+}
+
+fn step_prefix(step: Option<StepIndex>) -> String {
+    step.map(|step| format!("[{}/{}] ", step.index, step.total))
+        .unwrap_or_default()
+}
+
+// --- spinner styling ------------------------------------------------------
+
+/// UTF-8 braille spinner frames; the trailing blank is indicatif's "finished"
+/// frame.
+const UTF8_TICKS: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", " "];
+const ASCII_TICKS: &[&str] = &["|", "/", "-", "\\", " "];
+const UTF8_TICK_INTERVAL: Duration = Duration::from_millis(120);
+const ASCII_TICK_INTERVAL: Duration = Duration::from_millis(150);
+
+fn tick_interval(style: &StyleContext) -> Duration {
+    if style.unicode() {
+        UTF8_TICK_INTERVAL
+    } else {
+        ASCII_TICK_INTERVAL
+    }
+}
+
+/// Whole-second elapsed time for live spinners (`14s`, `2m05s`, `1h02m`).
+/// Sub-second precision is deliberately dropped so the column does not jitter.
+fn format_elapsed_compact(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    if seconds >= 3_600 {
+        format!("{}h{:02}m", seconds / 3_600, (seconds % 3_600) / 60)
+    } else if seconds >= 60 {
+        format!("{}m{:02}s", seconds / 60, seconds % 60)
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+fn elapsed_compact_key(state: &ProgressState, writer: &mut dyn fmt::Write) {
+    let _ = writer.write_str(&format_elapsed_compact(state.elapsed()));
+}
+
+/// Builds a spinner style with the stream's glyph set and the custom
+/// `elapsed_compact` key. `colored` and `plain` are the same layout with and
+/// without style directives.
+fn spinner_style(style: &StyleContext, colored: &str, plain: &str) -> ProgressStyle {
+    let template = if style.color() { colored } else { plain };
+    let ticks = if style.unicode() {
+        UTF8_TICKS
+    } else {
+        ASCII_TICKS
+    };
+    ProgressStyle::with_template(template)
+        .unwrap_or_else(|_| ProgressStyle::default_spinner())
+        .tick_strings(ticks)
+        .with_key("elapsed_compact", elapsed_compact_key)
+}
+
+/// One-line step spinner: the message absorbs width changes (`wide_msg`) so the
+/// elapsed column stays visible on an 80-column terminal.
+fn step_style(style: &StyleContext) -> ProgressStyle {
+    spinner_style(
+        style,
+        "{spinner:.cyan} {prefix:.dim}{wide_msg} {elapsed_compact:.dim}",
+        "{spinner} {prefix}{wide_msg} {elapsed_compact}",
+    )
+}
+
+/// Creates a steady-ticking spinner, or `None` when indicatif would draw
+/// nothing (a hidden target), in which case callers fall back to plain lines.
+fn new_step_spinner(
+    style: &StyleContext,
+    step: Option<StepIndex>,
+    message: &str,
+) -> Option<ProgressBar> {
+    let pb = ProgressBar::new_spinner();
+    if pb.is_hidden() {
+        return None;
+    }
+    pb.set_style(step_style(style));
+    pb.set_prefix(step_prefix(step));
+    pb.set_message(message.to_string());
+    pb.enable_steady_tick(tick_interval(style));
+    Some(pb)
+}
+
+// --- completion lines -----------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Done,
+    Failed,
+    Checked,
+}
+
+/// Formats a step completion line. Plain mode keeps the bracketed badges that
+/// CI logs and tests parse (`[done] message (1.2s)`); spinner mode uses the
+/// stream's state glyph and the step counter (`✓ [3/5] message 1.2s`).
+fn completion_line(
+    style: &StyleContext,
+    mode: ProgressMode,
+    outcome: Outcome,
+    step: Option<StepIndex>,
+    message: &str,
+    elapsed: Duration,
+) -> String {
+    let elapsed = format_elapsed(elapsed);
+    if mode == ProgressMode::Spinner {
+        let glyph = match outcome {
+            Outcome::Done => style.success(style.glyph_ok()),
+            Outcome::Failed => style.danger(style.glyph_fail()),
+            Outcome::Checked => style.info(style.glyph_ok()),
+        };
+        format!(
+            "{glyph} {}{message} {}",
+            style.muted(&step_prefix(step)),
+            style.muted(&format!("({elapsed})"))
+        )
+    } else {
+        let badge = match outcome {
+            Outcome::Done => style.badge_done(),
+            Outcome::Failed => style.badge_fail(),
+            Outcome::Checked => style.badge_checked(),
+        };
+        format!("[{badge}] {message} ({elapsed})")
+    }
+}
+
+fn write_stderr_line(line: &str) {
+    let mut stderr = io::stderr();
+    let _ = writeln!(stderr, "{line}");
+    let _ = stderr.flush();
+}
+
+fn write_plain_start(style: &StyleContext, message: &str) {
+    write_stderr_line(&format!("[{}] {message}", style.badge_run()));
+}
+
+fn format_elapsed(duration: Duration) -> String {
+    if duration.as_secs() >= 60 {
+        let total_seconds = duration.as_secs();
+        let minutes = total_seconds / 60;
+        let seconds = total_seconds % 60;
+        format!("{minutes}m{seconds:02}s")
+    } else if duration.as_secs() >= 1 {
+        format!("{:.1}s", duration.as_secs_f64())
+    } else {
+        format!("{}ms", duration.as_millis())
+    }
+}
+
+// --- heartbeats -----------------------------------------------------------
+
+/// Plain-mode heartbeat cadence: the first beat after 30 s, then every minute
+/// up to ten minutes, then every five minutes. Quiet enough for CI logs, but a
+/// long import or queue wait never goes silent.
+fn next_heartbeat(previous: Option<Duration>) -> Duration {
+    match previous {
+        None => Duration::from_secs(30),
+        Some(previous) if previous < Duration::from_secs(600) => previous + Duration::from_secs(60),
+        Some(previous) => previous + Duration::from_secs(300),
+    }
+}
+
+/// Internal test hook: a fixed heartbeat interval in milliseconds, so
+/// fake-scheduler integration tests can observe heartbeats without waiting
+/// for the production 30 s first beat.
+fn heartbeat_interval_override() -> Option<Duration> {
+    std::env::var("HPC_COMPOSE_INTERNAL_HEARTBEAT_MS")
+        .ok()
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .map(Duration::from_millis)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Heartbeat {
+    started: Instant,
+    /// Elapsed time at which the previous heartbeat was actually emitted.
+    last: Option<Duration>,
+    fixed_interval: Option<Duration>,
+}
+
+impl Heartbeat {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            last: None,
+            fixed_interval: heartbeat_interval_override(),
+        }
+    }
+
+    /// Returns the elapsed time when a heartbeat is due at `now`. The next
+    /// heartbeat is scheduled one interval after this emission rather than
+    /// after the previous due time, so polls resuming after a long pause emit
+    /// one heartbeat instead of a catch-up burst.
+    fn due(&mut self, now: Instant) -> Option<Duration> {
+        let elapsed = now.saturating_duration_since(self.started);
+        let next = match self.fixed_interval {
+            Some(interval) => self.last.unwrap_or_default() + interval,
+            None => next_heartbeat(self.last),
+        };
+        if elapsed < next {
+            return None;
+        }
+        self.last = Some(elapsed);
+        Some(elapsed)
+    }
+}
+
+// --- single steps ---------------------------------------------------------
+
+/// Factory for single-line progress steps (`[run]` ... `[done]`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ProgressReporter {
     mode: ProgressMode,
+    step: Option<StepIndex>,
 }
 
 impl ProgressReporter {
     #[must_use]
     pub(crate) fn new(enabled: bool) -> Self {
-        let mode = progress_mode(enabled, io::stderr().is_terminal());
-        Self { mode }
+        Self {
+            mode: detect_progress_mode(enabled),
+            step: None,
+        }
+    }
+
+    /// Tags every step started from this reporter with a pipeline position.
+    #[must_use]
+    pub(crate) fn with_step(mut self, step: Option<StepIndex>) -> Self {
+        self.step = step;
+        self
+    }
+
+    /// Whether any progress output is produced.
+    #[must_use]
+    pub(crate) fn enabled(&self) -> bool {
+        self.mode != ProgressMode::Hidden
+    }
+
+    /// Whether progress would animate on an interactive terminal (as opposed
+    /// to plain lines or nothing), for callers that hand the terminal to a
+    /// child tool's own progress display.
+    #[must_use]
+    pub(crate) fn interactive(enabled: bool) -> bool {
+        detect_progress_mode(enabled) == ProgressMode::Spinner
     }
 
     #[must_use]
     pub(crate) fn start(self, message: impl Into<String>) -> ProgressStep {
-        ProgressStep::new(self.mode, message.into())
+        ProgressStep::new(self.mode, self.step, message.into())
     }
 
     pub(crate) fn run_result<T, E>(
@@ -76,18 +379,12 @@ impl ProgressReporter {
     }
 }
 
-fn progress_mode(enabled: bool, stderr_is_terminal: bool) -> ProgressMode {
-    if !enabled {
-        ProgressMode::Hidden
-    } else if stderr_is_terminal {
-        ProgressMode::Spinner
-    } else {
-        ProgressMode::Plain
-    }
-}
-
+/// One running step. Spinner mode animates it; plain mode prints `[run]` now
+/// and `[done]`/`[fail]` on completion.
 pub(crate) struct ProgressStep {
     mode: ProgressMode,
+    step: Option<StepIndex>,
+    style: StyleContext,
     message: String,
     started_at: Instant,
     pb: Option<ProgressBar>,
@@ -95,27 +392,26 @@ pub(crate) struct ProgressStep {
 }
 
 impl ProgressStep {
-    fn new(mode: ProgressMode, message: String) -> Self {
-        let pb = match mode {
-            ProgressMode::Hidden => None,
+    fn new(mode: ProgressMode, step: Option<StepIndex>, message: String) -> Self {
+        let style = StyleContext::stderr();
+        let (mode, pb) = match mode {
+            ProgressMode::Hidden => (mode, None),
             ProgressMode::Plain => {
-                write_plain_start(&message);
-                None
+                write_plain_start(&style, &message);
+                (mode, None)
             }
-            ProgressMode::Spinner => {
-                let pb = ProgressBar::new_spinner();
-                pb.set_style(
-                    ProgressStyle::with_template("{spinner} {msg}")
-                        .unwrap_or_else(|_| ProgressStyle::default_spinner()),
-                );
-                pb.set_message(message.clone());
-                pb.enable_steady_tick(Duration::from_millis(100));
-                Some(pb)
-            }
+            ProgressMode::Spinner => match new_step_spinner(&style, step, &message) {
+                Some(pb) => (mode, Some(pb)),
+                None => {
+                    write_plain_start(&style, &message);
+                    (ProgressMode::Plain, None)
+                }
+            },
         };
-
         Self {
             mode,
+            step,
+            style,
             message,
             started_at: Instant::now(),
             pb,
@@ -123,60 +419,65 @@ impl ProgressStep {
         }
     }
 
-    pub(crate) fn finish(mut self) {
-        self.complete(true);
-    }
-
-    pub(crate) fn fail(mut self) {
-        self.complete(false);
-    }
-
-    pub(crate) fn checked(mut self) {
-        self.complete_checked();
-    }
-
-    fn complete(&mut self, success: bool) {
-        if self.finished {
-            return;
+    /// Replaces the live message (spinner mode only; plain mode stays quiet).
+    pub(crate) fn set_message(&self, message: impl Into<String>) {
+        if let Some(pb) = &self.pb {
+            pb.set_message(message.into());
         }
+    }
 
+    /// Prints a persistent line under the running step (above the spinner in
+    /// spinner mode).
+    pub(crate) fn println(&self, line: &str) {
+        match (&self.pb, self.mode) {
+            (_, ProgressMode::Hidden) => {}
+            (Some(pb), _) => pb.println(line),
+            (None, _) => write_stderr_line(line),
+        }
+    }
+
+    /// Prints a persistent, muted `note:` line under the running step.
+    pub(crate) fn note(&self, message: &str) {
+        self.println(&self.style.muted(&format!("    note: {message}")));
+    }
+
+    pub(crate) fn finish(mut self) {
+        self.complete(Outcome::Done);
+    }
+
+    /// Removes the step without a completion line (the caller reports the
+    /// outcome itself).
+    pub(crate) fn clear(mut self) {
         if let Some(pb) = self.pb.take() {
             pb.finish_and_clear();
         }
-
-        let elapsed = format_elapsed(self.started_at.elapsed());
-
-        match self.mode {
-            ProgressMode::Hidden => {}
-            ProgressMode::Plain => {
-                write_plain_complete(success, &self.message, &elapsed);
-            }
-            ProgressMode::Spinner => {
-                write_spinner_complete(success, &self.message, &elapsed);
-            }
-        }
-
         self.finished = true;
     }
 
-    fn complete_checked(&mut self) {
+    pub(crate) fn fail(mut self) {
+        self.complete(Outcome::Failed);
+    }
+
+    pub(crate) fn checked(mut self) {
+        self.complete(Outcome::Checked);
+    }
+
+    fn complete(&mut self, outcome: Outcome) {
         if self.finished {
             return;
         }
-
         if let Some(pb) = self.pb.take() {
             pb.finish_and_clear();
         }
-
-        let elapsed = format_elapsed(self.started_at.elapsed());
-        match self.mode {
-            ProgressMode::Hidden => {}
-            ProgressMode::Plain | ProgressMode::Spinner => {
-                let state = term::styled_state_checked_stderr();
-                let mut stderr = io::stderr();
-                let _ = writeln!(stderr, "[{state}] {} ({elapsed})", self.message);
-                let _ = stderr.flush();
-            }
+        if self.mode != ProgressMode::Hidden {
+            write_stderr_line(&completion_line(
+                &self.style,
+                self.mode,
+                outcome,
+                self.step,
+                &self.message,
+                self.started_at.elapsed(),
+            ));
         }
         self.finished = true;
     }
@@ -190,269 +491,198 @@ impl Drop for ProgressStep {
     }
 }
 
-fn write_plain_start(message: &str) {
-    let state = term::styled_state_run_stderr();
-    let mut stderr = io::stderr();
-    let _ = writeln!(stderr, "[{state}] {message}");
-    let _ = stderr.flush();
+// --- pipeline stepper -----------------------------------------------------
+
+/// Numbers the phases of a multi-step command (`[2/5]`) and prints a dim
+/// one-line overview (`preflight → prepare (2 images) → render → submit`) so a
+/// user can always tell how far along the command is.
+#[derive(Debug, Clone)]
+pub(crate) struct PipelineStepper {
+    mode: ProgressMode,
+    steps: Vec<(&'static str, String)>,
 }
 
-fn write_plain_complete(success: bool, message: &str, elapsed: &str) {
-    let state = if success {
-        term::styled_state_done_stderr()
-    } else {
-        term::styled_state_fail_stderr()
-    };
-    let mut stderr = io::stderr();
-    let _ = writeln!(stderr, "[{state}] {message} ({elapsed})");
-    let _ = stderr.flush();
-}
+impl PipelineStepper {
+    /// `steps` pairs a stable lookup key with its display label.
+    #[must_use]
+    pub(crate) fn new(enabled: bool, steps: Vec<(&'static str, String)>) -> Self {
+        Self {
+            mode: detect_progress_mode(enabled),
+            steps,
+        }
+    }
 
-fn write_spinner_complete(success: bool, message: &str, elapsed: &str) {
-    let state = if success {
-        term::styled_state_done_stderr()
-    } else {
-        term::styled_state_fail_stderr()
-    };
-    let mut stderr = io::stderr();
-    let _ = writeln!(stderr, "[{state}] {message} ({elapsed})");
-    let _ = stderr.flush();
-}
+    /// The `[index/total]` position of `key`, or `None` when it is not a step
+    /// or progress is hidden.
+    #[must_use]
+    pub(crate) fn step(&self, key: &str) -> Option<StepIndex> {
+        if self.mode == ProgressMode::Hidden {
+            return None;
+        }
+        self.steps
+            .iter()
+            .position(|(step_key, _)| *step_key == key)
+            .map(|position| StepIndex {
+                index: position + 1,
+                total: self.steps.len(),
+            })
+    }
 
-fn format_elapsed(duration: Duration) -> String {
-    if duration.as_secs() >= 60 {
-        let total_seconds = duration.as_secs();
-        let minutes = total_seconds / 60;
-        let seconds = total_seconds % 60;
-        format!("{minutes}m{seconds:02}s")
-    } else if duration.as_secs() >= 1 {
-        format!("{:.1}s", duration.as_secs_f64())
-    } else {
-        format!("{}ms", duration.as_millis())
+    /// The dim overview line, e.g. `preflight → prepare → render → submit`.
+    #[must_use]
+    fn overview(&self, style: &StyleContext) -> String {
+        let arrow = format!(" {} ", style.glyph_arrow());
+        let labels = self
+            .steps
+            .iter()
+            .map(|(_, label)| label.as_str())
+            .collect::<Vec<_>>();
+        style.muted(&labels.join(&arrow))
+    }
+
+    /// Prints the overview once on stderr (nothing when progress is hidden).
+    pub(crate) fn print_overview(&self) {
+        if self.mode != ProgressMode::Hidden && self.steps.len() > 1 {
+            write_stderr_line(&self.overview(&StyleContext::stderr()));
+        }
     }
 }
 
-/// Live per-service progress for the prepare step. Owns the whole prepare
-/// display (header line + one bar per service) and acts as the [`PrepareReporter`]
-/// the library streams sub-progress into. On a non-terminal/quiet target it
-/// falls back to plain `[run]`/`[done]` lines (plus coarse phase transitions),
-/// so CI logs and `--format json` stay clean.
-pub(crate) struct PrepareProgress {
-    mode: ProgressMode,
-    #[allow(dead_code)]
-    multi: Option<MultiProgress>,
-    header: Option<ProgressBar>,
-    bars: RefCell<HashMap<String, ServiceBar>>,
+// --- prepare --------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServiceState {
+    Waiting,
+    Active,
+    Built,
+    Cached,
+    Failed,
 }
 
-struct ServiceBar {
+struct ServiceProgress {
     name: String,
-    bar: ProgressBar,
+    bar: Option<ProgressBar>,
     phase: String,
     line: String,
     bytes: u64,
-    phase_started: Instant,
+    started: Option<Instant>,
+    ended: Option<Instant>,
+    state: ServiceState,
+    heartbeat: Heartbeat,
 }
 
-impl ServiceBar {
-    fn render(&self) {
-        self.bar.set_message(service_bar_message(
-            &self.name,
-            &self.phase,
-            &self.line,
-            self.bytes,
-            self.phase_started.elapsed(),
-        ));
+impl ServiceProgress {
+    fn elapsed(&self) -> Option<Duration> {
+        let started = self.started?;
+        Some(
+            self.ended
+                .unwrap_or_else(Instant::now)
+                .saturating_duration_since(started),
+        )
     }
 }
 
-/// Builds a per-service progress bar message. Split out as a pure function so the
-/// phase/output/bytes/elapsed formatting can be unit-tested without a live
-/// indicatif bar. `elapsed` is the time spent in the current phase, surfaced live
-/// during streaming so a long-running import/extract does not look stuck.
+/// Columns a service row spends outside its message: the 4-space indent, the
+/// 14-wide name column, two separating spaces, and the 6-wide elapsed column.
+const SERVICE_ROW_OVERHEAD: usize = 4 + 14 + 1 + 1 + 6;
+
+/// The message budget of a service row on a terminal `width` columns wide.
+fn service_message_budget(width: usize) -> usize {
+    width.saturating_sub(SERVICE_ROW_OVERHEAD)
+}
+
+/// Builds a per-service progress message: `{phase} · {bytes} · {line}`.
+/// Elapsed time is not part of the message; it is rendered by the bar's own
+/// right-aligned `elapsed_compact` column. When `budget` is set, the whole
+/// message fits in it: the streamed tool line is dropped first, the phase
+/// shortened next and then dropped, so the byte count is the last field to
+/// lose space on a narrow terminal.
 fn service_bar_message(
-    name: &str,
+    style: &StyleContext,
     phase: &str,
     line: &str,
     bytes: u64,
-    elapsed: Duration,
+    budget: Option<usize>,
 ) -> String {
-    let mut message = if phase.is_empty() {
-        format!("{name} ...")
-    } else {
-        format!("{name}: {phase}")
-    };
+    use unicode_width::UnicodeWidthStr;
+
+    let separator = format!(" {} ", style.glyph_separator());
+    let phase = if phase.is_empty() { "waiting" } else { phase };
+    let bytes = (bytes > 0).then(|| format!("{} written", format_binary_bytes(bytes)));
+    let join = |parts: &[&str]| parts.join(&separator);
+    let mut parts = vec![phase];
+    if let Some(bytes) = bytes.as_deref() {
+        parts.push(bytes);
+    }
+    let without_line = join(&parts);
     if !line.is_empty() {
-        message.push_str(" — ");
-        message.push_str(line);
+        parts.push(line);
     }
-    if bytes > 0 {
-        message.push_str(&format!(" ({} written)", format_binary_bytes(bytes)));
+    let full = join(&parts);
+    let Some(budget) = budget else {
+        return full;
+    };
+    if full.width() <= budget {
+        return full;
     }
-    if !phase.is_empty() {
-        message.push_str(&format!(" [{}]", format_elapsed(elapsed)));
+    if without_line.width() <= budget {
+        let room = budget.saturating_sub(without_line.width() + separator.width());
+        return if room >= 8 {
+            format!(
+                "{without_line}{separator}{}",
+                truncate_to_width(style, line, room)
+            )
+        } else {
+            without_line
+        };
     }
-    message
-}
-
-impl PrepareProgress {
-    pub(crate) fn new(plan: &RuntimePlan, enabled: bool) -> Self {
-        let mut mode = progress_mode(enabled, io::stderr().is_terminal());
-        // In verbose mode the library streams raw tool output straight through, so
-        // demote the spinner to plain phase lines to avoid fighting that output.
-        if mode == ProgressMode::Spinner && hpc_compose::prepare::prepare_verbose_enabled() {
-            mode = ProgressMode::Plain;
-        }
-        if mode != ProgressMode::Spinner {
-            return Self {
-                mode,
-                multi: None,
-                header: None,
-                bars: RefCell::new(HashMap::new()),
-            };
-        }
-        let multi = MultiProgress::new();
-        let header_style = ProgressStyle::with_template("{spinner} {msg}")
-            .unwrap_or_else(|_| ProgressStyle::default_spinner());
-        let header = multi.add(ProgressBar::new_spinner());
-        header.set_style(header_style);
-        let style = ProgressStyle::with_template("    {wide_msg}")
-            .unwrap_or_else(|_| ProgressStyle::default_bar());
-        let mut bars = HashMap::new();
-        for svc in &plan.ordered_services {
-            let bar = multi.add(ProgressBar::new_spinner());
-            bar.set_style(style.clone());
-            bar.set_message(format!("{} ...", svc.name));
-            bar.enable_steady_tick(Duration::from_millis(120));
-            bars.insert(
-                svc.name.clone(),
-                ServiceBar {
-                    name: svc.name.clone(),
-                    bar,
-                    phase: String::new(),
-                    line: String::new(),
-                    bytes: 0,
-                    phase_started: Instant::now(),
-                },
-            );
-        }
-        Self {
-            mode,
-            multi: Some(multi),
-            header: Some(header),
-            bars: RefCell::new(bars),
-        }
-    }
-
-    /// Runs the prepare operation, owning the surrounding `[run]`/`[done]`
-    /// timing line so it does not contend with the per-service bars.
-    pub(crate) fn run<T, E>(
-        &self,
-        message: impl AsRef<str>,
-        operation: impl FnOnce() -> Result<T, E>,
-    ) -> Result<T, E> {
-        let message = message.as_ref();
-        let started = Instant::now();
-        match self.mode {
-            ProgressMode::Hidden => {}
-            ProgressMode::Plain => write_plain_start(message),
-            ProgressMode::Spinner => {
-                if let Some(header) = &self.header {
-                    header.set_message(message.to_string());
-                    header.enable_steady_tick(Duration::from_millis(120));
-                }
-            }
-        }
-        let result = operation();
-        let elapsed = format_elapsed(started.elapsed());
-        if let Some(header) = &self.header {
-            header.finish_and_clear();
-        }
-        match self.mode {
-            ProgressMode::Hidden => {}
-            ProgressMode::Plain => write_plain_complete(result.is_ok(), message, &elapsed),
-            ProgressMode::Spinner => {
-                // Clear the live service bars before the raw completion write, so
-                // it is not appended onto a still-active bar (which corrupts
-                // indicatif's line accounting and erases the completion line).
-                for service_bar in self.bars.borrow().values() {
-                    service_bar.bar.finish_and_clear();
-                }
-                write_spinner_complete(result.is_ok(), message, &elapsed);
-            }
-        }
-        result
-    }
-
-    pub(crate) fn finish_from_summary(&self, summary: &PrepareSummary) {
-        let bars = self.bars.borrow();
-        for svc in &summary.services {
-            if let Some(service_bar) = bars.get(&svc.service_name) {
-                let action_label = match svc.runtime_image.action {
-                    ArtifactAction::Present => "present",
-                    ArtifactAction::Reused => "reused",
-                    ArtifactAction::Built => "built",
-                };
-                service_bar
-                    .bar
-                    .set_message(format!("{} {}", svc.service_name, action_label));
-                service_bar.bar.finish_and_clear();
-            }
-        }
+    let Some(bytes) = bytes else {
+        return truncate_to_width(style, phase, budget);
+    };
+    // `without_line` overflows, so the phase cannot fit whole beside the bytes.
+    // Keep a shortened phase only while at least one of its columns survives
+    // next to the ellipsis; otherwise show the byte count alone.
+    let phase_budget = budget.saturating_sub(bytes.width() + separator.width());
+    if phase_budget > style.glyph_ellipsis().width() {
+        let phase = truncate_to_width(style, phase, phase_budget);
+        format!("{phase}{separator}{bytes}")
+    } else {
+        truncate_to_width(style, &bytes, budget)
     }
 }
 
-impl Drop for PrepareProgress {
-    fn drop(&mut self) {
-        for service_bar in self.bars.borrow().values() {
-            service_bar.bar.finish_and_clear();
-        }
-        if let Some(header) = &self.header {
-            header.finish_and_clear();
-        }
+/// Truncates `text` to at most `width` display columns, marking the cut. The
+/// result is never wider than `width`, even when `width` is narrower than the
+/// ellipsis itself.
+fn truncate_to_width(style: &StyleContext, text: &str, width: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
+
+    if text.width() <= width {
+        return text.to_string();
     }
+    let ellipsis = style.glyph_ellipsis();
+    if width < ellipsis.width() {
+        return take_columns(ellipsis, width);
+    }
+    let mut out = take_columns(text, width - ellipsis.width());
+    out.push_str(ellipsis);
+    out
 }
 
-impl PrepareReporter for PrepareProgress {
-    fn step_started(&self, service: &str, phase: &str) {
-        match self.mode {
-            ProgressMode::Spinner => {
-                if let Some(service_bar) = self.bars.borrow_mut().get_mut(service) {
-                    service_bar.phase = phase.to_string();
-                    service_bar.line.clear();
-                    service_bar.bytes = 0;
-                    service_bar.phase_started = Instant::now();
-                    service_bar.render();
-                }
-            }
-            ProgressMode::Plain => {
-                let mut stderr = io::stderr();
-                let _ = writeln!(stderr, "    {service}: {phase}");
-                let _ = stderr.flush();
-            }
-            ProgressMode::Hidden => {}
-        }
-    }
+/// The longest prefix of `text` at most `width` display columns wide, measured
+/// the same way as the whole-string width checks above.
+fn take_columns(text: &str, width: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
 
-    fn step_output(&self, service: &str, line: &str) {
-        if self.mode != ProgressMode::Spinner {
-            return;
-        }
-        if let Some(service_bar) = self.bars.borrow_mut().get_mut(service) {
-            service_bar.line = truncate_line(line);
-            service_bar.render();
-        }
-    }
-
-    fn step_bytes(&self, service: &str, bytes: u64) {
-        if self.mode != ProgressMode::Spinner {
-            return;
-        }
-        if let Some(service_bar) = self.bars.borrow_mut().get_mut(service) {
-            service_bar.bytes = bytes;
-            service_bar.render();
+    let mut out = String::new();
+    for ch in text.chars() {
+        out.push(ch);
+        if out.width() > width {
+            out.pop();
+            break;
         }
     }
+    out
 }
 
 fn truncate_line(line: &str) -> String {
@@ -464,47 +694,1164 @@ fn truncate_line(line: &str) -> String {
     format!("{truncated}…")
 }
 
+/// Whether a service needs image work (and therefore a progress row): remote
+/// images are imported and prepared images are built; local images and the host
+/// backend need nothing.
+fn service_needs_image_work(plan: &RuntimePlan, index: usize) -> bool {
+    let service = &plan.ordered_services[index];
+    plan.runtime.backend != RuntimeBackend::Host
+        && (service.prepare.is_some() || matches!(service.source, ImageSource::Remote(_)))
+}
+
+/// Number of services whose images the prepare step imports or builds.
+#[must_use]
+pub(crate) fn image_work_count(plan: &RuntimePlan) -> usize {
+    (0..plan.ordered_services.len())
+        .filter(|index| service_needs_image_work(plan, *index))
+        .count()
+}
+
+/// Live per-service progress for the prepare step. Owns the whole prepare
+/// display (header line plus one row per image) and is the [`PrepareReporter`]
+/// the library streams sub-progress into. Finished services leave a persistent
+/// `✓ name built (elapsed)` / `◐ name cached` line; plain mode prints the same
+/// facts as `[done]`/`[cached]` lines plus heartbeats during long phases.
+pub(crate) struct PrepareProgress {
+    mode: ProgressMode,
+    step: Option<StepIndex>,
+    style: StyleContext,
+    multi: Option<MultiProgress>,
+    header: Option<ProgressBar>,
+    services: RefCell<Vec<ServiceProgress>>,
+    active: Cell<Option<usize>>,
+    notices: RefCell<HashSet<String>>,
+}
+
+impl PrepareProgress {
+    pub(crate) fn new(plan: &RuntimePlan, enabled: bool) -> Self {
+        Self::new_with_step(plan, enabled, None)
+    }
+
+    pub(crate) fn new_with_step(
+        plan: &RuntimePlan,
+        enabled: bool,
+        step: Option<StepIndex>,
+    ) -> Self {
+        let mut mode = detect_progress_mode(enabled);
+        // In verbose mode the library streams raw tool output straight through, so
+        // demote the spinner to plain phase lines to avoid fighting that output.
+        if mode == ProgressMode::Spinner && hpc_compose::prepare::prepare_verbose_enabled() {
+            mode = ProgressMode::Plain;
+        }
+        let style = StyleContext::stderr();
+        let services = (0..plan.ordered_services.len())
+            .filter(|index| service_needs_image_work(plan, *index))
+            .map(|index| ServiceProgress {
+                name: plan.ordered_services[index].name.clone(),
+                bar: None,
+                phase: String::new(),
+                line: String::new(),
+                bytes: 0,
+                started: None,
+                ended: None,
+                state: ServiceState::Waiting,
+                heartbeat: Heartbeat::new(),
+            })
+            .collect::<Vec<_>>();
+        let mut progress = Self {
+            mode,
+            step,
+            style,
+            multi: None,
+            header: None,
+            services: RefCell::new(services),
+            active: Cell::new(None),
+            notices: RefCell::new(HashSet::new()),
+        };
+        if mode == ProgressMode::Spinner && !progress.attach_spinners() {
+            progress.mode = ProgressMode::Plain;
+        }
+        progress
+    }
+
+    /// Creates the header and one idle row per image. Returns `false` when the
+    /// draw target is hidden so the caller can fall back to plain lines.
+    fn attach_spinners(&mut self) -> bool {
+        let multi = MultiProgress::new();
+        if multi.is_hidden() {
+            return false;
+        }
+        let total = self.services.borrow().len() as u64;
+        let header = multi.add(ProgressBar::new(total));
+        header.set_style(if total > 0 {
+            spinner_style(
+                &self.style,
+                "{spinner:.cyan} {prefix:.dim}{msg} {pos}/{len} images {elapsed_compact:.dim}",
+                "{spinner} {prefix}{msg} {pos}/{len} images {elapsed_compact}",
+            )
+        } else {
+            step_style(&self.style)
+        });
+        header.set_prefix(step_prefix(self.step));
+        if header.is_hidden() {
+            return false;
+        }
+        let idle = spinner_style(
+            &self.style,
+            "    {prefix:<14.bold} {wide_msg}",
+            "    {prefix:<14} {wide_msg}",
+        );
+        for service in self.services.borrow_mut().iter_mut() {
+            let bar = multi.add(ProgressBar::new_spinner());
+            bar.set_style(idle.clone());
+            bar.set_prefix(service.name.clone());
+            bar.set_message(self.style.muted("waiting"));
+            service.bar = Some(bar);
+        }
+        self.multi = Some(multi);
+        self.header = Some(header);
+        true
+    }
+
+    fn active_row_style(&self) -> ProgressStyle {
+        spinner_style(
+            &self.style,
+            "    {prefix:<14.bold} {wide_msg} {elapsed_compact:>6.dim}",
+            "    {prefix:<14} {wide_msg} {elapsed_compact:>6}",
+        )
+    }
+
+    fn message_budget(&self) -> Option<usize> {
+        self.style.max_width().map(service_message_budget)
+    }
+
+    fn index_of(&self, service: &str) -> Option<usize> {
+        self.services
+            .borrow()
+            .iter()
+            .position(|progress| progress.name == service)
+    }
+
+    fn render_row(&self, index: usize) {
+        let services = self.services.borrow();
+        let service = &services[index];
+        if let Some(bar) = &service.bar {
+            bar.set_message(service_bar_message(
+                &self.style,
+                &service.phase,
+                &service.line,
+                service.bytes,
+                self.message_budget(),
+            ));
+        }
+    }
+
+    /// The persistent line for a finished service, or `None` while it runs.
+    fn finished_line(&self, service: &ServiceProgress) -> Option<String> {
+        let elapsed = service
+            .elapsed()
+            .map(|elapsed| format!(" ({})", format_elapsed(elapsed)))
+            .unwrap_or_default();
+        let style = &self.style;
+        let line = match (self.mode, service.state) {
+            (ProgressMode::Spinner, ServiceState::Built) => format!(
+                "    {} {} built{}",
+                style.success(style.glyph_ok()),
+                service.name,
+                style.muted(&elapsed)
+            ),
+            (ProgressMode::Spinner, ServiceState::Cached) => format!(
+                "    {} {} cached",
+                style.info(style.glyph_cached()),
+                service.name
+            ),
+            (ProgressMode::Spinner, ServiceState::Failed) => format!(
+                "    {} {} failed{}",
+                style.danger(style.glyph_fail()),
+                service.name,
+                style.muted(&elapsed)
+            ),
+            (_, ServiceState::Built) => {
+                format!(
+                    "    [{}] {} built{elapsed}",
+                    style.badge_done(),
+                    service.name
+                )
+            }
+            (_, ServiceState::Cached) => {
+                format!("    [{}] {}", style.info("cached"), service.name)
+            }
+            (_, ServiceState::Failed) => {
+                format!(
+                    "    [{}] {} failed{elapsed}",
+                    style.badge_fail(),
+                    service.name
+                )
+            }
+            (_, ServiceState::Waiting | ServiceState::Active) => return None,
+        };
+        Some(line)
+    }
+
+    /// Marks service `index` finished in `state`, printing its persistent line
+    /// above the live rows (spinner) or as a plain line. A finished service is
+    /// never the active one, so a later failure is not attributed to it.
+    fn finish_service(&self, index: usize, state: ServiceState) {
+        if self.active.get() == Some(index) {
+            self.active.set(None);
+        }
+        let line = {
+            let mut services = self.services.borrow_mut();
+            let service = &mut services[index];
+            if matches!(
+                service.state,
+                ServiceState::Built | ServiceState::Cached | ServiceState::Failed
+            ) {
+                return;
+            }
+            service.state = state;
+            if service.started.is_some() && service.ended.is_none() {
+                service.ended = Some(Instant::now());
+            }
+            if let Some(bar) = service.bar.take() {
+                bar.finish_and_clear();
+                if let Some(multi) = &self.multi {
+                    multi.remove(&bar);
+                }
+            }
+            drop(services);
+            let services = self.services.borrow();
+            self.finished_line(&services[index])
+        };
+        if let Some(header) = &self.header {
+            header.inc(1);
+        }
+        if let Some(line) = line {
+            self.print_line(&line);
+        }
+    }
+
+    fn print_line(&self, line: &str) {
+        match (&self.mode, &self.multi) {
+            (ProgressMode::Hidden, _) => {}
+            (ProgressMode::Spinner, Some(multi)) => {
+                let _ = multi.println(line);
+            }
+            _ => write_stderr_line(line),
+        }
+    }
+
+    /// A new service started work: any previously active service is done.
+    fn switch_active(&self, index: usize) {
+        if let Some(previous) = self.active.get()
+            && previous != index
+        {
+            self.finish_service(previous, ServiceState::Built);
+        }
+        self.active.set(Some(index));
+    }
+
+    /// Runs the prepare operation, owning the surrounding `[run]`/`[done]`
+    /// timing line and the per-service summary lines.
+    pub(crate) fn run(
+        &self,
+        message: impl AsRef<str>,
+        operation: impl FnOnce() -> anyhow::Result<PrepareSummary>,
+    ) -> anyhow::Result<PrepareSummary> {
+        let message = message.as_ref();
+        let started = Instant::now();
+        match self.mode {
+            ProgressMode::Hidden => {}
+            ProgressMode::Plain => write_plain_start(&self.style, message),
+            ProgressMode::Spinner => {
+                if let Some(header) = &self.header {
+                    header.set_message(message.to_string());
+                    header.enable_steady_tick(tick_interval(&self.style));
+                }
+            }
+        }
+        let result = operation();
+        match &result {
+            Ok(summary) => self.finish_from_summary(summary),
+            Err(_) => {
+                if let Some(active) = self.active.get() {
+                    self.finish_service(active, ServiceState::Failed);
+                }
+            }
+        }
+        self.clear_live_rows();
+        if self.mode != ProgressMode::Hidden {
+            let outcome = if result.is_ok() {
+                Outcome::Done
+            } else {
+                Outcome::Failed
+            };
+            write_stderr_line(&completion_line(
+                &self.style,
+                self.mode,
+                outcome,
+                self.step,
+                message,
+                started.elapsed(),
+            ));
+        }
+        result
+    }
+
+    /// Settles every service from the authoritative summary: built images get
+    /// a `built` line, cache hits a `cached` line, untouched local images none.
+    fn finish_from_summary(&self, summary: &PrepareSummary) {
+        for result in &summary.services {
+            let Some(index) = self.index_of(&result.service_name) else {
+                continue;
+            };
+            match result.runtime_image.action {
+                ArtifactAction::Built => self.finish_service(index, ServiceState::Built),
+                ArtifactAction::Reused => self.finish_service(index, ServiceState::Cached),
+                ArtifactAction::Present => {}
+            }
+        }
+    }
+
+    /// Clears the header and any rows still drawn so the raw completion line is
+    /// never appended onto a live bar (which corrupts indicatif's accounting).
+    fn clear_live_rows(&self) {
+        for service in self.services.borrow_mut().iter_mut() {
+            if let Some(bar) = service.bar.take() {
+                bar.finish_and_clear();
+            }
+        }
+        if let Some(header) = &self.header {
+            header.finish_and_clear();
+        }
+        if let Some(multi) = &self.multi {
+            let _ = multi.clear();
+        }
+    }
+
+    /// Plain-mode heartbeat for the active service during a long phase.
+    fn plain_heartbeat(&self) {
+        if self.mode != ProgressMode::Plain {
+            return;
+        }
+        let Some(index) = self.active.get() else {
+            return;
+        };
+        let line = {
+            let mut services = self.services.borrow_mut();
+            let service = &mut services[index];
+            let Some(elapsed) = service.heartbeat.due(Instant::now()) else {
+                return;
+            };
+            let mut detail = format_elapsed_compact(elapsed);
+            if service.bytes > 0 {
+                detail.push_str(&format!(", {} written", format_binary_bytes(service.bytes)));
+            }
+            format!("    {}: still {} ({detail})", service.name, service.phase)
+        };
+        write_stderr_line(&line);
+    }
+}
+
+impl Drop for PrepareProgress {
+    fn drop(&mut self) {
+        if self.mode == ProgressMode::Spinner {
+            self.clear_live_rows();
+        }
+    }
+}
+
+impl PrepareReporter for PrepareProgress {
+    fn step_started(&self, service: &str, phase: &str) {
+        let Some(index) = self.index_of(service) else {
+            if self.mode == ProgressMode::Plain {
+                write_stderr_line(&format!("    {service}: {phase}"));
+            }
+            return;
+        };
+        self.switch_active(index);
+        {
+            let mut services = self.services.borrow_mut();
+            let progress = &mut services[index];
+            progress.state = ServiceState::Active;
+            progress.phase = phase.to_string();
+            progress.line.clear();
+            progress.bytes = 0;
+            progress.started.get_or_insert_with(Instant::now);
+            progress.heartbeat = Heartbeat::new();
+            if let Some(bar) = &progress.bar {
+                bar.set_style(self.active_row_style());
+                bar.reset_elapsed();
+                bar.enable_steady_tick(tick_interval(&self.style));
+            }
+        }
+        match self.mode {
+            ProgressMode::Spinner => self.render_row(index),
+            ProgressMode::Plain => write_stderr_line(&format!("    {service}: {phase}")),
+            ProgressMode::Hidden => {}
+        }
+    }
+
+    fn step_output(&self, service: &str, line: &str) {
+        let Some(index) = self.index_of(service) else {
+            return;
+        };
+        self.services.borrow_mut()[index].line = truncate_line(line);
+        if self.mode == ProgressMode::Spinner {
+            self.render_row(index);
+        } else {
+            self.plain_heartbeat();
+        }
+    }
+
+    fn step_bytes(&self, service: &str, bytes: u64) {
+        let Some(index) = self.index_of(service) else {
+            return;
+        };
+        self.services.borrow_mut()[index].bytes = bytes;
+        if self.mode == ProgressMode::Spinner {
+            self.render_row(index);
+        } else {
+            self.plain_heartbeat();
+        }
+    }
+
+    fn step_completed(&self, service: &str) {
+        if let Some(index) = self.index_of(service) {
+            self.finish_service(index, ServiceState::Built);
+        }
+    }
+
+    fn step_reused(&self, service: &str) {
+        if let Some(index) = self.index_of(service) {
+            self.finish_service(index, ServiceState::Cached);
+        }
+    }
+
+    fn step_notice(&self, _service: &str, message: &str) {
+        if self.mode == ProgressMode::Hidden
+            || !self.notices.borrow_mut().insert(message.to_string())
+        {
+            return;
+        }
+        let line = format!("    note: {message}");
+        let line = if self.mode == ProgressMode::Spinner {
+            self.style.muted(&line)
+        } else {
+            line
+        };
+        self.print_line(&line);
+    }
+
+    fn tick(&self) {
+        self.plain_heartbeat();
+    }
+}
+
+// --- queue wait -----------------------------------------------------------
+
+/// Live queue-wait status between `sbatch` and job start. Plain mode keeps the
+/// historical `waiting for job N to start...` / `queue state: ...` lines and
+/// adds heartbeats; spinner mode shows the state, translated pending reason,
+/// and Slurm's start estimate on one live line with persistent transition
+/// lines above it.
+pub(crate) struct QueueWaitProgress {
+    mode: ProgressMode,
+    step: Option<StepIndex>,
+    style: StyleContext,
+    pb: RefCell<Option<ProgressBar>>,
+    heartbeat: Cell<Heartbeat>,
+    last_state: RefCell<Option<String>>,
+}
+
+impl QueueWaitProgress {
+    pub(crate) fn new(enabled: bool, step: Option<StepIndex>) -> Self {
+        Self {
+            mode: detect_progress_mode(enabled),
+            step,
+            style: StyleContext::stderr(),
+            pb: RefCell::new(None),
+            heartbeat: Cell::new(Heartbeat::new()),
+            last_state: RefCell::new(None),
+        }
+    }
+
+    /// The most recent scheduler state seen (`PENDING` before the first poll).
+    #[must_use]
+    pub(crate) fn last_state(&self) -> String {
+        self.last_state
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| "PENDING".to_string())
+    }
+
+    fn println(&self, line: &str) {
+        match (self.mode, self.pb.borrow().as_ref()) {
+            (ProgressMode::Hidden, _) => {}
+            (ProgressMode::Spinner, Some(pb)) => pb.println(line),
+            _ => write_stderr_line(line),
+        }
+    }
+
+    fn state_lines(&self, update: &QueueWaitUpdate<'_>) -> Vec<String> {
+        let status = update.status;
+        let mut lines = vec![format!(
+            "queue state: {} ({})",
+            status.state,
+            scheduler_source_label(status.source)
+        )];
+        if let Some(detail) = &status.detail {
+            lines.push(format!("note: {detail}"));
+        }
+        lines.extend(queue_diagnostic_lines(update.diagnostics));
+        lines
+    }
+
+    fn live_message(&self, update: &QueueWaitUpdate<'_>) -> String {
+        let style = &self.style;
+        let separator = format!(" {} ", style.glyph_separator());
+        let mut parts = vec![format!(
+            "job {} {}",
+            update.job_id,
+            style.scheduler_state(&update.status.state)
+        )];
+        if let Some(diagnostics) = update.diagnostics {
+            if let Some(reason) = &diagnostics.pending_reason {
+                match translate_pending_reason(reason) {
+                    Some(explanation) => {
+                        parts.push(format!("{reason} {} {explanation}", style.glyph_dash()))
+                    }
+                    None => parts.push(reason.clone()),
+                }
+            }
+            if let Some(start) = &diagnostics.start_time {
+                parts.push(format!("est. start {start}"));
+            }
+        }
+        parts.join(&separator)
+    }
+
+    fn ensure_spinner(&self) {
+        if self.mode != ProgressMode::Spinner || self.pb.borrow().is_some() {
+            return;
+        }
+        if let Some(pb) = new_step_spinner(&self.style, self.step, "waiting for the scheduler") {
+            *self.pb.borrow_mut() = Some(pb);
+        }
+    }
+
+    /// Heartbeat for line-oriented output (plain mode, or a spinner that fell
+    /// back to lines because its draw target was hidden).
+    fn plain_heartbeat(&self, update: &QueueWaitUpdate<'_>) {
+        if self.mode == ProgressMode::Hidden || self.pb.borrow().is_some() {
+            return;
+        }
+        let mut heartbeat = self.heartbeat.get();
+        let due = heartbeat.due(Instant::now());
+        self.heartbeat.set(heartbeat);
+        if due.is_none() {
+            return;
+        }
+        let mut detail = update.status.state.clone();
+        if let Some(reason) = update
+            .diagnostics
+            .and_then(|diagnostics| diagnostics.pending_reason.as_deref())
+        {
+            detail.push_str(&format!(", {reason}"));
+        }
+        // Deliberately not "still PENDING": that phrase is reserved for the
+        // one-time --queue-warn-after warning.
+        write_stderr_line(&format!(
+            "  still queued ({detail}) after {}",
+            format_elapsed_compact(update.waited)
+        ));
+    }
+}
+
+impl QueueWaitReporter for QueueWaitProgress {
+    fn on_waiting(&self, job_id: &str) {
+        match self.mode {
+            ProgressMode::Hidden => {}
+            ProgressMode::Plain => {
+                write_stderr_line(&format!("waiting for job {job_id} to start..."))
+            }
+            ProgressMode::Spinner => {
+                self.ensure_spinner();
+                if self.pb.borrow().is_none() {
+                    write_stderr_line(&format!("waiting for job {job_id} to start..."));
+                } else {
+                    self.println(
+                        &self
+                            .style
+                            .muted(&format!("waiting for job {job_id} to start...")),
+                    );
+                }
+            }
+        }
+    }
+
+    fn on_state_change(&self, update: &QueueWaitUpdate<'_>) {
+        *self.last_state.borrow_mut() = Some(update.status.state.clone());
+        if self.mode == ProgressMode::Hidden {
+            return;
+        }
+        self.heartbeat.set(Heartbeat::new());
+        let spinner = self.pb.borrow().is_some();
+        for (index, line) in self.state_lines(update).into_iter().enumerate() {
+            if spinner && index == 0 {
+                let glyph = self
+                    .style
+                    .scheduler_state_glyph(&update.status.state)
+                    .map(|glyph| format!("{glyph} "))
+                    .unwrap_or_default();
+                self.println(&format!("{glyph}{line}"));
+            } else {
+                self.println(&line);
+            }
+        }
+        if let Some(pb) = self.pb.borrow().as_ref() {
+            pb.set_message(self.live_message(update));
+        }
+    }
+
+    fn on_reason_change(&self, update: &QueueWaitUpdate<'_>) {
+        if self.mode == ProgressMode::Hidden {
+            return;
+        }
+        for line in queue_diagnostic_lines(update.diagnostics) {
+            self.println(&line);
+        }
+        if let Some(pb) = self.pb.borrow().as_ref() {
+            pb.set_message(self.live_message(update));
+        }
+    }
+
+    fn on_tick(&self, update: &QueueWaitUpdate<'_>) {
+        match self.pb.borrow().as_ref() {
+            Some(pb) => pb.set_message(self.live_message(update)),
+            None => self.plain_heartbeat(update),
+        }
+    }
+
+    fn on_pending_warning(&self, message: &str) {
+        if self.mode == ProgressMode::Hidden {
+            return;
+        }
+        match self.pb.borrow().as_ref() {
+            Some(pb) => pb.suspend(|| crate::diagnostics::warn(message)),
+            None => crate::diagnostics::warn(message),
+        }
+    }
+
+    fn on_done(&self, status: &SchedulerStatus) {
+        let Some(pb) = self.pb.borrow_mut().take() else {
+            return;
+        };
+        let elapsed = pb.elapsed();
+        pb.finish_and_clear();
+        let outcome = if status.failed {
+            Outcome::Failed
+        } else {
+            Outcome::Done
+        };
+        let verb = if JobState::parse(&status.state) == JobState::Running {
+            "started"
+        } else {
+            "left the queue"
+        };
+        write_stderr_line(&completion_line(
+            &self.style,
+            self.mode,
+            outcome,
+            self.step,
+            &format!("job {verb} ({})", status.state),
+            elapsed,
+        ));
+    }
+}
+
+impl Drop for QueueWaitProgress {
+    fn drop(&mut self) {
+        if let Some(pb) = self.pb.borrow_mut().take() {
+            pb.finish_and_clear();
+        }
+    }
+}
+
+// --- bounded waits --------------------------------------------------------
+
+/// Progress for a bounded wait with a known deadline (`test --submit`,
+/// `preflight --fs-probes`, `doctor mpi-smoke --submit`): a live phase plus a
+/// countdown to the timeout. Plain mode prints phase changes and heartbeats.
+pub(crate) struct WaitProgress {
+    mode: ProgressMode,
+    style: StyleContext,
+    label: String,
+    started: Instant,
+    deadline: Option<Instant>,
+    phase: RefCell<String>,
+    pb: Option<ProgressBar>,
+    heartbeat: Cell<Heartbeat>,
+    finished: Cell<bool>,
+}
+
+impl WaitProgress {
+    pub(crate) fn new(enabled: bool, label: impl Into<String>, timeout: Option<Duration>) -> Self {
+        let label = label.into();
+        let style = StyleContext::stderr();
+        let started = Instant::now();
+        let (mode, pb) = match detect_progress_mode(enabled) {
+            ProgressMode::Hidden => (ProgressMode::Hidden, None),
+            ProgressMode::Plain => {
+                write_plain_start(&style, &label);
+                (ProgressMode::Plain, None)
+            }
+            ProgressMode::Spinner => match new_step_spinner(&style, None, &label) {
+                Some(pb) => (ProgressMode::Spinner, Some(pb)),
+                None => {
+                    write_plain_start(&style, &label);
+                    (ProgressMode::Plain, None)
+                }
+            },
+        };
+        Self {
+            mode,
+            style,
+            label,
+            started,
+            deadline: timeout.and_then(|timeout| started.checked_add(timeout)),
+            phase: RefCell::new(String::new()),
+            pb,
+            heartbeat: Cell::new(Heartbeat::new()),
+            finished: Cell::new(false),
+        }
+    }
+
+    fn remaining_text(&self) -> Option<String> {
+        let deadline = self.deadline?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        Some(format!("{} left", format_elapsed_compact(remaining)))
+    }
+
+    fn live_message(&self) -> String {
+        let separator = format!(" {} ", self.style.glyph_separator());
+        let mut parts = vec![self.label.clone()];
+        let phase = self.phase.borrow();
+        if !phase.is_empty() {
+            parts.push(phase.clone());
+        }
+        if let Some(remaining) = self.remaining_text() {
+            parts.push(self.style.muted(&remaining));
+        }
+        parts.join(&separator)
+    }
+
+    /// Switches the live phase; plain mode prints each new phase once.
+    pub(crate) fn set_phase(&self, phase: impl Into<String>) {
+        let phase = phase.into();
+        if *self.phase.borrow() == phase {
+            self.tick();
+            return;
+        }
+        *self.phase.borrow_mut() = phase.clone();
+        self.heartbeat.set(Heartbeat::new());
+        match (&self.pb, self.mode) {
+            (Some(pb), _) => pb.set_message(self.live_message()),
+            (None, ProgressMode::Plain) => {
+                let remaining = self
+                    .remaining_text()
+                    .map(|remaining| format!(" ({remaining})"))
+                    .unwrap_or_default();
+                write_stderr_line(&format!("    {phase}{remaining}"));
+            }
+            (None, _) => {}
+        }
+    }
+
+    /// Refreshes the countdown; plain mode emits a heartbeat when one is due.
+    pub(crate) fn tick(&self) {
+        match (&self.pb, self.mode) {
+            (Some(pb), _) => pb.set_message(self.live_message()),
+            (None, ProgressMode::Plain) => {
+                let mut heartbeat = self.heartbeat.get();
+                let due = heartbeat.due(Instant::now());
+                self.heartbeat.set(heartbeat);
+                if due.is_some() {
+                    let phase = self.phase.borrow();
+                    let what = if phase.is_empty() {
+                        self.label.as_str()
+                    } else {
+                        phase.as_str()
+                    };
+                    let mut detail = format_elapsed_compact(self.started.elapsed());
+                    if let Some(remaining) = self.remaining_text() {
+                        detail.push_str(&format!(", {remaining}"));
+                    }
+                    write_stderr_line(&format!("    still {what} ({detail})"));
+                }
+            }
+            (None, _) => {}
+        }
+    }
+
+    /// Prints a persistent line (above the spinner in spinner mode).
+    pub(crate) fn println(&self, line: &str) {
+        match (&self.pb, self.mode) {
+            (_, ProgressMode::Hidden) => {}
+            (Some(pb), _) => pb.println(line),
+            (None, _) => write_stderr_line(line),
+        }
+    }
+
+    /// Ends the wait with a `[done]`/`[fail]` line.
+    pub(crate) fn finish(&self, success: bool) {
+        if self.finished.replace(true) {
+            return;
+        }
+        if let Some(pb) = &self.pb {
+            pb.finish_and_clear();
+        }
+        if self.mode != ProgressMode::Hidden {
+            write_stderr_line(&completion_line(
+                &self.style,
+                self.mode,
+                if success {
+                    Outcome::Done
+                } else {
+                    Outcome::Failed
+                },
+                None,
+                &self.label,
+                self.started.elapsed(),
+            ));
+        }
+    }
+}
+
+impl Drop for WaitProgress {
+    fn drop(&mut self) {
+        if let Some(pb) = &self.pb {
+            pb.finish_and_clear();
+        }
+    }
+}
+
+// --- filesystem probes ----------------------------------------------------
+
+/// Reports `preflight --fs-probes` through the surrounding preflight step:
+/// spinner mode extends the step's live message with the probe position,
+/// target, job id, and countdown; plain mode prints one line per probe and per
+/// submitted job, plus heartbeats while a probe job waits in the queue.
+pub(crate) struct FsProbeProgress<'a> {
+    step: &'a ProgressStep,
+    timeout: Duration,
+    current: RefCell<String>,
+    job_id: RefCell<Option<String>>,
+    started: Cell<Instant>,
+    heartbeat: Cell<Heartbeat>,
+}
+
+impl<'a> FsProbeProgress<'a> {
+    /// `timeout` is the per-probe deadline shown as a countdown.
+    pub(crate) fn new(step: &'a ProgressStep, timeout: Duration) -> Self {
+        Self {
+            step,
+            timeout,
+            current: RefCell::new(String::new()),
+            job_id: RefCell::new(None),
+            started: Cell::new(Instant::now()),
+            heartbeat: Cell::new(Heartbeat::new()),
+        }
+    }
+
+    fn remaining(&self) -> Duration {
+        self.timeout.saturating_sub(self.started.get().elapsed())
+    }
+
+    fn refresh(&self) {
+        let style = &self.step.style;
+        let separator = format!(" {} ", style.glyph_separator());
+        let mut parts = vec![self.step.message.clone(), self.current.borrow().clone()];
+        if let Some(job_id) = self.job_id.borrow().as_deref() {
+            parts.push(format!("job {job_id}"));
+        }
+        parts.push(style.muted(&format!(
+            "{} left",
+            format_elapsed_compact(self.remaining())
+        )));
+        self.step.set_message(parts.join(&separator));
+    }
+}
+
+impl hpc_compose::preflight::FsProbeReporter for FsProbeProgress<'_> {
+    fn probe_started(&self, index: usize, total: usize, label: &str, path: &std::path::Path) {
+        let headline = format!("fs probe {index}/{total}: {label} {}", path.display());
+        *self.current.borrow_mut() = headline.clone();
+        *self.job_id.borrow_mut() = None;
+        self.started.set(Instant::now());
+        self.heartbeat.set(Heartbeat::new());
+        if self.step.mode == ProgressMode::Plain {
+            self.step.println(&format!("    {headline}"));
+        }
+        self.refresh();
+    }
+
+    fn probe_submitted(&self, job_id: &str) {
+        *self.job_id.borrow_mut() = Some(job_id.to_string());
+        self.step
+            .println(&format!("      submitted probe job {job_id}"));
+        self.refresh();
+    }
+
+    fn probe_waiting(&self) {
+        if self.step.mode != ProgressMode::Plain {
+            self.refresh();
+            return;
+        }
+        let mut heartbeat = self.heartbeat.get();
+        let due = heartbeat.due(Instant::now());
+        self.heartbeat.set(heartbeat);
+        if let Some(elapsed) = due {
+            let job = self
+                .job_id
+                .borrow()
+                .as_deref()
+                .map(|job_id| format!(" {job_id}"))
+                .unwrap_or_default();
+            write_stderr_line(&format!(
+                "      still waiting for probe job{job} ({}, {} left)",
+                format_elapsed_compact(elapsed),
+                format_elapsed_compact(self.remaining())
+            ));
+        }
+    }
+}
+
+// --- counted checks -------------------------------------------------------
+
+/// Progress over a known number of quick checks (`doctor`). Spinner mode
+/// shows `label: item {pos}/{len}` with a live elapsed column; plain mode
+/// prints only `[run]` and `[done]` around the whole run.
+pub(crate) struct CountedProgress {
+    mode: ProgressMode,
+    style: StyleContext,
+    label: String,
+    started: Instant,
+    started_items: Cell<u64>,
+    pb: Option<ProgressBar>,
+    finished: Cell<bool>,
+}
+
+impl CountedProgress {
+    pub(crate) fn new(enabled: bool, label: impl Into<String>, total: usize) -> Self {
+        let label = label.into();
+        let style = StyleContext::stderr();
+        let (mode, pb) = match detect_progress_mode(enabled) {
+            ProgressMode::Hidden => (ProgressMode::Hidden, None),
+            ProgressMode::Plain => {
+                write_plain_start(&style, &label);
+                (ProgressMode::Plain, None)
+            }
+            ProgressMode::Spinner => {
+                let pb = ProgressBar::new(total as u64);
+                if pb.is_hidden() {
+                    write_plain_start(&style, &label);
+                    (ProgressMode::Plain, None)
+                } else {
+                    pb.set_style(spinner_style(
+                        &style,
+                        "{spinner:.cyan} {wide_msg} {pos}/{len} {elapsed_compact:.dim}",
+                        "{spinner} {wide_msg} {pos}/{len} {elapsed_compact}",
+                    ));
+                    pb.set_message(label.clone());
+                    pb.enable_steady_tick(tick_interval(&style));
+                    (ProgressMode::Spinner, Some(pb))
+                }
+            }
+        };
+        Self {
+            mode,
+            style,
+            label,
+            started: Instant::now(),
+            started_items: Cell::new(0),
+            pb,
+            finished: Cell::new(false),
+        }
+    }
+
+    /// Marks the next item as running: `{pos}` counts the items started so far.
+    pub(crate) fn start_item(&self, item: &str) {
+        let position = self.started_items.get() + 1;
+        self.started_items.set(position);
+        if let Some(pb) = &self.pb {
+            pb.set_position(position);
+            pb.set_message(format!("{}: {item}", self.label));
+        }
+    }
+
+    /// Ends the run with a `[done]`/`[fail]` line.
+    pub(crate) fn finish(&self, success: bool) {
+        if self.finished.replace(true) {
+            return;
+        }
+        if let Some(pb) = &self.pb {
+            pb.finish_and_clear();
+        }
+        if self.mode != ProgressMode::Hidden {
+            let outcome = if success {
+                Outcome::Done
+            } else {
+                Outcome::Failed
+            };
+            write_stderr_line(&completion_line(
+                &self.style,
+                self.mode,
+                outcome,
+                None,
+                &self.label,
+                self.started.elapsed(),
+            ));
+        }
+    }
+}
+
+impl Drop for CountedProgress {
+    fn drop(&mut self) {
+        if let Some(pb) = &self.pb {
+            pb.finish_and_clear();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn progress_mode_covers_hidden_plain_and_spinner() {
-        assert_eq!(progress_mode(false, false), ProgressMode::Hidden);
-        assert_eq!(progress_mode(true, false), ProgressMode::Plain);
-        assert_eq!(progress_mode(true, true), ProgressMode::Spinner);
+    fn resolve_progress_mode_covers_tty_ci_term_and_no_color() {
+        use ProgressMode::{Hidden, Plain, Spinner};
+        let xterm = Some("xterm-256color");
+        // (enabled, tty, TERM, CI, NO_COLOR) -> mode
+        let cases = [
+            ((true, true, xterm, None, None), Spinner),
+            ((true, false, xterm, None, None), Plain),
+            ((true, true, xterm, None, Some("1")), Plain),
+            ((true, true, xterm, None, Some("")), Spinner),
+            ((true, true, Some("dumb"), None, None), Plain),
+            ((true, true, None, None, None), Plain),
+            ((true, true, Some(""), None, None), Plain),
+            ((true, true, xterm, Some("true"), None), Plain),
+            ((true, true, xterm, Some(""), None), Spinner),
+            ((false, true, xterm, None, None), Hidden),
+            ((false, false, Some("dumb"), Some("1"), Some("1")), Hidden),
+        ];
+        for ((enabled, tty, term, ci, no_color), expected) in cases {
+            assert_eq!(
+                resolve_progress_mode(enabled, tty, term, ci, no_color),
+                expected,
+                "enabled={enabled} tty={tty} TERM={term:?} CI={ci:?} NO_COLOR={no_color:?}"
+            );
+        }
     }
 
     #[test]
     fn progress_reporter_run_result_covers_success_and_failure() {
-        let ok = ProgressReporter {
+        let hidden = ProgressReporter {
             mode: ProgressMode::Hidden,
-        }
-        .run_result("ok", || -> Result<_, &'static str> { Ok(7) })
-        .expect("success result");
+            step: None,
+        };
+        let ok = hidden
+            .run_result("ok", || -> Result<_, &'static str> { Ok(7) })
+            .expect("success result");
         assert_eq!(ok, 7);
-
-        let err = ProgressReporter {
-            mode: ProgressMode::Hidden,
-        }
-        .run_result("err", || -> Result<(), &'static str> { Err("boom") })
-        .expect_err("failure result");
+        let err = hidden
+            .run_result("err", || -> Result<(), &'static str> { Err("boom") })
+            .expect_err("failure result");
         assert_eq!(err, "boom");
+        assert!(!hidden.enabled());
     }
 
     #[test]
-    fn progress_step_helpers_cover_plain_and_spinner_paths() {
-        let plain = ProgressStep::new(ProgressMode::Plain, "plain".into());
+    fn progress_step_helpers_cover_plain_spinner_and_hidden_paths() {
+        let plain = ProgressStep::new(ProgressMode::Plain, None, "plain".into());
         assert!(plain.pb.is_none());
         assert!(!plain.finished);
         plain.finish();
 
-        let spinner = ProgressStep::new(ProgressMode::Spinner, "spinner".into());
-        assert!(spinner.pb.is_some());
+        // Unit tests never run on a terminal, so a requested spinner is hidden
+        // by indicatif and must demote to plain lines instead of vanishing.
+        let spinner = ProgressStep::new(ProgressMode::Spinner, None, "spinner".into());
+        if spinner.pb.is_none() {
+            assert_eq!(spinner.mode, ProgressMode::Plain);
+        }
         spinner.fail();
 
-        let hidden = ProgressStep::new(ProgressMode::Hidden, "hidden".into());
+        let hidden = ProgressStep::new(ProgressMode::Hidden, None, "hidden".into());
         hidden.finish();
+    }
+
+    #[test]
+    fn completion_lines_keep_plain_badges_and_use_glyphs_for_spinners() {
+        let style = StyleContext::for_test(false, true);
+        let step = Some(StepIndex { index: 3, total: 5 });
+        let elapsed = Duration::from_millis(1_500);
+        assert_eq!(
+            completion_line(
+                &style,
+                ProgressMode::Plain,
+                Outcome::Done,
+                step,
+                "Rendering",
+                elapsed
+            ),
+            "[done] Rendering (1.5s)"
+        );
+        assert_eq!(
+            completion_line(
+                &style,
+                ProgressMode::Plain,
+                Outcome::Failed,
+                None,
+                "Submit",
+                elapsed
+            ),
+            "[fail] Submit (1.5s)"
+        );
+        assert_eq!(
+            completion_line(
+                &style,
+                ProgressMode::Plain,
+                Outcome::Checked,
+                None,
+                "Preflight",
+                elapsed
+            ),
+            "[checked] Preflight (1.5s)"
+        );
+        assert_eq!(
+            completion_line(
+                &style,
+                ProgressMode::Spinner,
+                Outcome::Done,
+                step,
+                "Rendering",
+                elapsed
+            ),
+            "\u{2713} [3/5] Rendering (1.5s)"
+        );
+        let ascii = StyleContext::for_test(false, false);
+        assert_eq!(
+            completion_line(
+                &ascii,
+                ProgressMode::Spinner,
+                Outcome::Failed,
+                None,
+                "Submit",
+                elapsed
+            ),
+            "x Submit (1.5s)"
+        );
     }
 
     #[test]
@@ -515,34 +1862,302 @@ mod tests {
     }
 
     #[test]
-    fn service_bar_message_shows_phase_output_bytes_and_live_elapsed() {
-        // Idle bar before any phase: no elapsed, no trailing noise.
+    fn elapsed_compact_uses_whole_units() {
+        assert_eq!(format_elapsed_compact(Duration::from_millis(999)), "0s");
+        assert_eq!(format_elapsed_compact(Duration::from_secs(14)), "14s");
+        assert_eq!(format_elapsed_compact(Duration::from_secs(125)), "2m05s");
+        assert_eq!(format_elapsed_compact(Duration::from_secs(3_725)), "1h02m");
+    }
+
+    #[test]
+    fn plain_heartbeats_follow_30s_then_minutely_then_five_minute_cadence() {
+        let mut beats = Vec::new();
+        let mut previous = None;
+        for _ in 0..14 {
+            let next = next_heartbeat(previous);
+            beats.push(next.as_secs());
+            previous = Some(next);
+        }
         assert_eq!(
-            service_bar_message("trainer", "", "", 0, Duration::from_secs(3)),
-            "trainer ..."
+            beats,
+            vec![
+                30, 90, 150, 210, 270, 330, 390, 450, 510, 570, 630, 930, 1230, 1530
+            ]
         );
-        // Active phase shows the phase and a live [elapsed] so a quiet import or
-        // extract does not look stuck.
+
+        let start = Instant::now();
+        let mut heartbeat = Heartbeat {
+            started: start,
+            last: None,
+            fixed_interval: None,
+        };
+        assert_eq!(heartbeat.due(start + Duration::from_secs(29)), None);
+        assert!(heartbeat.due(start + Duration::from_secs(31)).is_some());
+        assert_eq!(heartbeat.due(start + Duration::from_secs(60)), None);
+        assert!(heartbeat.due(start + Duration::from_secs(91)).is_some());
+    }
+
+    #[test]
+    fn heartbeat_after_a_long_pause_fires_once_instead_of_catching_up() {
+        let start = Instant::now();
+        let mut heartbeat = Heartbeat {
+            started: start,
+            last: None,
+            fixed_interval: None,
+        };
+        let resumed = start + Duration::from_secs(20 * 60);
+        assert_eq!(heartbeat.due(resumed), Some(Duration::from_secs(20 * 60)));
+        for later in [1, 60, 299] {
+            assert_eq!(
+                heartbeat.due(resumed + Duration::from_secs(later)),
+                None,
+                "no catch-up beat {later}s after the resumed one"
+            );
+        }
+        assert!(heartbeat.due(resumed + Duration::from_secs(300)).is_some());
+
+        let interval = Duration::from_millis(100);
+        let mut fixed = Heartbeat {
+            started: start,
+            last: None,
+            fixed_interval: Some(interval),
+        };
+        let resumed = start + 50 * interval;
+        assert!(fixed.due(resumed).is_some());
+        assert_eq!(fixed.due(resumed + Duration::from_millis(1)), None);
+        assert_eq!(
+            fixed.due(resumed + interval - Duration::from_millis(1)),
+            None
+        );
+        assert!(fixed.due(resumed + interval).is_some());
+    }
+
+    #[test]
+    fn truncate_to_width_never_exceeds_narrow_widths() {
+        use unicode_width::UnicodeWidthStr;
+
+        let ascii = StyleContext::for_test(false, false);
+        let unicode = StyleContext::for_test(false, true);
+        assert_eq!(truncate_to_width(&ascii, "importing", 2), "..");
+        assert_eq!(truncate_to_width(&ascii, "importing", 4), "i...");
+        assert_eq!(truncate_to_width(&unicode, "importing", 0), "");
+        assert_eq!(truncate_to_width(&unicode, "importing", 1), "\u{2026}");
+        for style in [&ascii, &unicode] {
+            for text in [
+                "importing docker://pytorch",
+                "数据数据数据数据",
+                "3.0 GiB written",
+            ] {
+                for width in 0..=32 {
+                    let cut = truncate_to_width(style, text, width);
+                    assert!(cut.width() <= width, "{cut:?} is wider than {width}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn service_bar_message_fits_every_narrow_budget_and_keeps_bytes_longest() {
+        use unicode_width::UnicodeWidthStr;
+
+        let long_phase = "importing docker://registry.example.org/team/image:2026.12";
+        let long_line = "Fetching image layer sha256:0123456789abcdef (37/112)";
+        for style in [
+            StyleContext::for_test(false, true),
+            StyleContext::for_test(false, false),
+        ] {
+            for (phase, line, bytes) in [
+                (long_phase, long_line, 3 * 1024 * 1024 * 1024),
+                (long_phase, "", 2048),
+                (long_phase, long_line, 0),
+                ("", "", 0),
+                ("数据数据数据数据", "", 512 * 1024 * 1024),
+            ] {
+                let written =
+                    (bytes > 0).then(|| format!("{} written", format_binary_bytes(bytes)));
+                for budget in 0..=80 {
+                    let message = service_bar_message(&style, phase, line, bytes, Some(budget));
+                    assert!(
+                        message.width() <= budget,
+                        "{message:?} is {} columns, budget {budget}",
+                        message.width()
+                    );
+                    if let Some(written) = &written
+                        && written.width() <= budget
+                    {
+                        assert!(
+                            message.contains(written.as_str()),
+                            "bytes dropped at budget {budget}: {message:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn hidden_prepare_progress(names: &[&str]) -> PrepareProgress {
+        let services = names
+            .iter()
+            .map(|name| ServiceProgress {
+                name: (*name).to_string(),
+                bar: None,
+                phase: String::new(),
+                line: String::new(),
+                bytes: 0,
+                started: None,
+                ended: None,
+                state: ServiceState::Waiting,
+                heartbeat: Heartbeat::new(),
+            })
+            .collect();
+        PrepareProgress {
+            mode: ProgressMode::Hidden,
+            step: None,
+            style: StyleContext::for_test(false, false),
+            multi: None,
+            header: None,
+            services: RefCell::new(services),
+            active: Cell::new(None),
+            notices: RefCell::new(HashSet::new()),
+        }
+    }
+
+    fn service_states(progress: &PrepareProgress) -> Vec<(String, ServiceState)> {
+        progress
+            .services
+            .borrow()
+            .iter()
+            .map(|service| (service.name.clone(), service.state))
+            .collect()
+    }
+
+    #[test]
+    fn prepare_failure_after_a_service_settles_is_not_blamed_on_that_service() {
+        use ServiceState::{Built, Cached, Failed, Waiting};
+
+        // `worker` fails before reporting any event of its own.
+        let progress = hidden_prepare_progress(&["api", "worker"]);
+        let result = progress.run("Preparing images", || {
+            progress.step_started("api", "importing docker://api");
+            progress.step_completed("api");
+            Err(anyhow::anyhow!("worker image is missing"))
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            service_states(&progress),
+            [("api".to_string(), Built), ("worker".to_string(), Waiting)]
+        );
+
+        let progress = hidden_prepare_progress(&["api", "worker"]);
+        let result = progress.run("Preparing images", || {
+            progress.step_started("api", "waiting for another hpc-compose build");
+            progress.step_reused("api");
+            Err(anyhow::anyhow!("worker image is missing"))
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            service_states(&progress),
+            [("api".to_string(), Cached), ("worker".to_string(), Waiting)]
+        );
+
+        // The service still running when prepare fails is the one blamed.
+        let progress = hidden_prepare_progress(&["api", "worker"]);
+        let result = progress.run("Preparing images", || {
+            progress.step_started("api", "importing docker://api");
+            progress.step_completed("api");
+            progress.step_started("worker", "importing docker://worker");
+            Err(anyhow::anyhow!("worker import failed"))
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            service_states(&progress),
+            [("api".to_string(), Built), ("worker".to_string(), Failed)]
+        );
+    }
+
+    #[test]
+    fn service_bar_message_never_bakes_in_elapsed_time() {
+        let style = StyleContext::for_test(false, true);
+        assert_eq!(service_bar_message(&style, "", "", 0, None), "waiting");
+        assert_eq!(
+            service_bar_message(&style, "importing docker://pytorch", "", 0, None),
+            "importing docker://pytorch"
+        );
         assert_eq!(
             service_bar_message(
-                "trainer",
-                "importing pytorch",
-                "",
-                0,
-                Duration::from_secs(42)
-            ),
-            "trainer: importing pytorch [42.0s]"
-        );
-        // Streaming output line and bytes written are both surfaced, with elapsed last.
-        assert_eq!(
-            service_bar_message(
-                "trainer",
-                "importing pytorch",
+                &style,
+                "importing docker://pytorch",
                 "Parsing layer 3/12",
                 512 * 1024 * 1024,
-                Duration::from_secs(90),
+                None,
             ),
-            "trainer: importing pytorch — Parsing layer 3/12 (512.0 MiB written) [1m30s]"
+            "importing docker://pytorch \u{b7} 512.0 MiB written \u{b7} Parsing layer 3/12"
+        );
+        let ascii = StyleContext::for_test(false, false);
+        assert_eq!(
+            service_bar_message(&ascii, "exporting", "", 2048, None),
+            "exporting - 2.0 KiB written"
+        );
+    }
+
+    #[test]
+    fn service_rows_fit_80_columns_with_bytes_and_elapsed_visible() {
+        use unicode_width::UnicodeWidthStr;
+
+        let style = StyleContext::for_test(false, true);
+        let budget = service_message_budget(80);
+        assert_eq!(budget, 80 - SERVICE_ROW_OVERHEAD);
+        let long_phase =
+            "importing docker://registry.example.org/team/very-long-image-name:2026.12-cuda12.4";
+        let long_line = "Fetching image layer sha256:0123456789abcdef0123456789abcdef (37/112)";
+        for (phase, line, bytes) in [
+            (long_phase, long_line, 3 * 1024 * 1024 * 1024),
+            (long_phase, "", 0),
+            ("importing docker://vllm", long_line, 1024 * 1024),
+            ("exporting prepared image", "", 0),
+        ] {
+            let message = service_bar_message(&style, phase, line, bytes, Some(budget));
+            assert!(
+                message.width() <= budget,
+                "{message:?} is {} columns, budget {budget}",
+                message.width()
+            );
+            if bytes > 0 {
+                assert!(message.contains("written"), "bytes dropped: {message:?}");
+            }
+            // The full row (indent, name column, message, elapsed column)
+            // fits on 80 columns, so the right-pinned elapsed is never cut.
+            let row = format!("    {:<14} {message} {:>6}", "trainer", "12m05s");
+            assert!(row.width() <= 80, "row overflows: {row:?}");
+            assert!(row.ends_with("12m05s"));
+        }
+    }
+
+    #[test]
+    fn pipeline_stepper_numbers_steps_and_renders_overview() {
+        let stepper = PipelineStepper {
+            mode: ProgressMode::Plain,
+            steps: vec![
+                ("preflight", "preflight".to_string()),
+                ("prepare", "prepare (2 images)".to_string()),
+                ("render", "render".to_string()),
+                ("submit", "submit".to_string()),
+            ],
+        };
+        assert_eq!(
+            stepper.step("render"),
+            Some(StepIndex { index: 3, total: 4 })
+        );
+        assert_eq!(stepper.step("watch"), None);
+        assert_eq!(step_prefix(stepper.step("prepare")), "[2/4] ");
+        assert_eq!(step_prefix(None), "");
+        assert_eq!(
+            stepper.overview(&StyleContext::for_test(false, false)),
+            "preflight -> prepare (2 images) -> render -> submit"
+        );
+        assert_eq!(
+            stepper.overview(&StyleContext::for_test(false, true)),
+            "preflight \u{2192} prepare (2 images) \u{2192} render \u{2192} submit"
         );
     }
 }

@@ -65,6 +65,16 @@ hpc-compose cache prune --age 7 --cache-dir '<shared-cache-dir>' --yes
 
 `--age` and `--all-unused` are mutually exclusive.
 
+Preview the exact entries, their count, and total size without deleting anything:
+
+```bash
+hpc-compose cache prune --age 7 --cache-dir '<shared-cache-dir>' --dry-run
+```
+
+Without `--yes`, `cache prune` shows the same preview before asking for
+confirmation. In a non-interactive shell (stdin or stderr not a terminal) it
+refuses with exit code 2 instead of prompting.
+
 ## Clean Up Old Tracked Runs
 
 Tracked job metadata and logs accumulate in `.hpc-compose/`. Preview disk usage and cleanup before deleting:

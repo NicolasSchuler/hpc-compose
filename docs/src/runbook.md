@@ -99,6 +99,13 @@ only that subtree and hide the rest of the source tree. Remote staging includes
 project settings and the cluster profile while excluding tracked job/runtime
 state.
 
+The stage mirrors your local tree with `rsync --delete`. Before syncing,
+`up --remote` runs an rsync dry run; if files on the login node would be
+deleted because they no longer exist locally, it lists them and asks for
+confirmation (pass `-y`/`--yes` to accept, which is required in non-interactive
+shells). A relative `x-slurm.artifacts.export_dir` inside the project is
+protected from deletion so exported results survive re-staging.
+
 `up --remote` stages the repository. It deliberately does **not**:
 
 - provision a site account, partition, reservation, or QOS;
@@ -216,7 +223,7 @@ together.
 Preview before deleting:
 
 ```bash
-hpc-compose cache prune --age 14 --cache-dir <shared-cache-dir>
+hpc-compose cache prune --age 14 --cache-dir <shared-cache-dir> --dry-run
 hpc-compose clean --age 14 --deep --dry-run --disk-usage -f compose.yaml
 ```
 

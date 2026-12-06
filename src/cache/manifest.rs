@@ -120,15 +120,26 @@ fn artifact_build_lock_path_for(artifact_path: &Path) -> PathBuf {
 pub(crate) fn acquire_image_artifact_build_lock(
     artifact_path: &Path,
 ) -> Result<crate::secure_io::StrictFlockGuard> {
+    acquire_image_artifact_build_lock_with_wait_notice(artifact_path, None)
+}
+
+/// [`acquire_image_artifact_build_lock`] that fires `notice` once when another
+/// process has held the build lock for longer than `notice.after`, so prepare
+/// can explain the wait.
+pub(crate) fn acquire_image_artifact_build_lock_with_wait_notice(
+    artifact_path: &Path,
+    notice: Option<crate::secure_io::LockWaitNotice<'_>>,
+) -> Result<crate::secure_io::StrictFlockGuard> {
     let lock_path = artifact_build_lock_path_for(artifact_path);
     if let Some(parent) = lock_path.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("failed to create {}", parent.display()))?;
     }
-    crate::secure_io::acquire_flock_strict(
+    crate::secure_io::acquire_flock_strict_with_wait_notice(
         &lock_path,
         crate::secure_io::LockKind::Exclusive,
         ARTIFACT_BUILD_LOCK_TIMEOUT,
+        notice,
     )
     .with_context(|| format!("failed to acquire image build lock {}", lock_path.display()))
 }

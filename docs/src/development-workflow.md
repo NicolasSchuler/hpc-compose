@@ -56,6 +56,10 @@ hpc-compose dev -f compose.yaml --watch-paths ./src --debounce-ms 500
 
 It infers watch roots from host directories mounted through service `volumes`. File mounts, container-only paths, cache paths, missing paths, and non-directory paths are ignored. `--watch-paths` adds an explicit directory and restarts every service when it changes.
 
+Inside each watch root, `dev` skips hpc-compose's own `.hpc-compose` metadata and runtime tree, the configured cache directory and runtime root, the launched job's batch and service logs, and conventional noise directories (`.git`, `.hg`, `.svn`, `target`, `node_modules`, `__pycache__`, `.venv`, `venv`, `.tox`, `.mypy_cache`, `.pytest_cache`, `.ruff_cache`). Mounting the project root therefore never restarts services because of hpc-compose's own writes. Each reload names what changed and which services restart, for example `dev reload: changed src/app.py -> restarting api, worker` (at most three paths, then `and N more`).
+
+Without `--tui`, `dev` streams every service log to the terminal with a `[service]` prefix; `--quiet` turns the stream and reload notices off.
+
 File changes write restart requests into the tracked run's dev control directory. The local supervisor handles those requests as development restarts, so readiness and completion state reset for the affected service without consuming the restart counters used by `failure_policy.mode: restart_on_failure` (`max_restarts`/`max_restarts_in_window`).
 
 By default, Ctrl-C stops the local supervisor. Add `--keep-running` when you want to leave the tracked local run alive after exiting the watch loop.
@@ -70,7 +74,16 @@ hpc-compose logs --tmux -f compose.yaml --job-id local-123
 hpc-compose logs --tmux -f compose.yaml --service app --session demo --no-attach
 ```
 
-It attaches panes to the latest tracked run (or `--job-id`), never launches a new job on its own, tails each selected service log with `tail -F`, and names each pane after the service. Use `--no-attach` when running from a non-interactive terminal or CI smoke check.
+It attaches panes to the latest tracked run (or `--job-id`), never launches a new job on its own, tails each selected service log with `tail -F`, and shows each service name on its pane border. When you are already inside tmux it switches your client to the dashboard instead of nesting an attach. Use `--no-attach` when running from a non-interactive terminal or CI smoke check; it prints the session name with copy-pasteable attach, detach, and kill commands:
+
+```text
+tmux session: hpc-compose-local-123
+  attach: tmux attach -t '=hpc-compose-local-123'
+  detach: Ctrl-b d (your tmux prefix, then d)
+  stop:   tmux kill-session -t '=hpc-compose-local-123'
+```
+
+The `=` prefix makes tmux match the session name exactly, so `hpc-compose-12` never selects `hpc-compose-123`; it is quoted because shells such as zsh expand a leading `=`.
 
 ## Shared Local Constraints
 

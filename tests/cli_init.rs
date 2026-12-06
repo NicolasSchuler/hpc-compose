@@ -85,28 +85,67 @@ fn help_and_template_discovery_surface_guided_workflows() {
     let top_help = run_cli(tmpdir.path(), &["--help"]);
     assert_success(&top_help);
     let top_help_stdout = stdout_text(&top_help);
-    assert!(top_help_stdout.contains("Start from an existing spec:"));
-    assert!(top_help_stdout.contains("plan -f compose.yaml"));
-    assert!(top_help_stdout.contains("up -f compose.yaml"));
-    assert!(top_help_stdout.contains("Debug failed run:"));
-    assert!(top_help_stdout.contains("debug -f compose.yaml --preflight"));
-    assert!(top_help_stdout.contains("Workflow groups:"));
+    assert!(top_help_stdout.contains("Start here:"));
+    assert!(top_help_stdout.contains("hpc-compose plan "));
+    assert!(top_help_stdout.contains("hpc-compose up --dry-run "));
+    assert!(top_help_stdout.contains("hpc-compose debug --preflight"));
+    assert!(top_help_stdout.contains("./compose.yaml (or ./compose.yml)"));
+    // `--help` lists every command under its workflow group with its own about.
     assert!(top_help_stdout.contains("Plan/Run: inspect statically, then submit or launch"));
-    assert!(top_help_stdout.contains("plan, up, alloc, run, shell"));
     assert!(top_help_stdout.contains("Observe/Debug: monitor, inspect, and diagnose runs"));
     assert!(
-        top_help_stdout.contains("doctor, debug, watch, status, logs, ps, stats, diff, artifacts")
+        top_help_stdout.contains("  plan         Validate and preview a static execution plan")
     );
+    assert!(
+        top_help_stdout.contains("  config       Render the fully interpolated effective config")
+    );
+    assert!(top_help_stdout.contains("Exit codes:"));
+    assert!(top_help_stdout.contains("  2    usage error or invalid spec"));
+    assert!(top_help_stdout.contains("  130  interrupted by Ctrl-C (SIGINT)"));
     assert!(top_help_stdout.contains("--color <WHEN>"));
-    assert!(top_help_stdout.contains("--quiet"));
+    assert!(top_help_stdout.contains("-q, --quiet"));
+    assert!(top_help_stdout.contains("-f, --file <FILE>"));
     assert!(top_help_stdout.contains("--profile <NAME>"));
     assert!(top_help_stdout.contains("--settings-file <PATH>"));
+    assert!(top_help_stdout.contains("[env: HPC_COMPOSE_FILE=]"));
     assert!(!top_help_stdout.contains("submit       "));
-    assert!(
-        !top_help_stdout.contains("config       Render the fully interpolated effective config")
-    );
-    assert!(!top_help_stdout.contains("plan         Validate and preview a static execution plan"));
+    // The guide and command groups come before the global options, and clap's
+    // flat `Commands:` list is replaced by the grouped listing.
+    assert!(!top_help_stdout.contains("\nCommands:\n"));
+    let groups_at = top_help_stdout.find("Plan/Run:").expect("groups");
+    let options_at = top_help_stdout
+        .find("Global options:")
+        .expect("global options");
+    assert!(groups_at < options_at, "{top_help_stdout}");
     assert!(top_help_stdout.contains("Use `hpc-compose help <command>` for command details."));
+
+    // `-h` stays a short guide; `--help` carries the full listing.
+    let short_help = run_cli(tmpdir.path(), &["-h"]);
+    assert_success(&short_help);
+    let short_help_stdout = stdout_text(&short_help);
+    assert!(short_help_stdout.contains("Start here:"));
+    assert!(!short_help_stdout.contains("Plan/Run:"));
+    assert!(!short_help_stdout.contains("Exit codes:"));
+    assert!(short_help_stdout.contains("Run `hpc-compose --help` for every command"));
+
+    // A bare invocation teaches the tool instead of failing with a usage error,
+    // even when an environment default counts as a supplied argument for clap.
+    for env in [None, Some(("HPC_COMPOSE_FILE", "elsewhere.yaml"))] {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_hpc-compose"));
+        command.current_dir(tmpdir.path());
+        clear_global_option_env(&mut command);
+        if let Some((name, value)) = env {
+            command.env(name, value);
+        }
+        let bare = command.output().expect("run bare hpc-compose");
+        assert_success(&bare);
+        assert!(stdout_text(&bare).contains("Start here:"), "{env:?}");
+        assert!(
+            stderr_text(&bare).is_empty(),
+            "{env:?}: {}",
+            stderr_text(&bare)
+        );
+    }
 
     let cache_help = run_cli(tmpdir.path(), &["cache", "--help"]);
     assert_success(&cache_help);

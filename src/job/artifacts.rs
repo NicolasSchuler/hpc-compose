@@ -697,7 +697,11 @@ pub(super) fn resolve_selected_bundles(
     let mut selected = Vec::new();
     for bundle in requested {
         if !bundles.contains_key(bundle) {
-            bail!("artifact bundle '{bundle}' is not available");
+            let candidates = bundles.keys().map(String::as_str).collect::<Vec<_>>();
+            bail!(
+                "{}",
+                crate::suggest::unknown_name("artifact bundle", bundle, &candidates)
+            );
         }
         if !selected.contains(bundle) {
             selected.push(bundle.clone());
@@ -1816,7 +1820,7 @@ mod tests {
         let bundles = BTreeMap::new();
         let err = resolve_selected_bundles(&bundles, &["missing".to_string()])
             .expect_err("unknown bundle");
-        assert!(err.to_string().contains("not available"));
+        assert_eq!(err.to_string(), "artifact bundle 'missing' not found");
     }
 
     #[test]

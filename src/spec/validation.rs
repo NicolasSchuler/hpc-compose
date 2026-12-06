@@ -42,6 +42,10 @@ const SERVICE_ALLOWED_KEYS: &[&str] = &[
 /// Rejected with a teaching error instead of serde's opaque "unknown field".
 const SERVICE_SLURM_ALLOCATION_ROUTING_FIELDS: &[&str] = &["partition", "qos", "account"];
 
+/// Published Docker Compose migration guide, linked from migration hints.
+const COMPOSE_MIGRATION_GUIDE_URL: &str =
+    "https://nicolasschuler.github.io/hpc-compose/docker-compose-migration.html";
+
 pub(super) fn validate_positive_u32(value: Option<u32>, field: &str) -> Result<()> {
     if matches!(value, Some(0)) {
         bail!("{field} must be at least 1");
@@ -640,7 +644,7 @@ fn validate_spec_version(root: &Mapping) -> Result<()> {
     Err(SpecError::UnsupportedSpecVersion {
         version: version.clone(),
         supported: SUPPORTED_SPEC_VERSION,
-        help_text: migration_hint_for_version(&version).to_string(),
+        help_text: migration_hint_for_version(&version),
     }
     .into())
 }
@@ -662,14 +666,18 @@ fn spec_version_label(value: &Value) -> Result<String> {
     }
 }
 
-fn migration_hint_for_version(version: &str) -> &'static str {
+fn migration_hint_for_version(version: &str) -> String {
     if version == "2" {
-        return "hpc-compose supports schema version 1 only. If this is a v1 spec, use `version: \"1\"` or omit `version`; v1 accepts both `services` and `steps`. If this is a Docker Compose file, see docs/src/docker-compose-migration.md.";
+        return format!(
+            "hpc-compose supports schema version 1 only. If this is a v1 spec, use `version: \"1\"` or omit `version`; v1 accepts both `services` and `steps`. If this is a Docker Compose file, see {COMPOSE_MIGRATION_GUIDE_URL}"
+        );
     }
     if looks_like_docker_compose_version(version) {
-        return "Top-level `version` is the hpc-compose schema version, not a Docker Compose version. Use `version: \"1\"` or omit `version` after migrating; see docs/src/docker-compose-migration.md.";
+        return format!(
+            "Top-level `version` is the hpc-compose schema version, not a Docker Compose version. Use `version: \"1\"` or omit `version` after migrating; see {COMPOSE_MIGRATION_GUIDE_URL}"
+        );
     }
-    "Use `version: \"1\"` or omit `version` for v1 specs. Upgrade hpc-compose if this file targets a newer schema."
+    "Use `version: \"1\"` or omit `version` for v1 specs. Upgrade hpc-compose if this file targets a newer schema.".to_string()
 }
 
 fn looks_like_docker_compose_version(version: &str) -> bool {
@@ -832,7 +840,7 @@ fn validate_service_slurm_allocation_routing_fields(
                 scope: format!("service '{service_name}'"),
                 key: format!("x-slurm.{field}"),
                 help_text: format!(
-                    "service '{service_name}' sets x-slurm.{field}, but a single hpc-compose allocation runs in one partition/account/qos. Set x-slurm.{field} at the top level, or use a heterogeneous job (see Roadmap: hetjob) to route components to different partitions."
+                    "service '{service_name}' sets x-slurm.{field}, but a single hpc-compose allocation runs in one partition/account/qos. Set x-slurm.{field} at the top level; components that need different partitions belong in separate compose files."
                 ),
             }
             .into());
@@ -849,23 +857,10 @@ fn validate_mapping_keys(scope: &str, mapping: &Mapping, allowed: &[&str]) -> Re
         if allowed.contains(&key_name) {
             continue;
         }
-        let message = match key_name {
-            "build" => {
-                "build is not supported in v1; use image: plus x-runtime.prepare to customize an image before submission"
-            }
-            "ports" => {
-                "ports are not supported; use host-network semantics and explicit readiness checks"
-            }
-            "networks" | "network_mode" => {
-                "custom container networking is not supported under this Slurm/Enroot execution model"
-            }
-            "restart" => {
-                "Compose restart policies are not supported; use services.<name>.x-slurm.failure_policy instead"
-            }
-            "deploy" => {
-                "deploy is not supported; this tool targets one Slurm allocation, not a long-running orchestrator"
-            }
-            other => {
+        let message = match compose_migration_hint(key_name) {
+            Some(hint) => format!("{hint}. See {COMPOSE_MIGRATION_GUIDE_URL}"),
+            None => {
+                let other = key_name;
                 let help_text = match suggest::nearest_default(other, allowed) {
                     Some(s) => {
                         format!("See the spec reference for supported keys. Did you mean \"{s}\"?")
@@ -883,11 +878,81 @@ fn validate_mapping_keys(scope: &str, mapping: &Mapping, allowed: &[&str]) -> Re
         return Err(SpecError::UnsupportedServiceKey {
             scope: scope.to_string(),
             key: key_name.to_string(),
-            help_text: message.to_string(),
+            help_text: message,
         }
         .into());
     }
     Ok(())
+}
+
+/// What to use instead of a Docker Compose key that hpc-compose does not
+/// support. Every suggested key exists in the spec (`SERVICE_ALLOWED_KEYS`,
+/// per-service `x-slurm`, or top-level `x-slurm`).
+fn compose_migration_hint(key: &str) -> Option<&'static str> {
+    let hint = match key {
+        "build" => {
+            "build is not supported in v1; use image: plus x-runtime.prepare to customize an image before submission"
+        }
+        "ports" | "expose" => {
+            "ports do not need publishing: services share the node's host network, so a listening port is reachable directly; wait for it with readiness (tcp or http)"
+        }
+        "links" => {
+            "links are not needed: services share the host network; use depends_on for start order and readiness for availability"
+        }
+        "networks" | "network_mode" => {
+            "custom container networking is not supported under this Slurm/Enroot execution model; services share the host network"
+        }
+        "hostname" | "container_name" => {
+            "container and host names are not configurable: each service is addressed by its key under services (for example `hpc-compose logs --service <name>`) and runs on the allocation's nodes"
+        }
+        "restart" => {
+            "Compose restart policies are not supported; use services.<name>.x-slurm.failure_policy instead"
+        }
+        "deploy" => {
+            "deploy is not supported; this tool targets one Slurm allocation, not a long-running orchestrator; set resources under x-slurm"
+        }
+        "mem_limit" | "mem_reservation" | "memswap_limit" => {
+            "memory is requested from Slurm for the whole allocation, not per container: set top-level x-slurm.mem (memory per node)"
+        }
+        "cpus" | "cpu_count" | "cpu_shares" | "cpuset" => {
+            "CPUs are requested from Slurm: set services.<name>.x-slurm.cpus_per_task (or top-level x-slurm.cpus_per_task)"
+        }
+        "shm_size" => {
+            "shared memory (/dev/shm) comes from the compute node and counts toward the job's memory; raise top-level x-slurm.mem if it runs out"
+        }
+        "ulimits" => {
+            "resource limits come from Slurm and the node; pass srun flags such as --propagate through services.<name>.x-slurm.extra_srun_args, or ask your site support for higher limits"
+        }
+        "devices" => {
+            "devices are not mapped individually; request GPUs with x-slurm.gpus, x-slurm.gpus_per_node, or x-slurm.gres and the runtime exposes them"
+        }
+        "user" => {
+            "containers run as your cluster user; per-service users are not supported (x-runtime.prepare.root requests root or fakeroot for image preparation commands where the backend supports it)"
+        }
+        "privileged" | "cap_add" | "cap_drop" | "security_opt" => {
+            "privileges and Linux capabilities cannot be changed on a shared cluster; services run unprivileged as your user"
+        }
+        "profiles" => {
+            "Compose profiles are not supported; keep optional services in a separate compose file (share definitions with extends), or use settings profiles (--profile) for per-environment differences"
+        }
+        "secrets" => {
+            "service-level secrets are not supported; declare top-level secrets (file or env sources) and reference them as ${name} in environment"
+        }
+        "configs" => {
+            "configs are not supported; mount configuration files with volumes (host_path:container_path:ro)"
+        }
+        "logging" => {
+            "logging drivers are not supported; each service's stdout and stderr go to its own log file (see `hpc-compose logs`)"
+        }
+        "labels" => {
+            "labels have no effect on Slurm jobs; remove them (the job name comes from name or x-slurm.job_name)"
+        }
+        "tty" | "stdin_open" => {
+            "batch services have no interactive terminal; use `hpc-compose run` or `hpc-compose shell` for an interactive session"
+        }
+        _ => return None,
+    };
+    Some(hint)
 }
 
 fn looks_like_url(value: &str) -> bool {

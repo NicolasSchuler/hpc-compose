@@ -3,17 +3,61 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-use super::options::{ArtifactAction, ArtifactStatus};
+use super::options::{ArtifactAction, ArtifactStatus, PrepareReporter};
 use crate::cache::{
-    CacheEntryKind, acquire_image_artifact_build_lock, image_artifact_is_committed, touch_manifest,
-    upsert_base_manifest, upsert_prepared_manifest,
+    CacheEntryKind, acquire_image_artifact_build_lock_with_wait_notice,
+    image_artifact_is_committed, touch_manifest, upsert_base_manifest, upsert_prepared_manifest,
 };
 use crate::planner::PreparedImageSpec;
 use crate::runtime_plan::{RuntimePlan, RuntimeService};
 use crate::time_util::unix_timestamp_nanos;
+
+/// Phase reported while another hpc-compose process holds the build lock for
+/// the same image artifact.
+pub(super) const WAITING_FOR_BUILD_LOCK_PHASE: &str = "waiting for another hpc-compose build";
+
+/// How long a contended build lock stays silent before prepare reports that it
+/// is waiting for another hpc-compose build of the same artifact.
+const BUILD_LOCK_NOTICE_AFTER: Duration = Duration::from_secs(2);
+
+/// Acquires the per-artifact build lock, reporting a waiting phase for
+/// `service` when another process keeps it busy for more than a moment, and
+/// mapping a Ctrl-C during the wait to an interrupted error.
+fn acquire_build_lock_reporting_wait(
+    target: &Path,
+    service: &str,
+    reporter: &dyn PrepareReporter,
+) -> Result<crate::secure_io::StrictFlockGuard> {
+    acquire_build_lock_reporting_wait_after(target, service, reporter, BUILD_LOCK_NOTICE_AFTER)
+}
+
+fn acquire_build_lock_reporting_wait_after(
+    target: &Path,
+    service: &str,
+    reporter: &dyn PrepareReporter,
+    notice_after: Duration,
+) -> Result<crate::secure_io::StrictFlockGuard> {
+    let on_wait = || reporter.step_started(service, WAITING_FOR_BUILD_LOCK_PHASE);
+    let notice = crate::secure_io::LockWaitNotice {
+        after: notice_after,
+        notify: &on_wait,
+    };
+    acquire_image_artifact_build_lock_with_wait_notice(target, Some(notice)).map_err(|err| {
+        if crate::interrupt::is_interrupted() {
+            crate::interrupt::InterruptedError::new(
+                "prepare",
+                format!("stopped waiting for the image build lock of service '{service}'"),
+            )
+            .into()
+        } else {
+            err
+        }
+    })
+}
 
 pub(super) fn create_cache_dirs(plan: &RuntimePlan) -> Result<()> {
     for path in [
@@ -48,16 +92,18 @@ pub(super) fn ensure_parent_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_base_artifact_transaction(
     target: &Path,
     service: &RuntimeService,
     cache_key: &str,
     force_rebuild: bool,
     refreshed: &mut HashSet<PathBuf>,
+    reporter: &dyn PrepareReporter,
     build: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<ArtifactAction> {
     ensure_parent_dir(target)?;
-    let _build_lock = acquire_image_artifact_build_lock(target)?;
+    let _build_lock = acquire_build_lock_reporting_wait(target, &service.name, reporter)?;
     let committed = image_artifact_is_committed(target, CacheEntryKind::Base, cache_key);
     let needs_build = !committed || (force_rebuild && !refreshed.contains(target));
     let action = if needs_build {
@@ -76,11 +122,13 @@ pub(super) fn run_prepared_artifact_transaction(
     prepare: &PreparedImageSpec,
     cache_key: &str,
     force_rebuild: bool,
+    reporter: &dyn PrepareReporter,
     build: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<ArtifactStatus> {
     let forced_by_mounts = prepare.force_rebuild;
     ensure_parent_dir(&service.runtime_image)?;
-    let _build_lock = acquire_image_artifact_build_lock(&service.runtime_image)?;
+    let _build_lock =
+        acquire_build_lock_reporting_wait(&service.runtime_image, &service.name, reporter)?;
     let committed =
         image_artifact_is_committed(&service.runtime_image, CacheEntryKind::Prepared, cache_key);
     let should_rebuild = force_rebuild || forced_by_mounts || !committed;
@@ -180,4 +228,104 @@ pub(super) fn temporary_artifact_staging_path(target: &Path) -> PathBuf {
         ".{stem}.hpc-compose-stage-{}-{nanos}-{seq}{extension}",
         std::process::id()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+
+    /// Records waiting phases and releases the competing builder's lock as
+    /// soon as the waiting phase is reported.
+    struct ReleasingReporter {
+        started: RefCell<Vec<(String, String)>>,
+        release: mpsc::Sender<()>,
+    }
+
+    impl PrepareReporter for ReleasingReporter {
+        fn step_started(&self, service: &str, phase: &str) {
+            self.started
+                .borrow_mut()
+                .push((service.to_string(), phase.to_string()));
+            let _ = self.release.send(());
+        }
+    }
+
+    fn hold_build_lock(target: &Path) -> (mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+        let held = crate::cache::acquire_image_artifact_build_lock(target).expect("first builder");
+        let (release, released) = mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _held = held;
+            let _ = released.recv_timeout(Duration::from_secs(10));
+        });
+        (release, holder)
+    }
+
+    #[test]
+    fn build_lock_wait_reports_waiting_phase_while_another_builder_holds_it() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let target = tmpdir.path().join("base/app.sqsh");
+        ensure_parent_dir(&target).expect("parent");
+        let (release, holder) = hold_build_lock(&target);
+        let reporter = ReleasingReporter {
+            started: RefCell::new(Vec::new()),
+            release,
+        };
+
+        let guard = acquire_build_lock_reporting_wait_after(
+            &target,
+            "app",
+            &reporter,
+            Duration::from_millis(50),
+        )
+        .expect("lock acquired after the other builder released it");
+        holder.join().expect("holder thread");
+        assert_eq!(
+            reporter.started.borrow().as_slice(),
+            [("app".to_string(), WAITING_FOR_BUILD_LOCK_PHASE.to_string())]
+        );
+        drop(guard);
+
+        // An uncontended lock never reports a wait.
+        let (release, _released) = mpsc::channel();
+        let quiet = ReleasingReporter {
+            started: RefCell::new(Vec::new()),
+            release,
+        };
+        let _guard =
+            acquire_build_lock_reporting_wait_after(&target, "app", &quiet, Duration::ZERO)
+                .expect("uncontended lock");
+        assert!(quiet.started.borrow().is_empty());
+    }
+
+    #[test]
+    fn build_lock_wait_stops_with_interrupted_error_on_ctrl_c() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let target = tmpdir.path().join("base/app.sqsh");
+        ensure_parent_dir(&target).expect("parent");
+        let held = crate::cache::acquire_image_artifact_build_lock(&target).expect("first builder");
+        let (release, _released) = mpsc::channel();
+        let reporter = ReleasingReporter {
+            started: RefCell::new(Vec::new()),
+            release,
+        };
+
+        let _interrupt = crate::interrupt::test_support::SimulatedInterrupt::start();
+        let err = acquire_build_lock_reporting_wait_after(
+            &target,
+            "app",
+            &reporter,
+            Duration::from_secs(60),
+        )
+        .expect_err("Ctrl-C must stop the wait");
+        let interrupted = err
+            .downcast_ref::<crate::interrupt::InterruptedError>()
+            .expect("interrupted error");
+        assert_eq!(interrupted.phase, "prepare");
+        assert!(interrupted.detail.contains("'app'"), "{interrupted}");
+        drop(held);
+    }
 }

@@ -343,6 +343,20 @@ fn write_and_remote_overrides_preserve_their_real_effects() {
         );
     }
 
+    // `--yes` pre-approves rsync deletions in the login-node stage, so a live
+    // remote submit with it needs destructive authorization; a dry run still
+    // never syncs and stays a scoped local write.
+    let remote_yes = decide(&policy, "up", &["--remote", "--yes"]);
+    assert_eq!(remote_yes.tier, "explicit-destructive");
+    assert!(remote_yes.effects.contains("network-or-ssh"));
+    let remote_yes_dry_run = decide(&policy, "up", &["--remote", "--yes", "--dry-run"]);
+    assert_eq!(remote_yes_dry_run.tier, "scoped-local-mutation");
+    assert_eq!(
+        decide(&policy, "up", &["--remote"]).tier,
+        "explicit-quota",
+        "an interactive remote submit still confirms deletions itself"
+    );
+
     let remote = decide(&policy, "up", &["--dry-run", "--remote"]);
     assert_eq!(remote.tier, "scoped-local-mutation");
     assert!(remote.effects.contains("local-write"));

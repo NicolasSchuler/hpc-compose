@@ -11,9 +11,6 @@ hpc\-compose doctor fabric\-smoke [OPTIONS]
 Render or run MPI and fabric smoke probes for one service
 .SH OPTIONS
 .TP
-\fB-f\fR, \fB--file\fR \fIFILE\fR
-Compose specification file to read; if omitted, use the active context compose file or fall back to compose.yaml.
-.TP
 \fB--format\fR \fIFORMAT\fR
 Output format. Possible values: text, json.
 .TP
@@ -32,10 +29,31 @@ Write the rendered fabric smoke batch script to this path.
 \fB--timeout\fR \fIDURATION\fR
 Timeout for a submitted fabric smoke job. Default: 5m.
 .TP
+\fB--sbatch\-bin\fR \fIPATH\fR
+Path to the sbatch executable. Default: sbatch.
+.TP
+\fB--srun\-bin\fR \fIPATH\fR
+Path to the srun executable. Default: srun.
+.TP
+\fB--scontrol\-bin\fR \fIPATH\fR
+Path to the scontrol executable. Default: scontrol.
+.TP
+\fB--enroot\-bin\fR \fIPATH\fR
+Path to the enroot executable. Default: enroot.
+.TP
+\fB--apptainer\-bin\fR \fIPATH\fR
+Path to the apptainer executable. Default: apptainer.
+.TP
+\fB--singularity\-bin\fR \fIPATH\fR
+Path to the singularity executable. Default: singularity.
+.TP
+\fB-f\fR, \fB--file\fR \fIFILE\fR
+Compose specification file to read. When omitted, hpc\-compose uses the active context compose file, then ./compose.yaml, then ./compose.yml. Accepted before or after the subcommand; HPC_COMPOSE_FILE sets a default that an explicit \-f/\-\-file overrides. Environment: HPC_COMPOSE_FILE.
+.TP
 \fB--color\fR \fIWHEN\fR
 Controls colored output. Default: auto. Possible values: auto, always, never.
 .TP
-\fB--quiet\fR
+\fB-q\fR, \fB--quiet\fR
 Suppress progress indicators and non\-essential labels.
 .TP
 \fB-v\fR, \fB--verbose\fR
@@ -45,13 +63,13 @@ Increase diagnostic verbosity; repeat for debug\-level logs.
 Enable debug\-level diagnostics (equivalent to \-vv unless RUST_LOG is set).
 .TP
 \fB--profile\fR \fINAME\fR
-Profile name to load from .hpc\-compose/settings.toml.
+Profile name to load from .hpc\-compose/settings.toml. Environment: HPC_COMPOSE_PROFILE.
 .TP
 \fB--settings\-file\fR \fIPATH\fR
-Explicit settings file path; defaults to upward search for .hpc\-compose/settings.toml.
+Explicit settings file path; defaults to upward search for .hpc\-compose/settings.toml. Environment: HPC_COMPOSE_SETTINGS_FILE.
 .TP
 \fB--offline\fR
-Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels.
+Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels. Static authoring commands and explicit dry\-run previews keep working. HPC_COMPOSE_OFFLINE accepts 1/true/yes/on (0, false, no, off, or empty disable it). Environment: HPC_COMPOSE_OFFLINE.
 .TP
 \fB-h\fR, \fB--help\fR
 Print help (see a summary with '\-h').

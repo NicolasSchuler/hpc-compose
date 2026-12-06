@@ -11,9 +11,6 @@ hpc\-compose lint [OPTIONS]
 Run stricter static checks on a validated compose specification. Lint reports risky dependencies, conflicting declared resource requests, and explicit thread settings without probing the host or cluster. Use \-\-verbose or \-\-format json to inspect analysis limitations; an unknown result is not a passed check.
 .SH OPTIONS
 .TP
-\fB-f\fR, \fB--file\fR \fIFILE\fR
-Compose specification file to read; if omitted, use the active context compose file or fall back to compose.yaml.
-.TP
 \fB--strict\-env\fR
 Fail when ${VAR:\-default} or ${VAR\-default} fallbacks are used because VAR is missing.
 .TP
@@ -29,10 +26,13 @@ With \-\-fix, print a unified diff of the proposed changes without writing.
 \fB--format\fR \fIFORMAT\fR
 Output format. Possible values: text, json.
 .TP
+\fB-f\fR, \fB--file\fR \fIFILE\fR
+Compose specification file to read. When omitted, hpc\-compose uses the active context compose file, then ./compose.yaml, then ./compose.yml. Accepted before or after the subcommand; HPC_COMPOSE_FILE sets a default that an explicit \-f/\-\-file overrides. Environment: HPC_COMPOSE_FILE.
+.TP
 \fB--color\fR \fIWHEN\fR
 Controls colored output. Default: auto. Possible values: auto, always, never.
 .TP
-\fB--quiet\fR
+\fB-q\fR, \fB--quiet\fR
 Suppress progress indicators and non\-essential labels.
 .TP
 \fB-v\fR, \fB--verbose\fR
@@ -42,13 +42,13 @@ Increase diagnostic verbosity; repeat for debug\-level logs.
 Enable debug\-level diagnostics (equivalent to \-vv unless RUST_LOG is set).
 .TP
 \fB--profile\fR \fINAME\fR
-Profile name to load from .hpc\-compose/settings.toml.
+Profile name to load from .hpc\-compose/settings.toml. Environment: HPC_COMPOSE_PROFILE.
 .TP
 \fB--settings\-file\fR \fIPATH\fR
-Explicit settings file path; defaults to upward search for .hpc\-compose/settings.toml.
+Explicit settings file path; defaults to upward search for .hpc\-compose/settings.toml. Environment: HPC_COMPOSE_SETTINGS_FILE.
 .TP
 \fB--offline\fR
-Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels.
+Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels. Static authoring commands and explicit dry\-run previews keep working. HPC_COMPOSE_OFFLINE accepts 1/true/yes/on (0, false, no, off, or empty disable it). Environment: HPC_COMPOSE_OFFLINE.
 .TP
 \fB-h\fR, \fB--help\fR
 Print help (see a summary with '\-h').
@@ -56,6 +56,8 @@ Print help (see a summary with '\-h').
 .nf
 hpc\-compose lint \-f compose.yaml
 hpc\-compose lint \-f compose.yaml \-\-allow\-warnings
+hpc\-compose lint \-f compose.yaml \-\-fix
+hpc\-compose lint \-f compose.yaml \-\-fix \-\-dry\-run
 hpc\-compose lint \-f compose.yaml \-\-format json
 .fi
 .SH SEE ALSO

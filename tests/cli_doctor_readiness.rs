@@ -16,6 +16,26 @@ fn write_compose(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn doctor_progress_reports_failure_when_checks_find_blockers() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let output = run_cli(
+        tmpdir.path(),
+        &["doctor", "--sbatch-bin", "/nonexistent/sbatch"],
+    );
+
+    assert_eq!(output.status.code(), Some(3), "{}", stderr_text(&output));
+    let stderr = stderr_text(&output);
+    let completion = stderr
+        .lines()
+        .find(|line| line.contains("Checking environment") && line.contains('('))
+        .unwrap_or_else(|| panic!("missing progress completion line:\n{stderr}"));
+    assert!(
+        completion.starts_with("[fail]"),
+        "a run with blockers must not finish its progress as done: {completion}"
+    );
+}
+
+#[test]
 fn doctor_uses_resolved_plan_cache_dir_when_file_is_provided() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let cache_dir = tmpdir.path().join("project-cache");
@@ -40,13 +60,31 @@ services:
             "doctor",
             "-f",
             compose.to_str().expect("path"),
+            "--sbatch-bin",
+            "/nonexistent/sbatch",
             "--format",
             "json",
         ],
     );
 
-    assert_success(&output);
+    // An sbatch that cannot exist (independent of the developer's PATH, which
+    // may hold a real Slurm client) makes doctor report a blocker and exit 3
+    // while still printing the full JSON report on stdout.
+    assert_eq!(output.status.code(), Some(3), "{}", stderr_text(&output));
     let payload: Value = serde_json::from_str(&stdout_text(&output)).expect("doctor json");
+    assert!(
+        payload["blockers"]
+            .as_array()
+            .expect("blockers")
+            .iter()
+            .any(|item| item["message"] == "sbatch not found"),
+        "{}",
+        stdout_text(&output)
+    );
+    let error: Value = serde_json::from_str(stderr_text(&output).trim()).expect("NDJSON error");
+    assert_eq!(error["level"], "error");
+    assert_eq!(error["code"], "hpc_compose::environment");
+    assert_eq!(error["exit_code"], 3);
     let messages = payload["passed_checks"]
         .as_array()
         .expect("passed checks")

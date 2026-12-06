@@ -1,7 +1,8 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use hpc_compose::cli::{HoldOnExit, OutputFormat, WatchMode};
@@ -28,17 +29,21 @@ use hpc_compose::spec::{MetricsCollector, MetricsConfig, parse_slurm_time_limit}
 
 use crate::commands::load::{self, load_discovered_cluster_profile};
 use crate::domain::{extract_human_sbatch_job_id, service_token};
+use crate::interrupt::{InterruptGuard, InterruptedError};
 use crate::output;
-use crate::progress::{PrepareProgress, ProgressReporter};
+use crate::progress::{
+    PipelineStepper, PrepareProgress, ProgressReporter, ProgressStep, QueueWaitProgress, StepIndex,
+};
 use crate::tracked_paths::{
     ALLOCATION_DIR_NAME, LEGACY_ACTIVE_ALLOCATION_NODELIST_FILE_NAME, METADATA_DIR_NAME,
 };
 use crate::watch_ui;
+#[cfg(test)]
+use local::read_local_supervisor_pid;
 use local::{
-    ensure_local_submit_supported, generate_local_job_id, kill_pid_if_running,
-    local_render_options, print_local_launch_details, read_local_supervisor_pid,
-    rollback_local_tracking, spawn_local_supervisor, warn_local_ignored_scheduler_settings,
-    write_local_runtime_state_stub,
+    ensure_local_submit_supported, generate_local_job_id, local_render_options,
+    print_tracked_submission, rollback_local_tracking, spawn_local_supervisor,
+    warn_local_ignored_scheduler_settings, write_local_runtime_state_stub,
 };
 use lock::acquire_up_invocation_lock;
 
@@ -180,6 +185,9 @@ fn watch_with_fallback(
     hold_on_exit: HoldOnExit,
     prefs: watch_ui::WatchPrefs,
 ) -> Result<hpc_compose::job::WatchOutcome> {
+    // Ctrl-C detaches from the job (exit 130 via `output::finish_watch`)
+    // instead of killing the process mid-render; nested guards are fine.
+    let _interrupt_guard = InterruptGuard::install();
     match mode {
         WatchMode::Line => return watch_submission(record, service, options, lines),
         WatchMode::Tui => {
@@ -667,25 +675,205 @@ pub(crate) fn enrich_sbatch_failure(stderr: &str) -> String {
     }
 }
 
+/// Exports a job's collected artifacts under a progress step, then reports what
+/// was copied (`2 bundles, 14 files, 1.2 GiB`) so a large export is visibly
+/// working and its result is summarized.
+pub(super) fn export_artifacts_with_progress(
+    show_progress: bool,
+    compose_file: &Path,
+    job_id: Option<&str>,
+    options: &hpc_compose::job::ArtifactExportOptions,
+) -> Result<hpc_compose::job::ArtifactExportReport> {
+    let label = match job_id {
+        Some(job_id) => format!("Exporting artifacts for job {job_id}"),
+        None => "Exporting artifacts".to_string(),
+    };
+    let step = ProgressReporter::new(show_progress).start(label);
+    match hpc_compose::job::export_artifacts(compose_file, job_id, options) {
+        Ok(report) => {
+            step.println(
+                &crate::term::StyleContext::stderr()
+                    .muted(&format!("    {}", artifact_export_summary(&report))),
+            );
+            step.finish();
+            Ok(report)
+        }
+        Err(err) => {
+            step.fail();
+            Err(err)
+        }
+    }
+}
+
+/// One-line count of what an artifact export copied.
+fn artifact_export_summary(report: &hpc_compose::job::ArtifactExportReport) -> String {
+    let files = report
+        .bundles
+        .iter()
+        .flat_map(|bundle| &bundle.files)
+        .filter(|file| file.entry_type == "file")
+        .collect::<Vec<_>>();
+    let bytes = files.iter().filter_map(|file| file.size_bytes).sum::<u64>();
+    let plural =
+        |count: usize, noun: &str| format!("{count} {noun}{}", if count == 1 { "" } else { "s" });
+    format!(
+        "{}, {}, {} {} {}",
+        plural(report.bundles.len(), "bundle"),
+        plural(files.len(), "file"),
+        crate::memory::format_binary_bytes(bytes),
+        crate::term::StyleContext::stderr().glyph_arrow(),
+        report.export_dir.display()
+    )
+}
+
+/// Stops a submission pipeline at a phase boundary once Ctrl-C was pressed.
+/// Used only before `sbatch` runs, so nothing is left on the cluster.
+fn ensure_not_interrupted(phase: &'static str) -> Result<()> {
+    if crate::interrupt::is_interrupted() {
+        return Err(InterruptedError::new(phase, "no job was submitted").into());
+    }
+    Ok(())
+}
+
+/// The numbered `up` pipeline, listing only the phases this invocation runs.
+fn submission_stepper(
+    enabled: bool,
+    plan: &RuntimePlan,
+    preflight: bool,
+    prepare: bool,
+    local: bool,
+    watch: bool,
+) -> PipelineStepper {
+    let mut steps = Vec::new();
+    if preflight {
+        steps.push(("preflight", "preflight".to_string()));
+    }
+    if prepare {
+        let label = match crate::progress::image_work_count(plan) {
+            0 => "prepare".to_string(),
+            1 => "prepare (1 image)".to_string(),
+            images => format!("prepare ({images} images)"),
+        };
+        steps.push(("prepare", label));
+    }
+    steps.push(("render", "render".to_string()));
+    steps.push((
+        "submit",
+        if local { "launch" } else { "submit" }.to_string(),
+    ));
+    if watch {
+        steps.push(("watch", "watch".to_string()));
+    }
+    PipelineStepper::new(enabled, steps)
+}
+
+/// Collects submit provenance under a visible progress step: snapshotting the
+/// working tree into the source store can take a while on large repositories.
+fn collect_submit_provenance_with_progress(
+    progress: ProgressReporter,
+    cwd: &Path,
+    plan: &RuntimePlan,
+) -> Option<hpc_compose::job::JobProvenance> {
+    let step = progress.start("Recording source provenance");
+    let provenance = collect_submit_provenance(cwd, plan);
+    step.finish();
+    provenance
+}
+
+/// How long `sbatch` may run before the user is told the controller is slow.
+const SLOW_SBATCH_HINT_AFTER: Duration = Duration::from_secs(5);
+
+/// Runs `sbatch`, printing a one-time hint when the controller takes longer
+/// than [`SLOW_SBATCH_HINT_AFTER`] so a busy `slurmctld` does not look like a
+/// hung CLI.
+fn run_sbatch_with_slow_hint(
+    mut command: Command,
+    sbatch_bin: &str,
+    step: &ProgressStep,
+) -> Result<std::process::Output> {
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("failed to execute '{sbatch_bin}'"))?;
+    std::thread::scope(|scope| {
+        let waiter = scope.spawn(move || child.wait_with_output());
+        let started = Instant::now();
+        let mut hinted = false;
+        while !waiter.is_finished() {
+            if !hinted && started.elapsed() >= SLOW_SBATCH_HINT_AFTER {
+                step.note(&format!(
+                    "still waiting on sbatch after {}s; the Slurm controller may be busy",
+                    SLOW_SBATCH_HINT_AFTER.as_secs()
+                ));
+                hinted = true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        waiter
+            .join()
+            .map_err(|_| anyhow::anyhow!("sbatch wait thread panicked"))?
+            .with_context(|| format!("failed to wait for '{sbatch_bin}'"))
+    })
+}
+
 fn submit_prepared_slurm_submission(
     context: &ResolvedContext,
     prepared: &PreparedSlurmSubmission,
     progress: &ProgressReporter,
 ) -> Result<SlurmSubmitOutcome> {
     ensure_default_batch_log_dir(&prepared.submit_dir, &prepared.runtime_plan)?;
-    let output_result = progress.run_result("Submitting job to Slurm", || {
-        Command::new(&context.binaries.sbatch.value)
-            .args(sbatch_cli_args(&prepared.runtime_plan))
-            .arg(&prepared.script_path)
-            .output()
-            .with_context(|| format!("failed to execute '{}'", context.binaries.sbatch.value))
-    })?;
-    if !output_result.status.success() {
-        bail!(
-            "sbatch failed: {}",
-            enrich_sbatch_failure(&String::from_utf8_lossy(&output_result.stderr))
-        );
+    ensure_not_interrupted("submit")?;
+    let sbatch_bin = &context.binaries.sbatch.value;
+    let mut command = Command::new(sbatch_bin);
+    command
+        .args(sbatch_cli_args(&prepared.runtime_plan))
+        .arg(&prepared.script_path);
+    // The progress reporter is enabled exactly for text output without --quiet.
+    if progress.enabled() {
+        output::print_allocation_summary(&prepared.runtime_plan);
     }
+    let step = progress.start("Submitting job to Slurm");
+    let output_result = match run_sbatch_with_slow_hint(command, sbatch_bin, &step) {
+        Ok(output) if output.status.success() => {
+            step.finish();
+            output
+        }
+        // Ctrl-C stopped sbatch only after it acknowledged the job: the job is
+        // queued, so track it like a normal submission. The caller then
+        // reports the interruption with reattach/cancel guidance.
+        Ok(output)
+            if crate::interrupt::is_interrupted()
+                && extract_human_sbatch_job_id(
+                    String::from_utf8_lossy(&output.stdout).trim_end(),
+                )
+                .is_some() =>
+        {
+            step.finish();
+            output
+        }
+        Ok(output) => {
+            step.fail();
+            // Ctrl-C reaches sbatch too (same process group); report the
+            // interruption rather than sbatch's own failure text.
+            if crate::interrupt::is_interrupted() {
+                return Err(InterruptedError::new(
+                    "submit",
+                    "sbatch was stopped before it confirmed a job; run `squeue --me` to make sure nothing was queued",
+                )
+                .into());
+            }
+            bail!(
+                "sbatch failed: {}",
+                enrich_sbatch_failure(&String::from_utf8_lossy(&output.stderr))
+            );
+        }
+        Err(err) => {
+            step.fail();
+            return Err(err);
+        }
+    };
 
     let stdout = String::from_utf8_lossy(&output_result.stdout)
         .trim_end()
@@ -746,37 +934,45 @@ fn print_slurm_submit_outcome(
     context: &ResolvedContext,
     prepared: &PreparedSlurmSubmission,
     outcome: &SlurmSubmitOutcome,
+    quiet: bool,
 ) -> Result<()> {
     match prepared.output_format {
         OutputFormat::Text => {
-            if !outcome.stdout.is_empty() {
-                println!("{}", outcome.stdout);
+            // The parsed job id is the stdout result; raw sbatch chatter goes
+            // to stderr so `job=$(hpc-compose up --detach --quiet)` works.
+            output::echo_sbatch_stdout(&outcome.stdout, quiet);
+            let record = outcome
+                .tracked_submission
+                .as_ref()
+                .map(|(record, _)| record);
+            let tracked_metadata_path = outcome
+                .tracked_submission
+                .as_ref()
+                .and_then(|(record, persisted)| persisted.then(|| latest_record_path(record)));
+            match outcome.tracked_submission.as_ref() {
+                Some((_, true)) => {}
+                Some((_, false)) => hpc_compose::diagnostics::notice(
+                    "tracking metadata could not be written, so later status/logs commands will not auto-discover this submission",
+                ),
+                None => hpc_compose::diagnostics::warn(
+                    "sbatch output did not include a numeric Slurm job id, so status/logs/watch are not trackable for this submission",
+                ),
             }
-            output::print_submit_details(
-                &prepared.runtime_plan,
-                &prepared.script_path,
-                &outcome.stdout,
-            )?;
-            if let Some((record, persisted)) = outcome.tracked_submission.as_ref() {
-                if *persisted {
-                    let meta_path = latest_record_path(record);
-                    output::print_submit_summary_box(
-                        &prepared.runtime_plan,
-                        &record.job_id,
-                        &prepared.script_path,
-                        Some(&meta_path),
-                        &output::command_context_args(context, &record.compose_file),
-                    );
-                } else {
-                    println!(
-                        "note: tracking metadata could not be written, so later status/logs commands will not auto-discover this submission"
-                    );
-                }
-            } else {
-                println!(
-                    "note: sbatch output did not include a numeric Slurm job id, so status/logs/watch are not trackable for this submission"
-                );
-            }
+            let command_context = record
+                .map(|record| output::command_context_args(context, &record.compose_file))
+                .unwrap_or_default();
+            output::print_submit_result(
+                &output::SubmitResult {
+                    plan: &prepared.runtime_plan,
+                    script_path: &prepared.script_path,
+                    record,
+                    tracked_metadata_path: tracked_metadata_path.as_deref(),
+                    verb: "submitted",
+                    command_context: &command_context,
+                },
+                quiet,
+            )
+            .context("failed to write up output")?;
         }
         OutputFormat::Json => {
             println!(
@@ -789,6 +985,7 @@ fn print_slurm_submit_outcome(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn maybe_watch_slurm_submission(
     context: &ResolvedContext,
     outcome: &SlurmSubmitOutcome,
@@ -797,12 +994,14 @@ fn maybe_watch_slurm_submission(
     queue_warn_after_seconds: Option<u64>,
     watch_mode: WatchMode,
     hold_on_exit: HoldOnExit,
+    emit_progress: bool,
+    watch_step: Option<StepIndex>,
 ) -> Result<()> {
     if !watch {
         return Ok(());
     }
     let Some((record, _)) = outcome.tracked_submission.as_ref() else {
-        println!("note: skipping watch because the submission is not trackable");
+        hpc_compose::diagnostics::notice("skipping watch because the submission is not trackable");
         return Ok(());
     };
     let scheduler_options = SchedulerOptions {
@@ -810,7 +1009,24 @@ fn maybe_watch_slurm_submission(
         sacct_bin: context.binaries.sacct.value.clone(),
     };
     if watch_queue {
-        let _ = wait_for_job_start(record, &scheduler_options, queue_warn_after_seconds)?;
+        let _interrupt_guard = InterruptGuard::install();
+        let queue_progress = QueueWaitProgress::new(emit_progress, watch_step);
+        let waited = wait_for_job_start(
+            record,
+            &scheduler_options,
+            queue_warn_after_seconds,
+            &queue_progress,
+        );
+        if let Err(err) = waited {
+            let state = queue_progress.last_state();
+            drop(queue_progress);
+            return Err(detach_after_interrupted_queue_wait(
+                record,
+                &state,
+                &output::command_context_args(context, &record.compose_file),
+                err,
+            ));
+        }
     }
     output::finish_watch(
         record,
@@ -823,7 +1039,56 @@ fn maybe_watch_slurm_submission(
             hold_on_exit,
             watch_ui::WatchPrefs::from_context(context),
         )?,
+        &output::command_context_args(context, &record.compose_file),
     )
+}
+
+/// The error for a Ctrl-C that arrived while sbatch was running but after it
+/// accepted the job: the (already persisted) job keeps running, so name it and
+/// the commands that reattach to or cancel it.
+fn interrupted_after_submit(
+    context: &ResolvedContext,
+    outcome: &SlurmSubmitOutcome,
+) -> InterruptedError {
+    let Some((record, persisted)) = outcome.tracked_submission.as_ref() else {
+        return InterruptedError::new(
+            "submit",
+            "sbatch reported success but named no job id; run `squeue --me` to check whether a job was queued",
+        );
+    };
+    let job_id = &record.job_id;
+    let target = format!(
+        "{} --job-id {job_id}",
+        output::command_context_args(context, &record.compose_file)
+    );
+    let tracking = if *persisted {
+        String::new()
+    } else {
+        format!(" Tracking metadata could not be written, so cancel it with `scancel {job_id}`.")
+    };
+    InterruptedError::new(
+        "submit",
+        format!(
+            "sbatch already accepted job {job_id}, which keeps running. Reattach with `hpc-compose watch{target}` or cancel it with `hpc-compose cancel{target}`.{tracking}"
+        ),
+    )
+}
+
+/// After Ctrl-C during the queue wait, prints how to reattach to or cancel the
+/// still-queued job (keeping the caller's `command_context` arguments) and
+/// returns a concise interrupted error (exit 130). Any other queue-wait error
+/// passes through unchanged.
+fn detach_after_interrupted_queue_wait(
+    record: &SubmissionRecord,
+    state: &str,
+    command_context: &str,
+    err: anyhow::Error,
+) -> anyhow::Error {
+    if err.downcast_ref::<InterruptedError>().is_none() {
+        return err;
+    }
+    output::print_detach_summary(record, state, command_context);
+    InterruptedError::new("queue wait", "").into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -868,7 +1133,7 @@ where
         slurm_array: runtime_plan.slurm.array.clone(),
         config_snapshot_yaml: Some(effective_config_yaml.clone()),
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
-        provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
+        provenance: collect_submit_provenance_with_progress(progress, &context.cwd, &runtime_plan),
     };
 
     if maybe_check_resume_diff(
@@ -909,15 +1174,16 @@ where
             |report| report.has_errors(),
         )?;
         if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
-            output::print_report(&report, false);
+            output::print_report("Preflight", &report, false);
         } else {
             crate::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
-            return Err(crate::exit::EnvironmentError::new(
-                "preflight failed; fix the reported errors before submission",
-            )
-            .into());
+            return Err(crate::exit::already_reported(
+                crate::exit::EnvironmentError::new(
+                    "preflight failed; fix the reported errors before submission",
+                ),
+            ));
         }
     } else {
         crate::diagnostics::emit_report_notices(
@@ -936,7 +1202,6 @@ where
                 &prepare_progress,
             )
         })?;
-        prepare_progress.finish_from_summary(&summary);
         if !quiet && output_format == OutputFormat::Text {
             output::print_prepare_summary(&summary);
         }
@@ -1017,6 +1282,9 @@ pub(crate) fn launch(
     let submit_dir = env::current_dir().context("failed to determine submit working directory")?;
     let output_format = output::resolve_output_format(format);
     let progress = ProgressReporter::new(!quiet && output_format == OutputFormat::Text);
+    // Ctrl-C during a real submission unwinds cleanly (locks, staging files)
+    // and exits 130 with guidance; a dry run has nothing to protect.
+    let _interrupt_guard = (!dry_run).then(InterruptGuard::install);
     let backend = if local {
         SubmissionBackend::Local
     } else {
@@ -1059,41 +1327,55 @@ pub(crate) fn launch(
         load_discovered_cluster_profile(&context)?
     };
 
+    let stepper = submission_stepper(
+        progress.enabled() && !dry_run,
+        &runtime_plan,
+        !dry_run && !no_preflight,
+        !dry_run && !skip_prepare,
+        local,
+        watch,
+    );
+    stepper.print_overview();
+
     if !dry_run && !no_preflight {
-        let report = progress.run_checked_result(
-            "Running preflight checks",
-            || {
-                Ok::<_, anyhow::Error>(load::run_preflight_checks(
-                    &runtime_plan,
-                    &PreflightOptions {
-                        enroot_bin: context.binaries.enroot.value.clone(),
-                        apptainer_bin: context.binaries.apptainer.value.clone(),
-                        singularity_bin: context.binaries.singularity.value.clone(),
-                        sbatch_bin: context.binaries.sbatch.value.clone(),
-                        scancel_bin: context.binaries.scancel.value.clone(),
-                        srun_bin: context.binaries.srun.value.clone(),
-                        scontrol_bin: context.binaries.scontrol.value.clone(),
-                        require_submit_tools: !local,
-                        skip_prepare,
-                        fs_probes: false,
-                        fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
-                        cluster_profile: cluster_profile.clone(),
-                    },
-                ))
-            },
-            |report| report.has_errors(),
-        )?;
+        let report = progress
+            .with_step(stepper.step("preflight"))
+            .run_checked_result(
+                "Running preflight checks",
+                || {
+                    Ok::<_, anyhow::Error>(load::run_preflight_checks(
+                        &runtime_plan,
+                        &PreflightOptions {
+                            enroot_bin: context.binaries.enroot.value.clone(),
+                            apptainer_bin: context.binaries.apptainer.value.clone(),
+                            singularity_bin: context.binaries.singularity.value.clone(),
+                            sbatch_bin: context.binaries.sbatch.value.clone(),
+                            scancel_bin: context.binaries.scancel.value.clone(),
+                            srun_bin: context.binaries.srun.value.clone(),
+                            scontrol_bin: context.binaries.scontrol.value.clone(),
+                            require_submit_tools: !local,
+                            skip_prepare,
+                            fs_probes: false,
+                            fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
+                            cluster_profile: cluster_profile.clone(),
+                        },
+                    ))
+                },
+                |report| report.has_errors(),
+            )?;
         if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
-            output::print_report(&report, false);
+            output::print_report("Preflight", &report, false);
         } else {
             crate::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
-            return Err(crate::exit::EnvironmentError::new(
-                "preflight failed; fix the reported errors before submitting",
-            )
-            .into());
+            return Err(crate::exit::already_reported(
+                crate::exit::EnvironmentError::new(
+                    "preflight failed; fix the reported errors before submitting",
+                ),
+            ));
         }
+        ensure_not_interrupted("preflight")?;
     } else {
         crate::diagnostics::emit_report_notices(
             &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), !local),
@@ -1102,8 +1384,11 @@ pub(crate) fn launch(
     }
 
     if !dry_run && !skip_prepare {
-        let prepare_progress =
-            PrepareProgress::new(&runtime_plan, !quiet && output_format == OutputFormat::Text);
+        let prepare_progress = PrepareProgress::new_with_step(
+            &runtime_plan,
+            !quiet && output_format == OutputFormat::Text,
+            stepper.step("prepare"),
+        );
         let summary = prepare_progress.run("Preparing runtime artifacts", || {
             prepare_runtime_plan_with_reporter(
                 &runtime_plan,
@@ -1111,37 +1396,41 @@ pub(crate) fn launch(
                 &prepare_progress,
             )
         })?;
-        prepare_progress.finish_from_summary(&summary);
+        drop(prepare_progress);
         if !quiet && output_format == OutputFormat::Text {
             output::print_prepare_summary(&summary);
         }
+        ensure_not_interrupted("prepare")?;
     }
 
-    let script = progress.run_result("Rendering submission script", || {
-        if let Some(job_id) = local_job_id.as_deref() {
-            render_local_script_with_options(
-                &runtime_plan,
-                job_id,
-                &context.binaries.enroot.value,
-                &local_render_options(&context, &runtime_plan, false),
-            )
-        } else {
-            render_script_with_options(
-                &runtime_plan,
-                &RenderOptions {
-                    apptainer_bin: context.binaries.apptainer.value.clone(),
-                    singularity_bin: context.binaries.singularity.value.clone(),
-                    huggingface_cli_bin: context.huggingface_cli_bin.clone(),
-                    cluster_profile,
-                    runtime_root: Some(crate::tracked_paths::resolve_runtime_root(
-                        &context.cwd,
-                        runtime_plan.slurm.runtime_root.as_deref(),
-                    )),
-                    annotate: false,
-                },
-            )
-        }
-    })?;
+    let script = progress.with_step(stepper.step("render")).run_result(
+        "Rendering submission script",
+        || {
+            if let Some(job_id) = local_job_id.as_deref() {
+                render_local_script_with_options(
+                    &runtime_plan,
+                    job_id,
+                    &context.binaries.enroot.value,
+                    &local_render_options(&context, &runtime_plan, false),
+                )
+            } else {
+                render_script_with_options(
+                    &runtime_plan,
+                    &RenderOptions {
+                        apptainer_bin: context.binaries.apptainer.value.clone(),
+                        singularity_bin: context.binaries.singularity.value.clone(),
+                        huggingface_cli_bin: context.huggingface_cli_bin.clone(),
+                        cluster_profile,
+                        runtime_root: Some(crate::tracked_paths::resolve_runtime_root(
+                            &context.cwd,
+                            runtime_plan.slurm.runtime_root.as_deref(),
+                        )),
+                        annotate: false,
+                    },
+                )
+            }
+        },
+    )?;
     let script_path = script_out.unwrap_or_else(|| {
         if local {
             crate::path_util::default_local_script_path(&file)
@@ -1159,13 +1448,8 @@ pub(crate) fn launch(
     if dry_run {
         match output_format {
             OutputFormat::Text => {
-                println!("  script: {}", script_path.display());
-                println!("  cache:  {}", runtime_plan.cache_dir.display());
-                if local {
-                    println!("dry run: skipping local launch");
-                } else {
-                    println!("dry run: skipping sbatch submission");
-                }
+                output::print_dry_run_result(&runtime_plan, &script_path, local, quiet)
+                    .context("failed to write up output")?;
             }
             OutputFormat::Json => {
                 let (endpoints, next_commands) = if print_endpoints {
@@ -1216,8 +1500,13 @@ pub(crate) fn launch(
         slurm_array: runtime_plan.slurm.array.clone(),
         config_snapshot_yaml: Some(effective_config_yaml.clone()),
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
-        provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
+        provenance: collect_submit_provenance_with_progress(
+            progress.with_step(stepper.step("submit")),
+            &context.cwd,
+            &runtime_plan,
+        ),
     };
+    ensure_not_interrupted("render")?;
 
     if local {
         let record = build_submission_record_with_backend_and_options(
@@ -1248,14 +1537,14 @@ pub(crate) fn launch(
 
         match output_format {
             OutputFormat::Text => {
-                print_local_launch_details(&record, &runtime_plan, &script_path);
-                output::print_submit_summary_box(
+                print_tracked_submission(
+                    &context,
                     &runtime_plan,
-                    &record.job_id,
                     &script_path,
-                    Some(&latest_record_path(&record)),
-                    &output::command_context_args(&context, &record.compose_file),
-                );
+                    &record,
+                    "launched locally",
+                    quiet,
+                )?;
             }
             OutputFormat::Json => {
                 let (endpoints, next_commands) = if print_endpoints {
@@ -1308,6 +1597,7 @@ pub(crate) fn launch(
                     hold_on_exit,
                     watch_ui::WatchPrefs::from_context(&context),
                 )?,
+                &output::command_context_args(&context, &record.compose_file),
             )?;
         }
         return Ok(());
@@ -1321,7 +1611,11 @@ pub(crate) fn launch(
         record_options,
         output_format,
     };
-    let mut outcome = submit_prepared_slurm_submission(&context, &prepared, &progress)?;
+    let mut outcome = submit_prepared_slurm_submission(
+        &context,
+        &prepared,
+        &progress.with_step(stepper.step("submit")),
+    )?;
     if print_endpoints {
         outcome.submit_output.endpoints = output::build_submit_endpoints(&prepared.runtime_plan);
         outcome.submit_output.next_commands = output::submit_next_commands(
@@ -1330,7 +1624,10 @@ pub(crate) fn launch(
             &output::command_context_args(&context, &prepared.file),
         );
     }
-    print_slurm_submit_outcome(&context, &prepared, &outcome)?;
+    print_slurm_submit_outcome(&context, &prepared, &outcome, quiet)?;
+    if crate::interrupt::is_interrupted() {
+        return Err(interrupted_after_submit(&context, &outcome).into());
+    }
     maybe_watch_slurm_submission(
         &context,
         &outcome,
@@ -1339,6 +1636,8 @@ pub(crate) fn launch(
         queue_warn_after_seconds,
         watch_mode,
         hold_on_exit,
+        !quiet,
+        stepper.step("watch"),
     )
 }
 
