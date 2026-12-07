@@ -49,8 +49,9 @@ bump-version VERSION:
     sed -i.bak -E 's/^version = "[0-9]+\.[0-9]+\.[0-9]+"$/version = "{{VERSION}}"/' Cargo.toml && rm -f Cargo.toml.bak
     sed -i.bak -E 's/^version: "[0-9]+\.[0-9]+\.[0-9]+"$/version: "{{VERSION}}"/' CITATION.cff && rm -f CITATION.cff.bak
     cargo run --locked --features manpage-bin --bin gen-manpages
-    @echo "Bumped Cargo.toml + CITATION.cff to {{VERSION}} and regenerated man pages."
-    @echo "Now update the README citation version field and add a CHANGELOG entry for {{VERSION}}."
+    python3 scripts/generate_agent_assets.py
+    @echo "Bumped Cargo.toml + CITATION.cff to {{VERSION}} and regenerated man pages + agent assets."
+    @echo "Now update the README citation version field, .zenodo.json, codemeta.json, and add a CHANGELOG entry for {{VERSION}}."
 
 clean:
     rm -rf target .tmp coverage htmlcov tarpaulin-report.html lcov.info *.profraw *.profdata

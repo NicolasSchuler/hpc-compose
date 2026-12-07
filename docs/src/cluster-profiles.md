@@ -41,6 +41,38 @@ Support teams can edit optional sections such as:
 
 Policy sections warn and suggest snippets. They do not silently add modules, bind mounts, environment variables, or SBATCH directives to user specs.
 
+## Drift Checks and Multi-Cluster Profiles
+
+After maintenance windows or Slurm upgrades, compare the live cluster against the checked-in profile without mutating files:
+
+```bash
+hpc-compose doctor cluster-report --diff
+hpc-compose doctor cluster-report --check --against .hpc-compose/haicore.toml
+hpc-compose doctor cluster-report --remote --profile haicore --diff
+```
+
+- `--diff` prints capability changes (`slurm_version`, runtimes, partitions, MPI types/installations, GPU models, QOS) while ignoring volatile fields (`generated_at_unix`, partition drain/idle state, shared cache paths) unless `--include-volatile` is passed.
+- `--check` exits non-zero when capability drift is detected, making it suitable for scheduled CI or pre-campaign checks.
+- Re-running `hpc-compose doctor cluster-report` against an existing profile preserves all human-maintained policy sections (`[site]`, `[distributed]`, `[[software.modules]]`, `[[filesystems]]`, `[gpu]`, `[network]`, `[containers]`, `[slurm]`) by default; pass `--replace-policy` only when you intentionally want to discard hand-edited policy blocks.
+
+When working across multiple HPC clusters from one repository, configure named profiles in `.hpc-compose/settings.toml` with per-profile `login_host`, `remote_dir`, `ssh_opts`, and `cluster_profile`:
+
+```toml
+version = 1
+
+[profiles.haicore]
+login_host = "haicore"
+remote_dir = "/pfs/work7/workspace/scratch/user-stage"
+ssh_opts = ["-o", "ServerAliveInterval=30"]
+cluster_profile = ".hpc-compose/haicore.toml"
+
+[profiles.juwels]
+login_host = "juwels"
+cluster_profile = ".hpc-compose/juwels.toml"
+```
+
+Pass `--profile <name>` to bind that cluster's capability profile and remote staging settings, or run `hpc-compose jobs list --all-profiles` to inspect tracked jobs across every configured remote profile with explicit `ok` / `unreachable` / `version_skew` status.
+
 ## Policy, Provisioning, and In-Allocation Setup
 
 Keep these boundaries separate:

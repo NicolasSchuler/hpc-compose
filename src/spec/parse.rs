@@ -1231,4 +1231,114 @@ mod extends_tests {
         .expect("write spec");
         assert_eq!(resolved_image(&compose, "task"), "same-file:1");
     }
+
+    #[test]
+    fn overlay_merge_handles_modules_shapes_env_file_reset_and_provenance_fallback() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let base = dir.path().join("base.yaml");
+        let overlay1 = dir.path().join("overlay1.yaml");
+        let overlay2 = dir.path().join("overlay2.yaml");
+        fs::write(
+            &base,
+            r#"
+x-env:
+  modules: [cuda/12.1]
+services:
+  app:
+    image: alpine:3.20
+    env_file: base.env
+    environment:
+      BASE: "1"
+    x-env:
+      modules:
+        purge: true
+        load: [gcc/12]
+    readiness:
+      type: tcp
+      port: 8080
+"#,
+        )
+        .expect("base");
+        fs::write(
+            &overlay1,
+            r#"
+x-env:
+  modules:
+    purge: true
+    load: [nccl/2.20]
+services:
+  app:
+    env_file: extra.env
+    x-env:
+      modules: [openmpi/5]
+"#,
+        )
+        .expect("overlay1");
+        fs::write(
+            &overlay2,
+            r#"
+services:
+  app:
+    readiness: !reset
+"#,
+        )
+        .expect("overlay2");
+
+        let (spec, prov) =
+            load_raw_specs_with_provenance(&[base.clone(), overlay1.clone(), overlay2.clone()])
+                .expect("merge overlays");
+        assert!(spec.software_env.modules.purge);
+        assert_eq!(
+            spec.software_env.modules.load,
+            vec!["cuda/12.1", "nccl/2.20"]
+        );
+        let app = spec.services.get("app").expect("app");
+        assert!(app.software_env.modules.purge);
+        assert_eq!(app.software_env.modules.load, vec!["gcc/12", "openmpi/5"]);
+        assert_eq!(
+            app.env_file.as_ref().expect("env_file").paths(),
+            vec!["base.env", "extra.env"]
+        );
+        assert!(app.readiness.is_none());
+        assert_eq!(
+            prov.source_file_for("services.app.image.nested_hint"),
+            Some(base.as_path())
+        );
+        assert!(!prov.field_sources.contains_key("services.app.readiness"));
+        assert!(
+            !prov
+                .field_sources
+                .contains_key("services.app.readiness.tcp")
+        );
+
+        // Root-level !override replaces entire base document cleanly.
+        let full_replace = dir.path().join("replace.yaml");
+        fs::write(
+            &full_replace,
+            "!override\nservices:\n  only:\n    image: redis:7\n",
+        )
+        .expect("replace");
+        let (replaced, rep_prov) =
+            load_raw_specs_with_provenance(&[base.clone(), full_replace.clone()])
+                .expect("root override");
+        assert!(replaced.services.contains_key("only"));
+        assert!(!replaced.services.contains_key("app"));
+        assert_eq!(
+            rep_prov.source_file_for("services.only.image"),
+            Some(full_replace.as_path())
+        );
+
+        // Malformed environment list entry inside overlay surfaces InvalidEnvironmentEntry.
+        let bad_env = dir.path().join("bad-env.yaml");
+        fs::write(
+            &bad_env,
+            "services:\n  app:\n    environment:\n      - NO_EQUALS_SIGN\n",
+        )
+        .expect("bad env");
+        let err = load_raw_specs_with_provenance(&[base, bad_env]).expect_err("invalid env");
+        assert!(
+            format!("{err:#}").contains("KEY=VALUE"),
+            "unexpected error: {err:#}"
+        );
+    }
 }

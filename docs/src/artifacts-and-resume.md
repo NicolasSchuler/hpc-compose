@@ -56,11 +56,25 @@ Use the shared resume directory for the canonical checkpoint a restarted run sho
 
 Pair `requeue` with `resume` (and usually `signal`) whenever a run may be preempted; requeue alone re-runs the batch script but a run without a resume path starts from scratch each time.
 
+## Provenance, Lineage, and Publish-Safe Run Bundles
+
+Every tracked submission seals additional provenance metadata so results can be audited, linked across reruns, and shared safely:
+
+- **Sealed submitted scripts:** each `up` submission copies the exact submitted batch script to `.hpc-compose/jobs/<job-id>.sbatch` and records its lowercase SHA-256 digest (`script_sha256`) on the `SubmissionRecord`, preserving the exact scheduler-consumed bytes even when later runs overwrite the working `.sbatch` file.
+- **Container image digests (`RW-09`):** `prepare` and `up` record content-addressed SHA-256 digests (`content_digest`, plus `registry_digest` when reported) on `.sqsh`/`.sif` cache manifests and snapshot them onto `SubmissionRecord.provenance.image_digests`.
+- **Parent-child job lineage (`RW-05`):** resume-aware runs automatically link to the predecessor job sharing the same `x-slurm.resume` directory (`relation: resume`), and `up --parent-job <job-id> --relation rerun|derived` records explicit edges. Inspect lineage chains with `hpc-compose jobs list --lineage`.
+- **Publish-safe run-bundle export (`hpc-compose jobs export`, `RW-11` / `OP-11`):** packages one or more tracked jobs into an `--archive-root`-replayable directory with deterministic pseudonymization (`node-01`, `gpu-01`/`mig-01`, `user-01`, `account-01`), strict allowlist exclusions (never copying `metrics/diagnostics/**`, `gpu_processes.jsonl`, `control/`, or `.env`), a sealed `bundle-receipt.json`, a `redaction-report.json`, and a standard `SHA256SUMS` manifest. Pass `--ro-crate` for Workflow Run RO-Crate 0.5 JSON-LD (`ro-crate-metadata.json`), `--tarball` for a deterministic `.tar.gz` + `.tar.gz.sha256`, or `--verify <DIR>` for standalone offline verification.
+
 ## Useful Commands
 
 ```bash
 hpc-compose up --resume-diff-only -f compose.yaml
 hpc-compose up --allow-resume-changes -f compose.yaml
+hpc-compose up --parent-job <job-id> --relation rerun -f compose.yaml
+hpc-compose jobs list --lineage
+hpc-compose jobs export --job-id <job-id> --out ./publish-bundle --ro-crate --tarball
+hpc-compose jobs export --verify ./publish-bundle
+hpc-compose --offline stats --summary --archive-root ./publish-bundle
 hpc-compose artifacts -f compose.yaml --tarball
 hpc-compose pull --exported --remote -f compose.yaml
 ```

@@ -7,6 +7,29 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
+### Added
+
+- **Publish-safe run-bundle export & allowlisted redaction (`jobs export`):** Added `hpc-compose jobs export` (`--job-id`, `--jobs`, `--out`, `--tarball`, `--include-logs`, `--include-artifacts`, `--ro-crate`, `--verify`, `--archive-root`, `--remote`) exporting an `--archive-root`-replayable directory with deterministic pseudonymization (`node-01`, `gpu-01`/`mig-01`, `user-01`, `account-01`), strict allowlist exclusions (never copying `metrics/diagnostics/**`, `gpu_processes.jsonl`, `control/`, or `.env`), `bundle-receipt.json` (`OP-11`), `redaction-report.json`, standard `SHA256SUMS`, optional Workflow Run RO-Crate 0.5 JSON-LD (`ro-crate-metadata.json`), optional deterministic `.tar.gz` + `.tar.gz.sha256`, and built-in/standalone replay + integrity verification (`--verify`).
+- **Sealed submitted scripts, image-digest provenance, and job lineage:** Every submission now seals an immutable per-job `.hpc-compose/jobs/<job-id>.sbatch` alongside `script_sha256` on `SubmissionRecord`. `prepare` and `up` record content-addressed `.sqsh`/`.sif` SHA-256 digests (`content_digest`, optional `registry_digest`) on cache manifests and `JobProvenance.image_digests` (`RW-09`). Added parent-child `JobLineage` (`resume`, `rerun`, `derived`) with automatic resume-chain detection, `up --parent-job` / `--relation`, and `jobs list --lineage` (`RW-05`).
+- **GPU energy integration, AMD ROCm & NVIDIA MIG telemetry parity, and bounded samplers:** `stats --summary` and `diff --jobs --format csv` now report trapezoidal time-integrated GPU energy (`gpu_energy_joules`, `gpu_energy_wh`, `gpu_power_mean_w`, `gpu_energy_basis`) with outage subtraction and NVIDIA MIG physical-board deduplication. Added NVIDIA MIG enumeration and `[N/A]` memory tolerance, AMD ROCm (`amd-smi` / `rocm-smi`) sampling & `host.json` / `doctor` / `preflight` parity, and per-tick `timeout` guards logging `"sampler_timeout"` in `coverage.jsonl`.
+- **Interactive remote sibling shell & non-TUI `restart`:** Added `shell --service --remote` (allocating `ssh -t` with `RemoteCommand=none` over the active ControlMaster socket so `srun --pty` works with zero second OTP) and top-level `hpc-compose restart <service>... | --all [--wait] [--timeout] [--remote]` backed by `<job>/control/restart/` acks and per-service `restart_count` / `last_restarted_at` tracking in `state.json`.
+- **Multi-cluster profiles (`OP-07`) & cluster profile drift checks (`OP-03`):** Added additive `remote_dir`, `ssh_opts`, and `cluster_profile` fields to `.hpc-compose/settings.toml` defaults/profiles, `jobs list --remote` and `jobs list --all-profiles` with explicit per-profile `ok`/`unreachable`/`version_skew` degradation, and `doctor cluster-report --diff` / `--check` / `--against` / `--include-volatile` / `--replace-policy` / `--remote` preserving human-maintained site policy sections by default.
+- **Multi-file Compose overlays (`-f base.yaml -f site.yaml`, `DX-05`):** Added repeatable `-f`/`--file` (and platform-delimited `HPC_COMPOSE_FILE` / `settings.toml` `compose_files`) with Docker Compose-aligned field-aware left-to-right merge (`environment` & `depends_on` list+map normalization, `volumes` target-path dedup, replace-semantics `command`/`entrypoint`/`complete_on`/`collectors`, append-semantics `submit_args`/`extra_srun_args`/`prepare.commands`/`modules`/`env_file`/`artifacts.paths`, `!reset` & `!override` YAML tags, explicit unknown-tag rejection), first-file anchoring, field-level `source_file` provenance in `explain`, persisted `overlay_files` on `SubmissionRecord`, and in-repo `--remote` overlay forwarding.
+
+### Changed
+
+- Added canonical `$id` URIs (`https://nicolasschuler.github.io/hpc-compose/schema/outputs/<name>.schema.json`) to all output JSON schemas (`OUTPUT_SCHEMA_VERSION = 1`, `SUBMISSION_SCHEMA_VERSION = 3` preserved additively).
+- Visible top-level CLI commands increased from 36 to 37 with the addition of `restart` (51 visible command paths, 52 manpages).
+
+### Fixed
+
+- `HPC_COMPOSE_REMOTE_SSH_OPTS` now uses POSIX shell-word splitting so quoted values with spaces (such as `-i "/path with spaces/id_ed25519"` or `-o 'ProxyCommand=...'`) work safely across SSH, `rsync -e`, and `pull --remote`.
+- `shell --service` now mounts the active attempt directory for parity with running services and enforces a submitted-config structural drift guard (bypassable with `--allow-drift`).
+- Dependency waits in generated batch scripts now poll `<job>/control/stop.request` and restart signals so graceful teardown and restarts are not delayed until upstream readiness times out; the Watch TUI `r` restart shortcut now targets the active control directory.
+- `diff --remote --against-spec` now normalizes host-default implicit `cache_dir` paths (while still detecting real changes to explicit `x-slurm.cache_dir`).
+
 ## [0.3.0] - 2026-12-07
 
 ### Added

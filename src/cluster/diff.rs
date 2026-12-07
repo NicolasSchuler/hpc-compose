@@ -604,4 +604,144 @@ mod tests {
         assert_eq!(merged.site.name.as_deref(), Some("HAICORE"));
         assert_eq!(merged.containers.approved_backends, vec!["pyxis"]);
     }
+
+    #[test]
+    fn diff_tracks_added_removed_changed_partitions_mpi_runtimes_and_sets() {
+        let mut baseline = ClusterProfile {
+            slurm_version: None,
+            mpi_types: vec!["pmix".into()],
+            qos: vec!["normal".into()],
+            gpu_models: vec!["a100".into()],
+            mpi_installations: vec![
+                MpiInstallationProfile {
+                    name: "ompi-old".into(),
+                    version: Some("4.1.5".into()),
+                    mpi_types: vec!["pmix".into()],
+                    bin_dir: Some("/opt/ompi4/bin".into()),
+                    ..MpiInstallationProfile::default()
+                },
+                MpiInstallationProfile {
+                    name: "ompi-shared".into(),
+                    version: Some("4.1.6".into()),
+                    mpi_types: vec!["pmix_v4".into()],
+                    ..MpiInstallationProfile::default()
+                },
+            ],
+            partitions: vec![
+                PartitionProfile {
+                    name: "old-cpu".into(),
+                    nodes: Some(8),
+                    cpus_per_node: Some(64),
+                    max_time: Some("1-00:00:00".into()),
+                    gres: Some("gpu:0".into()),
+                    ..PartitionProfile::default()
+                },
+                PartitionProfile {
+                    name: "gpu".into(),
+                    nodes: Some(16),
+                    cpus_per_node: Some(64),
+                    max_time: Some("1-00:00:00".into()),
+                    default_time: Some("01:00:00".into()),
+                    gres: Some("gpu:a100:4".into()),
+                    features: vec!["ib".into()],
+                    qos: vec!["normal".into()],
+                    default_qos: Some("normal".into()),
+                    ..PartitionProfile::default()
+                },
+            ],
+            ..ClusterProfile::default()
+        };
+        baseline.runtimes.pyxis = true;
+        baseline.runtimes.enroot = true;
+
+        let mut probed = ClusterProfile {
+            slurm_version: Some("slurm 24.05.3".into()),
+            mpi_types: vec!["pmix".into(), "pmix_v4".into()],
+            qos: vec!["normal".into(), "high".into()],
+            gpu_models: vec!["a100".into(), "h100".into()],
+            mpi_installations: vec![
+                MpiInstallationProfile {
+                    name: "ompi-shared".into(),
+                    version: Some("5.0.2".into()),
+                    mpi_types: vec!["pmix_v4".into()],
+                    bin_dir: Some("/opt/ompi5/bin".into()),
+                    ..MpiInstallationProfile::default()
+                },
+                MpiInstallationProfile {
+                    name: "mpich-new".into(),
+                    version: Some("4.2".into()),
+                    ..MpiInstallationProfile::default()
+                },
+            ],
+            partitions: vec![
+                PartitionProfile {
+                    name: "gpu".into(),
+                    nodes: Some(32),
+                    cpus_per_node: Some(128),
+                    max_time: Some("2-00:00:00".into()),
+                    default_time: None,
+                    gres: Some("gpu:h100:4".into()),
+                    features: vec!["ib".into(), "nvlink".into()],
+                    qos: vec!["normal".into(), "high".into()],
+                    default_qos: Some("high".into()),
+                    ..PartitionProfile::default()
+                },
+                PartitionProfile {
+                    name: "bare-new".into(),
+                    ..PartitionProfile::default()
+                },
+            ],
+            ..ClusterProfile::default()
+        };
+        probed.runtimes.pyxis = true;
+        probed.runtimes.apptainer = true;
+        probed.runtimes.singularity = true;
+        probed.runtimes.host = true;
+
+        let drift = diff_cluster_profiles(&baseline, &probed, false);
+        assert!(drift.has_drift);
+        let find = |field: &str| {
+            drift
+                .changes
+                .iter()
+                .find(|c| c.field == field)
+                .unwrap_or_else(|| panic!("expected drift change for {field}: {:?}", drift.changes))
+        };
+        assert_eq!(find("slurm_version").kind, ClusterDriftKind::Added);
+        assert_eq!(find("runtimes.enroot").kind, ClusterDriftKind::Changed);
+        assert_eq!(find("runtimes.apptainer").kind, ClusterDriftKind::Changed);
+        assert_eq!(find("mpi_types").kind, ClusterDriftKind::Changed);
+        assert_eq!(find("qos").kind, ClusterDriftKind::Changed);
+        assert_eq!(find("gpu_models").kind, ClusterDriftKind::Changed);
+        assert_eq!(
+            find("mpi_installations[ompi-old]").kind,
+            ClusterDriftKind::Removed
+        );
+        assert_eq!(
+            find("mpi_installations[ompi-shared]").kind,
+            ClusterDriftKind::Changed
+        );
+        assert_eq!(
+            find("mpi_installations[mpich-new]").kind,
+            ClusterDriftKind::Added
+        );
+        assert_eq!(find("partitions[old-cpu]").kind, ClusterDriftKind::Removed);
+        assert_eq!(find("partitions[bare-new]").kind, ClusterDriftKind::Added);
+        assert_eq!(
+            find("partitions[bare-new]").probed.as_deref(),
+            Some("bare-new")
+        );
+        assert_eq!(
+            find("partitions[gpu].nodes").kind,
+            ClusterDriftKind::Changed
+        );
+        assert_eq!(
+            find("partitions[gpu].default_time").kind,
+            ClusterDriftKind::Removed
+        );
+        assert_eq!(
+            find("partitions[gpu].cpus_per_node").kind,
+            ClusterDriftKind::Changed
+        );
+    }
 }

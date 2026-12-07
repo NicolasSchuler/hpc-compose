@@ -24,6 +24,7 @@ The metadata directory sits next to the compose file (`metadata_root_for` joins 
 ├── latest*.json.lock        # persistent per-kind pointer coordination locks
 └── jobs/
     ├── <job-id>.json        # one tracked SubmissionRecord per submitted job
+    ├── <job-id>.sbatch      # immutable sealed copy of exact submitted script bytes
     └── <job-id>.json.lock   # persistent per-record coordination lock
 ```
 
@@ -33,8 +34,18 @@ The metadata directory sits next to the compose file (`metadata_root_for` joins 
 | `latest-run.json` | file | `SubmissionRecord` for the most recent `run` submission. |
 | `latest-notebook.json` | file | `SubmissionRecord` for the most recent tracked `notebook` submission. |
 | `latest*.json.lock` | file | Persistent per-kind locks that serialize pointer publication, synchronization, repair, and removal. |
-| `jobs/<job-id>.json` | file | The authoritative `SubmissionRecord` for one job, keyed by Slurm job id. |
+| `jobs/<job-id>.json` | file | The authoritative `SubmissionRecord` for one job, keyed by Slurm job id (persisting `overlay_files`, `script_sha256`, `lineage`, and `cluster_profile` when applicable). |
+| `jobs/<job-id>.sbatch` | file | Immutable sealed copy of the exact rendered `#SBATCH` script bytes submitted for `<job-id>`, preserved across later runs. |
 | `jobs/<job-id>.json.lock` | file | Persistent lock that serializes creation, validation, and destructive use of one canonical record. |
+
+## Multi-file Compose overlays (`-f base.yaml -f site.yaml`)
+
+Repeat `-f` / `--file` (or pass multiple paths in `HPC_COMPOSE_FILE`, or declare `compose_files = ["base.yaml", "overlays/site.yaml"]` in `.hpc-compose/settings.toml`) to layer site or experiment overrides left-to-right:
+
+- **First-file anchoring:** the first `-f` file anchors `project_dir`, `.env`, relative `volumes`, `env_file`, `secrets.file`, default `.sbatch` path, and the `.hpc-compose/` metadata directory.
+- **Field-aware merge:** mappings deep-merge; `environment` and `depends_on` normalize list and map forms and merge by key; `volumes` deduplicate/override by container target path; `command`, `entrypoint`, `x-slurm.complete_on`, and `x-slurm.metrics.collectors` replace the base list; `submit_args`, `extra_srun_args`, `x-runtime.prepare.commands`, `modules`, `env_file`, and `x-slurm.artifacts.paths` append.
+- **YAML tags:** use `!reset` (delete a key from its parent mapping or reset a list via `!reset []`) and `!override` (replace a mapping or list unconditionally). Other custom YAML tags are rejected explicitly.
+- **Provenance and remote staging:** `hpc-compose explain` attributes each rendered field to its winning overlay file (`source_file`); `SubmissionRecord.overlay_files` records the overlay stack so `shell --service`, `reach`, and `debug --preflight` reload the exact same layers; `lint --fix` refuses multi-file overlays so edits cannot land in the wrong file; and `--remote` requires all overlay files to live under the staged project root.
 
 A `SubmissionRecord` carries the paths the runtime root resolves to, including `runtime_root` (the resolved `x-slurm.runtime_root` override, present only when set), `batch_log`, `batch_log_managed`, and `service_logs` (the authoritative service-name to log-path map; see [Log lifecycle](#log-lifecycle)). The current `SubmissionRecord` schema version is `3`. Records written by schema 3 persist the `runtime_root` override when one was set; older records that lack the field fall back to the default `<submit-dir>/.hpc-compose` layout when read.
 
