@@ -51,7 +51,7 @@ pub(super) fn render_assertion_helpers(out: &mut String) {
         tracked_paths::JOB_CONTAINER_DIR
     ));
     out.push_str("    local shopt_state\n");
-    out.push_str("    shopt_state=$(shopt -p nullglob globstar dotglob)\n");
+    out.push_str("    shopt_state=$(shopt -p nullglob globstar dotglob || true)\n");
     out.push_str("    shopt -s nullglob globstar dotglob\n");
     out.push_str("    local match_count=0\n");
     out.push_str("    local matched\n");

@@ -18,6 +18,9 @@
     "cluster_path": {
       "type": "string"
     },
+    "exported": {
+      "type": "boolean"
+    },
     "files": {
       "type": "integer",
       "format": "uint",

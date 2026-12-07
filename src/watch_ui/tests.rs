@@ -231,7 +231,9 @@ fn sample_snapshot() -> PsSnapshot {
                 restart_failures_in_window: Some(1),
                 last_exit_code: None,
                 started_at: None,
+                ready_at: None,
                 finished_at: None,
+                stop_reason: None,
                 duration_seconds: None,
                 assertions: None,
                 placement_mode: Some("primary".into()),
@@ -262,7 +264,9 @@ fn sample_snapshot() -> PsSnapshot {
                 restart_failures_in_window: None,
                 last_exit_code: None,
                 started_at: None,
+                ready_at: None,
                 finished_at: None,
+                stop_reason: None,
                 duration_seconds: None,
                 assertions: None,
                 placement_mode: None,
@@ -1708,7 +1712,7 @@ fn exit_tail_suffix_is_byte_bounded() {
 }
 
 #[test]
-fn restart_writes_a_request_for_local_jobs_only() {
+fn restart_writes_a_request_for_local_and_slurm_jobs() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let snapshot = completed(local_snapshot(tmpdir.path()));
     let record = snapshot.record.clone();
@@ -1718,16 +1722,43 @@ fn restart_writes_a_request_for_local_jobs_only() {
         Some("restart requested: api")
     );
     let restart_dir = runtime_job_root_for_record(&record)
-        .join("dev-control")
+        .join("control")
         .join("restart");
     assert_eq!(fs::read_dir(&restart_dir).expect("restart dir").count(), 1);
 
-    let mut slurm = snapshot;
-    slurm.record.backend = SubmissionBackend::Slurm;
-    let run = WatchHarness::new(slurm).run([normal(WatchKey::Restart)]);
+    // Local `dev` jobs that pre-created `dev-control/` keep using `dev-control/restart`.
+    let dev_control_dir = runtime_job_root_for_record(&record).join("dev-control");
+    fs::create_dir_all(&dev_control_dir).expect("dev-control");
+    let run_dev = WatchHarness::new(snapshot.clone()).run([normal(WatchKey::Restart)]);
     assert_eq!(
-        run.result.state.notice.as_deref(),
-        Some("restart: only supported for local supervised jobs")
+        run_dev.result.state.notice.as_deref(),
+        Some("restart requested: api")
+    );
+    assert_eq!(
+        fs::read_dir(dev_control_dir.join("restart"))
+            .expect("dev-control restart dir")
+            .count(),
+        1
+    );
+
+    // Live Slurm jobs write restart requests under `<job-root>/control/restart`.
+    let slurm_tmp = tempfile::tempdir().expect("slurm tmpdir");
+    let mut slurm = completed(local_snapshot(slurm_tmp.path()));
+    slurm.record.backend = SubmissionBackend::Slurm;
+    let slurm_record = slurm.record.clone();
+    let run_slurm = WatchHarness::new(slurm).run([normal(WatchKey::Restart)]);
+    assert_eq!(
+        run_slurm.result.state.notice.as_deref(),
+        Some("restart requested: api")
+    );
+    let slurm_restart_dir = runtime_job_root_for_record(&slurm_record)
+        .join("control")
+        .join("restart");
+    assert_eq!(
+        fs::read_dir(&slurm_restart_dir)
+            .expect("slurm restart dir")
+            .count(),
+        1
     );
 }
 
@@ -1907,6 +1938,7 @@ fn paused_worker_sends_nothing_until_the_pager_returns() {
             scheduler: missing_scheduler_options(),
             sstat_bin: "/definitely/missing-sstat".into(),
             accounting: false,
+            summary: false,
         },
         cadence: RefreshCadence::from_prefs(&WatchPrefs {
             data_refresh: Some(Duration::from_millis(100)),
@@ -2165,6 +2197,8 @@ fn stats_snapshot_with_cpu(cpu: Option<CpuSnapshot>, available: bool) -> StatsSn
         accounting: None,
         first_failure: None,
         watchdog: None,
+        summary: None,
+        host_facts: None,
         attempt: None,
         is_resume: None,
         resume_dir: None,
@@ -2281,6 +2315,7 @@ fn watch_telemetry_leads_with_plain_coverage_warnings() {
             expected_nodes: 4,
             observed_nodes: 1,
             degraded: true,
+            degraded_ticks: Some(1),
             reason: Some("fanout failed".into()),
         }),
     }];
@@ -2892,11 +2927,25 @@ fn request_service_restart_writes_named_request() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let mut record = sample_snapshot().record;
     record.submit_dir = tmpdir.path().to_path_buf();
-    assert!(!restart_supported(&record));
+    assert!(restart_supported(&record));
+    let slurm_path = request_service_restart(&record, "api").expect("write slurm request");
+    assert!(
+        slurm_path.to_string_lossy().contains("/control/restart/"),
+        "{}",
+        slurm_path.display()
+    );
+    assert_eq!(
+        fs::read_to_string(&slurm_path).expect("read request"),
+        "api\n"
+    );
+
     record.backend = SubmissionBackend::Local;
     assert!(restart_supported(&record));
-    let path = request_service_restart(&record, "api").expect("write request");
-    assert_eq!(fs::read_to_string(&path).expect("read request"), "api\n");
+    let local_path = request_service_restart(&record, "api").expect("write local request");
+    assert_eq!(
+        fs::read_to_string(&local_path).expect("read request"),
+        "api\n"
+    );
 }
 
 #[test]

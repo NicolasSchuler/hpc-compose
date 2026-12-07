@@ -12,12 +12,15 @@ use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::{SchedulerOptions, build_status_snapshot};
 
 use super::exec::current_hostname;
-use super::ssh_hint::{CONTROL_MASTER_SSH_OPTS, OTP_MULTIPLEX_NOTE, ssh_forward_command};
+use super::ssh_hint::{
+    CONTROL_MASTER_SSH_OPTS, OTP_MULTIPLEX_NOTE, ssh_forward_command, ssh_forward_command_with_opts,
+};
 use super::{resolve_tracked_record, tracked_job_hint};
 use crate::commands::load;
 use crate::output::runtime::ReachOutput;
 use crate::readiness_analysis::readiness_endpoint;
 use crate::{output, term};
+use hpc_compose::spec::ReadinessSpec;
 
 /// Port overrides for `reach`: `remote` is the service port on the compute
 /// node (`--port`), `local` the laptop-side tunnel port (`--local-port`).
@@ -115,11 +118,13 @@ pub(crate) fn reach(
 
     // Remote port + URL: an explicit --port wins; otherwise reuse the
     // readiness-derived endpoint (TCP/HTTP only). Sleep/Log services need --port.
-    let endpoint = plan
+    let service_readiness = plan
         .ordered_services
         .iter()
-        .filter(|candidate| candidate.name == service)
-        .find_map(|candidate| candidate.readiness.as_ref().and_then(readiness_endpoint));
+        .find(|candidate| candidate.name == service)
+        .and_then(|candidate| candidate.readiness.as_ref());
+    let endpoint = service_readiness.and_then(readiness_endpoint);
+    let loopback_host = service_readiness.and_then(readiness_loopback_host);
     let (remote_port, url) = match (port, endpoint) {
         (Some(port), _) => (port, format!("http://127.0.0.1:{port}")),
         (None, Some(endpoint)) => {
@@ -156,7 +161,12 @@ pub(crate) fn reach(
         .iter()
         .find(|row| row.service_name == service)
         .and_then(|row| row.nodelist.clone())
-        .and_then(|nodes| nodes.split(',').next().map(str::to_string));
+        .and_then(|nodes| {
+            nodes
+                .split(|ch: char| ch == ',' || ch.is_ascii_whitespace())
+                .find(|token| !token.is_empty())
+                .map(str::to_string)
+        });
     let login_host = context.login_host.clone().or_else(current_hostname);
 
     if open && login_host.is_none() {
@@ -172,6 +182,12 @@ pub(crate) fn reach(
         compute_node.as_deref().unwrap_or("<compute-node>"),
         login,
     );
+    let loopback_warning = loopback_host.map(|host| {
+        let node_label = compute_node.as_deref().unwrap_or("the compute node");
+        format!(
+            "readiness check targets loopback ({host}); SSH forwarding from the login node to {node_label} requires the service to listen on 0.0.0.0 or the compute node interface"
+        )
+    });
 
     if json {
         let out = ReachOutput {
@@ -184,6 +200,7 @@ pub(crate) fn reach(
             remote_port,
             url,
             ssh_command,
+            loopback_warning,
         };
         println!(
             "{}",
@@ -224,6 +241,9 @@ pub(crate) fn reach(
     };
 
     if open {
+        if let Some(warning) = loopback_warning.as_deref() {
+            eprintln!("warning: {warning}");
+        }
         return run_reach_forward(
             &context.binaries.ssh.value,
             ReachForward {
@@ -232,6 +252,7 @@ pub(crate) fn reach(
                 compute,
                 login,
                 url: &url,
+                extra_ssh_opts: &[],
             },
         );
     }
@@ -242,9 +263,174 @@ pub(crate) fn reach(
     println!();
     println!("Forward the port from your laptop:");
     println!("  {ssh_command}");
+    if let Some(warning) = loopback_warning.as_deref() {
+        println!();
+        println!("{} {warning}", term::styled_note("note"));
+    }
     println!();
     println!("{}", term::styled_dim(OTP_MULTIPLEX_NOTE));
     Ok(())
+}
+
+/// Two-phase `reach --remote[=HOST]`: resolves the compute node, ports, and URL
+/// on the login node over the active ControlMaster SSH connection, then renders
+/// or opens the foreground SSH port-forward locally on the laptop.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn remote_reach(
+    context: &ResolvedContext,
+    remote_flag: &str,
+    service: String,
+    job_id: Option<String>,
+    ports: ReachPorts,
+    open: bool,
+    format: Option<OutputFormat>,
+    quiet: bool,
+) -> Result<()> {
+    let json = matches!(output::resolve_output_format(format), OutputFormat::Json);
+    if open && json {
+        bail!("reach --open cannot be combined with --format json (it runs an interactive ssh)");
+    }
+
+    let target = super::remote::RemoteFollowupTarget::resolve(context, remote_flag)?;
+    let mut remote_args = vec![
+        "reach".to_string(),
+        "-f".to_string(),
+        target.spec_rel().to_string(),
+        service.clone(),
+        "--format".to_string(),
+        "json".to_string(),
+    ];
+    if let Some(id) = job_id.as_deref() {
+        remote_args.push("--job-id".to_string());
+        remote_args.push(id.to_string());
+    }
+    if let Some(port) = ports.remote {
+        remote_args.push("--port".to_string());
+        remote_args.push(port.to_string());
+    }
+    if let Some(local_port) = ports.local {
+        remote_args.push("--local-port".to_string());
+        remote_args.push(local_port.to_string());
+    }
+
+    let stdout = super::remote::run_remote_followup_capture(context, &target, &remote_args, quiet)?;
+    let mut resolved: ReachOutput = serde_json::from_str(&stdout).with_context(|| {
+        format!(
+            "failed to parse remote `reach --format json` output from {}",
+            target.host()
+        )
+    })?;
+
+    let extra_ssh_opts = super::remote::effective_remote_ssh_opts();
+    let login = target.host();
+    resolved.login_host = Some(login.to_string());
+    resolved.ssh_command = ssh_forward_command_with_opts(
+        resolved.local_port,
+        resolved.remote_port,
+        resolved.compute_node.as_deref().unwrap_or("<compute-node>"),
+        login,
+        &extra_ssh_opts,
+    );
+
+    if json {
+        println!(
+            "{}",
+            crate::output::to_pretty_json(&resolved).context("failed to serialize reach output")?
+        );
+        return Ok(());
+    }
+
+    let Some(compute) = resolved.compute_node.as_deref() else {
+        let mut rerun = format!(
+            "hpc-compose reach --remote={} {} --job-id {}",
+            crate::shell_quote::quote_if_needed_for_display(login),
+            crate::shell_quote::quote_if_needed_for_display(&resolved.service),
+            resolved.job_id
+        );
+        if let Some(port) = ports.remote {
+            rerun.push_str(&format!(" --port {port}"));
+        }
+        if let Some(port) = ports.local {
+            rerun.push_str(&format!(" --local-port {port}"));
+        }
+        if open {
+            rerun.push_str(" --open");
+        }
+        let message = format!(
+            "job {} on {login} has no compute node reported yet for service '{}'; re-run `{rerun}` once the job is RUNNING",
+            resolved.job_id, resolved.service
+        );
+        if open {
+            bail!(message);
+        }
+        println!("{message}");
+        return Ok(());
+    };
+
+    if open {
+        if let Some(warning) = resolved.loopback_warning.as_deref() {
+            eprintln!("warning: {warning}");
+        }
+        return run_reach_forward(
+            &context.binaries.ssh.value,
+            ReachForward {
+                local_port: resolved.local_port,
+                remote_port: resolved.remote_port,
+                compute,
+                login,
+                url: &resolved.url,
+                extra_ssh_opts: &extra_ssh_opts,
+            },
+        );
+    }
+
+    println!("{}", term::styled_section_header("Reach service"));
+    println!("  service: {} (job {})", resolved.service, resolved.job_id);
+    println!("  url:     {}", resolved.url);
+    println!();
+    println!("Forward the port from your laptop:");
+    println!("  {}", resolved.ssh_command);
+    if let Some(warning) = resolved.loopback_warning.as_deref() {
+        println!();
+        println!("{} {warning}", term::styled_note("note"));
+    }
+    println!();
+    println!("{}", term::styled_dim(OTP_MULTIPLEX_NOTE));
+    Ok(())
+}
+
+/// Returns the loopback host literal if a TCP/HTTP readiness check targets
+/// loopback (`127.0.0.1`, `localhost`, or `::1`), warning that a server bound
+/// strictly to loopback on a compute node cannot be reached from the login node.
+fn readiness_loopback_host(spec: &ReadinessSpec) -> Option<String> {
+    let raw_host = match spec {
+        ReadinessSpec::Tcp { host, .. } => host.as_deref().unwrap_or("127.0.0.1"),
+        ReadinessSpec::Http { url, .. } => {
+            let (_, rest) = url.split_once("://")?;
+            let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            let authority = &rest[..authority_end];
+            let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+            if let Some(bracketed) = host_port.strip_prefix('[') {
+                bracketed.split_once(']')?.0
+            } else {
+                host_port
+                    .rsplit_once(':')
+                    .map_or(host_port, |(host, _)| host)
+            }
+        }
+        ReadinessSpec::Sleep { .. } | ReadinessSpec::Log { .. } => return None,
+    };
+    let trimmed = raw_host.trim();
+    let lower = trimmed.trim_end_matches('.').to_ascii_lowercase();
+    if lower == "localhost" {
+        return Some("localhost".to_string());
+    }
+    if let Ok(ip) = trimmed.parse::<std::net::IpAddr>()
+        && ip.is_loopback()
+    {
+        return Some(trimmed.to_string());
+    }
+    None
 }
 
 /// Explains why `reach` has no compute node to forward to, keyed on the
@@ -273,6 +459,7 @@ struct ReachForward<'a> {
     compute: &'a str,
     login: &'a str,
     url: &'a str,
+    extra_ssh_opts: &'a [String],
 }
 
 /// Runs the port-forward in the foreground (Ctrl-C to stop). Never daemonized.
@@ -283,6 +470,7 @@ fn run_reach_forward(ssh_bin: &str, forward: ReachForward<'_>) -> Result<()> {
         compute,
         login,
         url,
+        extra_ssh_opts,
     } = forward;
     println!(
         "forwarding 127.0.0.1:{local_port} -> {compute}:{remote_port} via {login} (Ctrl-C to stop)"
@@ -290,6 +478,7 @@ fn run_reach_forward(ssh_bin: &str, forward: ReachForward<'_>) -> Result<()> {
     println!("open {url} in your browser once the tunnel is up");
     let forward = format!("{local_port}:{compute}:{remote_port}");
     let mut args: Vec<&str> = vec!["-N"];
+    args.extend(extra_ssh_opts.iter().map(String::as_str));
     args.extend(CONTROL_MASTER_SSH_OPTS);
     args.extend(["-L", forward.as_str(), login]);
     let status = std::process::Command::new(ssh_bin)
@@ -423,6 +612,7 @@ mod tests {
             remote_port: 8000,
             url: "http://127.0.0.1:8000".to_string(),
             ssh_command: "ssh -L fixture".to_string(),
+            loopback_warning: None,
         };
 
         let actual = crate::output::to_pretty_json(&output).expect("serialize reach fixture");

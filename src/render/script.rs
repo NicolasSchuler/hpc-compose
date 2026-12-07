@@ -5,6 +5,7 @@ use super::artifact::render_artifact_helpers;
 use super::assertions::render_assertion_helpers;
 use super::features::ScriptFeatures;
 use super::hooks::render_hook_helpers;
+use super::host_facts::render_host_facts_helpers;
 use super::metrics::render_metrics_helpers;
 use super::options::{RenderOptions, RenderTarget};
 use super::readiness::{
@@ -196,6 +197,7 @@ pub fn render_structured_script(
     }
 
     render_resume_metadata_writer(&mut out);
+    render_host_facts_helpers(&mut out);
 
     if features.artifacts_enabled {
         ann.section(

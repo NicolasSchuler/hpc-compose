@@ -374,8 +374,9 @@ pub(crate) fn first_failed_service(
     services: &[hpc_compose::job::PsServiceRow],
 ) -> Option<&hpc_compose::job::PsServiceRow> {
     services.iter().find(|service| {
-        service.status.as_deref() == Some("failed")
-            || service.last_exit_code.is_some_and(|code| code != 0)
+        service.stop_reason.is_none()
+            && (service.status.as_deref() == Some("failed")
+                || service.last_exit_code.is_some_and(|code| code != 0))
     })
 }
 
@@ -952,12 +953,17 @@ fn write_job_matrix_report(
             .join(", ")
     )?;
 
-    for (section, title, noun) in [
+    let has_metrics_rows = report.rows.iter().any(|row| row.section == "metrics");
+    let mut sections = vec![
         ("outcome", "Outcome", "outcome"),
         ("provenance", "Provenance", "provenance"),
         ("resources", "Resources", "resource"),
         ("config", "Config", "config"),
-    ] {
+    ];
+    if has_metrics_rows {
+        sections.push(("metrics", "Metrics", "metric"));
+    }
+    for (section, title, noun) in sections {
         write_section(writer, style, title)?;
         let section_rows: Vec<&JobMatrixRow> = report
             .rows
@@ -1671,6 +1677,12 @@ fn write_stats_snapshot(
     if let Some(accounting) = &snapshot.accounting {
         write_accounting_summary(writer, style, accounting)?;
     }
+    if let Some(host_facts) = &snapshot.host_facts {
+        write_host_facts_summary(writer, style, host_facts)?;
+    }
+    if let Some(summary) = &snapshot.summary {
+        write_telemetry_rollup_summary(writer, style, summary)?;
+    }
     if let Some(failure) = &snapshot.first_failure {
         write_section(writer, style, "First failure")?;
         write_kv_block(
@@ -1788,6 +1800,135 @@ fn write_accounting_summary(
             summary
                 .max_rss_bytes
                 .map_or_else(|| PLACEHOLDER.to_string(), format_binary_bytes),
+        ));
+    }
+    write_kv_block(writer, style, 2, &pairs)
+}
+
+fn write_host_facts_summary(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    host: &hpc_compose::job::HostFacts,
+) -> io::Result<()> {
+    write_section(writer, style, "Host facts")?;
+    let mut pairs = Vec::new();
+    if let Some(runtime) = host.runtime_backend.as_deref() {
+        let ver = host
+            .runtime_version
+            .as_deref()
+            .map(|v| format!(" ({v})"))
+            .unwrap_or_default();
+        pairs.push(("runtime", format!("{runtime}{ver}")));
+    }
+    if let Some(kernel) = host.kernel.as_deref() {
+        let arch = host
+            .arch
+            .as_deref()
+            .map(|a| format!(" ({a})"))
+            .unwrap_or_default();
+        pairs.push(("kernel", format!("{kernel}{arch}")));
+    } else if let Some(arch) = host.arch.as_deref() {
+        pairs.push(("arch", arch.to_string()));
+    }
+    if let Some(slurm) = host.slurm_version.as_deref() {
+        pairs.push(("slurm", slurm.to_string()));
+    }
+    if let Some(nodelist) = host.nodelist.as_deref() {
+        let count = host
+            .node_count
+            .map(|n| format!(" ({n} node(s))"))
+            .unwrap_or_default();
+        pairs.push(("nodes", format!("{nodelist}{count}")));
+    } else if let Some(count) = host.node_count {
+        pairs.push(("nodes", count.to_string()));
+    }
+    if let Some(primary) = host.primary_node.as_deref() {
+        pairs.push(("primary node", primary.to_string()));
+    }
+    if !host.gpus.is_empty() {
+        let gpu_desc = host
+            .gpus
+            .iter()
+            .map(|gpu| {
+                let name = gpu.name.as_deref().unwrap_or("GPU");
+                match (gpu.memory_total_mib, gpu.driver_version.as_deref()) {
+                    (Some(mib), Some(driver)) => format!("{name} ({mib} MiB, driver {driver})"),
+                    (Some(mib), None) => format!("{name} ({mib} MiB)"),
+                    (None, Some(driver)) => format!("{name} (driver {driver})"),
+                    (None, None) => name.to_string(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        pairs.push(("gpus", format!("{} ({gpu_desc})", host.gpus.len())));
+    }
+    if pairs.is_empty() {
+        return write_empty_state(writer, style, 2, "no host facts recorded");
+    }
+    write_kv_block(writer, style, 2, &pairs)
+}
+
+fn write_telemetry_rollup_summary(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    summary: &hpc_compose::job::RunTelemetrySummary,
+) -> io::Result<()> {
+    write_section(writer, style, "Summary")?;
+    let mut pairs = Vec::new();
+    if let Some(queue_wait) = summary.queue_wait_seconds {
+        pairs.push(("queue wait", format_compact_elapsed(queue_wait)));
+    }
+    if let Some(ttr) = summary.time_to_ready_seconds {
+        pairs.push(("time to ready", format_compact_elapsed(ttr)));
+    }
+    if let Some(wall) = summary.wall_seconds {
+        pairs.push(("wall time", format_compact_elapsed(wall)));
+    }
+    let ratio = summary
+        .coverage_ratio
+        .map(|r| format!(" ({:.1}%)", r * 100.0))
+        .unwrap_or_default();
+    pairs.push((
+        "coverage",
+        format!(
+            "{:.1}s observed, {:.1}s uncovered{ratio}",
+            summary.observed_seconds, summary.uncovered_seconds
+        ),
+    ));
+    let format_util = |u: &hpc_compose::job::UtilizationSummary| {
+        let pct = |v: Option<f64>| {
+            v.map_or_else(|| PLACEHOLDER.to_string(), |value| format!("{value:.1}%"))
+        };
+        format!(
+            "min {}  mean {}  p95 {}  max {} ({} samples)",
+            pct(u.min),
+            pct(u.mean),
+            pct(u.p95),
+            pct(u.max),
+            u.sample_count
+        )
+    };
+    if let Some(cpu) = &summary.cpu_util_pct {
+        pairs.push(("cpu util", format_util(cpu)));
+    }
+    if let Some(gpu) = &summary.gpu_util_pct {
+        pairs.push(("gpu util", format_util(gpu)));
+    }
+    if let Some(peak_mem) = summary.peak_gpu_memory_mib {
+        pairs.push(("peak gpu mem", format!("{peak_mem} MiB")));
+    }
+    if let Some(idle_s) = summary.idle_gpu_seconds {
+        let basis = summary
+            .idle_gpu_basis
+            .as_deref()
+            .map(|b| format!(", {b}"))
+            .unwrap_or_default();
+        pairs.push((
+            "idle gpu",
+            format!(
+                "{idle_s:.1}s (<= {:.1}%{basis})",
+                summary.idle_gpu_threshold_pct
+            ),
         ));
     }
     write_kv_block(writer, style, 2, &pairs)
@@ -2070,6 +2211,26 @@ pub(crate) fn write_stats_snapshot_jsonl(
             )?;
         }
     }
+    if let Some(host_facts) = &snapshot.host_facts {
+        write_jsonl_record(
+            writer,
+            &serde_json::json!({
+                "record_type": "host_facts",
+                "job_id": snapshot.job_id,
+                "host_facts": host_facts,
+            }),
+        )?;
+    }
+    if let Some(summary) = &snapshot.summary {
+        write_jsonl_record(
+            writer,
+            &serde_json::json!({
+                "record_type": "telemetry_summary",
+                "job_id": snapshot.job_id,
+                "summary": summary,
+            }),
+        )?;
+    }
     for note in &snapshot.notes {
         write_jsonl_record(
             writer,
@@ -2319,10 +2480,11 @@ fn write_artifact_export_report(
     for bundle in &report.bundles {
         writeln!(
             writer,
-            "bundle '{}': exported={} provenance={}{}",
+            "bundle '{}': exported={} provenance={} checksum={}{}",
             bundle.name,
             bundle.exported_paths.len(),
             bundle.provenance_path.display(),
+            bundle.checksum_path.display(),
             match &bundle.tarball_path {
                 Some(path) => format!(" tarball={}", path.display()),
                 None => String::new(),

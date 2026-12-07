@@ -18,6 +18,10 @@ pub(super) fn render_runtime_variables(
 ) {
     let resume_host_path = plan.slurm.resume_dir().unwrap_or("");
     out.push_str("BACKEND=\"${HPC_COMPOSE_BACKEND_OVERRIDE:-slurm}\"\n");
+    out.push_str(&format!(
+        "RUNTIME_BACKEND_NAME={}\n",
+        shell_quote(plan.runtime.backend.as_str())
+    ));
     out.push_str("JOB_STATUS=\"RUNNING\"\n");
     out.push_str("JOB_EXIT_CODE=\"\"\n");
     out.push_str("SUPERVISOR_PID=$$\n");
@@ -146,6 +150,14 @@ pub(super) fn render_runtime_variables(
         tracked_paths::STATE_FILE_NAME
     ));
     out.push_str(&format!(
+        "CONTROL_DIR=\"${{HPC_COMPOSE_DEV_CONTROL_DIR:-$JOB_ROOT/{}}}\"\n",
+        tracked_paths::CONTROL_DIR_NAME
+    ));
+    out.push_str(&format!(
+        "HOST_FACTS_FILE=\"$JOB_TMP/{}\"\n",
+        tracked_paths::HOST_FACTS_FILE_NAME
+    ));
+    out.push_str(&format!(
         "SERVICE_EXIT_MARKER_DIR=\"$JOB_TMP/{}\"\n",
         tracked_paths::SERVICE_EXITS_DIR_NAME
     ));
@@ -174,6 +186,10 @@ pub(super) fn render_runtime_variables(
         out.push_str("STEP_MAP_FILE=\"$METRICS_DIR/steps.jsonl\"\n");
         out.push_str("SLURM_METRICS_FILE=\"$METRICS_DIR/slurm.jsonl\"\n");
         out.push_str("CPU_METRICS_FILE=\"$METRICS_DIR/cpu.jsonl\"\n");
+        out.push_str(&format!(
+            "COVERAGE_METRICS_FILE=\"$METRICS_DIR/{}\"\n",
+            tracked_paths::COVERAGE_METRICS_FILE_NAME
+        ));
         out.push_str("METRICS_DIAGNOSTICS_DIR=\"$METRICS_DIR/diagnostics\"\n");
     }
     out.push_str(&format!(
@@ -237,7 +253,7 @@ pub(super) fn render_runtime_variables(
     );
     out.push_str("}\n");
     out.push_str(
-        "mkdir -p \"$LOG_DIR\" \"$ALLOCATION_DIR\" \"$SERVICE_NODELIST_DIR\" \"$SERVICE_EXIT_MARKER_DIR\"",
+        "mkdir -p \"$LOG_DIR\" \"$ALLOCATION_DIR\" \"$SERVICE_NODELIST_DIR\" \"$SERVICE_EXIT_MARKER_DIR\" \"$CONTROL_DIR\"",
     );
     if features.hooks_enabled {
         out.push_str(" \"$HOOKS_DIR\"");
@@ -279,7 +295,9 @@ pub(super) fn render_service_state_arrays(
     out.push_str("SERVICE_RESTART_FAILURE_TIMESTAMPS=()\n");
     out.push_str("SERVICE_LAST_EXIT_CODE=()\n");
     out.push_str("SERVICE_STARTED_AT=()\n");
+    out.push_str("SERVICE_READY_AT=()\n");
     out.push_str("SERVICE_FINISHED_AT=()\n");
+    out.push_str("SERVICE_STOP_REASON=()\n");
     out.push_str("SERVICE_FIRST_FAILURE_AT=()\n");
     out.push_str("SERVICE_FIRST_FAILURE_EXIT_CODE=()\n");
     out.push_str("SERVICE_FIRST_FAILURE_NODE=()\n");
@@ -303,6 +321,14 @@ pub(super) fn render_service_state_arrays(
     out.push_str("ALLOCATION_NODES=()\n");
     out.push_str("SERVICE_LAUNCH_FNS=()\n");
     out.push_str("SERVICE_DEPENDENTS=()\n");
+    out.push_str(&format!(
+        "TEARDOWN_GRACE_SECONDS={}\n",
+        plan.slurm.teardown_grace_seconds()
+    ));
+    out.push_str(&format!(
+        "COMPLETE_ON_SERVICES={}\n",
+        bash_array_literal(plan.slurm.complete_on_services())
+    ));
     out.push_str("CLEANING_UP=0\n");
     out.push_str("WAIT_HELPER_EXITED=0\n");
     out.push_str("WAIT_HELPER_EXIT_STATUS=\"\"\n");
@@ -315,6 +341,14 @@ pub(super) fn render_service_state_arrays(
                 ArtifactCollectPolicy::OnSuccess => "on_success",
                 ArtifactCollectPolicy::OnFailure => "on_failure",
             })
+        ));
+        out.push_str(&format!(
+            "ARTIFACTS_DIGESTS_ENABLED={}\n",
+            flag(plan.slurm.artifacts_digests_enabled())
+        ));
+        out.push_str(&format!(
+            "ARTIFACTS_DIGEST_TIMEOUT_SECONDS={}\n",
+            plan.slurm.artifacts_digest_timeout_seconds()
         ));
         out.push_str(&format!(
             "ARTIFACT_BUNDLE_NAMES={}\n",
@@ -332,7 +366,9 @@ pub(super) fn render_service_state_arrays(
         out.push_str("ARTIFACT_BUNDLE_MATCH_RECORDS=()\n");
         out.push_str("ARTIFACT_BUNDLE_COPIED_RECORDS=()\n");
         out.push_str("ARTIFACT_BUNDLE_WARNING_RECORDS=()\n");
-        out.push_str("ARTIFACT_WARNINGS=()\n\n");
+        out.push_str("ARTIFACT_WARNINGS=()\n");
+        out.push_str("ARTIFACT_FILE_DIGEST_PATHS=()\n");
+        out.push_str("ARTIFACT_FILE_DIGEST_VALUES=()\n\n");
     }
     if features.metrics_enabled {
         let slurm_collector_enabled = plan
@@ -382,11 +418,15 @@ pub(super) fn render_service_state_arrays(
         out.push_str("GPU_COVERAGE_EXPECTED_NODES=1\n");
         out.push_str("GPU_COVERAGE_OBSERVED_NODES=0\n");
         out.push_str("GPU_COVERAGE_DEGRADED=0\n");
+        out.push_str("GPU_COVERAGE_DEGRADED_TICKS=0\n");
+        out.push_str("GPU_COVERAGE_FIRST_DEGRADED_REASON=\"\"\n");
         out.push_str("GPU_COVERAGE_REASON=\"\"\n");
         out.push_str("CPU_COVERAGE_SCOPE=unknown\n");
         out.push_str("CPU_COVERAGE_EXPECTED_NODES=1\n");
         out.push_str("CPU_COVERAGE_OBSERVED_NODES=0\n");
         out.push_str("CPU_COVERAGE_DEGRADED=0\n");
+        out.push_str("CPU_COVERAGE_DEGRADED_TICKS=0\n");
+        out.push_str("CPU_COVERAGE_FIRST_DEGRADED_REASON=\"\"\n");
         out.push_str("CPU_COVERAGE_REASON=\"\"\n\n");
         out.push_str("if [[ -n \"${HPC_COMPOSE_SLURM_COLLECTOR_ENABLED_OVERRIDE:-}\" ]]; then\n");
         out.push_str(
@@ -550,26 +590,34 @@ pub(super) fn render_json_and_link_helpers(out: &mut String, features: &ScriptFe
     out.push_str("update_latest_runtime_links() {\n");
     out.push_str("  [[ \"$RESUME_ENABLED\" == \"1\" ]] || return 0\n");
     out.push_str(&format!(
-        "  replace_with_symlink \"$JOB_ROOT/{}\" \"$ALLOCATION_DIR\"\n",
+        "  local attempt_rel=\"{}/$ATTEMPT\"\n",
+        tracked_paths::ATTEMPTS_DIR_NAME
+    ));
+    out.push_str(&format!(
+        "  replace_with_symlink \"$JOB_ROOT/{0}\" \"$attempt_rel/{0}\"\n",
         tracked_paths::ALLOCATION_DIR_NAME
     ));
     out.push_str(&format!(
-        "  replace_with_symlink \"$JOB_ROOT/{}\" \"$LOG_DIR\"\n",
+        "  replace_with_symlink \"$JOB_ROOT/{0}\" \"$attempt_rel/{0}\"\n",
         tracked_paths::LOGS_DIR_NAME
     ));
     out.push_str(&format!(
-        "  replace_with_symlink \"$JOB_ROOT/{}\" \"$STATE_FILE\"\n",
+        "  replace_with_symlink \"$JOB_ROOT/{0}\" \"$attempt_rel/{0}\"\n",
         tracked_paths::STATE_FILE_NAME
+    ));
+    out.push_str(&format!(
+        "  replace_with_symlink \"$JOB_ROOT/{0}\" \"$attempt_rel/{0}\"\n",
+        tracked_paths::HOST_FACTS_FILE_NAME
     ));
     if features.metrics_enabled {
         out.push_str(&format!(
-            "  replace_with_symlink \"$JOB_ROOT/{}\" \"$METRICS_DIR\"\n",
+            "  replace_with_symlink \"$JOB_ROOT/{0}\" \"$attempt_rel/{0}\"\n",
             tracked_paths::METRICS_DIR_NAME
         ));
     }
     if features.artifacts_enabled {
         out.push_str(&format!(
-            "  replace_with_symlink \"$JOB_ROOT/{}\" \"$ARTIFACTS_DIR\"\n",
+            "  replace_with_symlink \"$JOB_ROOT/{0}\" \"$attempt_rel/{0}\"\n",
             tracked_paths::ARTIFACTS_DIR_NAME
         ));
     }

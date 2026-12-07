@@ -500,6 +500,310 @@ pub fn load_submission_record_optional(
     }
 }
 
+/// Loads one tracked submission record from an unpacked read-only archive root,
+/// rebasing all tracked runtime paths strictly beneath `archive_root` in memory
+/// without touching disk.
+pub fn load_submission_record_from_archive_root(
+    archive_root: &Path,
+    job_id: Option<&str>,
+) -> Result<SubmissionRecord> {
+    let canonical_root = canonical_archive_root(archive_root)?;
+    if let Some(job_id) = job_id {
+        validate_job_id_component(job_id, &canonical_root)?;
+    }
+    let (record_path, record) = find_archive_record(&canonical_root, job_id)?;
+    rebase_archive_record(&canonical_root, &record_path, record)
+}
+
+/// Loads multiple tracked submission records from an unpacked read-only archive root.
+pub fn load_submission_records_from_archive_root(
+    archive_root: &Path,
+    job_ids: &[String],
+) -> Result<Vec<SubmissionRecord>> {
+    let canonical_root = canonical_archive_root(archive_root)?;
+    let mut records = Vec::with_capacity(job_ids.len());
+    for job_id in job_ids {
+        validate_job_id_component(job_id, &canonical_root)?;
+        let (record_path, record) = find_archive_record(&canonical_root, Some(job_id))?;
+        records.push(rebase_archive_record(
+            &canonical_root,
+            &record_path,
+            record,
+        )?);
+    }
+    Ok(records)
+}
+
+fn canonical_archive_root(archive_root: &Path) -> Result<PathBuf> {
+    ensure!(
+        archive_root.exists(),
+        "archive root {} does not exist",
+        archive_root.display()
+    );
+    ensure!(
+        archive_root.is_dir(),
+        "archive root {} must be a directory",
+        archive_root.display()
+    );
+    archive_root.canonicalize().with_context(|| {
+        format!(
+            "failed to canonicalize archive root {}",
+            archive_root.display()
+        )
+    })
+}
+
+fn ensure_within_archive_root(canonical_root: &Path, candidate: &Path) -> Result<PathBuf> {
+    let canonical = candidate
+        .canonicalize()
+        .with_context(|| format!("failed to resolve archive path {}", candidate.display()))?;
+    ensure!(
+        canonical.starts_with(canonical_root),
+        "archive path {} escapes archive root {}",
+        candidate.display(),
+        canonical_root.display()
+    );
+    Ok(canonical)
+}
+
+fn read_validated_archive_record(
+    canonical_root: &Path,
+    path: &Path,
+    expected_job_id: Option<&str>,
+) -> Result<(PathBuf, SubmissionRecord)> {
+    let canonical_path = ensure_within_archive_root(canonical_root, path)?;
+    ensure!(
+        canonical_path.is_file(),
+        "archive record {} is not a regular file",
+        canonical_path.display()
+    );
+    let record: SubmissionRecord = read_json(&canonical_path)?;
+    validate_submission_record_fields(&record, &canonical_path)?;
+    if let Some(expected) = expected_job_id {
+        ensure!(
+            record.job_id == expected,
+            "archive record {} belongs to job '{}', not requested job '{}'",
+            canonical_path.display(),
+            record.job_id,
+            expected
+        );
+    }
+    Ok((canonical_path, record))
+}
+
+fn find_archive_record(
+    canonical_root: &Path,
+    job_id: Option<&str>,
+) -> Result<(PathBuf, SubmissionRecord)> {
+    let meta_subdir = canonical_root.join(tracked_paths::METADATA_DIR_NAME);
+    if let Some(job_id) = job_id {
+        let candidates = [
+            meta_subdir
+                .join(tracked_paths::JOBS_DIR_NAME)
+                .join(format!("{job_id}.json")),
+            canonical_root
+                .join(tracked_paths::JOBS_DIR_NAME)
+                .join(format!("{job_id}.json")),
+            meta_subdir.join(job_id).join("record.json"),
+            canonical_root.join(job_id).join("record.json"),
+            canonical_root.join("record.json"),
+        ];
+        for candidate in candidates {
+            if candidate.exists() {
+                if candidate == canonical_root.join("record.json") {
+                    let (path, record) =
+                        read_validated_archive_record(canonical_root, &candidate, None)?;
+                    if record.job_id == job_id {
+                        return Ok((path, record));
+                    }
+                    continue;
+                }
+                return read_validated_archive_record(canonical_root, &candidate, Some(job_id));
+            }
+        }
+        bail!(
+            "no archived submission record found for job '{}' under {}",
+            job_id,
+            canonical_root.display()
+        );
+    }
+
+    let latest_candidates = [
+        meta_subdir.join(tracked_paths::LATEST_RECORD_FILE_NAME),
+        canonical_root.join(tracked_paths::LATEST_RECORD_FILE_NAME),
+        canonical_root.join("record.json"),
+    ];
+    for candidate in latest_candidates {
+        if candidate.exists() {
+            return read_validated_archive_record(canonical_root, &candidate, None);
+        }
+    }
+
+    let mut discovered = Vec::new();
+    for jobs_dir in [
+        meta_subdir.join(tracked_paths::JOBS_DIR_NAME),
+        canonical_root.join(tracked_paths::JOBS_DIR_NAME),
+    ] {
+        if let Ok(entries) = fs::read_dir(&jobs_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) == Some("json")
+                    && let Ok(pair) = read_validated_archive_record(canonical_root, &path, None)
+                {
+                    discovered.push(pair);
+                }
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(canonical_root) {
+        for entry in entries.flatten() {
+            let candidate = entry.path().join("record.json");
+            if candidate.exists()
+                && let Ok(pair) = read_validated_archive_record(canonical_root, &candidate, None)
+            {
+                discovered.push(pair);
+            }
+        }
+    }
+    discovered.sort_by(|left, right| {
+        right
+            .1
+            .submitted_at
+            .cmp(&left.1.submitted_at)
+            .then_with(|| right.1.job_id.cmp(&left.1.job_id))
+    });
+    discovered.into_iter().next().with_context(|| {
+        format!(
+            "no archived submission record found under {}",
+            canonical_root.display()
+        )
+    })
+}
+
+fn rebase_archive_record(
+    canonical_root: &Path,
+    record_path: &Path,
+    mut record: SubmissionRecord,
+) -> Result<SubmissionRecord> {
+    let meta_subdir = canonical_root.join(tracked_paths::METADATA_DIR_NAME);
+    let record_dir = record_path.parent().unwrap_or(canonical_root);
+    let runtime_candidates = [
+        meta_subdir.join(&record.job_id),
+        canonical_root.join(&record.job_id),
+        record_dir.to_path_buf(),
+    ];
+    let mut rebased_job_root = None;
+    for candidate in runtime_candidates {
+        if candidate.is_dir() {
+            let canonical_dir = ensure_within_archive_root(canonical_root, &candidate)?;
+            let is_named_job =
+                canonical_dir.file_name().and_then(|n| n.to_str()) == Some(record.job_id.as_str());
+            let has_runtime_files = canonical_dir.join(tracked_paths::STATE_FILE_NAME).exists()
+                || canonical_dir
+                    .join(tracked_paths::HOST_FACTS_FILE_NAME)
+                    .exists()
+                || canonical_dir.join(tracked_paths::LOGS_DIR_NAME).exists()
+                || canonical_dir.join(tracked_paths::METRICS_DIR_NAME).exists()
+                || canonical_dir
+                    .join(tracked_paths::ATTEMPTS_DIR_NAME)
+                    .exists();
+            if is_named_job || has_runtime_files {
+                rebased_job_root = Some(canonical_dir);
+                break;
+            }
+        }
+    }
+    let rebased_job_root = rebased_job_root.unwrap_or_else(|| {
+        if meta_subdir.is_dir() {
+            meta_subdir.join(&record.job_id)
+        } else {
+            canonical_root.join(&record.job_id)
+        }
+    });
+
+    let rebased_runtime_root = if rebased_job_root.file_name().and_then(|n| n.to_str())
+        == Some(record.job_id.as_str())
+        && let Some(parent) = rebased_job_root.parent()
+        && parent.starts_with(canonical_root)
+    {
+        parent.to_path_buf()
+    } else {
+        rebased_job_root.clone()
+    };
+
+    let rebased_submit_dir = canonical_root.to_path_buf();
+    let compose_name = record
+        .compose_file
+        .file_name()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("compose.yaml"));
+    let rebased_compose = rebased_submit_dir.join(&compose_name);
+    let rebased_logs_dir = latest_or_attempt_child_bounded(
+        &rebased_job_root,
+        Some(canonical_root),
+        tracked_paths::LOGS_DIR_NAME,
+    );
+    if rebased_logs_dir.exists() {
+        ensure_within_archive_root(canonical_root, &rebased_logs_dir)?;
+    }
+
+    let mut rebased_service_logs = BTreeMap::new();
+    for (service_name, old_path) in &record.service_logs {
+        let file_name = old_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('\\') && *n != "..")
+            .map(String::from)
+            .unwrap_or_else(|| tracked_paths::log_file_name_for_service(service_name));
+        let candidate = rebased_logs_dir.join(&file_name);
+        if candidate.exists() {
+            ensure_within_archive_root(canonical_root, &candidate)?;
+        }
+        rebased_service_logs.insert(service_name.clone(), candidate);
+    }
+
+    let batch_log_name = record
+        .batch_log
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('\\') && *n != "..")
+        .map(String::from)
+        .unwrap_or_else(|| format!("hpc-compose-{}.out", record.job_id));
+    let batch_candidates = [
+        rebased_runtime_root
+            .join(tracked_paths::LOGS_DIR_NAME)
+            .join(&batch_log_name),
+        meta_subdir
+            .join(tracked_paths::LOGS_DIR_NAME)
+            .join(&batch_log_name),
+        rebased_logs_dir.join(&batch_log_name),
+        rebased_job_root.join(&batch_log_name),
+        meta_subdir.join(&batch_log_name),
+        rebased_submit_dir.join(&batch_log_name),
+    ];
+    let rebased_batch_log = batch_candidates
+        .iter()
+        .find(|p| p.exists())
+        .cloned()
+        .unwrap_or_else(|| rebased_job_root.join(&batch_log_name));
+    if rebased_batch_log.exists() {
+        ensure_within_archive_root(canonical_root, &rebased_batch_log)?;
+    }
+
+    record.submit_dir = rebased_submit_dir;
+    record.compose_file = rebased_compose;
+    record.runtime_root = Some(rebased_runtime_root);
+    record.service_logs = rebased_service_logs;
+    record.batch_log = rebased_batch_log;
+    record.script_path = rebased_job_root.join(
+        record
+            .script_path
+            .file_name()
+            .unwrap_or_else(|| std::ffi::OsStr::new("hpc-compose-run.sbatch")),
+    );
+    Ok(record)
+}
+
 #[cfg(test)]
 fn validate_submission_record(record: SubmissionRecord, path: &Path) -> Result<SubmissionRecord> {
     validate_submission_record_fields(&record, path)?;
@@ -867,21 +1171,124 @@ pub fn log_dir_for_record(record: &SubmissionRecord) -> PathBuf {
         .unwrap_or_else(|| tracked_paths::latest_logs_dir(&runtime_job_root_for_record(record)))
 }
 
+/// Returns true when `path` is safe to open under an optional canonical archive boundary.
+pub(crate) fn path_within_boundary(path: &Path, archive_boundary: Option<&Path>) -> bool {
+    let Some(boundary) = archive_boundary else {
+        return true;
+    };
+    fs::canonicalize(path).is_ok_and(|canonical| canonical.starts_with(boundary))
+}
+
+fn latest_attempt_dir(job_root: &Path, archive_boundary: Option<&Path>) -> Option<PathBuf> {
+    let attempts_dir = tracked_paths::attempts_dir(job_root);
+    if !path_within_boundary(&attempts_dir, archive_boundary) {
+        return None;
+    }
+    let entries = fs::read_dir(&attempts_dir).ok()?;
+    let mut best: Option<(u32, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let Some(attempt_num) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let path = entry.path();
+        if path.is_dir()
+            && path_within_boundary(&path, archive_boundary)
+            && best.as_ref().is_none_or(|(prev, _)| attempt_num > *prev)
+        {
+            best = Some((attempt_num, path));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+/// Resolves `<job_root>/<child>` directly when readable (and contained within
+/// `archive_boundary` when set), falling back read-only to the single highest
+/// numeric `<job_root>/attempts/<latest>/<child>` directory when a moved
+/// archive has a broken or out-of-archive latest symlink.
+pub(crate) fn latest_or_attempt_child_bounded(
+    job_root: &Path,
+    archive_boundary: Option<&Path>,
+    child_name: &str,
+) -> PathBuf {
+    let direct = job_root.join(child_name);
+    if direct.exists() && path_within_boundary(&direct, archive_boundary) {
+        return direct;
+    }
+    if let Some(attempt_dir) = latest_attempt_dir(job_root, archive_boundary) {
+        let candidate = attempt_dir.join(child_name);
+        if candidate.exists() && path_within_boundary(&candidate, archive_boundary) {
+            return candidate;
+        }
+        // When an attempt directory exists, stay consistent with that single
+        // latest attempt rather than inheriting older attempts' files.
+        return candidate;
+    }
+    if archive_boundary.is_some() && direct.exists() {
+        // Direct link resolved outside the archive boundary and no contained
+        // attempt exists: return a guaranteed-absent sentinel path inside job_root.
+        return job_root.join(format!(".outside-archive-{child_name}"));
+    }
+    direct
+}
+
+/// Resolves `<job_root>/<child>` directly when readable, falling back read-only
+/// to the latest `<job_root>/attempts/<attempt>/<child>` directory.
+pub(crate) fn latest_or_attempt_child(job_root: &Path, child_name: &str) -> PathBuf {
+    latest_or_attempt_child_bounded(job_root, None, child_name)
+}
+
 /// Returns the tracked runtime root for a submission record.
 ///
 /// Records that carry an explicit `runtime_root` override (schema v3+) address
-/// `<runtime_root>/<job_id>`; older records and default-layout records fall back
-/// to `<submit_dir>/.hpc-compose/<job_id>`.
+/// `<runtime_root>/<job_id>` (or `<runtime_root>` directly for single-job
+/// unpacked archives that contain per-job runtime files directly at the root);
+/// older records and default-layout records fall back to
+/// `<submit_dir>/.hpc-compose/<job_id>`.
 pub fn runtime_job_root_for_record(record: &SubmissionRecord) -> PathBuf {
     match &record.runtime_root {
-        Some(runtime_root) => runtime_root.join(&record.job_id),
+        Some(runtime_root) => {
+            let joined = runtime_root.join(&record.job_id);
+            // Note: do NOT probe `logs/` here — `ensure_default_batch_log_dir`
+            // pre-creates `<runtime_root>/logs` before sbatch for live jobs.
+            if !joined.exists()
+                && (runtime_root.join(tracked_paths::STATE_FILE_NAME).exists()
+                    || runtime_root
+                        .join(tracked_paths::HOST_FACTS_FILE_NAME)
+                        .exists()
+                    || runtime_root.join(tracked_paths::METRICS_DIR_NAME).exists()
+                    || runtime_root.join(tracked_paths::ATTEMPTS_DIR_NAME).exists())
+            {
+                runtime_root.clone()
+            } else {
+                joined
+            }
+        }
         None => tracked_paths::runtime_job_root(&record.submit_dir, &record.job_id),
     }
 }
 
 /// Returns the tracked runtime state path for a submission record.
 pub fn state_path_for_record(record: &SubmissionRecord) -> PathBuf {
-    tracked_paths::latest_state_path(&runtime_job_root_for_record(record))
+    latest_or_attempt_child(
+        &runtime_job_root_for_record(record),
+        tracked_paths::STATE_FILE_NAME,
+    )
+}
+
+/// Returns the tracked runtime state path bounded by an optional archive root.
+pub(crate) fn state_path_for_record_bounded(
+    record: &SubmissionRecord,
+    archive_boundary: Option<&Path>,
+) -> PathBuf {
+    latest_or_attempt_child_bounded(
+        &runtime_job_root_for_record(record),
+        archive_boundary,
+        tracked_paths::STATE_FILE_NAME,
+    )
 }
 
 fn scan_inventory_recursive(

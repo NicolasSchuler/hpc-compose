@@ -10,15 +10,16 @@ use crate::time_util::unix_timestamp_now;
 use super::model::{SubmissionBackend, SubmissionRecord};
 use super::record::{load_submission_record, log_dir_for_record};
 use super::runtime_state::{
-    active_restart_failures_in_window, load_runtime_state, runtime_state_by_service,
+    active_restart_failures_in_window, load_runtime_state_bounded, runtime_state_by_service,
 };
-use super::sampler_protocol::load_collector_coverage_summaries;
+use super::sampler_protocol::load_collector_coverage_summaries_bounded;
 use super::scheduler::{
     ArrayStatusSnapshot, BatchLogStatus, PsServiceRow, QueueDiagnostics, SchedulerOptions,
     SchedulerStatus, ServiceAssertionStatus, ServiceLogStatus, active_launcher_pid,
-    build_array_status_snapshot, build_batch_log_status, build_local_scheduler_status,
-    build_log_status, derive_service_duration_seconds, derive_service_status,
-    parse_scheduler_timestamp, probe_status_components, reconcile_scheduler_status,
+    build_archive_scheduler_status, build_array_status_snapshot, build_batch_log_status,
+    build_local_scheduler_status, build_log_status, derive_service_duration_seconds,
+    derive_service_status_with_mode, parse_scheduler_timestamp, probe_status_components,
+    reconcile_scheduler_status,
 };
 use super::telemetry::{CollectorCoverageSummary, expected_nodes_for_record};
 use super::watchdog::{WatchdogSnapshot, build_watchdog_snapshot};
@@ -128,6 +129,28 @@ pub(super) fn build_ps_status_snapshot_with_status(
     build_status_snapshot_core(spec_path, job_id, options, false, prefetched, false)
 }
 
+/// Builds the tracked status snapshot from an already-loaded submission record
+/// (supporting both live tracked runs and read-only `--archive-root` replay).
+pub fn build_status_snapshot_from_record(
+    record: SubmissionRecord,
+    options: &SchedulerOptions,
+    include_array: bool,
+    prefetched: Option<(SchedulerStatus, Option<QueueDiagnostics>)>,
+    include_telemetry: bool,
+    archive_mode: bool,
+) -> Result<StatusSnapshot> {
+    let spec_path = record.compose_file.clone();
+    build_status_snapshot_for_record(
+        &spec_path,
+        record,
+        options,
+        include_array,
+        prefetched,
+        include_telemetry,
+        archive_mode,
+    )
+}
+
 fn build_status_snapshot_core(
     spec_path: &Path,
     job_id: Option<&str>,
@@ -137,18 +160,45 @@ fn build_status_snapshot_core(
     include_telemetry: bool,
 ) -> Result<StatusSnapshot> {
     let record = load_submission_record(spec_path, job_id)?;
+    build_status_snapshot_for_record(
+        spec_path,
+        record,
+        options,
+        include_array,
+        prefetched,
+        include_telemetry,
+        false,
+    )
+}
+
+fn build_status_snapshot_for_record(
+    spec_path: &Path,
+    record: SubmissionRecord,
+    options: &SchedulerOptions,
+    include_array: bool,
+    prefetched: Option<(SchedulerStatus, Option<QueueDiagnostics>)>,
+    include_telemetry: bool,
+    archive_mode: bool,
+) -> Result<StatusSnapshot> {
     let now = unix_timestamp_now();
-    let runtime_state = load_runtime_state(&record);
-    let (scheduler, queue_diagnostics) = match record.backend {
-        SubmissionBackend::Slurm => {
-            let (raw_scheduler, queue_diagnostics) =
-                prefetched.unwrap_or_else(|| probe_status_components(&record.job_id, options));
-            (
-                reconcile_scheduler_status(raw_scheduler, record.submitted_at, None, now),
-                queue_diagnostics,
-            )
+    let archive_boundary = archive_mode.then_some(record.submit_dir.as_path());
+    let runtime_state = load_runtime_state_bounded(&record, archive_boundary);
+    let (scheduler, queue_diagnostics) = if archive_mode {
+        (build_archive_scheduler_status(runtime_state.as_ref()), None)
+    } else {
+        match record.backend {
+            SubmissionBackend::Slurm => {
+                let (raw_scheduler, queue_diagnostics) =
+                    prefetched.unwrap_or_else(|| probe_status_components(&record.job_id, options));
+                (
+                    reconcile_scheduler_status(raw_scheduler, record.submitted_at, None, now),
+                    queue_diagnostics,
+                )
+            }
+            SubmissionBackend::Local => {
+                (build_local_scheduler_status(runtime_state.as_ref()), None)
+            }
         }
-        SubmissionBackend::Local => (build_local_scheduler_status(runtime_state.as_ref()), None),
     };
     let batch_log = if include_telemetry {
         build_batch_log_status(&record.batch_log, now)
@@ -167,8 +217,11 @@ fn build_status_snapshot_core(
         let runtime_state = runtime_state_by_service
             .as_ref()
             .and_then(|state| state.get(service_name));
-        let launcher_pid =
-            runtime_state.and_then(|state| active_launcher_pid(state, record.backend));
+        let launcher_pid = if archive_mode {
+            None
+        } else {
+            runtime_state.and_then(|state| active_launcher_pid(state, record.backend))
+        };
         services.push(ServiceLogStatus {
             service_name: service_name.clone(),
             path: path.clone(),
@@ -186,7 +239,13 @@ fn build_status_snapshot_core(
             completed_successfully: runtime_state.and_then(|state| state.completed_successfully),
             readiness_configured: runtime_state.and_then(|state| state.readiness_configured),
             status: Some(
-                derive_service_status(&scheduler, runtime_state, record.backend).to_string(),
+                derive_service_status_with_mode(
+                    &scheduler,
+                    runtime_state,
+                    record.backend,
+                    archive_mode,
+                )
+                .to_string(),
             ),
             failure_policy_mode: runtime_state.and_then(|state| state.failure_policy_mode.clone()),
             restart_count: runtime_state.and_then(|state| state.restart_count),
@@ -198,7 +257,9 @@ fn build_status_snapshot_core(
                 .or_else(|| runtime_state.and_then(|state| state.restart_failures_in_window)),
             last_exit_code: runtime_state.and_then(|state| state.last_exit_code),
             started_at: runtime_state.and_then(|state| state.started_at),
+            ready_at: runtime_state.and_then(|state| state.ready_at),
             finished_at: runtime_state.and_then(|state| state.finished_at),
+            stop_reason: runtime_state.and_then(|state| state.stop_reason.clone()),
             duration_seconds: runtime_state.and_then(|state| {
                 state.duration_seconds.or_else(|| {
                     derive_service_duration_seconds(
@@ -219,8 +280,12 @@ fn build_status_snapshot_core(
             nodelist: runtime_state.and_then(|state| state.nodelist.clone()),
         });
     }
-    let array = if include_array {
-        Some(build_array_status_snapshot(&record, job_id, options)?)
+    let array = if include_array && !archive_mode {
+        Some(build_array_status_snapshot(
+            &record,
+            Some(&record.job_id),
+            options,
+        )?)
     } else {
         None
     };
@@ -233,7 +298,8 @@ fn build_status_snapshot_core(
             build_watchdog_snapshot(spec_path, &record, &scheduler, watchdog_started_at, now)
                 .snapshot;
         let expected_nodes = expected_nodes_for_record(spec_path, &record);
-        let telemetry_coverage = load_collector_coverage_summaries(&record, expected_nodes);
+        let telemetry_coverage =
+            load_collector_coverage_summaries_bounded(&record, expected_nodes, archive_boundary);
         (watchdog, telemetry_coverage)
     } else {
         (None, Vec::new())

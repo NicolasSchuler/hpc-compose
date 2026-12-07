@@ -1,13 +1,17 @@
 use std::env;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use hpc_compose::cli::OutputFormat;
 use hpc_compose::context::{ResolvedContext, ValueSource};
 use hpc_compose::job::{
-    ArtifactExportOptions, CleanupMode, CleanupReport, SubmissionBackend, SubmissionRecord,
-    build_cleanup_report, build_deep_cleanup_report, jobs_dir_for, remove_submission_record,
-    run_cleanup_report, run_deep_cleanup_report, runtime_job_root_for_record, scan_job_inventory,
+    ArtifactExportOptions, CleanupMode, CleanupReport, JobState, SubmissionBackend,
+    SubmissionRecord, build_cleanup_report, build_deep_cleanup_report, jobs_dir_for,
+    remove_submission_record, run_cleanup_report, run_deep_cleanup_report,
+    runtime_job_root_for_record, scan_job_inventory, state_path_for_record,
 };
 
 use super::local::stop_local_supervisor;
@@ -71,6 +75,85 @@ pub(crate) enum CancelMode {
 pub(crate) struct TeardownOptions {
     pub purge_cache: bool,
     pub no_export: bool,
+    pub graceful: bool,
+}
+
+const DEFAULT_GRACEFUL_STOP_TIMEOUT_SECONDS: u64 = 30;
+const GRACEFUL_STOP_POLL_INTERVAL: Duration = Duration::from_millis(200);
+
+fn graceful_stop_timeout() -> Duration {
+    let secs = env::var("HPC_COMPOSE_GRACEFUL_TIMEOUT_SECONDS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|&secs| secs > 0)
+        .unwrap_or(DEFAULT_GRACEFUL_STOP_TIMEOUT_SECONDS);
+    Duration::from_secs(secs)
+}
+
+fn runtime_state_is_terminal(record: &SubmissionRecord) -> bool {
+    let path = state_path_for_record(record);
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    if value
+        .get("job_exit_code")
+        .and_then(|v| v.as_i64())
+        .is_some()
+    {
+        return true;
+    }
+    value
+        .get("job_status")
+        .and_then(|v| v.as_str())
+        .is_some_and(|status| JobState::parse(status).is_terminal())
+}
+
+fn stopped_marker_completed(
+    control_dir: &Path,
+    request_id: &str,
+    had_stopped_before: bool,
+) -> bool {
+    let Ok(raw) = fs::read_to_string(control_dir.join("stopped")) else {
+        return false;
+    };
+    if raw
+        .lines()
+        .any(|line| line.trim() == format!("request_id={request_id}"))
+    {
+        return true;
+    }
+    // If no marker existed before our request and the supervisor finished its
+    // own `cleanup()` (which writes `exit_code=` as its very last step after
+    // `collect_artifacts` and `stage_out_paths`), teardown is complete.
+    !had_stopped_before
+        && raw
+            .lines()
+            .any(|line| line.trim().starts_with("exit_code="))
+}
+
+fn graceful_cleanup_already_finished(record: &SubmissionRecord, control_dir: &Path) -> bool {
+    control_dir.join("stopped").is_file() && runtime_state_is_terminal(record)
+}
+
+fn wait_for_graceful_cleanup(
+    control_dir: &Path,
+    request_id: &str,
+    had_stopped_before: bool,
+    timeout: Duration,
+) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if stopped_marker_completed(control_dir, request_id, had_stopped_before) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(GRACEFUL_STOP_POLL_INTERVAL);
+    }
 }
 
 /// The job `cancel`/`down` act on, resolved exactly once. Resolving before the
@@ -110,7 +193,10 @@ pub(crate) fn cancel(
     quiet: bool,
 ) -> Result<()> {
     let teardown = match mode {
-        CancelMode::StopOnly => TeardownOptions::default(),
+        CancelMode::StopOnly => TeardownOptions {
+            graceful: teardown.graceful,
+            ..TeardownOptions::default()
+        },
         CancelMode::Teardown => teardown,
     };
     let CancelTarget {
@@ -123,62 +209,130 @@ pub(crate) fn cancel(
         Vec::new()
     };
 
-    // Export tracked artifacts before remove_submission_record (below) reaps the
-    // runtime root and its collected payload. Without this, a job with
-    // x-slurm.artifacts.export_dir configured silently loses its results if the
-    // user forgets to run `hpc-compose artifacts` first. --no-export opts out.
-    // `cancel` (StopOnly) keeps the runtime root, so there is nothing to rescue.
     let json = matches!(output::resolve_output_format(format), OutputFormat::Json);
-    if mode == CancelMode::Teardown
-        && let Some(export_dir) =
-            maybe_auto_export_artifacts(record.as_ref(), teardown.no_export, !json && !quiet)?
-    {
-        hpc_compose::diagnostics::notice(format!(
-            "exported tracked artifacts to {} before teardown (pass --no-export to skip)",
-            export_dir.display()
-        ));
-    }
 
-    let local_record = record
-        .as_ref()
-        .filter(|record| record.backend == SubmissionBackend::Local);
-    let (cancelled, command_stdout) = if let Some(local_record) = local_record {
-        let cancelled = stop_local_supervisor(local_record, json)?;
-        if !json {
-            if cancelled {
-                println!("cancelled job: {resolved_job_id}");
+    let (cancelled, command_stdout) = if teardown.graceful {
+        let Some(record) = record.as_ref() else {
+            bail!(
+                "--graceful requires tracked job metadata for job {resolved_job_id}; omit --graceful to run scancel directly"
+            );
+        };
+        let job_root = runtime_job_root_for_record(record);
+        let control_dir = crate::runtime_control::control_dir_for_job_root(
+            &job_root,
+            record.backend == SubmissionBackend::Local,
+        );
+        let already_done = graceful_cleanup_already_finished(record, &control_dir);
+        let (finished, req_path) = if already_done {
+            (true, None)
+        } else {
+            let had_stopped_before = control_dir.join("stopped").is_file();
+            let (req_path, request_id) =
+                crate::runtime_control::write_graceful_stop_request_with_id(&control_dir)?;
+            let timeout = graceful_stop_timeout();
+            if !json && !quiet {
+                hpc_compose::diagnostics::notice(format!(
+                    "requested graceful stop for job {resolved_job_id} via {} (waiting up to {}s for supervisor teardown)",
+                    req_path.display(),
+                    timeout.as_secs()
+                ));
+            }
+            let finished =
+                wait_for_graceful_cleanup(&control_dir, &request_id, had_stopped_before, timeout);
+            (finished, Some(req_path))
+        };
+        if !finished {
+            let req_display = req_path
+                .as_deref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| control_dir.display().to_string());
+            if mode == CancelMode::Teardown {
+                bail!(
+                    "graceful stop was requested at {req_display}, but job {resolved_job_id} did not finish teardown within {}s; wait for it to complete and re-run `hpc-compose down --job-id {resolved_job_id}`, or omit --graceful to force scancel",
+                    graceful_stop_timeout().as_secs()
+                );
+            }
+            if !json {
+                println!(
+                    "graceful stop requested for job {resolved_job_id} ({req_display}); still shutting down — inspect with `hpc-compose status --job-id {resolved_job_id}` or omit --graceful to force scancel"
+                );
+            }
+        } else if !json {
+            if already_done {
+                println!("job already finished: {resolved_job_id}");
             } else {
-                println!("local job is not running: {resolved_job_id}");
+                println!("gracefully stopped job: {resolved_job_id}");
             }
         }
-        (cancelled, None)
+        // Auto-export AFTER graceful teardown completes so freshly collected
+        // artifacts from supervisor `cleanup()` are rescued before reaping.
+        if mode == CancelMode::Teardown
+            && let Some(export_dir) =
+                maybe_auto_export_artifacts(Some(record), teardown.no_export, !json && !quiet)?
+        {
+            hpc_compose::diagnostics::notice(format!(
+                "exported tracked artifacts to {} before teardown (pass --no-export to skip)",
+                export_dir.display()
+            ));
+        }
+        (finished && !already_done, None)
     } else {
-        let scancel = &context.binaries.scancel.value;
-        let result = if json {
-            crate::job::cancel_job(&resolved_job_id, scancel)
-                .map(|stdout| (true, (!stdout.is_empty()).then_some(stdout)))
-        } else {
-            cancel_job_with_text_output(&resolved_job_id, scancel).map(|()| (true, None))
-        };
-        match result {
-            Ok(outcome) => outcome,
-            // `down` on a tracked job that Slurm already finished or purged must
-            // not strand its metadata: there is nothing left to cancel, so
-            // continue with teardown. Permission, auth, and transport errors
-            // still fail and keep the record.
-            Err(err)
-                if mode == CancelMode::Teardown
-                    && record.is_some()
-                    && err
-                        .downcast_ref::<crate::job::ScancelFailure>()
-                        .is_some_and(crate::job::ScancelFailure::job_already_gone) =>
-            {
-                hpc_compose::diagnostics::notice(format!(
-                    "{err}; Slurm no longer tracks job {resolved_job_id}, so teardown continues and removes its tracked metadata"
-                ));
-                (false, None)
+        // Export tracked artifacts before remove_submission_record (below) reaps the
+        // runtime root and its collected payload. Without this, a job with
+        // x-slurm.artifacts.export_dir configured silently loses its results if the
+        // user forgets to run `hpc-compose artifacts` first. --no-export opts out.
+        // `cancel` (StopOnly) keeps the runtime root, so there is nothing to rescue.
+        if mode == CancelMode::Teardown
+            && let Some(export_dir) =
+                maybe_auto_export_artifacts(record.as_ref(), teardown.no_export, !json && !quiet)?
+        {
+            hpc_compose::diagnostics::notice(format!(
+                "exported tracked artifacts to {} before teardown (pass --no-export to skip)",
+                export_dir.display()
+            ));
+        }
+
+        let local_record = record
+            .as_ref()
+            .filter(|record| record.backend == SubmissionBackend::Local);
+        if let Some(local_record) = local_record {
+            let cancelled = stop_local_supervisor(local_record, json)?;
+            if !json {
+                if cancelled {
+                    println!("cancelled job: {resolved_job_id}");
+                } else {
+                    println!("local job is not running: {resolved_job_id}");
+                }
             }
-            Err(err) => return Err(err),
+            (cancelled, None)
+        } else {
+            let scancel = &context.binaries.scancel.value;
+            let result = if json {
+                crate::job::cancel_job(&resolved_job_id, scancel)
+                    .map(|stdout| (true, (!stdout.is_empty()).then_some(stdout)))
+            } else {
+                cancel_job_with_text_output(&resolved_job_id, scancel).map(|()| (true, None))
+            };
+            match result {
+                Ok(outcome) => outcome,
+                // `down` on a tracked job that Slurm already finished or purged must
+                // not strand its metadata: there is nothing left to cancel, so
+                // continue with teardown. Permission, auth, and transport errors
+                // still fail and keep the record.
+                Err(err)
+                    if mode == CancelMode::Teardown
+                        && record.is_some()
+                        && err
+                            .downcast_ref::<crate::job::ScancelFailure>()
+                            .is_some_and(crate::job::ScancelFailure::job_already_gone) =>
+                {
+                    hpc_compose::diagnostics::notice(format!(
+                        "{err}; Slurm no longer tracks job {resolved_job_id}, so teardown continues and removes its tracked metadata"
+                    ));
+                    (false, None)
+                }
+                Err(err) => return Err(err),
+            }
         }
     };
 
@@ -271,9 +425,13 @@ pub(crate) fn cancel_confirmation_details(
         .map(|record| record.job_id.clone())
         .or_else(|| job_id.map(ToOwned::to_owned))
         .context("missing job id for cancel")?;
-    let scheduler_action = match record.map(|record| record.backend) {
-        Some(SubmissionBackend::Local) => "stop the local supervisor".to_string(),
-        _ => format!("scancel {resolved_job_id}"),
+    let scheduler_action = if teardown.graceful {
+        format!("graceful stop via shared control file for job {resolved_job_id}")
+    } else {
+        match record.map(|record| record.backend) {
+            Some(SubmissionBackend::Local) => "stop the local supervisor".to_string(),
+            _ => format!("scancel {resolved_job_id}"),
+        }
     };
     let mut details = vec![
         format!("job id: {resolved_job_id}"),

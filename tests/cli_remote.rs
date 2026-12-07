@@ -608,3 +608,461 @@ fn up_remote_requires_confirmation_before_rsync_deletes_login_node_files() {
         "--yes must run the live sync after the preview; log:\n{rsync_calls}"
     );
 }
+
+#[test]
+fn remote_followup_forwards_artifacts_and_pairwise_and_matrix_diff() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = &fs::canonicalize(tmpdir.path()).expect("canonicalize tmpdir");
+    let root = root.as_path();
+    let (compose, ssh_log) = followup_fixture(root);
+
+    let artifacts_out = run_cli_with_env(
+        root,
+        &[
+            "artifacts",
+            "--remote=fakehost",
+            "-f",
+            compose.to_str().expect("path"),
+            "--tarball",
+            "--job-id",
+            "888",
+        ],
+        &[("HOME", root.to_str().expect("home"))],
+    );
+    assert_success(&artifacts_out);
+    let recorded = fs::read_to_string(&ssh_log).expect("ssh log");
+    assert!(
+        recorded.contains("'artifacts'") && recorded.contains("'--tarball'"),
+        "artifacts --remote must forward subcommand and flags; log:\n{recorded}"
+    );
+
+    let diff_out = run_cli_with_env(
+        root,
+        &[
+            "diff",
+            "--remote=fakehost",
+            "-f",
+            compose.to_str().expect("path"),
+            "--jobs",
+            "101,102",
+            "--format",
+            "csv",
+        ],
+        &[("HOME", root.to_str().expect("home"))],
+    );
+    assert_success(&diff_out);
+    let recorded = fs::read_to_string(&ssh_log).expect("ssh log");
+    assert!(
+        recorded.contains("'diff'") && recorded.contains("'--jobs' '101,102'"),
+        "diff --remote --jobs must forward cleanly; log:\n{recorded}"
+    );
+}
+
+#[test]
+fn remote_diff_against_spec_compares_laptop_edits_without_rsync() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = &fs::canonicalize(tmpdir.path()).expect("canonicalize tmpdir");
+    let root = root.as_path();
+    let compose = root.join("compose.yaml");
+    // Local laptop spec edited to time: 00:30:00 (remote snapshot had 00:10:00).
+    fs::write(
+        &compose,
+        "x-slurm:\n  cache_dir: /shared/cache\n  time: 00:30:00\nservices:\n  app:\n    image: alpine:3.20\n    command: [echo, ok]\n",
+    )
+    .expect("compose");
+
+    let ssh_log = root.join("ssh.log");
+    let rsync_log = root.join("rsync.log");
+    let rules = root.join("ssh-rules");
+    let ssh = write_fake_ssh(root, &ssh_log, &rules);
+    let rsync = write_fake_rsync(root, &rsync_log);
+    write_remote_settings(root, &ssh, &rsync);
+    write_ssh_rule(
+        &rules,
+        "20-probe",
+        "--version",
+        0,
+        "hpc-compose\thpc-compose 999.0.0\n",
+    );
+
+    let status_payload = serde_json::json!({
+        "schema_version": 1,
+        "record": {
+            "schema_version": 3,
+            "backend": "slurm",
+            "kind": "main",
+            "job_id": "555",
+            "submitted_at": 1_765_000_000u64,
+            "compose_file": "/remote/stage/compose.yaml",
+            "submit_dir": "/remote/stage",
+            "script_path": "/remote/stage/hpc-compose.sbatch",
+            "cache_dir": "/shared/cache",
+            "batch_log": "/remote/stage/slurm-555.out",
+            "batch_log_managed": false,
+            "service_logs": {},
+            "config_snapshot_yaml": "name: compose\nx-slurm:\n  cache_dir: /shared/cache\n  time: 00:10:00\nservices:\n  app:\n    image: alpine:3.20\n    command:\n    - echo\n    - ok\n"
+        }
+    });
+    write_ssh_rule(
+        &rules,
+        "30-status",
+        "'status'",
+        0,
+        &format!(
+            "{}\n",
+            serde_json::to_string(&status_payload).expect("json")
+        ),
+    );
+
+    let output = run_cli_with_env(
+        root,
+        &[
+            "diff",
+            "--remote=fakehost",
+            "--against-spec",
+            "--job-id",
+            "555",
+            "--fail-on-change",
+            "--format",
+            "json",
+            "-f",
+            compose.to_str().expect("path"),
+        ],
+        &[("HOME", root.to_str().expect("home"))],
+    );
+    assert_failure(&output);
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout_text(&output)).expect("diff spec json");
+    assert_eq!(json["job_id"], "555");
+    assert!(
+        json["resource_changes"]
+            .as_array()
+            .expect("resource_changes")
+            .iter()
+            .any(|c| c["path"] == "x-slurm.time"
+                && c["left"] == "00:10:00"
+                && c["right"] == "00:30:00"),
+        "expected laptop-side diff to catch local time change: {json}"
+    );
+    assert!(
+        !rsync_log.exists(),
+        "diff --remote --against-spec must NEVER rsync or clobber the remote stage"
+    );
+
+    // Explicit failure when the remote record has no config snapshot.
+    let no_snap_payload = serde_json::json!({
+        "schema_version": 1,
+        "record": {
+            "schema_version": 3,
+            "backend": "slurm",
+            "kind": "main",
+            "job_id": "556",
+            "submitted_at": 1_765_000_000u64,
+            "compose_file": "/remote/stage/compose.yaml",
+            "submit_dir": "/remote/stage",
+            "script_path": "/remote/stage/hpc-compose.sbatch",
+            "cache_dir": "/shared/cache",
+            "batch_log": "/remote/stage/slurm-556.out",
+            "batch_log_managed": false,
+            "service_logs": {},
+            "config_snapshot_yaml": null
+        }
+    });
+    write_ssh_rule(
+        &rules,
+        "30-status",
+        "'status'",
+        0,
+        &format!(
+            "{}\n",
+            serde_json::to_string(&no_snap_payload).expect("json")
+        ),
+    );
+    let missing_snap = run_cli_with_env(
+        root,
+        &[
+            "diff",
+            "--remote=fakehost",
+            "--against-spec",
+            "--job-id",
+            "556",
+            "-f",
+            compose.to_str().expect("path"),
+        ],
+        &[("HOME", root.to_str().expect("home"))],
+    );
+    assert_failure(&missing_snap);
+    assert!(stderr_text(&missing_snap).contains("has no config snapshot"));
+}
+
+#[test]
+fn pull_exported_and_remote_ssh_host_mux_preservation() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = &fs::canonicalize(tmpdir.path()).expect("canonicalize tmpdir");
+    let root = root.as_path();
+    let (compose, ssh_log) = followup_fixture(root);
+
+    // 1. pull --remote --exported forwards laptop destination and effective SSH opts.
+    let remote_pull = run_cli_with_env(
+        root,
+        &[
+            "pull",
+            "--remote=alice@fakehost",
+            "--exported",
+            "-f",
+            compose.to_str().expect("path"),
+            "--job-id",
+            "777",
+        ],
+        &[
+            ("HOME", root.to_str().expect("home")),
+            (
+                "HPC_COMPOSE_REMOTE_SSH_OPTS",
+                "-p 2222 -o ControlPath=/tmp/cm-test",
+            ),
+        ],
+    );
+    assert_success(&remote_pull);
+    let ssh_recorded = fs::read_to_string(&ssh_log).expect("ssh log");
+    assert!(
+        ssh_recorded.contains("'--exported'"),
+        "expected --exported forwarded: {ssh_recorded}"
+    );
+    assert!(
+        ssh_recorded.contains("'--ssh-host-override' 'alice@fakehost'"),
+        "expected laptop destination forwarded: {ssh_recorded}"
+    );
+    assert!(
+        ssh_recorded.contains("'-p 2222 -o ControlPath=/tmp/cm-test -o ControlMaster=auto"),
+        "expected effective SSH opts + ControlMaster forwarded: {ssh_recorded}"
+    );
+
+    // 2. Local pull --exported fails before export_dir exists, then succeeds once populated.
+    let job_dir = root.join(".hpc-compose/777");
+    let jobs_dir = root.join(".hpc-compose/jobs");
+    fs::create_dir_all(job_dir.join("artifacts/payload")).expect("payload dir");
+    fs::create_dir_all(&jobs_dir).expect("jobs dir");
+    let record_json = serde_json::json!({
+        "schema_version": 3,
+        "backend": "slurm",
+        "kind": "main",
+        "job_id": "777",
+        "submitted_at": 1_765_000_000u64,
+        "compose_file": compose.display().to_string(),
+        "submit_dir": root.display().to_string(),
+        "script_path": root.join("hpc-compose.sbatch").display().to_string(),
+        "cache_dir": root.join("cache").display().to_string(),
+        "batch_log": root.join("slurm-777.out").display().to_string(),
+        "batch_log_managed": false,
+        "service_logs": {},
+        "artifact_export_dir": "results/${SLURM_JOB_ID}",
+    });
+    fs::write(
+        jobs_dir.join("777.json"),
+        serde_json::to_string_pretty(&record_json).expect("record json"),
+    )
+    .expect("write record");
+    fs::write(
+        job_dir.join("artifacts/manifest.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": 4,
+            "job_id": "777",
+            "collect_policy": "always",
+            "collected_at": "2026-12-07T10:00:00Z",
+            "job_outcome": "success",
+            "declared_source_patterns": [],
+            "matched_source_paths": [],
+            "copied_relative_paths": ["out.txt"],
+            "warnings": [],
+            "bundles": {}
+        }))
+        .expect("manifest"),
+    )
+    .expect("write manifest");
+
+    let missing_export = run_cli(
+        root,
+        &[
+            "pull",
+            "--exported",
+            "-f",
+            compose.to_str().expect("path"),
+            "--job-id",
+            "777",
+        ],
+    );
+    assert_failure(&missing_export);
+    assert!(stderr_text(&missing_export).contains("hpc-compose artifacts --job-id 777"));
+
+    let export_dir = root.join("results/777");
+    fs::create_dir_all(export_dir.join("_hpc-compose/bundles")).expect("export bundles dir");
+    fs::write(export_dir.join("out.txt"), "hello").expect("write out.txt");
+    fs::write(
+        export_dir.join("_hpc-compose/bundles/default.sha256"),
+        "deadbeef  out.txt\n",
+    )
+    .expect("write sha256");
+    // Provenance from a DIFFERENT job id must be rejected by pull --exported.
+    fs::write(
+        export_dir.join("_hpc-compose/bundles/default.json"),
+        r#"{"schema_version":2,"job_id":"999","bundle":"default"}"#,
+    )
+    .expect("write wrong provenance");
+    let wrong_job_export = run_cli(
+        root,
+        &[
+            "pull",
+            "--exported",
+            "-f",
+            compose.to_str().expect("path"),
+            "--job-id",
+            "777",
+        ],
+    );
+    assert_failure(&wrong_job_export);
+    assert!(
+        stderr_text(&wrong_job_export).contains("999"),
+        "{}",
+        stderr_text(&wrong_job_export)
+    );
+
+    // Provenance matching job 777 succeeds.
+    fs::write(
+        export_dir.join("_hpc-compose/bundles/default.json"),
+        r#"{"schema_version":2,"job_id":"777","bundle":"default"}"#,
+    )
+    .expect("write matching provenance");
+
+    let ok_export = run_cli(
+        root,
+        &[
+            "pull",
+            "--exported",
+            "--ssh-host-override",
+            "alice@fakehost",
+            "--ssh-opts-override",
+            "-p 2222 -o ControlMaster=auto -o ControlPath=/tmp/cm-test -o ControlPersist=10m",
+            "-f",
+            compose.to_str().expect("path"),
+            "--job-id",
+            "777",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&ok_export);
+    let pull_json: serde_json::Value =
+        serde_json::from_str(&stdout_text(&ok_export)).expect("pull json");
+    assert_eq!(pull_json["exported"], true);
+    assert_eq!(pull_json["login_host"], "alice@fakehost");
+    assert_eq!(pull_json["files"], 3);
+    let cmd = pull_json["suggested_command"]
+        .as_str()
+        .expect("suggested_command");
+    assert!(cmd.contains("-p 2222"), "{cmd}");
+    assert!(cmd.contains("ControlPath=/tmp/cm-test"), "{cmd}");
+    assert!(cmd.contains("alice@fakehost:"), "{cmd}");
+    assert!(cmd.contains("/results/777/"), "{cmd}");
+}
+
+#[test]
+fn remote_reach_two_phase_resolves_remotely_and_tunnels_locally() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = &fs::canonicalize(tmpdir.path()).expect("canonicalize tmpdir");
+    let root = root.as_path();
+    let compose = write_remote_compose(root);
+    let ssh_log = root.join("ssh.log");
+    let rules = root.join("ssh-rules");
+    let ssh = write_fake_ssh(root, &ssh_log, &rules);
+    let rsync = write_fake_rsync(root, &root.join("rsync.log"));
+    write_remote_settings(root, &ssh, &rsync);
+    write_ssh_rule(
+        &rules,
+        "20-probe",
+        "--version",
+        0,
+        "hpc-compose\thpc-compose 999.0.0\n",
+    );
+    let phase1_json = serde_json::json!({
+        "schema_version": 1,
+        "service": "app",
+        "job_id": "900",
+        "compute_node": "gpu042",
+        "login_host": "cluster-internal-hostname",
+        "local_port": 18000,
+        "remote_port": 8000,
+        "url": "http://127.0.0.1:18000/health",
+        "ssh_command": "ssh -N -L 18000:gpu042:8000 cluster-internal-hostname",
+        "loopback_warning": "readiness check targets loopback (127.0.0.1); SSH forwarding from the login node to gpu042 requires the service to listen on 0.0.0.0 or the compute node interface"
+    });
+    write_ssh_rule(
+        &rules,
+        "30-reach",
+        "'reach'",
+        0,
+        &format!("{}\n", serde_json::to_string(&phase1_json).expect("json")),
+    );
+
+    // 1. JSON mode: Phase 1 resolves remotely, Phase 2 rewrites login_host & ssh_command locally.
+    let json_out = run_cli_with_env(
+        root,
+        &[
+            "reach",
+            "app",
+            "--remote=alice@fakehost",
+            "--local-port",
+            "18000",
+            "-f",
+            compose.to_str().expect("path"),
+            "--format",
+            "json",
+        ],
+        &[
+            ("HOME", root.to_str().expect("home")),
+            ("HPC_COMPOSE_REMOTE_SSH_OPTS", "-p 2222"),
+        ],
+    );
+    assert_success(&json_out);
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout_text(&json_out)).expect("reach json");
+    assert_eq!(parsed["compute_node"], "gpu042");
+    assert_eq!(parsed["login_host"], "alice@fakehost");
+    let ssh_cmd = parsed["ssh_command"].as_str().expect("ssh_command");
+    assert!(ssh_cmd.contains("-p 2222"), "{ssh_cmd}");
+    assert!(ssh_cmd.contains("ControlMaster=auto"), "{ssh_cmd}");
+    assert!(
+        ssh_cmd.ends_with("-L 18000:gpu042:8000 alice@fakehost"),
+        "{ssh_cmd}"
+    );
+    assert!(
+        parsed["loopback_warning"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("0.0.0.0")
+    );
+
+    // 2. --open mode: Phase 1 resolves remotely, Phase 2 runs `ssh -N ... -L ...` LOCALLY.
+    let open_out = run_cli_with_env(
+        root,
+        &[
+            "reach",
+            "app",
+            "--remote=alice@fakehost",
+            "--local-port",
+            "18000",
+            "--open",
+            "-f",
+            compose.to_str().expect("path"),
+        ],
+        &[
+            ("HOME", root.to_str().expect("home")),
+            ("HPC_COMPOSE_REMOTE_SSH_OPTS", "-p 2222"),
+        ],
+    );
+    assert_success(&open_out);
+    let recorded = fs::read_to_string(&ssh_log).expect("ssh log");
+    assert!(
+        recorded.contains("-N -p 2222") && recorded.contains("-L 18000:gpu042:8000 alice@fakehost"),
+        "reach --remote --open must execute foreground ssh -L on the laptop; log:\n{recorded}"
+    );
+}

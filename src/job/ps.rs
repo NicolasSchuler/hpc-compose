@@ -7,6 +7,7 @@ use super::model::SubmissionRecord;
 use super::scheduler::{PsServiceRow, QueueDiagnostics, SchedulerOptions, SchedulerStatus};
 use super::status::{
     StatusSnapshot, build_ps_status_snapshot, build_ps_status_snapshot_with_status,
+    build_status_snapshot_from_record,
 };
 
 /// Compose-style per-service snapshot returned by `ps`.
@@ -43,6 +44,16 @@ pub fn build_ps_snapshot_with_status(
     prefetched: Option<(SchedulerStatus, Option<QueueDiagnostics>)>,
 ) -> Result<PsSnapshot> {
     build_ps_status_snapshot_with_status(spec_path, job_id, options, prefetched)
+        .map(ps_snapshot_from_status)
+}
+
+/// Builds the `ps` snapshot from an already-loaded (e.g. `--archive-root`) record.
+pub fn build_ps_snapshot_from_record(
+    record: SubmissionRecord,
+    options: &SchedulerOptions,
+    archive_mode: bool,
+) -> Result<PsSnapshot> {
+    build_status_snapshot_from_record(record, options, false, None, false, archive_mode)
         .map(ps_snapshot_from_status)
 }
 

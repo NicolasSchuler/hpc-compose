@@ -487,7 +487,7 @@ fn strip_ansi_escapes(text: &str) -> String {
 
 /// Per-command adjustments applied when a follow-up argv is delegated with
 /// `--remote`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FollowupAdjustments {
     /// Append `--yes`: a destructive `cancel`/`down` was already confirmed on
     /// the laptop, and the SSH session has no terminal to prompt on.
@@ -495,6 +495,10 @@ pub(crate) struct FollowupAdjustments {
     /// Pin `--watch-mode line`: the alternate-screen watch TUI cannot be relayed
     /// over a non-interactive SSH session.
     pub(crate) force_line_watch: bool,
+    /// Extra internal flags appended before any trailing `--` payload
+    /// (for example `pull --remote` forwarding the laptop's SSH destination and
+    /// effective ControlMaster/extra options).
+    pub(crate) extra_args: Vec<String>,
 }
 
 /// Local `HPC_COMPOSE_*` defaults that must be spelled out as flags because the
@@ -605,6 +609,7 @@ fn rewrite_followup_args(
     if adjust.assume_yes && !saw_yes {
         out.push("--yes".to_string());
     }
+    out.extend(adjust.extra_args);
     if let Some(trailing) = trailing {
         out.extend(trailing.iter().cloned());
     }
@@ -707,6 +712,184 @@ impl RemoteFollowupTarget {
             format!("stage: {}:{}", self.host, self.stage),
         ]
     }
+
+    pub(crate) fn host(&self) -> &str {
+        &self.host
+    }
+
+    pub(crate) fn spec_rel(&self) -> &str {
+        &self.spec_rel
+    }
+}
+
+/// Returns the caller's configured `HPC_COMPOSE_REMOTE_SSH_OPTS` split into
+/// arguments for forwarding to remote-assisted laptop commands (`pull`, `reach`).
+pub(crate) fn effective_remote_ssh_opts() -> Vec<String> {
+    parse_extra_ssh_opts(env::var(REMOTE_SSH_OPTS_ENV).ok().as_deref())
+}
+
+/// Runs a read-only command inside the login node's staged checkout over the
+/// active ControlMaster SSH connection and returns its captured stdout.
+pub(crate) fn run_remote_followup_capture(
+    context: &ResolvedContext,
+    target: &RemoteFollowupTarget,
+    subcommand_args: &[String],
+    quiet: bool,
+) -> Result<String> {
+    let RemoteFollowupTarget {
+        bare_host,
+        host,
+        staged_settings_rel,
+        stage,
+        ..
+    } = target;
+    let show_banner = !quiet
+        && crate::diagnostics::current_notice_format() != crate::diagnostics::NoticeFormat::Json;
+    ensure_control_master_dir()?;
+    let extra_opts = effective_remote_ssh_opts();
+    let base_ssh_args = build_base_ssh_args(&extra_opts);
+    let ssh_bin = context.binaries.ssh.value.as_str();
+    let required = parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0));
+    let remote_bin = probe_remote_binary(ssh_bin, &base_ssh_args, host, required)?
+        .map(|binary| binary.path)
+        .ok_or_else(|| {
+            anyhow!(
+                "remote hpc-compose was not found on {host}; run `hpc-compose up --remote={bare_host}` \
+                 first (it installs it), or {}",
+                manual_install_hint()
+            )
+        })?;
+
+    let mut parts = vec![
+        "cd".to_string(),
+        shell_quote::quote(stage),
+        "&&".to_string(),
+        shell_quote::quote(&remote_bin),
+    ];
+    if let Some(settings_rel) = staged_settings_rel.as_deref() {
+        parts.push("--settings-file".to_string());
+        parts.push(shell_quote::quote(settings_rel));
+    }
+    if let Some(profile) = context.selected_profile.as_deref() {
+        parts.push("--profile".to_string());
+        parts.push(shell_quote::quote(profile));
+    }
+    parts.extend(subcommand_args.iter().map(|arg| shell_quote::quote(arg)));
+    let remote_cmd = parts.join(" ");
+
+    if show_banner {
+        let style = StyleContext::stderr();
+        eprintln!("{}", style.heading("Remote follow-up"));
+        eprintln!("  {}  {host}", style.muted("host:"));
+        eprintln!("  {} {host}:{stage}", style.muted("stage:"));
+        eprintln!("{}", style.muted(OTP_MULTIPLEX_NOTE));
+    }
+
+    let mut args = base_ssh_args;
+    args.push("--".to_string());
+    args.push(host.clone());
+    args.push(remote_cmd);
+    let output = Command::new(ssh_bin)
+        .args(&args)
+        .output()
+        .context("failed to run ssh for the remote follow-up command")?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if !stderr.is_empty() {
+            bail!("{stderr}");
+        }
+        return child_status_result(
+            output.status,
+            "remote follow-up command was terminated by a signal",
+        )
+        .map(|()| String::new());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct RemoteStatusRecordEnvelope {
+    record: hpc_compose::job::SubmissionRecord,
+}
+
+/// Laptop-side `diff --remote --against-spec`: fetches the tracked run's
+/// redacted config snapshot read-only from the login node over the active
+/// ControlMaster session (never uploading or clobbering the remote stage),
+/// computes the current effective config locally on the laptop, and runs
+/// `build_spec_diff_report` locally.
+pub(crate) fn remote_diff_against_spec(
+    context: &ResolvedContext,
+    remote_flag: &str,
+    job_id: Option<String>,
+    fail_on_change: bool,
+    format: Option<OutputFormat>,
+    quiet: bool,
+) -> Result<()> {
+    let target = RemoteFollowupTarget::resolve(context, remote_flag)?;
+    let mut remote_args = vec![
+        "status".to_string(),
+        "-f".to_string(),
+        target.spec_rel().to_string(),
+        "--format".to_string(),
+        "json".to_string(),
+    ];
+    if let Some(id) = job_id.as_deref() {
+        remote_args.push("--job-id".to_string());
+        remote_args.push(id.to_string());
+    }
+    let stdout = run_remote_followup_capture(context, &target, &remote_args, quiet)?;
+    let envelope: RemoteStatusRecordEnvelope =
+        serde_json::from_str(&stdout).with_context(|| {
+            format!(
+                "failed to parse remote `status --format json` snapshot from {}",
+                target.host()
+            )
+        })?;
+    let record = envelope.record;
+    let Some(snapshot_yaml) = record.config_snapshot_yaml.as_deref() else {
+        bail!(
+            "remote tracked job {} on {} has no config snapshot to compare against; `run`-style submissions and records written before config snapshots existed do not carry one",
+            record.job_id,
+            target.host()
+        );
+    };
+
+    let effective_config = crate::commands::load::load_effective_config(
+        crate::commands::load::LoadRequest::from_context(context),
+    )?;
+    let current_yaml =
+        crate::job::effective_config_snapshot_yaml(&effective_config, &context.secret_values())?;
+    let report = hpc_compose::job::build_spec_diff_report(
+        &record.job_id,
+        record.submitted_at,
+        &context.compose_file.value,
+        snapshot_yaml,
+        &current_yaml,
+    )?;
+    let changed = report.has_changes();
+    match crate::output::resolve_output_format(format) {
+        OutputFormat::Text => {
+            crate::output::print_spec_diff_report(&report)
+                .context("failed to write diff output")?;
+        }
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                crate::output::to_pretty_json(&crate::output::contract::DiffSpecOutput::new(
+                    report
+                ))
+                .context("failed to serialize diff output")?
+            );
+        }
+    }
+    if fail_on_change && changed {
+        bail!(
+            "config changed since remote job {} on {}; review the diff above before resubmitting",
+            record.job_id,
+            target.host()
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn remote_followup(
@@ -905,6 +1088,8 @@ pub(crate) fn build_rsync_args(
         ".hpc-compose/logs/".to_string(),
         "--exclude".to_string(),
         ".hpc-compose/latest*.json".to_string(),
+        "--exclude".to_string(),
+        ".hpc-compose/latest*.json.lock".to_string(),
         "--exclude".to_string(),
         ".hpc-compose/[0-9]*/".to_string(),
         "--exclude".to_string(),
@@ -1254,10 +1439,23 @@ exit 0"
     )
 }
 
-/// Shell command that installs the newest hpc-compose release (into
-/// `~/.local/bin` by default) via the official installer.
+/// Shell command that installs the matching hpc-compose release (into
+/// `~/.local/bin` by default) via the official installer. Release builds pin
+/// `HPC_COMPOSE_VERSION=v<CARGO_PKG_VERSION>` so laptop and login-node versions
+/// stay matched; dirty local development builds fall back to floating latest.
 fn build_install_command(url: &str) -> String {
-    format!("curl -fsSL {} | sh", shell_quote::quote(url))
+    build_install_command_for_version(
+        url,
+        (!local_build_is_unreleased()).then_some(env!("CARGO_PKG_VERSION")),
+    )
+}
+
+fn build_install_command_for_version(url: &str, pinned_version: Option<&str>) -> String {
+    let quoted_url = shell_quote::quote(url);
+    match pinned_version.filter(|ver| !ver.trim().is_empty()) {
+        Some(ver) => format!("curl -fsSL {quoted_url} | HPC_COMPOSE_VERSION=v{ver} sh"),
+        None => format!("curl -fsSL {quoted_url} | sh"),
+    }
 }
 
 /// Wraps a POSIX-sh snippet so the remote login shell only sees a single
@@ -2829,6 +3027,7 @@ cd+++++++++ src/
                 FollowupAdjustments {
                     assume_yes: true,
                     force_line_watch: true,
+                    extra_args: Vec::new(),
                 },
             ),
             vec![
@@ -3001,6 +3200,7 @@ cd+++++++++ src/
         let confirmed = FollowupAdjustments {
             assume_yes: true,
             force_line_watch: false,
+            extra_args: Vec::new(),
         };
         assert_eq!(
             rewrite_followup_args(
@@ -3008,7 +3208,7 @@ cd+++++++++ src/
                 "compose.yaml",
                 None,
                 FollowupEnvDefaults::default(),
-                confirmed
+                confirmed.clone()
             ),
             vec!["-f", "compose.yaml", "cancel", "--job-id", "42", "--yes"]
         );
@@ -3028,6 +3228,7 @@ cd+++++++++ src/
         let line_only = FollowupAdjustments {
             assume_yes: false,
             force_line_watch: true,
+            extra_args: Vec::new(),
         };
         let raw = vec![
             "watch".to_string(),
@@ -3041,7 +3242,7 @@ cd+++++++++ src/
                 "c.yaml",
                 None,
                 FollowupEnvDefaults::default(),
-                line_only
+                line_only.clone()
             ),
             vec!["watch", "--watch-mode", "line", "-f", "c.yaml"]
         );
@@ -3149,7 +3350,11 @@ cd+++++++++ src/
         let post_install_probe = build_probe_command(ProbePreference::InstallDirFirst);
         assert!(post_install_probe.contains("for c in \"$install_path\" hpc-compose"));
         assert_eq!(
-            build_install_command("https://example.test/install.sh"),
+            build_install_command_for_version("https://example.test/install.sh", Some("0.3.0")),
+            "curl -fsSL 'https://example.test/install.sh' | HPC_COMPOSE_VERSION=v0.3.0 sh"
+        );
+        assert_eq!(
+            build_install_command_for_version("https://example.test/install.sh", None),
             "curl -fsSL 'https://example.test/install.sh' | sh"
         );
         // The snippet is wrapped to run under /bin/sh, not the login shell.

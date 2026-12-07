@@ -13,8 +13,11 @@ pub(crate) const DEFAULT_BATCH_LOG_FILE_PATTERN: &str = "hpc-compose-%j.out";
 pub(crate) const METRICS_DIR_NAME: &str = "metrics";
 pub(crate) const ARTIFACTS_DIR_NAME: &str = "artifacts";
 pub(crate) const ARTIFACT_PAYLOAD_DIR_NAME: &str = "payload";
+pub(crate) const CONTROL_DIR_NAME: &str = "control";
 pub(crate) const ARTIFACT_MANIFEST_FILE_NAME: &str = "manifest.json";
 pub(crate) const STATE_FILE_NAME: &str = "state.json";
+pub(crate) const HOST_FACTS_FILE_NAME: &str = "host.json";
+pub(crate) const COVERAGE_METRICS_FILE_NAME: &str = "coverage.jsonl";
 pub(crate) const ALLOCATION_DIR_NAME: &str = "allocation";
 pub(crate) const PRIMARY_NODE_FILE_NAME: &str = "primary_node";
 pub(crate) const NODELIST_FILE_NAME: &str = "nodes.txt";
@@ -175,6 +178,7 @@ pub(crate) fn latest_logs_dir(job_root: &Path) -> PathBuf {
     job_root.join(LOGS_DIR_NAME)
 }
 
+#[cfg(test)]
 #[must_use]
 pub(crate) fn latest_metrics_dir(job_root: &Path) -> PathBuf {
     job_root.join(METRICS_DIR_NAME)
@@ -186,8 +190,18 @@ pub(crate) fn latest_artifacts_dir(job_root: &Path) -> PathBuf {
 }
 
 #[must_use]
+pub(crate) fn control_dir(job_root: &Path) -> PathBuf {
+    job_root.join(CONTROL_DIR_NAME)
+}
+
+#[must_use]
 pub(crate) fn latest_state_path(job_root: &Path) -> PathBuf {
     job_root.join(STATE_FILE_NAME)
+}
+
+#[must_use]
+pub(crate) fn coverage_metrics_path(metrics_dir: &Path) -> PathBuf {
+    metrics_dir.join(COVERAGE_METRICS_FILE_NAME)
 }
 
 #[must_use]

@@ -289,6 +289,37 @@ impl ComposeSpec {
             service.runtime.validate(name)?;
             service.enroot.validate(name)?;
         }
+        if let Some(complete_on) = &self.slurm.complete_on {
+            let service_names: Vec<&str> = self.services.keys().map(String::as_str).collect();
+            for driver in complete_on {
+                if !self.services.contains_key(driver) {
+                    anyhow::bail!(
+                        "{}",
+                        crate::suggest::unknown_name(
+                            "x-slurm.complete_on service",
+                            driver,
+                            &service_names
+                        )
+                    );
+                }
+            }
+            let drivers_display = complete_on.join(", ");
+            for (name, service) in &self.services {
+                if complete_on.contains(name) {
+                    continue;
+                }
+                if service
+                    .assertions
+                    .as_ref()
+                    .and_then(|assertions| assertions.exit_code)
+                    == Some(0)
+                {
+                    anyhow::bail!(
+                        "service '{name}' sets assert.exit_code: 0, which conflicts with x-slurm.complete_on ([{drivers_display}]): companion services are stopped via signal by the supervisor once driver services complete"
+                    );
+                }
+            }
+        }
         Ok(())
     }
 }

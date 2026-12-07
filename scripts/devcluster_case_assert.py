@@ -116,6 +116,12 @@ def check_remote_stats(value: dict[str, Any], job_id: str | None) -> None:
     require(isinstance(rows, list) and rows, "remote accounting contains no rows")
 
 
+def check_remote_pull(value: dict[str, Any], job_id: str | None) -> None:
+    require(value.get("schema_version") == 1, "schema_version must be 1")
+    require_job_id(job_id, value.get("job_id"))
+    files = value.get("files")
+    require(isinstance(files, int) and files >= 1, f"expected files >= 1, got {files!r}")
+    command = value.get("suggested_command")
     require(isinstance(command, str) and "rsync " in command, "remote pull has no rsync command")
 
 

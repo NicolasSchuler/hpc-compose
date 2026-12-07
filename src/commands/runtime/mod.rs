@@ -85,6 +85,7 @@ pub(crate) use remote::*;
 pub(crate) use smoke_test::smoke_test;
 #[cfg(test)]
 use smoke_test::*;
+pub(crate) use ssh_hint::ssh_opts_string_with_extra;
 #[cfg(test)]
 use tmux::tmux_tail_command;
 

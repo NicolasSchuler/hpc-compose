@@ -44,8 +44,107 @@ fn render_metrics_meta_and_status_helpers(out: &mut String) {
     out.push_str("  echo \"metrics warning [$collector]: $message\" >&2\n");
     out.push_str("}\n\n");
 
+    out.push_str("append_coverage_event() {\n");
+    out.push_str("  [[ -n \"${COVERAGE_METRICS_FILE:-}\" ]] || return 0\n");
+    out.push_str("  local collector=$1\n");
+    out.push_str("  local scope=$2\n");
+    out.push_str("  local expected_nodes=$3\n");
+    out.push_str("  local observed_nodes=$4\n");
+    out.push_str("  local degraded=$5\n");
+    out.push_str("  local reason=$6\n");
+    out.push_str("  local ts\n");
+    out.push_str("  ts=$(date +%s)\n");
+    out.push_str("  printf '{\"ts\":%s,\"collector\":\"%s\",\"scope\":%s,\"expected_nodes\":%s,\"observed_nodes\":%s,\"degraded\":%s,\"reason\":%s}\\n' \\\n");
+    out.push_str("    \"$ts\" \\\n");
+    out.push_str("    \"$(json_escape \"$collector\")\" \\\n");
+    out.push_str("    \"$(json_string_or_null \"$scope\")\" \\\n");
+    out.push_str("    \"$expected_nodes\" \\\n");
+    out.push_str("    \"$observed_nodes\" \\\n");
+    out.push_str("    \"$(json_bool_from_flag \"$degraded\")\" \\\n");
+    out.push_str("    \"$(json_string_or_null \"$reason\")\" >> \"$COVERAGE_METRICS_FILE\"\n");
+    out.push_str("}\n\n");
+
+    out.push_str("persist_coverage_state() {\n");
+    out.push_str("  [[ -n \"${METRICS_DIR:-}\" ]] || return 0\n");
+    out.push_str("  local state_file=\"$METRICS_DIR/.coverage.state\"\n");
+    out.push_str("  local tmp_state=\"$state_file.tmp.${BASHPID:-$$}\"\n");
+    out.push_str("  {\n");
+    out.push_str(
+        "    printf 'GPU_COVERAGE_DEGRADED_TICKS=%q\\n' \"${GPU_COVERAGE_DEGRADED_TICKS:-0}\"\n",
+    );
+    out.push_str("    printf 'GPU_COVERAGE_FIRST_DEGRADED_REASON=%q\\n' \"${GPU_COVERAGE_FIRST_DEGRADED_REASON:-}\"\n");
+    out.push_str(
+        "    printf 'CPU_COVERAGE_DEGRADED_TICKS=%q\\n' \"${CPU_COVERAGE_DEGRADED_TICKS:-0}\"\n",
+    );
+    out.push_str("    printf 'CPU_COVERAGE_FIRST_DEGRADED_REASON=%q\\n' \"${CPU_COVERAGE_FIRST_DEGRADED_REASON:-}\"\n");
+    out.push_str("  } > \"$tmp_state\" 2>/dev/null && mv \"$tmp_state\" \"$state_file\" 2>/dev/null || true\n");
+    out.push_str("}\n\n");
+
+    out.push_str("load_coverage_state() {\n");
+    out.push_str("  [[ -n \"${METRICS_DIR:-}\" ]] || return 0\n");
+    out.push_str("  local state_file=\"$METRICS_DIR/.coverage.state\"\n");
+    out.push_str("  if [[ -r \"$state_file\" ]]; then\n");
+    out.push_str("    # shellcheck disable=SC1090\n");
+    out.push_str("    source \"$state_file\" 2>/dev/null || true\n");
+    out.push_str("  fi\n");
+    out.push_str("}\n\n");
+
+    out.push_str("record_gpu_coverage_tick() {\n");
+    out.push_str("  local tick_scope=$1\n");
+    out.push_str("  local tick_observed=$2\n");
+    out.push_str("  local tick_degraded=$3\n");
+    out.push_str("  local tick_reason=$4\n");
+    out.push_str("  GPU_COVERAGE_SCOPE=$tick_scope\n");
+    out.push_str("  GPU_COVERAGE_OBSERVED_NODES=$tick_observed\n");
+    out.push_str("  append_coverage_event gpu \"$tick_scope\" \"$GPU_COVERAGE_EXPECTED_NODES\" \"$tick_observed\" \"$tick_degraded\" \"$tick_reason\"\n");
+    out.push_str("  if (( tick_degraded == 1 )); then\n");
+    out.push_str("    GPU_COVERAGE_DEGRADED_TICKS=$(( ${GPU_COVERAGE_DEGRADED_TICKS:-0} + 1 ))\n");
+    out.push_str("    if [[ -z \"${GPU_COVERAGE_FIRST_DEGRADED_REASON:-}\" && -n \"$tick_reason\" ]]; then\n");
+    out.push_str("      GPU_COVERAGE_FIRST_DEGRADED_REASON=$tick_reason\n");
+    out.push_str("    fi\n");
+    out.push_str("    GPU_COVERAGE_DEGRADED=1\n");
+    out.push_str(
+        "    GPU_COVERAGE_REASON=\"${GPU_COVERAGE_FIRST_DEGRADED_REASON:-$tick_reason}\"\n",
+    );
+    out.push_str("  elif (( ${GPU_COVERAGE_DEGRADED_TICKS:-0} > 0 )); then\n");
+    out.push_str("    GPU_COVERAGE_DEGRADED=1\n");
+    out.push_str("    GPU_COVERAGE_REASON=\"${GPU_COVERAGE_FIRST_DEGRADED_REASON:-transient degraded GPU coverage}\"\n");
+    out.push_str("  else\n");
+    out.push_str("    GPU_COVERAGE_DEGRADED=0\n");
+    out.push_str("    GPU_COVERAGE_REASON=\"\"\n");
+    out.push_str("  fi\n");
+    out.push_str("  persist_coverage_state\n");
+    out.push_str("}\n\n");
+
+    out.push_str("record_cpu_coverage_tick() {\n");
+    out.push_str("  local tick_scope=$1\n");
+    out.push_str("  local tick_observed=$2\n");
+    out.push_str("  local tick_degraded=$3\n");
+    out.push_str("  local tick_reason=$4\n");
+    out.push_str("  CPU_COVERAGE_SCOPE=$tick_scope\n");
+    out.push_str("  CPU_COVERAGE_OBSERVED_NODES=$tick_observed\n");
+    out.push_str("  append_coverage_event cpu \"$tick_scope\" \"$CPU_COVERAGE_EXPECTED_NODES\" \"$tick_observed\" \"$tick_degraded\" \"$tick_reason\"\n");
+    out.push_str("  if (( tick_degraded == 1 )); then\n");
+    out.push_str("    CPU_COVERAGE_DEGRADED_TICKS=$(( ${CPU_COVERAGE_DEGRADED_TICKS:-0} + 1 ))\n");
+    out.push_str("    if [[ -z \"${CPU_COVERAGE_FIRST_DEGRADED_REASON:-}\" && -n \"$tick_reason\" ]]; then\n");
+    out.push_str("      CPU_COVERAGE_FIRST_DEGRADED_REASON=$tick_reason\n");
+    out.push_str("    fi\n");
+    out.push_str("    CPU_COVERAGE_DEGRADED=1\n");
+    out.push_str(
+        "    CPU_COVERAGE_REASON=\"${CPU_COVERAGE_FIRST_DEGRADED_REASON:-$tick_reason}\"\n",
+    );
+    out.push_str("  elif (( ${CPU_COVERAGE_DEGRADED_TICKS:-0} > 0 )); then\n");
+    out.push_str("    CPU_COVERAGE_DEGRADED=1\n");
+    out.push_str("    CPU_COVERAGE_REASON=\"${CPU_COVERAGE_FIRST_DEGRADED_REASON:-transient degraded CPU coverage}\"\n");
+    out.push_str("  else\n");
+    out.push_str("    CPU_COVERAGE_DEGRADED=0\n");
+    out.push_str("    CPU_COVERAGE_REASON=\"\"\n");
+    out.push_str("  fi\n");
+    out.push_str("  persist_coverage_state\n");
+    out.push_str("}\n\n");
+
     out.push_str("write_metrics_meta() {\n");
-    out.push_str("  local tmp_meta=\"$METRICS_META_FILE.tmp\"\n");
+    out.push_str("  local tmp_meta=\"$METRICS_META_FILE.tmp.${BASHPID:-$$}\"\n");
     out.push_str("  {\n");
     out.push_str("    printf '{\\n'\n");
     out.push_str(
@@ -53,7 +152,7 @@ fn render_metrics_meta_and_status_helpers(out: &mut String) {
     );
     out.push_str("    printf '  \"interval_seconds\": %s,\\n' \"$METRICS_INTERVAL_SECONDS\"\n");
     out.push_str("    printf '  \"collectors\": [\\n'\n");
-    out.push_str("    printf '    {\"name\":\"gpu\",\"enabled\":%s,\"available\":%s,\"note\":%s,\"last_sampled_at\":%s,\"coverage\":{\"scope\":%s,\"expected_nodes\":%s,\"observed_nodes\":%s,\"degraded\":%s,\"reason\":%s}},\\n' \\\n");
+    out.push_str("    printf '    {\"name\":\"gpu\",\"enabled\":%s,\"available\":%s,\"note\":%s,\"last_sampled_at\":%s,\"coverage\":{\"scope\":%s,\"expected_nodes\":%s,\"observed_nodes\":%s,\"degraded\":%s,\"degraded_ticks\":%s,\"reason\":%s}},\\n' \\\n");
     out.push_str("      \"$(json_bool_from_flag \"$GPU_COLLECTOR_ENABLED\")\" \\\n");
     out.push_str("      \"$(json_bool_from_flag \"$GPU_COLLECTOR_AVAILABLE\")\" \\\n");
     out.push_str("      \"$(json_string_or_null \"$GPU_COLLECTOR_NOTE\")\" \\\n");
@@ -62,13 +161,14 @@ fn render_metrics_meta_and_status_helpers(out: &mut String) {
     out.push_str("      \"$GPU_COVERAGE_EXPECTED_NODES\" \\\n");
     out.push_str("      \"$GPU_COVERAGE_OBSERVED_NODES\" \\\n");
     out.push_str("      \"$(json_bool_from_flag \"$GPU_COVERAGE_DEGRADED\")\" \\\n");
+    out.push_str("      \"${GPU_COVERAGE_DEGRADED_TICKS:-0}\" \\\n");
     out.push_str("      \"$(json_string_or_null \"$GPU_COVERAGE_REASON\")\"\n");
     out.push_str("    printf '    {\"name\":\"slurm\",\"enabled\":%s,\"available\":%s,\"note\":%s,\"last_sampled_at\":%s},\\n' \\\n");
     out.push_str("      \"$(json_bool_from_flag \"$SLURM_COLLECTOR_ENABLED\")\" \\\n");
     out.push_str("      \"$(json_bool_from_flag \"$SLURM_COLLECTOR_AVAILABLE\")\" \\\n");
     out.push_str("      \"$(json_string_or_null \"$SLURM_COLLECTOR_NOTE\")\" \\\n");
     out.push_str("      \"$(json_string_or_null \"$SLURM_COLLECTOR_LAST_SAMPLED_AT\")\"\n");
-    out.push_str("    printf '    {\"name\":\"cpu\",\"enabled\":%s,\"available\":%s,\"note\":%s,\"last_sampled_at\":%s,\"coverage\":{\"scope\":%s,\"expected_nodes\":%s,\"observed_nodes\":%s,\"degraded\":%s,\"reason\":%s}}\\n' \\\n");
+    out.push_str("    printf '    {\"name\":\"cpu\",\"enabled\":%s,\"available\":%s,\"note\":%s,\"last_sampled_at\":%s,\"coverage\":{\"scope\":%s,\"expected_nodes\":%s,\"observed_nodes\":%s,\"degraded\":%s,\"degraded_ticks\":%s,\"reason\":%s}}\\n' \\\n");
     out.push_str("      \"$(json_bool_from_flag \"$CPU_COLLECTOR_ENABLED\")\" \\\n");
     out.push_str("      \"$(json_bool_from_flag \"$CPU_COLLECTOR_AVAILABLE\")\" \\\n");
     out.push_str("      \"$(json_string_or_null \"$CPU_COLLECTOR_NOTE\")\" \\\n");
@@ -77,6 +177,7 @@ fn render_metrics_meta_and_status_helpers(out: &mut String) {
     out.push_str("      \"$CPU_COVERAGE_EXPECTED_NODES\" \\\n");
     out.push_str("      \"$CPU_COVERAGE_OBSERVED_NODES\" \\\n");
     out.push_str("      \"$(json_bool_from_flag \"$CPU_COVERAGE_DEGRADED\")\" \\\n");
+    out.push_str("      \"${CPU_COVERAGE_DEGRADED_TICKS:-0}\" \\\n");
     out.push_str("      \"$(json_string_or_null \"$CPU_COVERAGE_REASON\")\"\n");
     out.push_str("    printf '  ]\\n}\\n'\n");
     out.push_str("  } > \"$tmp_meta\"\n");
@@ -86,10 +187,7 @@ fn render_metrics_meta_and_status_helpers(out: &mut String) {
     out.push_str("mark_gpu_collector_unavailable() {\n");
     out.push_str("  GPU_COLLECTOR_AVAILABLE=0\n");
     out.push_str("  GPU_COLLECTOR_NOTE=$1\n");
-    out.push_str("  GPU_COVERAGE_SCOPE=unknown\n");
-    out.push_str("  GPU_COVERAGE_OBSERVED_NODES=0\n");
-    out.push_str("  GPU_COVERAGE_DEGRADED=1\n");
-    out.push_str("  GPU_COVERAGE_REASON=$1\n");
+    out.push_str("  record_gpu_coverage_tick unknown 0 1 \"$1\"\n");
     out.push_str("  write_metrics_meta\n");
     out.push_str("  metrics_warning_once gpu \"$1\"\n");
     out.push_str("}\n\n");
@@ -117,10 +215,7 @@ fn render_metrics_meta_and_status_helpers(out: &mut String) {
     out.push_str("mark_cpu_collector_unavailable() {\n");
     out.push_str("  CPU_COLLECTOR_AVAILABLE=0\n");
     out.push_str("  CPU_COLLECTOR_NOTE=$1\n");
-    out.push_str("  CPU_COVERAGE_SCOPE=unknown\n");
-    out.push_str("  CPU_COVERAGE_OBSERVED_NODES=0\n");
-    out.push_str("  CPU_COVERAGE_DEGRADED=1\n");
-    out.push_str("  CPU_COVERAGE_REASON=$1\n");
+    out.push_str("  record_cpu_coverage_tick unknown 0 1 \"$1\"\n");
     out.push_str("  write_metrics_meta\n");
     out.push_str("  metrics_warning_once cpu \"$1\"\n");
     out.push_str("}\n\n");
@@ -132,32 +227,22 @@ fn render_metrics_meta_and_status_helpers(out: &mut String) {
     out.push_str("}\n\n");
 
     out.push_str("set_gpu_current_node_coverage() {\n");
-    out.push_str("  GPU_COVERAGE_OBSERVED_NODES=1\n");
     out.push_str("  if (( GPU_COVERAGE_EXPECTED_NODES > 1 )); then\n");
-    out.push_str("    GPU_COVERAGE_SCOPE=batch_node\n");
-    out.push_str("    GPU_COVERAGE_DEGRADED=1\n");
     out.push_str(
-        "    GPU_COVERAGE_REASON=\"multi-node allocation sampled on the batch node only\"\n",
+        "    record_gpu_coverage_tick batch_node 1 1 \"multi-node allocation sampled on the batch node only\"\n",
     );
     out.push_str("  else\n");
-    out.push_str("    GPU_COVERAGE_SCOPE=allocation\n");
-    out.push_str("    GPU_COVERAGE_DEGRADED=0\n");
-    out.push_str("    GPU_COVERAGE_REASON=\"\"\n");
+    out.push_str("    record_gpu_coverage_tick allocation 1 0 \"\"\n");
     out.push_str("  fi\n");
     out.push_str("}\n\n");
 
     out.push_str("set_cpu_current_node_coverage() {\n");
-    out.push_str("  CPU_COVERAGE_OBSERVED_NODES=1\n");
     out.push_str("  if (( CPU_COVERAGE_EXPECTED_NODES > 1 )); then\n");
-    out.push_str("    CPU_COVERAGE_SCOPE=batch_node\n");
-    out.push_str("    CPU_COVERAGE_DEGRADED=1\n");
     out.push_str(
-        "    CPU_COVERAGE_REASON=\"multi-node allocation sampled on the batch node only\"\n",
+        "    record_cpu_coverage_tick batch_node 1 1 \"multi-node allocation sampled on the batch node only\"\n",
     );
     out.push_str("  else\n");
-    out.push_str("    CPU_COVERAGE_SCOPE=allocation\n");
-    out.push_str("    CPU_COVERAGE_DEGRADED=0\n");
-    out.push_str("    CPU_COVERAGE_REASON=\"\"\n");
+    out.push_str("    record_cpu_coverage_tick allocation 1 0 \"\"\n");
     out.push_str("  fi\n");
     out.push_str("}\n\n");
 }
@@ -206,6 +291,7 @@ fn render_gpu_metrics_collectors(out: &mut String) {
     out.push_str("}\n\n");
 
     out.push_str("sample_gpu_metrics_current_node() {\n");
+    out.push_str("  local skip_coverage=${1:-0}\n");
     out.push_str("  [[ \"$GPU_COLLECTOR_ENABLED\" == \"1\" ]] || return 0\n");
     out.push_str("  GPU_COLLECTOR_NOTE=\"\"\n");
     out.push_str("  if ! command -v nvidia-smi >/dev/null 2>&1; then\n");
@@ -222,7 +308,9 @@ fn render_gpu_metrics_collectors(out: &mut String) {
     out.push_str("    mark_gpu_collector_unavailable \"nvidia-smi GPU query failed: $(trim_whitespace \"${output//$'\\n'/; }\")\"\n");
     out.push_str("    return 0\n");
     out.push_str("  fi\n");
-    out.push_str("  set_gpu_current_node_coverage\n");
+    out.push_str("  if (( skip_coverage == 0 )); then\n");
+    out.push_str("    set_gpu_current_node_coverage\n");
+    out.push_str("  fi\n");
     out.push_str("  local line\n");
     out.push_str("  while IFS= read -r line; do\n");
     out.push_str("    [[ -z \"$(trim_whitespace \"$line\")\" ]] && continue\n");
@@ -390,7 +478,7 @@ fn render_gpu_metrics_collectors(out: &mut String) {
     // can still sample its own GPUs. Degrade to the single-node path and record
     // the degradation (warn-once) instead of marking the collector unavailable.
     out.push_str("    metrics_warning_once gpu \"multi-node GPU fanout failed through srun; sampling the batch node only\"\n");
-    out.push_str("    sample_gpu_metrics_current_node\n");
+    out.push_str("    sample_gpu_metrics_current_node 1\n");
     out.push_str("    local fallback_status=$?\n");
     out.push_str(
         "    if (( fallback_status == 0 )) && [[ \"$GPU_COLLECTOR_AVAILABLE\" == \"1\" ]]; then\n",
@@ -398,10 +486,7 @@ fn render_gpu_metrics_collectors(out: &mut String) {
     out.push_str(
         "      GPU_COLLECTOR_NOTE=\"multi-node GPU fanout degraded to batch-node sampling\"\n",
     );
-    out.push_str("      GPU_COVERAGE_SCOPE=batch_node\n");
-    out.push_str("      GPU_COVERAGE_OBSERVED_NODES=1\n");
-    out.push_str("      GPU_COVERAGE_DEGRADED=1\n");
-    out.push_str("      GPU_COVERAGE_REASON=\"multi-node GPU fanout failed through srun\"\n");
+    out.push_str("      record_gpu_coverage_tick batch_node 1 1 \"multi-node GPU fanout failed through srun\"\n");
     out.push_str("      write_metrics_meta\n");
     out.push_str("    fi\n");
     out.push_str("    return \"$fallback_status\"\n");
@@ -417,18 +502,20 @@ fn render_gpu_metrics_collectors(out: &mut String) {
     out.push_str("    mark_gpu_collector_unavailable \"nvidia-smi produced no GPU samples on allocation nodes\"\n");
     out.push_str("    return 0\n");
     out.push_str("  fi\n");
-    out.push_str("  GPU_COVERAGE_SCOPE=allocation\n");
-    out.push_str("  GPU_COVERAGE_OBSERVED_NODES=${#gpu_files[@]}\n");
-    out.push_str("  GPU_COVERAGE_DEGRADED=0\n");
-    out.push_str("  GPU_COVERAGE_REASON=\"\"\n");
+    out.push_str("  local tick_observed=${#gpu_files[@]}\n");
+    out.push_str("  local tick_degraded=0\n");
+    out.push_str("  local tick_reason=\"\"\n");
     out.push_str("  GPU_COLLECTOR_NOTE=\"\"\n");
-    out.push_str("  if (( GPU_COVERAGE_OBSERVED_NODES < GPU_COVERAGE_EXPECTED_NODES || ${#status_files[@]} > 0 )); then\n");
-    out.push_str("    GPU_COVERAGE_DEGRADED=1\n");
-    out.push_str("    GPU_COVERAGE_REASON=\"GPU samples covered ${GPU_COVERAGE_OBSERVED_NODES}/${GPU_COVERAGE_EXPECTED_NODES} allocation nodes\"\n");
+    out.push_str(
+        "  if (( tick_observed < GPU_COVERAGE_EXPECTED_NODES || ${#status_files[@]} > 0 )); then\n",
+    );
+    out.push_str("    tick_degraded=1\n");
+    out.push_str("    tick_reason=\"GPU samples covered ${tick_observed}/${GPU_COVERAGE_EXPECTED_NODES} allocation nodes\"\n");
     out.push_str("  fi\n");
     out.push_str("  cat \"${gpu_files[@]}\" >> \"$GPU_METRICS_FILE\"\n");
     out.push_str("  if (( ${#proc_files[@]} > 0 )); then cat \"${proc_files[@]}\" >> \"$GPU_PROCESSES_FILE\"; fi\n");
-    out.push_str("  if (( ${#status_files[@]} > 0 )); then GPU_COLLECTOR_NOTE=\"$(paste -sd '; ' \"${status_files[@]}\" 2>/dev/null || true)\"; GPU_COVERAGE_REASON=\"$GPU_COLLECTOR_NOTE\"; fi\n");
+    out.push_str("  if (( ${#status_files[@]} > 0 )); then GPU_COLLECTOR_NOTE=\"$(paste -sd '; ' \"${status_files[@]}\" 2>/dev/null || true)\"; tick_reason=\"$GPU_COLLECTOR_NOTE\"; fi\n");
+    out.push_str("  record_gpu_coverage_tick allocation \"$tick_observed\" \"$tick_degraded\" \"$tick_reason\"\n");
     out.push_str("  mark_gpu_collector_success \"$sampled_at\"\n");
     out.push_str("}\n\n");
 
@@ -512,6 +599,7 @@ fn render_cpu_metrics_collectors(out: &mut String) {
     out.push('\n');
 
     out.push_str("sample_cpu_metrics_current_node() {\n");
+    out.push_str("  local skip_coverage=${1:-0}\n");
     out.push_str("  [[ \"$CPU_COLLECTOR_ENABLED\" == \"1\" ]] || return 0\n");
     out.push_str("  CPU_COLLECTOR_NOTE=\"\"\n");
     out.push_str("  local sampled_at\n");
@@ -527,7 +615,9 @@ fn render_cpu_metrics_collectors(out: &mut String) {
     );
     out.push_str("    return 0\n");
     out.push_str("  fi\n");
-    out.push_str("  set_cpu_current_node_coverage\n");
+    out.push_str("  if (( skip_coverage == 0 )); then\n");
+    out.push_str("    set_cpu_current_node_coverage\n");
+    out.push_str("  fi\n");
     out.push_str("  mark_cpu_collector_success \"$sampled_at\"\n");
     out.push_str("}\n\n");
 
@@ -573,7 +663,7 @@ fn render_cpu_metrics_collectors(out: &mut String) {
     // srun fanout failure does not kill the collector: the batch node can still
     // sample its own /proc/stat. Degrade to the single-node path and record it.
     out.push_str("    metrics_warning_once cpu \"multi-node CPU fanout failed through srun; sampling the batch node only\"\n");
-    out.push_str("    sample_cpu_metrics_current_node\n");
+    out.push_str("    sample_cpu_metrics_current_node 1\n");
     out.push_str("    local fallback_status=$?\n");
     out.push_str(
         "    if (( fallback_status == 0 )) && [[ \"$CPU_COLLECTOR_AVAILABLE\" == \"1\" ]]; then\n",
@@ -581,10 +671,7 @@ fn render_cpu_metrics_collectors(out: &mut String) {
     out.push_str(
         "      CPU_COLLECTOR_NOTE=\"multi-node CPU fanout degraded to batch-node sampling\"\n",
     );
-    out.push_str("      CPU_COVERAGE_SCOPE=batch_node\n");
-    out.push_str("      CPU_COVERAGE_OBSERVED_NODES=1\n");
-    out.push_str("      CPU_COVERAGE_DEGRADED=1\n");
-    out.push_str("      CPU_COVERAGE_REASON=\"multi-node CPU fanout failed through srun\"\n");
+    out.push_str("      record_cpu_coverage_tick batch_node 1 1 \"multi-node CPU fanout failed through srun\"\n");
     out.push_str("      write_metrics_meta\n");
     out.push_str("    fi\n");
     out.push_str("    return \"$fallback_status\"\n");
@@ -599,17 +686,19 @@ fn render_cpu_metrics_collectors(out: &mut String) {
     out.push_str("    mark_cpu_collector_unavailable \"/proc/stat produced no CPU samples on allocation nodes\"\n");
     out.push_str("    return 0\n");
     out.push_str("  fi\n");
-    out.push_str("  CPU_COVERAGE_SCOPE=allocation\n");
-    out.push_str("  CPU_COVERAGE_OBSERVED_NODES=${#cpu_files[@]}\n");
-    out.push_str("  CPU_COVERAGE_DEGRADED=0\n");
-    out.push_str("  CPU_COVERAGE_REASON=\"\"\n");
+    out.push_str("  local tick_observed=${#cpu_files[@]}\n");
+    out.push_str("  local tick_degraded=0\n");
+    out.push_str("  local tick_reason=\"\"\n");
     out.push_str("  CPU_COLLECTOR_NOTE=\"\"\n");
-    out.push_str("  if (( CPU_COVERAGE_OBSERVED_NODES < CPU_COVERAGE_EXPECTED_NODES || ${#status_files[@]} > 0 )); then\n");
-    out.push_str("    CPU_COVERAGE_DEGRADED=1\n");
-    out.push_str("    CPU_COVERAGE_REASON=\"CPU samples covered ${CPU_COVERAGE_OBSERVED_NODES}/${CPU_COVERAGE_EXPECTED_NODES} allocation nodes\"\n");
+    out.push_str(
+        "  if (( tick_observed < CPU_COVERAGE_EXPECTED_NODES || ${#status_files[@]} > 0 )); then\n",
+    );
+    out.push_str("    tick_degraded=1\n");
+    out.push_str("    tick_reason=\"CPU samples covered ${tick_observed}/${CPU_COVERAGE_EXPECTED_NODES} allocation nodes\"\n");
     out.push_str("  fi\n");
     out.push_str("  cat \"${cpu_files[@]}\" >> \"$CPU_METRICS_FILE\"\n");
-    out.push_str("  if (( ${#status_files[@]} > 0 )); then CPU_COLLECTOR_NOTE=\"$(paste -sd '; ' \"${status_files[@]}\" 2>/dev/null || true)\"; CPU_COVERAGE_REASON=\"$CPU_COLLECTOR_NOTE\"; fi\n");
+    out.push_str("  if (( ${#status_files[@]} > 0 )); then CPU_COLLECTOR_NOTE=\"$(paste -sd '; ' \"${status_files[@]}\" 2>/dev/null || true)\"; tick_reason=\"$CPU_COLLECTOR_NOTE\"; fi\n");
+    out.push_str("  record_cpu_coverage_tick allocation \"$tick_observed\" \"$tick_degraded\" \"$tick_reason\"\n");
     out.push_str("  mark_cpu_collector_success \"$sampled_at\"\n");
     out.push_str("}\n\n");
 
@@ -682,6 +771,7 @@ fn render_metrics_lifecycle_helpers(out: &mut String) {
     out.push_str("  : > \"$GPU_PROCESSES_FILE\"\n");
     out.push_str("  : > \"$SLURM_METRICS_FILE\"\n");
     out.push_str("  : > \"$CPU_METRICS_FILE\"\n");
+    out.push_str("  : > \"$COVERAGE_METRICS_FILE\"\n");
     out.push_str("  : > \"$STEP_MAP_FILE\"\n");
     out.push_str("  capture_metrics_diagnostics\n");
     out.push_str("  write_metrics_meta\n");
@@ -698,6 +788,7 @@ fn render_metrics_lifecycle_helpers(out: &mut String) {
     // the ~10s budget is enforced with a portable kill-after-deadline loop.
     out.push_str("final_metrics_sample() {\n");
     out.push_str("  local budget_seconds=10\n");
+    out.push_str("  load_coverage_state\n");
     out.push_str("  sample_metrics_once &\n");
     out.push_str("  local sample_pid=$!\n");
     out.push_str("  local start\n");
@@ -714,13 +805,14 @@ fn render_metrics_lifecycle_helpers(out: &mut String) {
 
     out.push_str("stop_metrics_sampler() {\n");
     out.push_str("  [[ -n \"$SAMPLER_PID\" ]] || return 0\n");
-    // Flush a final sample before tearing the loop down so cleanup only
-    // proceeds once the last-tick..job-end window has been recorded.
-    out.push_str("  final_metrics_sample\n");
+    // Stop and join the periodic sampler loop BEFORE taking the final sample so
+    // the two processes never race on meta.json and persisted sticky coverage
+    // counters from the periodic loop are visible to the final tick.
     out.push_str("  if kill -0 \"$SAMPLER_PID\" 2>/dev/null; then\n");
     out.push_str("    kill \"$SAMPLER_PID\" 2>/dev/null || true\n");
     out.push_str("    wait \"$SAMPLER_PID\" 2>/dev/null || true\n");
     out.push_str("  fi\n");
+    out.push_str("  final_metrics_sample\n");
     out.push_str("}\n\n");
 }
 

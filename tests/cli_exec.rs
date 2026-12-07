@@ -189,3 +189,149 @@ fn alloc_forwards_user_command_after_the_sentinel() {
         "user command not forwarded after sentinel; argv: {args}"
     );
 }
+
+#[test]
+fn shell_service_launches_honest_sibling_srun_step_with_notice() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let cache_dir = root.join("cache");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    let local_image = root.join("app.sqsh");
+    fs::write(&local_image, "sqsh").expect("image");
+    let compose = write_compose(
+        root,
+        "compose.yaml",
+        &format!(
+            r#"
+name: shell-demo
+x-slurm:
+  cache_dir: {cache}
+services:
+  app:
+    image: {image}
+    working_dir: /workspace
+    volumes:
+      - ./data:/data:ro
+    environment:
+      APP_MODE: bench
+    command: ["sleep", "60"]
+"#,
+            cache = cache_dir.display(),
+            image = local_image.display(),
+        ),
+    );
+
+    // Seed tracked job 55501 running on gpu07.
+    let jobs_dir = root.join(".hpc-compose/jobs");
+    let job_dir = root.join(".hpc-compose/55501");
+    fs::create_dir_all(&jobs_dir).expect("jobs dir");
+    fs::create_dir_all(&job_dir).expect("job dir");
+    let record_json = serde_json::json!({
+        "schema_version": 3,
+        "backend": "slurm",
+        "kind": "main",
+        "job_id": "55501",
+        "submitted_at": 1_765_000_000u64,
+        "compose_file": compose.display().to_string(),
+        "submit_dir": root.display().to_string(),
+        "script_path": root.join("hpc-compose.sbatch").display().to_string(),
+        "cache_dir": cache_dir.display().to_string(),
+        "batch_log": root.join("slurm-55501.out").display().to_string(),
+        "batch_log_managed": false,
+        "service_logs": {
+            "app": job_dir.join("logs/app.log").display().to_string()
+        },
+    });
+    let record_str = serde_json::to_string_pretty(&record_json).expect("record");
+    fs::write(jobs_dir.join("55501.json"), &record_str).expect("write job record");
+    fs::write(root.join(".hpc-compose/latest.json"), &record_str).expect("write latest");
+    fs::write(
+        job_dir.join("state.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "job_id": "55501",
+            "job_status": "RUNNING",
+            "services": [{
+                "service_name": "app",
+                "nodelist": "gpu07"
+            }]
+        }))
+        .expect("state"),
+    )
+    .expect("write state");
+
+    let squeue_state = root.join("squeue.state");
+    let sacct_state = root.join("sacct.state");
+    fs::write(&squeue_state, "RUNNING\n").expect("squeue state");
+    fs::write(&sacct_state, "RUNNING\n").expect("sacct state");
+    let squeue = write_fake_squeue(root, &squeue_state);
+    let sacct = write_fake_sacct(root, &sacct_state);
+
+    let srun_log = root.join("srun.log");
+    let srun = root.join("fake-srun");
+    write_script(
+        &srun,
+        &format!(
+            "#!/usr/bin/env bash\nprintf 'ARGS:%s\\nENV:%s\\n' \"$*\" \"${{APP_MODE:-}}\" > '{}'\nexit 0\n",
+            srun_log.display()
+        ),
+    );
+
+    let output = run_cli(
+        root,
+        &[
+            "shell",
+            "-f",
+            compose.to_str().expect("path"),
+            "--service",
+            "app",
+            "--job-id",
+            "55501",
+            "--srun-bin",
+            srun.to_str().expect("path"),
+            "--squeue-bin",
+            squeue.to_str().expect("path"),
+            "--sacct-bin",
+            sacct.to_str().expect("path"),
+            "--",
+            "echo",
+            "hello-sibling",
+        ],
+    );
+    assert_success(&output);
+    let stderr = stderr_text(&output);
+    assert!(
+        stderr.contains("launching interactive sibling srun step alongside service 'app' on gpu07 (job 55501; does not attach to the live process namespace)"),
+        "expected honest sibling-step notice on stderr, got:\n{stderr}"
+    );
+    let recorded = fs::read_to_string(&srun_log).expect("srun log");
+    assert!(recorded.contains("--jobid=55501"), "{recorded}");
+    assert!(recorded.contains("--overlap"), "{recorded}");
+    assert!(recorded.contains("--pty"), "{recorded}");
+    assert!(recorded.contains("--nodelist=gpu07"), "{recorded}");
+    assert!(
+        recorded.contains(&format!("--container-image={}", local_image.display())),
+        "{recorded}"
+    );
+    assert!(
+        recorded.contains("--container-workdir=/workspace"),
+        "{recorded}"
+    );
+    assert!(recorded.contains("echo hello-sibling"), "{recorded}");
+    assert!(recorded.contains("ENV:bench"), "{recorded}");
+
+    // Allocation flags are rejected when combining with --service.
+    let bad = run_cli(
+        root,
+        &[
+            "shell",
+            "-f",
+            compose.to_str().expect("path"),
+            "--service",
+            "app",
+            "--gpus",
+            "1",
+        ],
+    );
+    assert_failure(&bad);
+    assert!(stderr_text(&bad).contains("cannot be combined with allocation resource flags"));
+}

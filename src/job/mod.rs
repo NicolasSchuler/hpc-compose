@@ -33,11 +33,12 @@ mod scheduler_command;
 mod stats;
 mod status;
 mod telemetry;
+mod telemetry_summary;
 mod verify;
 mod watchdog;
 
 #[cfg(test)]
-use artifacts::{copy_path_recursive, remove_existing_destination, resolve_export_dir};
+use artifacts::{copy_path_recursive, remove_existing_destination};
 #[cfg(test)]
 use checkpoints::audit_attempt_history;
 #[cfg(test)]
@@ -54,6 +55,7 @@ pub use artifacts::{
     ArtifactBundleManifest, ArtifactEntryMetadata, ArtifactExportOptions, ArtifactExportReport,
     ArtifactManifest, BundleExportReport, artifact_manifest_path_for_record,
     artifact_payload_dir_for_record, artifacts_dir_for_record, export_artifacts,
+    resolve_export_dir,
 };
 pub use cleanup::{
     CleanupJobReport, CleanupMode, CleanupReport, DeepCleanupDetails, OrphanRuntimeDirReport,
@@ -62,8 +64,8 @@ pub use cleanup::{
 pub(crate) use config_snapshot::effective_config_snapshot_yaml;
 pub use diff::{
     JobDiffChange, JobDiffReport, JobDiffServiceStatus, JobDiffSide, JobMatrixReport, JobMatrixRow,
-    JobMatrixRun, SpecDiffReport, build_job_diff_report, build_job_matrix_report,
-    build_spec_diff_report,
+    JobMatrixRun, SpecDiffReport, build_job_diff_report, build_job_diff_report_with_archive_mode,
+    build_job_matrix_report, build_job_matrix_report_with_archive_mode, build_spec_diff_report,
 };
 pub use history::submission_history_advice;
 pub use logs::{
@@ -84,15 +86,19 @@ pub use model::{
     SubmissionRecordBuildOptions,
 };
 pub use provenance::{GitProvenance, JobProvenance, collect_provenance};
-pub use ps::{PsSnapshot, build_ps_snapshot, build_ps_snapshot_with_status};
+pub use ps::{
+    PsSnapshot, build_ps_snapshot, build_ps_snapshot_from_record, build_ps_snapshot_with_status,
+};
 pub use record::{
     JobInventoryEntry, JobInventoryScan, build_submission_record,
     build_submission_record_with_backend, build_submission_record_with_backend_and_options,
     build_submission_record_with_options, find_submission_record_in_repo, jobs_dir_for,
     latest_notebook_record_path_for, latest_record_path_for, latest_run_record_path_for,
-    load_submission_record, load_submission_record_optional, log_dir_for_record, metadata_root_for,
-    persist_submission_record, remove_submission_record, runtime_job_root_for_record,
-    scan_job_inventory, scan_job_records, state_path_for_record, write_submission_record,
+    load_submission_record, load_submission_record_from_archive_root,
+    load_submission_record_optional, load_submission_records_from_archive_root, log_dir_for_record,
+    metadata_root_for, persist_submission_record, remove_submission_record,
+    runtime_job_root_for_record, scan_job_inventory, scan_job_records, state_path_for_record,
+    write_submission_record,
 };
 pub use runtime_state::FirstFailure;
 pub use sampler_protocol::load_collector_coverage_summaries;
@@ -110,15 +116,22 @@ pub(crate) use scheduler::{ScancelFailure, cancel_job};
 pub use stats::{
     CpuNodeSample, CpuSnapshot, CpuSummary, GpuDeviceSample, GpuNodeSummary, GpuProcessSample,
     GpuSnapshot, SamplerSnapshot, SlurmSamplerSnapshot, StatsOptions, StatsSnapshot,
-    build_stats_snapshot, build_stats_snapshot_with_status,
+    build_stats_snapshot, build_stats_snapshot_from_record, build_stats_snapshot_with_status,
 };
 pub use status::{
     StatusSnapshot, StatusVerificationCheck, StatusVerificationReport, build_status_snapshot,
-    build_status_snapshot_with_array, build_status_snapshot_with_status,
+    build_status_snapshot_from_record, build_status_snapshot_with_array,
+    build_status_snapshot_with_status,
 };
 pub use telemetry::{
     CollectorCoverage, CollectorCoverageScope, CollectorCoverageSummary, CollectorStatus,
-    StepStats, collector_coverage_summaries, metrics_dir_for_record, telemetry_coverage_warnings,
+    CoverageEvent, HostFacts, HostGpuFact, StepStats, collector_coverage_summaries,
+    host_facts_path_for_record, load_coverage_events, load_host_facts, metrics_dir_for_record,
+    telemetry_coverage_warnings,
+};
+pub use telemetry_summary::{
+    DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, RunTelemetrySummary, UtilizationSummary,
+    summarize_run_telemetry,
 };
 pub use verify::build_status_verification_report;
 pub use watchdog::{

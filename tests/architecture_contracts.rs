@@ -713,6 +713,7 @@ fn render_submodules_form_strict_acyclic_dag() {
         "artifact",
         "distributed",
         "features",
+        "host_facts",
         "metrics",
         "options",
         "text",

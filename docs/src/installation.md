@@ -96,7 +96,7 @@ brew install NicolasSchuler/hpc-compose/hpc-compose
 
 The formula is refreshed by release automation when a Homebrew-published release is cut. Check `brew info NicolasSchuler/hpc-compose/hpc-compose` when you need to confirm the formula version before installing.
 
-macOS support is for authoring and local non-runtime commands such as `new`, `plan`, `validate`, `inspect`, `render`, and `completions`; it is not a supported Slurm runtime target.
+macOS support is for authoring and local non-runtime commands such as `context`, `plan`, `validate`, `lint`, `inspect`, `render`, and `completions` (plus `--remote` thin-client delegation to a Linux Slurm login node); it is not a supported local Slurm runtime target.
 
 ## Verify A Release
 

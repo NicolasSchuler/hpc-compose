@@ -809,6 +809,7 @@ fn render_contract_holds_for_single_service_dependency_and_distributed_plans() {
                 export_dir: Some("./results/${SLURM_JOB_ID}".into()),
                 paths: vec!["/hpc-compose/job/metrics/**".into()],
                 bundles: BTreeMap::new(),
+                ..Default::default()
             }),
             ..SlurmConfig::default()
         },
@@ -2866,10 +2867,8 @@ fn render_metrics_sampler_when_enabled() {
     );
     assert!(script.contains("multi-node GPU fanout degraded to batch-node sampling"));
     assert!(script.contains("local fallback_status=$?"));
-    assert!(script.contains("GPU_COVERAGE_SCOPE=batch_node"));
-    assert!(script.contains("GPU_COVERAGE_OBSERVED_NODES=1"));
-    assert!(script.contains("GPU_COVERAGE_SCOPE=allocation"));
-    assert!(script.contains("GPU_COVERAGE_OBSERVED_NODES=${#gpu_files[@]}"));
+    assert!(script.contains("record_gpu_coverage_tick batch_node 1 1"));
+    assert!(script.contains("record_gpu_coverage_tick allocation \"$tick_observed\""));
     assert!(script.contains("METRICS_DIAGNOSTICS_DIR=\"$METRICS_DIR/diagnostics\""));
     assert!(script.contains("nvidia-smi topo -m"));
     // Sampled CPU collector: enabled flag, /proc/stat source, cpu.jsonl output,
@@ -2880,9 +2879,8 @@ fn render_metrics_sampler_when_enabled() {
     assert!(script.contains("${HPC_COMPOSE_PROC_STAT_PATH:-/proc/stat}"));
     assert!(script.contains("  sample_cpu_metrics\n"));
     assert!(script.contains("sample_cpu_metrics_all_nodes"));
-    assert!(script.contains("CPU_COVERAGE_SCOPE=batch_node"));
-    assert!(script.contains("CPU_COVERAGE_SCOPE=allocation"));
-    assert!(script.contains("CPU_COVERAGE_OBSERVED_NODES=${#cpu_files[@]}"));
+    assert!(script.contains("record_cpu_coverage_tick batch_node 1 1"));
+    assert!(script.contains("record_cpu_coverage_tick allocation \"$tick_observed\""));
     assert!(script.contains("write_cpu_sample_node_script"));
     assert!(
         script.contains("multi-node CPU fanout failed through srun; sampling the batch node only")
@@ -2975,6 +2973,7 @@ fn render_artifact_collection_helpers_when_enabled() {
                     "/hpc-compose/job/checkpoints/*.pt".into(),
                 ],
                 bundles: BTreeMap::new(),
+                ..Default::default()
             }),
             ..SlurmConfig::default()
         },
@@ -3012,6 +3011,7 @@ fn render_service_assertions_in_cleanup_before_artifacts() {
                 export_dir: Some("./results/${SLURM_JOB_ID}".into()),
                 paths: vec!["/hpc-compose/job/model/*.pt".into()],
                 bundles: BTreeMap::new(),
+                ..Default::default()
             }),
             ..SlurmConfig::default()
         },
@@ -3131,6 +3131,7 @@ fn rendered_resume_script_preserves_prior_attempts_and_updates_latest_links() {
                 export_dir: Some("./results/${SLURM_JOB_ID}".into()),
                 paths: vec!["/hpc-compose/job/checkpoints/**".into()],
                 bundles: BTreeMap::new(),
+                ..Default::default()
             }),
             resume: Some(ResumeConfig {
                 path: resume_dir.display().to_string(),
@@ -3170,15 +3171,19 @@ fn rendered_resume_script_preserves_prior_attempts_and_updates_latest_links() {
 
     assert_eq!(
         fs::read_link(job_root.join("logs")).expect("logs symlink"),
-        job_root.join("attempts/1/logs")
+        PathBuf::from("attempts/1/logs")
     );
     assert_eq!(
         fs::read_link(job_root.join("artifacts")).expect("artifacts symlink"),
-        job_root.join("attempts/1/artifacts")
+        PathBuf::from("attempts/1/artifacts")
     );
     assert_eq!(
         fs::read_link(job_root.join("state.json")).expect("state symlink"),
-        job_root.join("attempts/1/state.json")
+        PathBuf::from("attempts/1/state.json")
+    );
+    assert_eq!(
+        fs::read_link(job_root.join("host.json")).expect("host symlink"),
+        PathBuf::from("attempts/1/host.json")
     );
 
     assert!(
@@ -3203,7 +3208,7 @@ fn rendered_resume_script_preserves_prior_attempts_and_updates_latest_links() {
         &fs::read_to_string(job_root.join("artifacts/manifest.json")).expect("manifest"),
     )
     .expect("manifest json");
-    assert_eq!(manifest["schema_version"], 3);
+    assert_eq!(manifest["schema_version"], 4);
     assert_eq!(manifest["attempt"], 1);
     assert_eq!(manifest["is_resume"], true);
     assert_eq!(manifest["resume_dir"], resume_dir.display().to_string());
@@ -3792,7 +3797,7 @@ write_artifact_manifest success "out/a.txt"
     let value: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&manifest).expect("read manifest"))
             .expect("artifact manifest must be valid JSON");
-    assert_eq!(value["schema_version"], 3);
+    assert_eq!(value["schema_version"], 4);
     assert_eq!(value["job_id"], "12345");
     assert_eq!(value["collect_policy"], "on_success");
     assert_eq!(value["job_outcome"], "success");
@@ -3816,6 +3821,91 @@ write_artifact_manifest success "out/a.txt"
         serde_json::json!(["pattern logs/ matched nothing"])
     );
     assert!(value["bundles"].is_object(), "bundles must be an object");
+    assert_eq!(value["file_digests"], serde_json::json!({}));
+}
+
+#[test]
+fn collect_artifacts_computes_digests_and_honors_timeout_budget() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let job_tmp = tmpdir.path().join("job");
+    fs::create_dir_all(job_tmp.join("metrics")).expect("metrics");
+    fs::write(job_tmp.join("metrics/a.txt"), b"alpha\n").expect("a");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("a.txt", job_tmp.join("metrics/latest")).expect("symlink");
+    let artifacts_dir = tmpdir.path().join("artifacts");
+    let payload_dir = artifacts_dir.join("payload");
+    let manifest = artifacts_dir.join("manifest.json");
+
+    let driver = format!(
+        r#"
+SLURM_JOB_ID=12345
+JOB_TMP="{job_tmp}"
+ARTIFACTS_DIR="{artifacts_dir}"
+ARTIFACTS_PAYLOAD_DIR="{payload_dir}"
+ARTIFACTS_MANIFEST_FILE="{manifest}"
+ARTIFACTS_COLLECT_POLICY=always
+ARTIFACTS_DIGESTS_ENABLED=1
+ARTIFACTS_DIGEST_TIMEOUT_SECONDS=60
+RESUME_ENABLED=0
+ARTIFACT_BUNDLE_NAMES=('default')
+ARTIFACT_PATTERN_BUNDLES=('default')
+ARTIFACT_SOURCE_PATTERNS=('/hpc-compose/job/metrics/**')
+collect_artifacts 0
+"#,
+        job_tmp = job_tmp.display(),
+        artifacts_dir = artifacts_dir.display(),
+        payload_dir = payload_dir.display(),
+        manifest = manifest.display()
+    );
+    let output = run_artifact_bash(tmpdir.path(), &driver);
+    assert!(
+        output.status.success(),
+        "collect_artifacts with digests failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&manifest).expect("read manifest"))
+            .expect("valid manifest json");
+    assert_eq!(value["schema_version"], 4);
+    let digests = value["file_digests"]
+        .as_object()
+        .expect("file_digests object");
+    // sha256("alpha\n") = 2d139e5f...
+    let actual_hex = digests
+        .get("metrics/a.txt")
+        .and_then(|v| v.as_str())
+        .expect("metrics/a.txt digest");
+    assert_eq!(actual_hex.len(), 64);
+    assert!(
+        !digests.contains_key("metrics/latest"),
+        "symlinks must not be hashed"
+    );
+
+    // Budget = 0 seconds immediately triggers null digest + warning without failing teardown.
+    let driver_timeout = driver.replace(
+        "ARTIFACTS_DIGEST_TIMEOUT_SECONDS=60",
+        "ARTIFACTS_DIGEST_TIMEOUT_SECONDS=0",
+    );
+    let output_timeout = run_artifact_bash(tmpdir.path(), &driver_timeout);
+    assert!(
+        output_timeout.status.success(),
+        "collect_artifacts budget expiry must not abort teardown: {}",
+        String::from_utf8_lossy(&output_timeout.stderr)
+    );
+    let value_timeout: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&manifest).expect("read manifest"))
+            .expect("valid manifest json");
+    assert_eq!(
+        value_timeout["file_digests"]["metrics/a.txt"],
+        serde_json::Value::Null
+    );
+    assert!(
+        value_timeout["warnings"]
+            .as_array()
+            .expect("warnings")
+            .iter()
+            .any(|w| w.as_str().is_some_and(|s| s.contains("digest budget")))
+    );
 }
 
 #[test]
@@ -4117,6 +4207,7 @@ fn annotate_fixture_plan() -> RuntimePlan {
                 export_dir: Some("./results/${SLURM_JOB_ID}".into()),
                 paths: vec!["/hpc-compose/job/metrics/**".into()],
                 bundles: BTreeMap::new(),
+                ..Default::default()
             }),
             ..SlurmConfig::default()
         },
@@ -4520,4 +4611,697 @@ done
         String::from_utf8_lossy(&output.stdout),
         "1\n0.05\n1\n60\n1\n1\n1\n1\n1\n1\n1\n"
     );
+}
+
+#[test]
+fn wait_for_http_bounds_curl_timeout_and_detects_early_exit() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let fake_bin = tmpdir.path().join("bin");
+    fs::create_dir_all(&fake_bin).expect("fake bin");
+    let curl_log = tmpdir.path().join("curl.args");
+    write_executable(
+        &fake_bin.join("curl"),
+        &format!(
+            "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"{}\"\nprintf '000'\n",
+            curl_log.display()
+        ),
+    );
+
+    let mut script = String::from("#!/bin/bash\nset -euo pipefail\n");
+    script.push_str("WAIT_HELPER_EXITED=0\nWAIT_HELPER_EXIT_STATUS=\"\"\n");
+    script.push_str(
+        "reset_wait_helper_exit_state() { WAIT_HELPER_EXITED=0; WAIT_HELPER_EXIT_STATUS=\"\"; }\n",
+    );
+    script.push_str("record_wait_helper_exit() { WAIT_HELPER_EXITED=1; WAIT_HELPER_EXIT_STATUS=0; wait \"$1\" || WAIT_HELPER_EXIT_STATUS=$?; }\n");
+    crate::render::runtime_env::render_poll_sleep_helper(&mut script);
+    crate::render::readiness::render_readiness_helpers(&mut script);
+    script.push_str(&format!(
+        "export PATH=\"{}:$PATH\"\nexport HPC_COMPOSE_INTERNAL_POLL_SECONDS=0.05\nsleep 5 &\npid=$!\ntrap 'kill \"$pid\" 2>/dev/null || true' EXIT\nif wait_for_http \"$pid\" api http://127.0.0.1:19999/health 200 1; then exit 99; fi\n",
+        fake_bin.display()
+    ));
+
+    let output = Command::new(bash_executable())
+        .arg("-c")
+        .arg(&script)
+        .output()
+        .expect("run wait_for_http test");
+    assert!(
+        output.status.success(),
+        "wait_for_http test failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let logged = fs::read_to_string(&curl_log).expect("curl args");
+    assert!(
+        logged.contains("--connect-timeout 1 --max-time 1"),
+        "expected curl to clamp timeout to remaining budget, got:\n{logged}"
+    );
+}
+
+#[test]
+fn complete_on_records_ready_at_stops_companions_without_first_failure_and_escalates_sigkill() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let bin_dir = tmpdir.path().join("bin");
+    fs::create_dir_all(&bin_dir).expect("bin dir");
+    write_executable(
+        &bin_dir.join("srun"),
+        r#"#!/bin/bash
+set -euo pipefail
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    sh|/bin/sh|bash|/bin/bash|env) break ;;
+    *) shift ;;
+  esac
+done
+exec "$@"
+"#,
+    );
+    write_fake_scontrol(&bin_dir);
+
+    let mut server = runtime_service();
+    server.name = "server".into();
+    server.source = crate::planner::ImageSource::Host;
+    server.runtime_image = PathBuf::new();
+    server.working_dir = None;
+    server.execution = ExecutionSpec::Shell("echo ready-now; sleep 30".into());
+    server.readiness = Some(ReadinessSpec::Log {
+        pattern: "ready-now".into(),
+        timeout_seconds: Some(10),
+    });
+
+    let mut client = runtime_service();
+    client.name = "client".into();
+    client.source = crate::planner::ImageSource::Host;
+    client.runtime_image = PathBuf::new();
+    client.working_dir = None;
+    client.execution = ExecutionSpec::Shell("echo client-done".into());
+    client.depends_on = vec![crate::spec::ServiceDependency {
+        name: "server".into(),
+        condition: DependencyCondition::ServiceHealthy,
+        implicit: false,
+    }];
+    client.readiness = None;
+
+    let plan = RuntimePlan {
+        name: "complete-on-demo".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig {
+            complete_on: Some(vec!["client".into()]),
+            teardown_grace_seconds: Some(2),
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![server, client],
+    };
+
+    let script = render_script(&plan).expect("render script");
+    assert_bash_syntax(&script);
+    let script_path = tmpdir.path().join("complete-on.sbatch");
+    write_executable(&script_path, &script);
+
+    let output = Command::new(bash_executable())
+        .arg(&script_path)
+        .current_dir(tmpdir.path())
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin_dir.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .env("SLURM_JOB_ID", "77001")
+        .env("SLURM_JOB_NODELIST", "node01")
+        .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.05")
+        .output()
+        .expect("run complete_on script");
+    assert!(
+        output.status.success(),
+        "complete_on script failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let state: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(tmpdir.path().join(".hpc-compose/77001/state.json"))
+            .expect("read state.json"),
+    )
+    .expect("parse state.json");
+    assert_eq!(state["job_status"], "COMPLETED");
+    assert_eq!(state["job_exit_code"], 0);
+    let services = state["services"].as_array().expect("services array");
+    let server_state = services
+        .iter()
+        .find(|s| s["service_name"] == "server")
+        .expect("server state");
+    let client_state = services
+        .iter()
+        .find(|s| s["service_name"] == "client")
+        .expect("client state");
+    assert!(
+        server_state["ready_at"].as_u64().is_some(),
+        "server should record ready_at: {server_state}"
+    );
+    assert!(
+        server_state["ready_at"].as_u64() >= server_state["started_at"].as_u64(),
+        "ready_at must be >= started_at: {server_state}"
+    );
+    assert_eq!(server_state["stop_reason"], "completed_trigger");
+    assert_eq!(
+        server_state["first_failure_exit_code"],
+        serde_json::Value::Null,
+        "companion stopped by complete_on must not record first_failure: {server_state}"
+    );
+    assert_eq!(client_state["completed_successfully"], true);
+    assert_eq!(client_state["stop_reason"], serde_json::Value::Null);
+
+    // Verify SIGTERM -> SIGKILL escalation when companion ignores SIGTERM.
+    let mut stubborn = runtime_service();
+    stubborn.name = "stubborn".into();
+    stubborn.source = crate::planner::ImageSource::Host;
+    stubborn.runtime_image = PathBuf::new();
+    stubborn.working_dir = None;
+    stubborn.execution = ExecutionSpec::Shell("trap '' TERM; echo stubborn-up; sleep 60".into());
+    stubborn.readiness = Some(ReadinessSpec::Log {
+        pattern: "stubborn-up".into(),
+        timeout_seconds: Some(10),
+    });
+    let mut driver = runtime_service();
+    driver.name = "driver".into();
+    driver.source = crate::planner::ImageSource::Host;
+    driver.runtime_image = PathBuf::new();
+    driver.working_dir = None;
+    driver.execution = ExecutionSpec::Shell("echo driver-done".into());
+    driver.depends_on = vec![crate::spec::ServiceDependency {
+        name: "stubborn".into(),
+        condition: DependencyCondition::ServiceHealthy,
+        implicit: false,
+    }];
+    driver.readiness = None;
+    let sigkill_plan = RuntimePlan {
+        name: "sigkill-demo".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig {
+            complete_on: Some(vec!["driver".into()]),
+            teardown_grace_seconds: Some(1),
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![stubborn, driver],
+    };
+    let sigkill_script = render_script(&sigkill_plan).expect("render sigkill script");
+    let sigkill_path = tmpdir.path().join("sigkill.sbatch");
+    write_executable(&sigkill_path, &sigkill_script);
+    let start = std::time::Instant::now();
+    let output = Command::new(bash_executable())
+        .arg(&sigkill_path)
+        .current_dir(tmpdir.path())
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin_dir.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .env("SLURM_JOB_ID", "77002")
+        .env("SLURM_JOB_NODELIST", "node01")
+        .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.05")
+        .output()
+        .expect("run sigkill script");
+    assert!(
+        output.status.success(),
+        "sigkill escalation script failed:\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        start.elapsed().as_secs() < 10,
+        "expected SIGKILL escalation within ~1s grace, took {:?}",
+        start.elapsed()
+    );
+    let sigkill_state: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(tmpdir.path().join(".hpc-compose/77002/state.json"))
+            .expect("read sigkill state.json"),
+    )
+    .expect("parse sigkill state.json");
+    let stubborn_state = sigkill_state["services"]
+        .as_array()
+        .expect("services")
+        .iter()
+        .find(|s| s["service_name"] == "stubborn")
+        .expect("stubborn state");
+    assert_eq!(stubborn_state["stop_reason"], "completed_trigger");
+    assert_eq!(
+        stubborn_state["first_failure_exit_code"],
+        serde_json::Value::Null
+    );
+}
+
+#[test]
+fn write_host_facts_emits_allowlisted_host_json_without_gpu_uuids() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let bin_dir = tmpdir.path().join("bin");
+    fs::create_dir_all(&bin_dir).expect("bin dir");
+    // Fake nvidia-smi returning allowlisted fields AND verify we never ask for UUID/serial.
+    let nvidia_args_log = tmpdir.path().join("nvidia-smi.args");
+    write_executable(
+        &bin_dir.join("nvidia-smi"),
+        &format!(
+            "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> '{}'\necho 'NVIDIA A100-SXM4-80GB, 550.90.07, 81920'\n",
+            nvidia_args_log.display()
+        ),
+    );
+    write_executable(
+        &bin_dir.join("sinfo"),
+        "#!/usr/bin/env bash\necho 'slurm 24.05.3'\n",
+    );
+    write_executable(
+        &bin_dir.join("srun"),
+        "#!/usr/bin/env bash\nwhile (( $# > 0 )); do case \"$1\" in sh|/bin/sh|bash|/bin/bash) exec \"$@\" ;; *) shift ;; esac; done\nexit 0\n",
+    );
+
+    let mut svc = runtime_service();
+    svc.execution = ExecutionSpec::Shell("echo ok".into());
+    svc.working_dir = None;
+    let plan = RuntimePlan {
+        name: "host-facts-demo".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![svc],
+    };
+    let script = render_script(&plan).expect("render script");
+    let script_path = tmpdir.path().join("host-facts.sbatch");
+    write_executable(&script_path, &script);
+
+    let output = Command::new(bash_executable())
+        .arg(&script_path)
+        .current_dir(tmpdir.path())
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin_dir.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .env("SLURM_JOB_ID", "78001")
+        .env("SLURM_JOB_NODELIST", "gpu-node[01-02]")
+        .env("SLURM_JOB_NUM_NODES", "2")
+        .output()
+        .expect("run host facts script");
+    assert!(
+        output.status.success(),
+        "host facts script failed:\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let host_json_path = tmpdir.path().join(".hpc-compose/78001/host.json");
+    assert!(host_json_path.exists(), "host.json must always be emitted");
+    let raw = fs::read_to_string(&host_json_path).expect("read host.json");
+    assert!(
+        !raw.contains("uuid") && !raw.contains("serial"),
+        "host.json must not include GPU UUIDs or serials: {raw}"
+    );
+    let facts: crate::job::HostFacts = serde_json::from_str(&raw).expect("parse HostFacts");
+    assert_eq!(facts.schema_version, 1);
+    assert_eq!(facts.nodelist.as_deref(), Some("gpu-node[01-02]"));
+    assert_eq!(facts.node_count, Some(2));
+    assert_eq!(facts.slurm_version.as_deref(), Some("slurm 24.05.3"));
+    assert_eq!(facts.runtime_backend.as_deref(), Some("host"));
+    assert_eq!(facts.gpus.len(), 1);
+    assert_eq!(facts.gpus[0].name.as_deref(), Some("NVIDIA A100-SXM4-80GB"));
+    assert_eq!(facts.gpus[0].driver_version.as_deref(), Some("550.90.07"));
+    assert_eq!(facts.gpus[0].memory_total_mib, Some(81920));
+    let logged_args = fs::read_to_string(&nvidia_args_log).expect("nvidia args");
+    assert!(
+        !logged_args.contains("uuid") && !logged_args.contains("serial"),
+        "nvidia-smi query must not request uuid/serial: {logged_args}"
+    );
+}
+
+#[test]
+fn metrics_sampler_records_per_interval_coverage_jsonl_and_sticky_degraded_ticks() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let meta = tmpdir.path().join("meta.json");
+    let coverage = tmpdir.path().join("coverage.jsonl");
+    let driver = format!(
+        r#"
+METRICS_META_FILE="{meta}"
+COVERAGE_METRICS_FILE="{coverage}"
+METRICS_INTERVAL_SECONDS=1
+SAMPLER_PID=999
+GPU_COLLECTOR_ENABLED=0
+GPU_COLLECTOR_AVAILABLE=0
+GPU_COLLECTOR_NOTE=""
+GPU_COLLECTOR_LAST_SAMPLED_AT=""
+GPU_COVERAGE_SCOPE=unknown
+GPU_COVERAGE_EXPECTED_NODES=2
+GPU_COVERAGE_OBSERVED_NODES=0
+GPU_COVERAGE_DEGRADED=0
+GPU_COVERAGE_DEGRADED_TICKS=0
+GPU_COVERAGE_FIRST_DEGRADED_REASON=""
+GPU_COVERAGE_REASON=""
+SLURM_COLLECTOR_ENABLED=0
+SLURM_COLLECTOR_AVAILABLE=0
+SLURM_COLLECTOR_NOTE=""
+SLURM_COLLECTOR_LAST_SAMPLED_AT=""
+CPU_COLLECTOR_ENABLED=1
+CPU_COLLECTOR_AVAILABLE=1
+CPU_COLLECTOR_NOTE=""
+CPU_COLLECTOR_LAST_SAMPLED_AT="2026-12-07T10:00:02Z"
+CPU_COVERAGE_SCOPE=unknown
+CPU_COVERAGE_EXPECTED_NODES=2
+CPU_COVERAGE_OBSERVED_NODES=0
+CPU_COVERAGE_DEGRADED=0
+CPU_COVERAGE_DEGRADED_TICKS=0
+CPU_COVERAGE_FIRST_DEGRADED_REASON=""
+CPU_COVERAGE_REASON=""
+: > "$COVERAGE_METRICS_FILE"
+
+record_cpu_coverage_tick "allocation" "2" "0" ""
+record_cpu_coverage_tick "batch_node" "1" "1" "transient srun fanout hiccup"
+record_cpu_coverage_tick "allocation" "2" "0" ""
+write_metrics_meta
+"#,
+        meta = meta.display(),
+        coverage = coverage.display(),
+    );
+    let output = run_metrics_bash(tmpdir.path(), &driver);
+    assert!(
+        output.status.success(),
+        "coverage tick script failed:\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let events: Vec<crate::job::CoverageEvent> = fs::read_to_string(&coverage)
+        .expect("read coverage.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("parse CoverageEvent"))
+        .collect();
+    assert_eq!(events.len(), 3);
+    assert!(!events[0].degraded);
+    assert_eq!(events[0].observed_nodes, 2);
+    assert!(events[1].degraded);
+    assert_eq!(events[1].observed_nodes, 1);
+    assert_eq!(
+        events[1].reason.as_deref(),
+        Some("transient srun fanout hiccup")
+    );
+    assert!(!events[2].degraded);
+    assert_eq!(events[2].observed_nodes, 2);
+
+    let meta_val: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&meta).expect("read meta.json"))
+            .expect("parse meta.json");
+    let cpu_cov = &meta_val["collectors"][2]["coverage"];
+    assert_eq!(cpu_cov["degraded"], true, "degraded must remain sticky");
+    assert_eq!(cpu_cov["degraded_ticks"], 1);
+    assert_eq!(
+        cpu_cov["reason"], "transient srun fanout hiccup",
+        "first degraded reason must be preserved across later healthy ticks"
+    );
+}
+
+#[test]
+fn live_slurm_control_restart_and_graceful_stop_collects_artifacts_and_writes_stopped() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let bin_dir = tmpdir.path().join("bin");
+    fs::create_dir_all(&bin_dir).expect("bin dir");
+    write_executable(
+        &bin_dir.join("srun"),
+        "#!/usr/bin/env bash\nwhile (( $# > 0 )); do case \"$1\" in sh|/bin/sh|bash|/bin/bash) exec \"$@\" ;; *) shift ;; esac; done\nexit 0\n",
+    );
+
+    let launches_log = tmpdir.path().join("launches.log");
+    let mut svc = runtime_service();
+    svc.name = "worker".into();
+    svc.execution = ExecutionSpec::Shell(format!(
+        "echo started >> '{}' && echo 'result-ok' > \"$HPC_COMPOSE_JOB_DIR/out.txt\" && trap 'exit 0' TERM && while true; do sleep 0.05; done",
+        launches_log.display()
+    ));
+    svc.working_dir = None;
+    svc.volumes.clear();
+    svc.readiness = None;
+
+    let plan = RuntimePlan {
+        name: "live-control-demo".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig {
+            teardown_grace_seconds: Some(2),
+            artifacts: Some(crate::spec::ArtifactsConfig {
+                collect: crate::spec::ArtifactCollectPolicy::OnSuccess,
+                paths: vec!["/hpc-compose/job/out.txt".into()],
+                bundles: std::collections::BTreeMap::new(),
+                export_dir: Some("results/${SLURM_JOB_ID}".into()),
+                digests: true,
+                digest_timeout_seconds: None,
+            }),
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![svc],
+    };
+    let script = render_script(&plan).expect("render script");
+    let script_path = tmpdir.path().join("control.sbatch");
+    write_executable(&script_path, &script);
+
+    let mut child = Command::new(bash_executable())
+        .arg(&script_path)
+        .current_dir(tmpdir.path())
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin_dir.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .env("SLURM_JOB_ID", "79001")
+        .env("SLURM_JOB_NODELIST", "node01")
+        .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.05")
+        .spawn()
+        .expect("spawn batch script");
+
+    let job_root = tmpdir.path().join(".hpc-compose/79001");
+    let control_dir = job_root.join("control");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !launches_log.exists()
+        || fs::read_to_string(&launches_log)
+            .unwrap_or_default()
+            .lines()
+            .count()
+            < 1
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "service never started"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    // 1. Write a live restart request under $JOB_ROOT/control/restart/.
+    let req = crate::runtime_control::write_restart_request(&control_dir, ["worker"])
+        .expect("write restart request");
+    while fs::read_to_string(&launches_log)
+        .unwrap_or_default()
+        .lines()
+        .count()
+        < 2
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "service never restarted"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        !req.exists(),
+        "restart request file must be removed once consumed"
+    );
+
+    // 2. Write stop.request under $JOB_ROOT/control/stop.request.
+    let stop_req =
+        crate::runtime_control::write_graceful_stop_request(&control_dir).expect("write stop");
+    let status = child.wait().expect("wait for graceful exit");
+    assert!(
+        status.success(),
+        "graceful stop should exit 0, got {status}"
+    );
+    assert!(!stop_req.exists(), "stop.request must be consumed");
+    assert!(
+        control_dir.join("stopped").is_file(),
+        "cleanup must write control/stopped completion marker"
+    );
+
+    let state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(job_root.join("state.json")).expect("state"))
+            .expect("parse state.json");
+    assert_eq!(state["job_status"], "COMPLETED");
+    assert_eq!(state["services"][0]["stop_reason"], "graceful_stop");
+    assert_eq!(
+        state["services"][0]["first_failure_exit_code"],
+        serde_json::Value::Null
+    );
+
+    let manifest_path = job_root.join("artifacts/manifest.json");
+    assert!(
+        manifest_path.exists(),
+        "graceful stop must allow collect_artifacts to run before exit"
+    );
+    let manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&manifest_path).expect("manifest"))
+            .expect("parse manifest");
+    assert_eq!(manifest["job_outcome"], "success");
+    assert!(
+        manifest["copied_relative_paths"]
+            .as_array()
+            .expect("copied")
+            .iter()
+            .any(|p| p == "out.txt")
+    );
+}
+
+#[test]
+fn build_sibling_shell_step_args_supports_pyxis_apptainer_singularity_and_host() {
+    use super::{SiblingShellRequest, build_sibling_shell_step_args};
+    use std::path::Path;
+
+    let mut svc = runtime_service();
+    svc.name = "vllm".into();
+    svc.runtime_image = PathBuf::from("/shared/cache/vllm-prepared.sqsh");
+    svc.volumes = vec!["./data:/data:ro".into(), "/abs/weights:/weights:ro".into()];
+    svc.working_dir = Some("/workspace".into());
+    svc.environment = vec![("MODEL_ID".into(), "demo/model".into())];
+    let extra_env = std::collections::BTreeMap::from([("DEBUG".into(), "1".into())]);
+    let options = RenderOptions::default();
+
+    // 1. Pyxis/Enroot
+    let pyxis_rt = RuntimeConfig {
+        backend: RuntimeBackend::Pyxis,
+        ..RuntimeConfig::default()
+    };
+    let pyxis = build_sibling_shell_step_args(&SiblingShellRequest {
+        job_id: "4242",
+        compute_node: Some("gpu07"),
+        service: &svc,
+        runtime: &pyxis_rt,
+        compose_dir: Path::new("/proj"),
+        job_runtime_host_dir: Path::new("/proj/.hpc-compose/4242"),
+        resume_host_dir: Some(Path::new("/shared/resume")),
+        options: &options,
+        allocation_gpu_requested: true,
+        command: &[],
+        extra_env: &extra_env,
+    });
+    assert!(pyxis.args.contains(&"--jobid=4242".to_string()));
+    assert!(pyxis.args.contains(&"--overlap".to_string()));
+    assert!(pyxis.args.contains(&"--pty".to_string()));
+    assert!(pyxis.args.contains(&"--nodelist=gpu07".to_string()));
+    assert!(
+        pyxis
+            .args
+            .contains(&"--container-image=/shared/cache/vllm-prepared.sqsh".to_string())
+    );
+    assert!(
+        pyxis
+            .args
+            .contains(&"--container-workdir=/workspace".to_string())
+    );
+    assert!(
+        pyxis
+            .args
+            .iter()
+            .any(|a| a.starts_with("--container-mounts=")
+                && a.contains("/proj/.hpc-compose/4242:/hpc-compose/job")
+                && a.contains("/shared/resume:/hpc-compose/resume")
+                && a.contains("/proj/./data:/data:ro")
+                && a.contains("/abs/weights:/weights:ro"))
+    );
+    assert_eq!(&pyxis.args[pyxis.args.len() - 2..], &["bash", "-l"]);
+    assert_eq!(
+        pyxis.env.get("MODEL_ID").map(String::as_str),
+        Some("demo/model")
+    );
+    assert_eq!(pyxis.env.get("DEBUG").map(String::as_str), Some("1"));
+
+    // 2. Apptainer
+    let app_rt = RuntimeConfig {
+        backend: RuntimeBackend::Apptainer,
+        ..RuntimeConfig::default()
+    };
+    let cmd = vec!["python3".into(), "-c".into(), "print(1)".into()];
+    let app = build_sibling_shell_step_args(&SiblingShellRequest {
+        job_id: "4242",
+        compute_node: Some("gpu07"),
+        service: &svc,
+        runtime: &app_rt,
+        compose_dir: Path::new("/proj"),
+        job_runtime_host_dir: Path::new("/proj/.hpc-compose/4242"),
+        resume_host_dir: None,
+        options: &options,
+        allocation_gpu_requested: true,
+        command: &cmd,
+        extra_env: &extra_env,
+    });
+    assert!(app.args.contains(&"apptainer".to_string()));
+    assert!(app.args.contains(&"exec".to_string()));
+    assert!(app.args.contains(&"--nv".to_string()));
+    assert!(app.args.contains(&"--pwd".to_string()));
+    assert!(app.args.contains(&"/workspace".to_string()));
+    assert!(app.args.ends_with(&cmd));
+
+    // 3. Singularity
+    let sing_rt = RuntimeConfig {
+        backend: RuntimeBackend::Singularity,
+        ..RuntimeConfig::default()
+    };
+    let sing = build_sibling_shell_step_args(&SiblingShellRequest {
+        job_id: "4242",
+        compute_node: None,
+        service: &svc,
+        runtime: &sing_rt,
+        compose_dir: Path::new("/proj"),
+        job_runtime_host_dir: Path::new("/proj/.hpc-compose/4242"),
+        resume_host_dir: None,
+        options: &options,
+        allocation_gpu_requested: false,
+        command: &[],
+        extra_env: &extra_env,
+    });
+    assert!(sing.args.contains(&"singularity".to_string()));
+    assert!(!sing.args.contains(&"--nv".to_string()));
+
+    // 4. Host
+    let host_rt = RuntimeConfig {
+        backend: RuntimeBackend::Host,
+        ..RuntimeConfig::default()
+    };
+    let host = build_sibling_shell_step_args(&SiblingShellRequest {
+        job_id: "4242",
+        compute_node: Some("cpu01"),
+        service: &svc,
+        runtime: &host_rt,
+        compose_dir: Path::new("/proj"),
+        job_runtime_host_dir: Path::new("/proj/.hpc-compose/4242"),
+        resume_host_dir: None,
+        options: &options,
+        allocation_gpu_requested: false,
+        command: &cmd,
+        extra_env: &extra_env,
+    });
+    assert!(host.args.contains(&"--chdir=/workspace".to_string()));
+    assert!(!host.args.iter().any(|a| a.contains("--container-image")));
+    assert!(host.args.ends_with(&cmd));
 }

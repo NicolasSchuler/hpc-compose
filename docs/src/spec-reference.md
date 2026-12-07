@@ -175,7 +175,7 @@ Rules:
 
 ## Settings and lint commands
 
-CLI behavior for the settings-aware commands (`--profile`, `--settings-file`, `setup`, `context`, `validate --strict-env`, `lint`, `schema`), including lint auto-fix, lives in [CLI Reference](cli-reference.md): see [Settings-aware commands](cli-reference.md#settings-aware-commands) and [Lint rules](cli-reference.md#lint-rules). The rule table is in [Lint Rules](lint-rules.md). This page describes only the YAML these commands operate on.
+CLI behavior for the settings-aware commands (`--profile`, `--settings-file`, `context`, `validate --strict-env`, `lint`, `schema`), including lint auto-fix, lives in [CLI Reference](cli-reference.md): see [Settings-aware commands](cli-reference.md#settings-aware-commands) and [Lint rules](cli-reference.md#lint-rules). The rule table is in [Lint Rules](lint-rules.md). This page describes only the YAML these commands operate on.
 
 ## `x-slurm`
 
@@ -230,6 +230,8 @@ These fields live under the top-level `x-slurm` block.
 | `resume` | mapping | omitted | Enables checkpoint-aware resume semantics with a shared host path mounted into every service. |
 | `notify` | mapping | omitted | First-class Slurm email notification settings. |
 | `setup` | list of strings | omitted | Raw shell lines inserted into the generated batch script before service launches. |
+| `complete_on` | list of service names | omitted | Driver services whose joint successful completion (`exit 0`) ends the allocation cleanly and stops remaining live companion services via bounded `SIGTERM`→`SIGKILL` teardown (`stop_reason: "completed_trigger"`, without marking companions as failed). Must be non-empty, unique, reference declared services, and cannot be combined with `assert.exit_code: 0` on non-driver services. |
+| `teardown_grace_seconds` | integer (`1`..`600`) | `15` | Seconds the supervisor waits after sending `SIGTERM` to live services during teardown before escalating remaining PIDs to `SIGKILL`. |
 | `submit_args` | list of strings | omitted | Raw Slurm arguments for options without a typed field, appended as `#SBATCH ...` lines. Planner-owned first-class flags are rejected here. |
 | `parallelism` | mapping `{ tensor, pipeline }` | omitted | Descriptive tensor/pipeline geometry. Validation-only: no `#SBATCH`/`srun` flag is emitted. See [`x-slurm.parallelism`](#x-slurmparallelism). |
 
@@ -653,8 +655,10 @@ x-slurm:
   - Collection happens during batch teardown and is best-effort.
   - Collected payloads and `manifest.json` are written under the active job workspace's `artifacts/` directory. For ordinary runs that is `<runtime-root>/<job-id>/artifacts`; for resume-aware attempts it is `<runtime-root>/<job-id>/attempts/<attempt>/artifacts`.
   - `hpc-compose artifacts --bundle <name>` exports only the selected bundle or bundles.
-  - `hpc-compose artifacts --tarball` also writes one `<bundle>.tar.gz` archive per exported bundle.
-  - Export writes per-bundle provenance metadata under `<export_dir>/_hpc-compose/bundles/<bundle>.json`.
+  - `hpc-compose artifacts --tarball` also writes one `<bundle>.tar.gz` archive per exported bundle (preserving symlinks without dereferencing) and records `tarball_sha256` in provenance.
+  - Export writes per-bundle provenance metadata under `<export_dir>/_hpc-compose/bundles/<bundle>.json` and a standard `sha256sum -c` checksum sidecar under `<export_dir>/_hpc-compose/bundles/<bundle>.sha256` (with paths relative to `<export_dir>`).
+  - `digests` (boolean, default `false`) opts into compute-node SHA-256 hashing of regular collected files during teardown into `manifest.json` (`file_digests`, manifest schema v4). When present, `hpc-compose artifacts` cross-verifies exported file digests against the compute-node digests and fails before publishing on any mismatch or missing expected file.
+  - `digest_timeout_seconds` (positive integer, default `60`) bounds total compute-node teardown hashing time; if the budget expires, remaining files are recorded as `null` with a warning rather than aborting teardown.
 
 ### `x-slurm.resume`
 
@@ -1413,7 +1417,7 @@ These keys are rejected with explicit messages:
 
 Any other unknown key at the service level is also rejected.
 
-Separately, `services.<name>.x-slurm.partition`, `.qos`, and `.account` are rejected — not for Compose-compatibility reasons, but because a single hpc-compose allocation runs in one partition/account/qos and these cannot be routed per service. Set them at the top-level [`x-slurm`](#x-slurm), or see [Heterogeneous Jobs](roadmap.md#heterogeneous-jobs) for the planned mechanism to route components to different partitions.
+Separately, `services.<name>.x-slurm.partition`, `.qos`, and `.account` are rejected — not for Compose-compatibility reasons, but because a single hpc-compose allocation runs in one partition/account/qos and these cannot be routed per service. Set them at the top-level [`x-slurm`](#x-slurm), or see [Heterogeneous Jobs](roadmap.md#heterogeneous-jobs) for why heterogeneous allocations are currently out of scope.
 
 ## Related Docs
 

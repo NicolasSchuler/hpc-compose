@@ -1094,6 +1094,14 @@ pub enum Commands {
             help = "Tracked Slurm job id to inspect instead of the latest recorded submission"
         )]
         job_id: Option<String>,
+        #[arg(
+            long,
+            value_name = "DIR",
+            conflicts_with = "remote",
+            help_heading = TARGET_HEADING,
+            help = "Read-only unpacked archive directory to inspect offline"
+        )]
+        archive_root: Option<PathBuf>,
         #[command(flatten)]
         remote: RemoteArgs,
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
@@ -1139,6 +1147,14 @@ pub enum Commands {
             help = "Tracked Slurm job id to inspect instead of the latest recorded submission"
         )]
         job_id: Option<String>,
+        #[arg(
+            long,
+            value_name = "DIR",
+            conflicts_with = "remote",
+            help_heading = TARGET_HEADING,
+            help = "Read-only unpacked archive directory to inspect offline"
+        )]
+        archive_root: Option<PathBuf>,
         #[command(flatten)]
         remote: RemoteArgs,
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
@@ -1148,6 +1164,11 @@ pub enum Commands {
             help = "Include on-demand sacct accounting rollups for completed or visible Slurm jobs"
         )]
         accounting: bool,
+        #[arg(
+            long,
+            help = "Include run-level telemetry rollups and host hardware facts"
+        )]
+        summary: bool,
         #[arg(
             long,
             value_name = "PATH",
@@ -1232,6 +1253,16 @@ pub enum Commands {
         job_id: Option<String>,
         #[arg(
             long,
+            value_name = "DIR",
+            conflicts_with = "remote",
+            help_heading = TARGET_HEADING,
+            help = "Read-only unpacked archive directory to inspect offline"
+        )]
+        archive_root: Option<PathBuf>,
+        #[command(flatten)]
+        remote: RemoteArgs,
+        #[arg(
+            long,
             requires = "against_spec",
             help = "Exit non-zero when --against-spec finds any change (scripted pre-submit gate)"
         )]
@@ -1285,6 +1316,8 @@ pub enum Commands {
             help = "Tracked Slurm job id to export instead of the latest recorded submission"
         )]
         job_id: Option<String>,
+        #[command(flatten)]
+        remote: RemoteArgs,
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
         #[arg(
@@ -1316,6 +1349,15 @@ pub enum Commands {
             help = "Local destination directory shown in the rsync command (default: .)"
         )]
         into: Option<PathBuf>,
+        #[arg(
+            long,
+            help = "Target the exported artifact directory (populated by `artifacts`, including tarballs and .sha256 checksums) instead of the raw job payload"
+        )]
+        exported: bool,
+        #[arg(long = "ssh-host-override", hide = true)]
+        ssh_host_override: Option<String>,
+        #[arg(long = "ssh-opts-override", hide = true, allow_hyphen_values = true)]
+        ssh_opts_override: Option<String>,
         #[command(flatten)]
         remote: RemoteArgs,
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
@@ -1335,6 +1377,14 @@ pub enum Commands {
             help = "Tracked Slurm job id to read instead of the latest recorded submission"
         )]
         job_id: Option<String>,
+        #[arg(
+            long,
+            value_name = "DIR",
+            conflicts_with_all = ["remote", "follow", "tmux"],
+            help_heading = TARGET_HEADING,
+            help = "Read-only unpacked archive directory to inspect offline"
+        )]
+        archive_root: Option<PathBuf>,
         #[arg(
             value_name = "SERVICE",
             help = "Service name whose log should be printed (same as --service)"
@@ -1413,6 +1463,14 @@ pub enum Commands {
             help = "Tracked Slurm job id to inspect instead of the latest recorded submission"
         )]
         job_id: Option<String>,
+        #[arg(
+            long,
+            value_name = "DIR",
+            conflicts_with = "remote",
+            help_heading = TARGET_HEADING,
+            help = "Read-only unpacked archive directory to inspect offline"
+        )]
+        archive_root: Option<PathBuf>,
         #[command(flatten)]
         remote: RemoteArgs,
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
@@ -1616,6 +1674,11 @@ pub enum Commands {
         #[command(flatten)]
         remote: RemoteArgs,
         #[arg(
+            long,
+            help = "Request graceful in-allocation shutdown via the job's shared control file so cleanup, artifacts, and stage-out finish before exit"
+        )]
+        graceful: bool,
+        #[arg(
             short = 'y',
             long,
             help = "Confirm without prompting. An explicit --job-id that matches a tracked submission skips the prompt; the prompt appears when targeting the latest tracked job or a job id with no tracked metadata"
@@ -1655,6 +1718,11 @@ pub enum Commands {
             help = "Skip auto-exporting tracked artifacts to x-slurm.artifacts.export_dir before reaping runtime state"
         )]
         no_export: bool,
+        #[arg(
+            long,
+            help = "Request graceful in-allocation shutdown via the job's shared control file so cleanup and artifact collection finish before auto-export and metadata removal"
+        )]
+        graceful: bool,
         #[arg(
             short = 'y',
             long,
@@ -1812,18 +1880,43 @@ pub enum Commands {
     },
     #[command(
         display_order = 125,
-        about = "Open an interactive shell in a Slurm container",
-        long_about = "Launch a thin direct srun --pty wrapper around a Pyxis container image. Defaults to bash -l inside the container.",
+        about = "Open an interactive shell in a Slurm container or alongside a running service",
+        long_about = "Launch an interactive srun --pty shell either in a standalone container image (--image) or as an honest sibling srun --jobid=<id> --overlap step alongside a tracked running service (--service, reusing the service's prepared image, mounts, environment, workdir, and compute node without claiming to attach to the live process namespace). Defaults to bash -l.",
         after_help = SHELL_HELP
     )]
     Shell {
         #[arg(
             long,
             value_name = "IMAGE",
-            required = true,
-            help = "Container image to run interactively"
+            conflicts_with = "service",
+            required_unless_present = "service",
+            help = "Container image to run interactively in a standalone srun step"
         )]
-        image: String,
+        image: Option<String>,
+        #[arg(
+            long,
+            value_name = "SERVICE",
+            conflicts_with = "image",
+            required_unless_present = "image",
+            help = "Tracked running service to launch an interactive sibling srun step alongside"
+        )]
+        service: Option<String>,
+        #[arg(
+            long,
+            value_name = "JOB_ID",
+            requires = "service",
+            help_heading = TARGET_HEADING,
+            help = "Tracked Slurm job id to join with --service instead of the latest recorded submission"
+        )]
+        job_id: Option<String>,
+        #[arg(
+            value_name = "COMMAND",
+            num_args = 0..,
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            help = "Optional command to run after --; defaults to bash -l"
+        )]
+        command: Vec<String>,
         #[arg(long, value_name = "NAME", help = "Settings resource profile to apply")]
         resources: Option<String>,
         #[arg(long, value_name = "TIME", help = "Slurm time limit")]
@@ -1850,6 +1943,38 @@ pub enum Commands {
             help = "Path to the srun executable"
         )]
         srun_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "squeue",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the squeue executable"
+        )]
+        squeue_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "sacct",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the sacct executable"
+        )]
+        sacct_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "apptainer",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the apptainer executable"
+        )]
+        apptainer_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "singularity",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the singularity executable"
+        )]
+        singularity_bin: String,
     },
     #[command(
         display_order = 126,
@@ -2114,6 +2239,8 @@ pub enum Commands {
             help = "Run the port-forward in the foreground (Ctrl-C to stop) instead of printing the command"
         )]
         open: bool,
+        #[command(flatten)]
+        remote: RemoteArgs,
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
         #[arg(

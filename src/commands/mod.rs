@@ -267,11 +267,30 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         Commands::Test { .. } => Some("test launches and submissions"),
         Commands::Dev { .. } => Some("development launches"),
         Commands::Alloc { .. } => Some("Slurm allocation"),
-        Commands::Status { .. } => Some("Slurm scheduler status queries"),
-        Commands::Stats { .. } => Some("Slurm scheduler/accounting statistics queries"),
-        Commands::Diff { against_spec, .. } => {
-            (!*against_spec).then_some("tracked-job scheduler comparison queries")
+        Commands::Status { archive_root, .. } => archive_root
+            .is_none()
+            .then_some("Slurm scheduler status queries"),
+        Commands::Stats { archive_root, .. } => archive_root
+            .is_none()
+            .then_some("Slurm scheduler/accounting statistics queries"),
+        Commands::Diff {
+            against_spec,
+            archive_root,
+            remote,
+            ..
+        } => {
+            if remote.remote.is_some() {
+                Some("remote follow-up over SSH")
+            } else if !*against_spec && archive_root.is_none() {
+                Some("tracked-job scheduler comparison queries")
+            } else {
+                None
+            }
         }
+        Commands::Artifacts { remote, .. } => remote
+            .remote
+            .is_some()
+            .then_some("remote follow-up over SSH"),
         Commands::Pull { remote, .. } => remote
             .remote
             .is_some()
@@ -280,7 +299,9 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
             .remote
             .is_some()
             .then_some("remote follow-up over SSH"),
-        Commands::Ps { .. } => Some("Slurm scheduler process-state queries"),
+        Commands::Ps { archive_root, .. } => archive_root
+            .is_none()
+            .then_some("Slurm scheduler process-state queries"),
         Commands::Watch { remote, .. } if remote.remote.is_some() => {
             Some("remote follow-up over SSH")
         }
@@ -313,7 +334,6 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         | Commands::Schema { .. }
         | Commands::Plan { .. }
         | Commands::MetricsProbe { .. }
-        | Commands::Artifacts { .. }
         | Commands::Cache { .. }
         | Commands::Jobs { .. }
         | Commands::Clean { .. }
@@ -908,6 +928,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
         }
         Commands::Status {
             job_id,
+            archive_root,
             remote,
             format,
             array,
@@ -928,14 +949,24 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             ) {
                 result
             } else {
-                runtime::status(context, job_id, format, array, verify, options.quiet)
+                runtime::status(
+                    context,
+                    job_id,
+                    archive_root,
+                    format,
+                    array,
+                    verify,
+                    options.quiet,
+                )
             }
         }
         Commands::Stats {
             job_id,
+            archive_root,
             remote,
             format,
             accounting,
+            summary,
             sstat_bin,
             squeue_bin,
             sacct_bin,
@@ -957,7 +988,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             ) {
                 result
             } else {
-                runtime::stats(context, job_id, format, accounting)
+                runtime::stats(context, job_id, archive_root, format, accounting, summary)
             }
         }
         Commands::MetricsProbe {
@@ -971,6 +1002,8 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             jobs,
             against_spec,
             job_id,
+            archive_root,
+            remote,
             fail_on_change,
             format,
             matrix_format,
@@ -983,30 +1016,44 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
             )?;
             let format = format.or(matrix_format);
+            if let Some(remote_flag) = remote.remote.as_deref() {
+                if against_spec {
+                    let format = pairwise_diff_format(format, true)?;
+                    return runtime::remote_diff_against_spec(
+                        &context,
+                        remote_flag,
+                        job_id,
+                        fail_on_change,
+                        format,
+                        options.quiet,
+                    );
+                }
+                if jobs.is_empty() {
+                    let _ = pairwise_diff_format(format, false)?;
+                }
+                return runtime::remote_followup(
+                    &context,
+                    remote_flag,
+                    runtime::FollowupAdjustments::default(),
+                    options.quiet,
+                );
+            }
             if !jobs.is_empty() {
-                return runtime::diff_matrix(context, jobs, format);
+                return runtime::diff_matrix(context, jobs, archive_root, format);
             }
             let format = pairwise_diff_format(format, against_spec)?;
             if against_spec {
-                runtime::diff_against_spec(context, job_id, fail_on_change, format)
+                runtime::diff_against_spec(context, job_id, archive_root, fail_on_change, format)
             } else {
-                runtime::diff(context, job_id_1, job_id_2, format)
+                runtime::diff(context, job_id_1, job_id_2, archive_root, format)
             }
         }
         Commands::Artifacts {
             job_id,
+            remote,
             format,
             bundles,
             tarball,
-        } => {
-            let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
-            runtime::artifacts(context, job_id, format, bundles, tarball, options.quiet)
-        }
-        Commands::Pull {
-            job_id,
-            into,
-            remote,
-            format,
         } => {
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             if let Some(result) = runtime::maybe_remote_followup(
@@ -1017,11 +1064,52 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             ) {
                 result
             } else {
-                runtime::pull(context, job_id, into, format)
+                runtime::artifacts(context, job_id, format, bundles, tarball, options.quiet)
+            }
+        }
+        Commands::Pull {
+            job_id,
+            into,
+            exported,
+            ssh_host_override,
+            ssh_opts_override,
+            remote,
+            format,
+        } => {
+            let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
+            if let Some(remote_flag) = remote.remote.as_deref() {
+                let target = runtime::RemoteFollowupTarget::resolve(&context, remote_flag)?;
+                let ssh_opts =
+                    runtime::ssh_opts_string_with_extra(&runtime::effective_remote_ssh_opts());
+                runtime::remote_followup_to(
+                    &context,
+                    &target,
+                    runtime::FollowupAdjustments {
+                        extra_args: vec![
+                            "--ssh-host-override".to_string(),
+                            target.host().to_string(),
+                            "--ssh-opts-override".to_string(),
+                            ssh_opts,
+                        ],
+                        ..runtime::FollowupAdjustments::default()
+                    },
+                    options.quiet,
+                )
+            } else {
+                runtime::pull(
+                    context,
+                    job_id,
+                    into,
+                    exported,
+                    ssh_host_override,
+                    ssh_opts_override,
+                    format,
+                )
             }
         }
         Commands::Logs {
             job_id,
+            archive_root,
             service_name,
             service,
             follow,
@@ -1047,6 +1135,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 runtime::logs(
                     context,
                     job_id,
+                    archive_root,
                     service,
                     follow,
                     lines,
@@ -1063,6 +1152,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
         }
         Commands::Ps {
             job_id,
+            archive_root,
             remote,
             format,
             squeue_bin,
@@ -1081,7 +1171,13 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             ) {
                 result
             } else {
-                runtime::ps(context, job_id, format, detail_enabled(options))
+                runtime::ps(
+                    context,
+                    job_id,
+                    archive_root,
+                    format,
+                    detail_enabled(options),
+                )
             }
         }
         Commands::Watch {
@@ -1171,6 +1267,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     job_id,
                     scancel_bin,
                     remote,
+                    graceful,
                     yes,
                     format,
                 } => (
@@ -1178,7 +1275,10 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     job_id,
                     scancel_bin,
                     remote,
-                    runtime::TeardownOptions::default(),
+                    runtime::TeardownOptions {
+                        graceful,
+                        ..runtime::TeardownOptions::default()
+                    },
                     yes,
                     format,
                 ),
@@ -1188,6 +1288,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     remote,
                     purge_cache,
                     no_export,
+                    graceful,
                     yes,
                     format,
                 } => (
@@ -1198,6 +1299,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     runtime::TeardownOptions {
                         purge_cache,
                         no_export,
+                        graceful,
                     },
                     yes,
                     format,
@@ -1383,6 +1485,9 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
         }
         Commands::Shell {
             image,
+            service,
+            job_id,
+            command,
             resources,
             time,
             mem,
@@ -1391,11 +1496,46 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             partition,
             env,
             srun_bin,
+            squeue_bin,
+            sacct_bin,
+            apptainer_bin,
+            singularity_bin,
         } => {
+            if let Some(service_name) = service {
+                if resources.is_some()
+                    || time.is_some()
+                    || mem.is_some()
+                    || cpus_per_task.is_some()
+                    || gpus.is_some()
+                    || partition.is_some()
+                {
+                    return usage_error(
+                        "shell --service joins an existing Slurm allocation and cannot be combined with allocation resource flags (--resources, --time, --mem, --cpus-per-task, --gpus, --partition)",
+                    );
+                }
+                let context = resolve_ctx(
+                    options,
+                    file,
+                    &[
+                        ("--srun-bin", &srun_bin),
+                        ("--squeue-bin", &squeue_bin),
+                        ("--sacct-bin", &sacct_bin),
+                        ("--apptainer-bin", &apptainer_bin),
+                        ("--singularity-bin", &singularity_bin),
+                    ],
+                )?;
+                return runtime::shell_service(context, service_name, job_id, command, env);
+            }
+            let image = image.ok_or_else(|| {
+                hpc_compose::exit::UsageError::new(
+                    "shell requires either --image <IMAGE> or --service <SERVICE>",
+                )
+            })?;
             let context = resolve_ctx(options, None, &[("--srun-bin", &srun_bin)])?;
             runtime::shell(
                 context,
                 image,
+                command,
                 runtime::ResourceCliOptions {
                     resources,
                     time,
@@ -1646,6 +1786,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             port,
             local_port,
             open,
+            remote,
             format,
             squeue_bin,
             sacct_bin,
@@ -1655,17 +1796,24 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 file,
                 &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
             )?;
-            runtime::reach(
-                context,
-                service,
-                job_id,
-                runtime::ReachPorts {
-                    remote: port,
-                    local: local_port,
-                },
-                open,
-                format,
-            )
+            let ports = runtime::ReachPorts {
+                remote: port,
+                local: local_port,
+            };
+            if let Some(remote_flag) = remote.remote.as_deref() {
+                runtime::remote_reach(
+                    &context,
+                    remote_flag,
+                    service,
+                    job_id,
+                    ports,
+                    open,
+                    format,
+                    options.quiet,
+                )
+            } else {
+                runtime::reach(context, service, job_id, ports, open, format)
+            }
         }
         Commands::Completions { shell } => completions::completions(shell),
     }

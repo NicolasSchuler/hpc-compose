@@ -25,6 +25,12 @@
         "null"
       ]
     },
+    "loopback_warning": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "remote_port": {
       "type": "integer",
       "format": "uint16",

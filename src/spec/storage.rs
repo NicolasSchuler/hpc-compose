@@ -221,6 +221,9 @@ pub enum ArtifactCollectPolicy {
     OnFailure,
 }
 
+/// Default compute-node teardown SHA-256 digest budget in seconds.
+pub(super) const DEFAULT_ARTIFACT_DIGEST_TIMEOUT_SECONDS: u64 = 60;
+
 /// Top-level `x-slurm.artifacts` configuration.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -234,6 +237,10 @@ pub struct ArtifactsConfig {
     pub paths: Vec<String>,
     #[serde(default)]
     pub bundles: BTreeMap<String, ArtifactBundleSpec>,
+    #[serde(default)]
+    pub digests: bool,
+    #[serde(default)]
+    pub digest_timeout_seconds: Option<u64>,
 }
 
 /// Top-level `x-slurm.resume` configuration.
@@ -417,6 +424,9 @@ impl ArtifactsConfig {
             for path in &bundle.paths {
                 validate_artifact_path(path)?;
             }
+        }
+        if let Some(0) = self.digest_timeout_seconds {
+            bail!("x-slurm.artifacts.digest_timeout_seconds must be at least 1");
         }
         Ok(())
     }

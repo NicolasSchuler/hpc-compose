@@ -30,8 +30,8 @@ use hpc_compose::planner::{ExecutionSpec, apply_resource_profile_defaults};
 use hpc_compose::preflight::Options as PreflightOptions;
 use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
 use hpc_compose::render::{
-    RenderOptions, RenderTarget, render_local_script_with_options, render_script_for_target,
-    render_script_with_options,
+    RenderOptions, RenderTarget, SiblingShellRequest, build_sibling_shell_step_args,
+    render_local_script_with_options, render_script_for_target, render_script_with_options,
 };
 use hpc_compose::runtime_plan::RuntimePlan;
 use hpc_compose::spec::RuntimeConfig;
@@ -746,6 +746,7 @@ pub(crate) fn run_ephemeral(
 pub(crate) fn shell(
     context: ResolvedContext,
     image: String,
+    command_override: Vec<String>,
     resource_options: ResourceCliOptions,
 ) -> Result<()> {
     if image.trim().is_empty() {
@@ -777,12 +778,139 @@ pub(crate) fn shell(
             env_map.keys().cloned().collect::<Vec<_>>().join(",")
         ));
     }
-    args.push("bash".to_string());
-    args.push("-l".to_string());
+    if command_override.is_empty() {
+        args.push("bash".to_string());
+        args.push("-l".to_string());
+    } else {
+        args.extend(command_override);
+    }
 
     let mut command = Command::new(&context.binaries.srun.value);
     command.args(&args);
     for (key, value) in env_map {
+        command.env(key, value);
+    }
+    let status = command
+        .status()
+        .with_context(|| format!("failed to execute '{}'", context.binaries.srun.value))?;
+    if !status.success() {
+        if let Some(code) = status.code() {
+            return Err(crate::exit::ExitCodeError(code).into());
+        }
+        bail!("srun failed with status {status}");
+    }
+    Ok(())
+}
+
+/// Launches an interactive sibling `srun --jobid=<id> --overlap --pty` step
+/// alongside a tracked running service using its exact runtime image, mounts,
+/// environment, working directory, and compute node.
+pub(crate) fn shell_service(
+    context: ResolvedContext,
+    service_name: String,
+    job_id: Option<String>,
+    command_override: Vec<String>,
+    extra_env: Vec<String>,
+) -> Result<()> {
+    let record = super::resolve_tracked_record(&context, job_id.as_deref())?
+        .with_context(|| super::tracked_job_hint(job_id.as_deref()))?;
+    if record.backend == SubmissionBackend::Local {
+        bail!(
+            "shell --service requires a Slurm job allocation; job '{}' was launched with --local",
+            record.job_id
+        );
+    }
+
+    let plan = load::load_runtime_plan(
+        load::LoadRequest::from_context(&context).with_path(&record.compose_file),
+    )?;
+    let Some(service) = plan
+        .ordered_services
+        .iter()
+        .find(|candidate| candidate.name == service_name)
+    else {
+        let candidates = plan
+            .ordered_services
+            .iter()
+            .map(|candidate| candidate.name.as_str())
+            .collect::<Vec<_>>();
+        bail!(
+            "{}",
+            crate::suggest::unknown_name_in(
+                "service",
+                &service_name,
+                &record.compose_file.display().to_string(),
+                &candidates
+            )
+        );
+    };
+
+    let scheduler_options = SchedulerOptions {
+        squeue_bin: context.binaries.squeue.value.clone(),
+        sacct_bin: context.binaries.sacct.value.clone(),
+    };
+    let snapshot = build_status_snapshot(
+        &record.compose_file,
+        Some(&record.job_id),
+        &scheduler_options,
+    )?;
+    if snapshot.scheduler.terminal {
+        bail!(
+            "job {} is no longer running (state: {}); cannot launch a sibling shell step",
+            record.job_id,
+            snapshot.scheduler.state
+        );
+    }
+
+    let compute_node = snapshot
+        .services
+        .iter()
+        .find(|row| row.service_name == service_name)
+        .and_then(|row| row.nodelist.as_deref())
+        .and_then(|nodes| {
+            nodes
+                .split([',', ' '])
+                .find(|token| !token.trim().is_empty())
+        })
+        .map(str::to_string);
+
+    let extra_env_map = parse_env_entries(&extra_env)?;
+    let compose_dir = record
+        .compose_file
+        .parent()
+        .unwrap_or_else(|| Path::new("."));
+    let job_runtime_host_dir = hpc_compose::job::runtime_job_root_for_record(&record);
+    let render_options = RenderOptions {
+        apptainer_bin: context.binaries.apptainer.value.clone(),
+        singularity_bin: context.binaries.singularity.value.clone(),
+        huggingface_cli_bin: context.huggingface_cli_bin.clone(),
+        cluster_profile: None,
+        runtime_root: None,
+        annotate: false,
+    };
+    let invocation = build_sibling_shell_step_args(&SiblingShellRequest {
+        job_id: &record.job_id,
+        compute_node: compute_node.as_deref(),
+        service,
+        runtime: &plan.runtime,
+        compose_dir,
+        job_runtime_host_dir: &job_runtime_host_dir,
+        resume_host_dir: record.resume_dir.as_deref(),
+        options: &render_options,
+        allocation_gpu_requested: plan.slurm.requests_gpu(),
+        command: &command_override,
+        extra_env: &extra_env_map,
+    });
+
+    let node_label = compute_node.as_deref().unwrap_or("allocation node");
+    eprintln!(
+        "launching interactive sibling srun step alongside service '{service_name}' on {node_label} (job {}; does not attach to the live process namespace)",
+        record.job_id
+    );
+
+    let mut command = Command::new(&context.binaries.srun.value);
+    command.args(&invocation.args);
+    for (key, value) in &invocation.env {
         command.env(key, value);
     }
     let status = command

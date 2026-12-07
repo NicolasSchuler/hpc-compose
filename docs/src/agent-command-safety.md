@@ -42,25 +42,25 @@ Global `--offline` removes network/SSH and scheduler effects, but it does not ma
 | Command path | Base tier | Base effects | Flag-sensitive overrides |
 | --- | --- | --- | --- |
 | `hpc-compose alloc` | `explicit-quota` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `polls`, `sensitive-output` | — |
-| `hpc-compose artifacts` | `scoped-local-mutation` | `local-read`, `local-write` | — |
+| `hpc-compose artifacts` | `scoped-local-mutation` | `local-read`, `local-write` | `--remote`: tier `explicit-runtime-or-external-mutation`, adds `network-or-ssh` |
 | `hpc-compose cache` | `automatic-read-only` | None | — |
 | `hpc-compose cache inspect` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose cache list` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose cache prune` | `explicit-destructive` | `local-read`, `local-write`, `local-delete` | `--dry-run`: tier `automatic-read-only`, removes `local-write`, `local-delete` |
-| `hpc-compose cancel` | `explicit-destructive` | `local-read`, `scheduler-cancel` | `--remote`: adds `network-or-ssh` |
+| `hpc-compose cancel` | `explicit-destructive` | `local-read`, `scheduler-cancel` | `--graceful`: adds `local-write`, removes `scheduler-cancel`<br>`--remote`: adds `network-or-ssh` |
 | `hpc-compose clean` | `explicit-destructive` | `local-read`, `local-write`, `local-delete` | `--dry-run`: tier `automatic-read-only`, removes `local-write`, `local-delete` |
 | `hpc-compose completions` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose config` | `automatic-read-only` | `local-read` | `--show-values`: adds `sensitive-output` |
 | `hpc-compose context` | `automatic-read-only` | `local-read` | `--show-values`: adds `sensitive-output` |
 | `hpc-compose debug` | `automatic-read-only` | `local-read`, `scheduler-read`, `sensitive-output` | `--remote`: adds `network-or-ssh` |
 | `hpc-compose dev` | `explicit-runtime-or-external-mutation` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `polls`, `sensitive-output` | — |
-| `hpc-compose diff` | `automatic-read-only` | `local-read`, `scheduler-read` | — |
+| `hpc-compose diff` | `automatic-read-only` | `local-read`, `scheduler-read` | `--remote`: adds `network-or-ssh` |
 | `hpc-compose doctor` | `automatic-read-only` | `local-read`, `scheduler-read` | — |
 | `hpc-compose doctor cluster-report` | `scoped-local-mutation` | `local-read`, `local-write`, `scheduler-read` | — |
 | `hpc-compose doctor fabric-smoke` | `automatic-read-only` | `local-read`, `sensitive-output` | `--script-out`: tier `scoped-local-mutation`, adds `local-write`<br>`--submit`: tier `explicit-quota`, adds `local-write`, `executes-user-code`, `scheduler-read`, `scheduler-submit`, `polls` |
 | `hpc-compose doctor mpi-smoke` | `automatic-read-only` | `local-read`, `sensitive-output` | `--script-out`: tier `scoped-local-mutation`, adds `local-write`<br>`--submit`: tier `explicit-quota`, adds `local-write`, `executes-user-code`, `scheduler-read`, `scheduler-submit`, `polls` |
 | `hpc-compose doctor readiness` | `automatic-read-only` | `local-read` | `--run`: tier `explicit-runtime-or-external-mutation`, adds `executes-user-code`, `network-or-ssh` |
-| `hpc-compose down` | `explicit-destructive` | `local-read`, `local-write`, `local-delete`, `scheduler-cancel` | `--remote`: adds `network-or-ssh` |
+| `hpc-compose down` | `explicit-destructive` | `local-read`, `local-write`, `local-delete`, `scheduler-cancel` | `--graceful`: removes `scheduler-cancel`<br>`--remote`: adds `network-or-ssh` |
 | `hpc-compose explain` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose inspect` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose jobs` | `automatic-read-only` | `local-read` | — |
@@ -74,11 +74,11 @@ Global `--offline` removes network/SSH and scheduler effects, but it does not ma
 | `hpc-compose prepare` | `explicit-runtime-or-external-mutation` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `sensitive-output` | — |
 | `hpc-compose ps` | `automatic-read-only` | `local-read`, `scheduler-read` | `--remote`: adds `network-or-ssh` |
 | `hpc-compose pull` | `automatic-read-only` | `local-read`, `sensitive-output` | `--remote`: adds `network-or-ssh` |
-| `hpc-compose reach` | `automatic-read-only` | `local-read`, `scheduler-read`, `sensitive-output` | `--open`: tier `explicit-runtime-or-external-mutation`, adds `network-or-ssh`, `polls` |
+| `hpc-compose reach` | `automatic-read-only` | `local-read`, `scheduler-read`, `sensitive-output` | `--open`: tier `explicit-runtime-or-external-mutation`, adds `network-or-ssh`, `polls`<br>`--remote`: adds `network-or-ssh` |
 | `hpc-compose render` | `automatic-read-only` | `local-read`, `sensitive-output` | `--output`: tier `scoped-local-mutation`, adds `local-write` |
 | `hpc-compose run` | `explicit-quota` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `polls`, `sensitive-output` | `--local`: tier `explicit-runtime-or-external-mutation`, removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel`<br>`--script-out`: tier `scoped-local-mutation`, adds `local-write` |
 | `hpc-compose schema` | `automatic-read-only` | `local-read` | — |
-| `hpc-compose shell` | `explicit-quota` | `executes-user-code`, `scheduler-submit`, `polls`, `sensitive-output` | — |
+| `hpc-compose shell` | `explicit-quota` | `local-read`, `executes-user-code`, `scheduler-read`, `scheduler-submit`, `polls`, `sensitive-output` | — |
 | `hpc-compose stats` | `automatic-read-only` | `local-read`, `scheduler-read` | `--remote`: adds `network-or-ssh` |
 | `hpc-compose status` | `automatic-read-only` | `local-read`, `scheduler-read` | `--remote`: adds `network-or-ssh` |
 | `hpc-compose test` | `explicit-runtime-or-external-mutation` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `polls`, `sensitive-output` | `--submit`: tier `explicit-quota`, adds `scheduler-read`, `scheduler-submit`<br>`--preemption`: tier `explicit-destructive`, adds `scheduler-read`, `scheduler-submit`, `scheduler-cancel` |

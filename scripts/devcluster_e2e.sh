@@ -77,14 +77,32 @@ else
 fi
 
 inctr() { "$engine" exec "$container" "$@"; }
+inctr_i() { "$engine" exec -i "$container" "$@"; }
+# Resolve a tracked job's runtime root dynamically from `status --format json`
+# (`log_dir` is `<job-root>/logs`), avoiding hard-coded repo runtime paths.
+tracked_job_root() {
+  local rel="$1" jobid="$2" status_json
+  status_json="$(inctr hpc-compose status -f "$rel" --job-id "$jobid" --format json 2>/dev/null)" \
+    || return 1
+  python3 - "$status_json" <<'PY'
+import json, pathlib, sys
+data = json.loads(sys.argv[1])
+log_dir = data.get("log_dir") or ""
+if not log_dir:
+    sys.exit(1)
+print(pathlib.Path(log_dir).parent)
+PY
+}
 
 # Job ids submitted with --detach by the dedicated blocks below. The EXIT trap
 # scancels any still around so a mid-run failure can't leave the single node busy
 # (a leaked `sleep 300` would otherwise time out every later run at the idle gate).
 detached_jobids=()
 # Job ids captured from the generic loop for post-loop deep-checks: artifacts
-# (pull/artifacts) and hello (read-side reader pack).
+# (pull/artifacts), multi-service (complete_on/host.json/metrics/summary), and
+# hello (read-side reader pack).
 artifacts_jobid=""
+multi_jobid=""
 hello_jobid=""
 
 # Submit SPEC ($1) with `up --detach`, assert a real sbatch submission, register
@@ -179,7 +197,7 @@ trap finish EXIT
 note "Waiting for the node to register idle"
 idle=0
 for _ in $(seq 1 90); do
-  if inctr sinfo -h -o '%T' 2>/dev/null | grep -q '^idle'; then
+  if grep -q '^idle' < <(inctr sinfo -h -o '%T' 2>/dev/null); then
     idle=1
     break
   fi
@@ -237,10 +255,11 @@ for spec_path in "${spec_paths[@]}"; do
   # Capture ids the post-loop deep-checks reuse.
   case "$spec" in
     artifacts.yaml) artifacts_jobid="$jobid" ;;
+    multi-service.yaml) multi_jobid="$jobid" ;;
     hello.yaml) hello_jobid="$jobid" ;;
   esac
 
-  grep -q "final state: $expect_state" "$out" \
+  grep -Eq "final state:[[:space:]]+$expect_state" "$out" \
     || fail "watch did not report $expect_state for job $jobid"
 
   # Authoritative terminal state straight from accounting, not just the watcher.
@@ -260,26 +279,26 @@ for spec_path in "${spec_paths[@]}"; do
   pass "sacct: $state, ExitCode $exitcode"
 
   logs="$(inctr hpc-compose logs -f "$rel" --job-id "$jobid" 2>&1 || true)"
-  printf '%s' "$logs" | grep -qF "$expect_log" \
+  grep -qF "$expect_log" <<< "$logs" \
     || fail "expected log output not found for $spec: '$expect_log'"
   pass "logs contain expected output"
 
   status_out="$(inctr hpc-compose status -f "$rel" --job-id "$jobid" 2>&1)" \
     || fail "status command failed for job $jobid"
-  printf '%s' "$status_out" | grep -q "$expect_state" \
+  grep -q "$expect_state" <<< "$status_out" \
     || fail "status did not report $expect_state for job $jobid"
   pass "status renders terminal state"
 
   ps_out="$(inctr hpc-compose ps -f "$rel" --job-id "$jobid" --format json 2>&1)" \
     || fail "ps command failed for job $jobid"
-  printf '%s' "$ps_out" | grep -q '"services"' \
+  grep -q '"services"' <<< "$ps_out" \
     || fail "ps JSON did not include services for job $jobid"
   pass "ps renders service runtime state"
 
   # stats must not emit the sstat 'Invalid field requested: AllocTRES'
   # notice (AllocTRES is a sacct field, not an sstat one).
   stats_out="$(inctr hpc-compose stats -f "$rel" --job-id "$jobid" 2>&1 || true)"
-  if printf '%s' "$stats_out" | grep -qiE 'AllocTRES|Invalid field requested'; then
+  if grep -qiE 'AllocTRES|Invalid field requested' <<< "$stats_out"; then
     fail "stats/sstat emitted the AllocTRES field error for job $jobid"
   fi
   pass "stats renders without the sstat AllocTRES error"
@@ -288,9 +307,9 @@ for spec_path in "${spec_paths[@]}"; do
   # in `stats --format json` -- the tracked job id and the authoritative scheduler
   # terminal state -- not just an empty snapshot shell.
   stats_json="$(inctr hpc-compose stats -f "$rel" --job-id "$jobid" --format json 2>&1 || true)"
-  printf '%s' "$stats_json" | grep -q "\"job_id\": \"$jobid\"" \
+  grep -q "\"job_id\": \"$jobid\"" <<< "$stats_json" \
     || { printf '%s' "$stats_json" | sed 's/^/    | /' >&2; fail "stats --format json missing job_id $jobid"; }
-  printf '%s' "$stats_json" | grep -q "\"state\": \"$expect_state\"" \
+  grep -q "\"state\": \"$expect_state\"" <<< "$stats_json" \
     || { printf '%s' "$stats_json" | sed 's/^/    | /' >&2; fail "stats --format json did not report scheduler state $expect_state for job $jobid"; }
   pass "stats --format json reports real content (job_id + scheduler state $expect_state)"
 
@@ -324,12 +343,72 @@ if [[ -z "$files_n" || "$files_n" -lt 1 ]]; then
   printf '%s\n' "$pull_json" | sed 's/^/    | /' >&2
   fail "pull reported '${files_n:-?}' collected files (expected > 0) for job $artifacts_jobid"
 fi
-printf '%s' "$pull_json" | grep -q 'rsync ' \
+grep -q 'rsync ' <<< "$pull_json" \
   || fail "pull JSON missing a suggested rsync command for job $artifacts_jobid"
 pass "pull resolved a real manifest ($files_n files) and emitted an rsync line"
-inctr hpc-compose artifacts -f "$arts_rel" --job-id "$artifacts_jobid" >/dev/null 2>&1 \
-  || fail "artifacts export failed for job $artifacts_jobid"
-pass "artifacts exported the declared bundles"
+inctr hpc-compose artifacts -f "$arts_rel" --job-id "$artifacts_jobid" --tarball >/dev/null 2>&1 \
+  || fail "artifacts --tarball export failed for job $artifacts_jobid"
+inctr bash -lc 'cd /var/cache/hpc-compose/artifacts-export && sha256sum -c _hpc-compose/bundles/default.sha256 && sha256sum -c _hpc-compose/bundles/logs.sha256 && grep -qF "collected log line" bundles/logs/reports/run.log' >/dev/null 2>&1 \
+  || fail "artifacts sha256sum -c or named-bundle verification failed for job $artifacts_jobid"
+pass "artifacts exported bundles + tarballs, passed sha256sum -c, and populated named bundle logs"
+
+# --- 3a. multi-service complete_on, host.json, metrics & stats --summary ----
+note "Multi-service complete_on, host.json, and stats --summary deep-check"
+[[ -n "$multi_jobid" ]] || fail "multi-service.yaml did not run in the generic loop (no captured job id)"
+multi_rel=".tmp/devcluster-e2e/specs/multi-service.yaml"
+multi_job_root="$(tracked_job_root "$multi_rel" "$multi_jobid")" \
+  || fail "could not resolve tracked job root for multi-service job $multi_jobid"
+multi_py_out="$(inctr_i python3 - "$multi_job_root" <<'PY'
+import json, pathlib, sys
+
+root = pathlib.Path(sys.argv[1])
+host = json.loads((root / "host.json").read_text())
+assert host.get("kernel"), f"host.json missing kernel: {host}"
+assert host.get("slurm_version"), f"host.json missing slurm_version: {host}"
+
+state = json.loads((root / "state.json").read_text())
+assert state.get("job_status") == "COMPLETED", f"expected COMPLETED state.json: {state}"
+services = {svc["service_name"]: svc for svc in state.get("services", [])}
+server = services["server"]
+assert server.get("started_at") is not None, f"server missing started_at: {server}"
+assert server.get("ready_at") is not None and server["ready_at"] >= server["started_at"], (
+    f"server ready_at ({server.get('ready_at')}) < started_at ({server.get('started_at')})"
+)
+assert server.get("stop_reason") == "completed_trigger", f"expected completed_trigger stop_reason: {server}"
+assert server.get("first_failure_exit_code") is None, f"unexpected server first_failure: {server}"
+
+metrics_dir = root / "metrics"
+meta = json.loads((metrics_dir / "meta.json").read_text())
+assert meta.get("collectors"), f"metrics/meta.json missing collectors: {meta}"
+cpu_rows = [json.loads(line) for line in (metrics_dir / "cpu.jsonl").read_text().splitlines() if line.strip()]
+assert len(cpu_rows) >= 2, f"expected >=2 cpu.jsonl samples, got {len(cpu_rows)}"
+cov_rows = [json.loads(line) for line in (metrics_dir / "coverage.jsonl").read_text().splitlines() if line.strip()]
+assert len(cov_rows) >= 1, f"expected >=1 coverage.jsonl row, got {len(cov_rows)}"
+print("3a-ok")
+PY
+)" || fail "multi-service state/host/metrics inspection failed for job $multi_jobid"
+grep -q '^3a-ok$' <<< "$multi_py_out" \
+  || fail "multi-service container python check did not run (output: $multi_py_out)"
+pass "multi-service: host.json, ready_at, complete_on stop_reason, cpu.jsonl, coverage.jsonl verified"
+
+multi_summary_err="$(mktemp)"
+multi_summary_json="$(inctr hpc-compose stats -f "$multi_rel" --job-id "$multi_jobid" --summary --format json 2>"$multi_summary_err")" \
+  || { sed 's/^/    | /' "$multi_summary_err" >&2; rm -f "$multi_summary_err"; fail "stats --summary --format json failed for job $multi_jobid"; }
+rm -f "$multi_summary_err"
+python3 - "$multi_summary_json" <<'PY' || fail "stats --summary JSON assertions failed for job $multi_jobid"
+import json, sys
+
+data = json.loads(sys.argv[1])
+summary = data.get("summary") or {}
+host = data.get("host_facts") or {}
+assert host.get("kernel"), f"stats --summary missing host_facts.kernel: {host}"
+assert host.get("slurm_version"), f"stats --summary missing host_facts.slurm_version: {host}"
+obs = summary.get("observed_seconds")
+assert isinstance(obs, (int, float)) and obs > 0, f"expected observed_seconds > 0, got {summary}"
+cpu = summary.get("cpu_util_pct") or {}
+assert isinstance(cpu.get("mean"), (int, float)), f"expected numeric cpu_util_pct.mean, got {summary}"
+PY
+pass "multi-service: stats --summary reports numeric CPU utilization, observed_seconds > 0, and host_facts"
 
 # --- 3b. read-side smoke pack + restart-hook (reuse generic-loop job ids) ----
 # Cheap: drive the tracked-state readers against genuine teardown artifacts
@@ -339,7 +418,7 @@ note "Read-side smoke pack"
 hello_rel=".tmp/devcluster-e2e/specs/hello.yaml"
 inctr hpc-compose debug --job-id "$hello_jobid" -f "$hello_rel" >/dev/null 2>&1 \
   || fail "debug failed for job $hello_jobid"
-inctr hpc-compose jobs list 2>&1 | grep -qw "$hello_jobid" \
+grep -qw "$hello_jobid" < <(inctr hpc-compose jobs list 2>&1) \
   || fail "jobs list did not include tracked job $hello_jobid"
 inctr hpc-compose clean -f "$hello_rel" --all --dry-run >/dev/null 2>&1 \
   || fail "clean --all --dry-run failed"
@@ -352,9 +431,9 @@ pass "debug/jobs/clean render over a real run"
 note "metrics-probe (real capability probe)"
 probe_json="$(inctr hpc-compose metrics-probe --duration-seconds 1 --format json 2>&1)" \
   || fail "metrics-probe exited non-zero: $probe_json"
-printf '%s' "$probe_json" | grep -q '"perf_event_open"' \
+grep -q '"perf_event_open"' <<< "$probe_json" \
   || fail "metrics-probe JSON missing the perf_event_open capability block"
-printf '%s' "$probe_json" | grep -q '"schema_version"' \
+grep -q '"schema_version"' <<< "$probe_json" \
   || fail "metrics-probe JSON missing schema_version"
 pass "metrics-probe runs the real capability probe and emits structured JSON"
 
@@ -372,7 +451,7 @@ dry_out="$(mktemp)"
 if ! inctr hpc-compose up -f "$dry_rel" --dry-run >"$dry_out" 2>&1; then
   sed 's/^/    | /' "$dry_out" >&2; rm -f "$dry_out"; fail "up --dry-run exited nonzero"
 fi
-grep -q 'skipping sbatch submission' "$dry_out" \
+grep -Eq 'sbatch submission skipped|skipping sbatch submission' "$dry_out" \
   || { sed 's/^/    | /' "$dry_out" >&2; rm -f "$dry_out"; fail "dry-run did not report skipping submission"; }
 if grep -q 'Submitted batch job' "$dry_out"; then
   sed 's/^/    | /' "$dry_out" >&2; rm -f "$dry_out"; fail "dry-run reported an sbatch submission"
@@ -396,9 +475,9 @@ pass "dry-run rendered a valid sbatch for the spec"
 # JSON contract: a machine reader sees submitted=false, job_id=null, dry_run=true.
 dry_json="$(inctr hpc-compose up -f "$dry_rel" --dry-run --format json 2>&1)" \
   || fail "dry-run --format json failed"
-printf '%s' "$dry_json" | grep -q '"submitted": false' \
+grep -q '"submitted": false' <<< "$dry_json" \
   || { printf '%s' "$dry_json" | sed 's/^/    | /' >&2; fail "dry-run JSON missing submitted=false"; }
-printf '%s' "$dry_json" | grep -q '"job_id": null' \
+grep -q '"job_id": null' <<< "$dry_json" \
   || fail "dry-run JSON missing job_id=null"
 pass "dry-run JSON reports submitted=false, job_id=null"
 inctr rm -f "$rendered" >/dev/null 2>&1 || true
@@ -419,14 +498,14 @@ rm -f "$diff_out"
 [[ -n "$hello_jobid2" ]] || fail "diff: could not parse the second hello job id"
 diff_text="$(inctr hpc-compose diff "$hello_jobid" "$hello_jobid2" -f "$hello_rel" 2>&1)" \
   || fail "diff (pairwise) failed for $hello_jobid -> $hello_jobid2"
-printf '%s' "$diff_text" | grep -q "$hello_jobid -> $hello_jobid2" \
+grep -q "$hello_jobid -> $hello_jobid2" <<< "$diff_text" \
   || { printf '%s' "$diff_text" | sed 's/^/    | /' >&2; fail "diff missing the pairwise header"; }
-printf '%s' "$diff_text" | grep -qE '^(Outcome|Resources|Config):' \
+grep -qE '^(Outcome|Resources|Config):' <<< "$diff_text" \
   || fail "diff did not render the comparison sections"
 pass "diff renders a pairwise comparison of two real runs ($hello_jobid -> $hello_jobid2)"
 diff_json="$(inctr hpc-compose diff --jobs "$hello_jobid,$hello_jobid2" --matrix-format json -f "$hello_rel" 2>&1)" \
   || fail "diff (N-way matrix json) failed"
-printf '%s' "$diff_json" | grep -q '"runs"' || fail "diff matrix json missing the runs[] array"
+grep -q '"runs"' <<< "$diff_json" || fail "diff matrix json missing the runs[] array"
 pass "diff renders an N-way matrix (json)"
 
 # --- 4. dedicated blocks (specs the generic up/watch loop cannot drive) -----
@@ -442,7 +521,7 @@ mkdir -p "$work_specs_dir/_extra"
 cp "${extra_specs[@]}" "$work_specs_dir/_extra"/
 # Every _extra spec must be handled by a block below; fail loudly on a new one so
 # it can never be silently skipped (mirrors the generic loop's spec registry).
-handled_extra=(array.yaml long-running.yaml dep-producer.yaml dep-consumer.yaml resume.yaml watch-tui.yaml test-pass.yaml test-fail.yaml down.yaml)
+handled_extra=(array.yaml long-running.yaml dep-producer.yaml dep-consumer.yaml resume.yaml watch-tui.yaml test-pass.yaml test-fail.yaml down.yaml graceful-control.yaml)
 for ex in "${extra_specs[@]}"; do
   exb="$(basename "$ex")"
   found=0
@@ -479,8 +558,8 @@ status_out="$(inctr hpc-compose status -f "$array_rel" --job-id "$array_base" --
   || fail "array: status --array failed"
 # status renders an "Array tasks" section with the per-task rows merged from
 # squeue/sacct --array and a counts line; tasks show as raw ids, not base_index.
-if ! printf '%s' "$status_out" | grep -q 'Array tasks' \
-  || ! printf '%s' "$status_out" | grep -q 'COMPLETED=4'; then
+if ! grep -q 'Array tasks' <<< "$status_out" \
+  || ! grep -q 'COMPLETED=4' <<< "$status_out"; then
   printf '%s' "$status_out" | sed 's/^/    | /' >&2
   fail "array: status --array did not render the merged per-task section (COMPLETED=4)"
 fi
@@ -507,12 +586,13 @@ inctr hpc-compose cancel -f "$lr_rel" --job-id "$lr_jobid" --yes >/dev/null 2>&1
 wait_for_sacct_state "$lr_jobid" CANCELLED 30 \
   || fail "cancel: sacct did not report CANCELLED for job $lr_jobid"
 pass "cancel: real scancel drove the job to CANCELLED"
-# cancel also tears down tracked state: the record is no longer resolvable, so a
-# follow-up status by that id must now fail (a path-free proxy for removal).
-if inctr hpc-compose status -f "$lr_rel" --job-id "$lr_jobid" >/dev/null 2>&1; then
-  fail "cancel: tracked record for job $lr_jobid still resolvable (state not torn down)"
-fi
-pass "cancel: tracked state torn down (status by id no longer resolves)"
+# cancel stops the job while keeping tracked metadata for post-mortem inspection
+# (`down` is the command that reaps tracked state).
+cancel_status="$(inctr hpc-compose status -f "$lr_rel" --job-id "$lr_jobid" 2>&1)" \
+  || fail "cancel: tracked record for job $lr_jobid was unexpectedly removed (status failed)"
+grep -q 'CANCELLED' <<< "$cancel_status" \
+  || fail "cancel: status did not report CANCELLED for job $lr_jobid"
+pass "cancel: tracked state preserved for post-mortem inspection (status reports CANCELLED)"
 
 # 4c. Scheduler inter-job dependency: afterok holds the consumer PENDING until
 # the producer reaches a matching terminal state, proven by the squeue reason
@@ -537,7 +617,7 @@ detached_jobids+=("$cons_jobid")
 pass "consumer submitted (job $cons_jobid, afterok:$prod_jobid)"
 held=0
 for _ in $(seq 1 10); do
-  if inctr squeue -j "$cons_jobid" -h -o '%r' 2>/dev/null | grep -qi 'Dependency'; then
+  if grep -qi 'Dependency' < <(inctr squeue -j "$cons_jobid" -h -o '%r' 2>/dev/null); then
     held=1
     break
   fi
@@ -576,14 +656,14 @@ if ! inctr hpc-compose up -f "$resume_rel" --allow-resume-changes --watch-mode l
   rm -f "$out"
   fail "resume up failed"
 fi
-grep -q 'final state: COMPLETED' "$out" \
+grep -Eq 'final state:[[:space:]]+COMPLETED' "$out" \
   || { sed 's/^/    | /' "$out" >&2; fail "resume did not reach COMPLETED"; }
 resume_jobid="$(grep -oE 'Submitted batch job [0-9]+' "$out" | head -n1 | grep -oE '[0-9]+')"
 rm -f "$out"
 resume_logs="$(inctr hpc-compose logs -f "$resume_rel" --job-id "$resume_jobid" 2>&1 || true)"
-printf '%s' "$resume_logs" | grep -qF 'wrote and read back checkpoint under the resume dir' \
+grep -qF 'wrote and read back checkpoint under the resume dir' <<< "$resume_logs" \
   || fail "resume service did not confirm a writable host resume dir for job $resume_jobid"
-if printf '%s' "$resume_logs" | grep -q 'HPC_COMPOSE_RESUME_DIR=/hpc-compose/resume'; then
+if grep -q 'HPC_COMPOSE_RESUME_DIR=/hpc-compose/resume' <<< "$resume_logs"; then
   fail "resume dir regressed to the unmounted container path under host backend"
 fi
 pass "resume: host resume dir is real + writable (not the /hpc-compose/resume mount)"
@@ -597,17 +677,17 @@ note "Alloc + run reuse block"
 # shellcheck disable=SC2016
 alloc_out="$(inctr hpc-compose alloc -f "$hello_rel" --skip-prepare --no-preflight -- /bin/sh -c 'echo "alloc-env=$HPC_COMPOSE_ALLOCATION"' 2>&1)" \
   || { printf '%s\n' "$alloc_out" | sed 's/^/    | /' >&2; fail "alloc failed"; }
-printf '%s' "$alloc_out" | grep -qE 'alloc-env=[0-9]+' \
+grep -qE 'alloc-env=[0-9]+' <<< "$alloc_out" \
   || { printf '%s\n' "$alloc_out" | sed 's/^/    | /' >&2; fail "alloc did not export HPC_COMPOSE_ALLOCATION"; }
 pass "alloc granted + exported HPC_COMPOSE_ALLOCATION"
 run_out="$(inctr hpc-compose run --skip-prepare --no-preflight -f "$hello_rel" app -- /bin/sh -c 'echo run-service-ok' 2>&1)" \
   || { printf '%s\n' "$run_out" | sed 's/^/    | /' >&2; fail "run service-mode failed"; }
-printf '%s' "$run_out" | grep -qF 'run-service-ok' \
+grep -qF 'run-service-ok' <<< "$run_out" \
   || { printf '%s\n' "$run_out" | sed 's/^/    | /' >&2; fail "run service-mode produced no output"; }
 pass "run service-mode executed a fresh srun job"
 reuse_out="$(inctr hpc-compose alloc -f "$hello_rel" --skip-prepare --no-preflight -- bash -lc "hpc-compose run --skip-prepare --no-preflight -f $hello_rel app -- echo reuse-ok" 2>&1)" \
   || { printf '%s\n' "$reuse_out" | sed 's/^/    | /' >&2; fail "alloc+run reuse failed"; }
-printf '%s' "$reuse_out" | grep -qF 'using active Slurm allocation' \
+grep -Eq 'started in the active allocation|using active Slurm allocation' <<< "$reuse_out" \
   || { printf '%s\n' "$reuse_out" | sed 's/^/    | /' >&2; fail "run did not reuse the active allocation"; }
 pass "run reuses the active allocation via srun (not a fresh sbatch)"
 
@@ -704,6 +784,59 @@ if inctr hpc-compose status -f "$down_rel" --job-id "$down_jobid" >/dev/null 2>&
   fail "down: tracked record for job $down_jobid still resolvable (state not reaped)"
 fi
 pass "down: tracked state reaped (status by id no longer resolves)"
+
+# 4l. Live Slurm control: restart a service in-place via <job-root>/control/restart/
+# and stop the job via `down --graceful`, asserting artifacts collect + auto-export
+# and sacct finishes COMPLETED (not CANCELLED) without scancel.
+note "Live Slurm control block (service restart + down --graceful)"
+gc_rel=".tmp/devcluster-e2e/specs/_extra/graceful-control.yaml"
+detach_submit "$gc_rel"
+gc_jobid="$DETACHED_JOBID"
+pass "graceful-control submitted (job $gc_jobid)"
+# Resolve the tracked runtime root from status JSON; for host backend without
+# resume, $HPC_COMPOSE_JOB_DIR == $JOB_ROOT directly.
+gc_job_root="$(tracked_job_root "$gc_rel" "$gc_jobid")" \
+  || fail "could not resolve tracked job root for graceful-control job $gc_jobid"
+gc_launches="$gc_job_root/launches.log"
+gc_launch_count() {
+  inctr sh -c 'wc -l < "$1" 2>/dev/null || echo 0' _ "$gc_launches" | tr -d '[:space:]'
+}
+gc_started=0
+for _ in $(seq 1 60); do
+  if [[ "$(gc_launch_count)" -ge 1 ]]; then
+    gc_started=1; break
+  fi
+  sleep 1
+done
+[[ "$gc_started" == 1 ]] || fail "graceful-control: worker never started for job $gc_jobid"
+pass "graceful-control: worker running (initial launch recorded)"
+
+# Trigger an in-allocation service restart atomically via the file-based control protocol.
+inctr bash -lc "mkdir -p '$gc_job_root/control/restart' && printf 'worker\n' > '$gc_job_root/control/restart/e2e.request.tmp' && mv '$gc_job_root/control/restart/e2e.request.tmp' '$gc_job_root/control/restart/e2e.request'" \
+  || fail "graceful-control: failed to write restart request"
+gc_restarted=0
+for _ in $(seq 1 30); do
+  if [[ "$(gc_launch_count)" -ge 2 ]] \
+    && ! inctr test -f "$gc_job_root/control/restart/e2e.request"; then
+    gc_restarted=1; break
+  fi
+  sleep 1
+done
+[[ "$gc_restarted" == 1 ]] || fail "graceful-control: worker never restarted inside job $gc_jobid"
+pass "graceful-control: live service restart succeeded inside the running Slurm allocation"
+
+# Stop gracefully so cleanup() collects + auto-exports artifacts before exit.
+inctr hpc-compose down --graceful --yes -f "$gc_rel" --job-id "$gc_jobid" >/dev/null 2>&1 \
+  || fail "graceful-control: down --graceful failed for job $gc_jobid"
+wait_for_sacct_state "$gc_jobid" COMPLETED 30 \
+  || fail "graceful-control: sacct did not report COMPLETED after down --graceful for job $gc_jobid"
+gc_exported="/var/cache/hpc-compose/graceful-export/$gc_jobid/graceful.txt"
+inctr grep -qF 'graceful-control-ok' "$gc_exported" \
+  || fail "graceful-control: exported artifact missing at $gc_exported"
+if inctr hpc-compose status -f "$gc_rel" --job-id "$gc_jobid" >/dev/null 2>&1; then
+  fail "graceful-control: tracked record still resolvable after down --graceful"
+fi
+pass "graceful-control: down --graceful collected + exported artifacts, ended COMPLETED, and reaped state"
 
 note "All dev-cluster end-to-end checks passed"
 # Artifact cleanup and any requested teardown run in the EXIT trap (`finish`).

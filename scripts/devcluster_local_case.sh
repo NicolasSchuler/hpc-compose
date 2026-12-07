@@ -147,7 +147,7 @@ run_preemption() {
   inctr grep -q '^#SBATCH --signal=USR1@30$' "$script_path" \
     || fail "rendered preemption script is missing the step-targeted USR1 directive"
   logs="$(inctr hpc-compose logs -f "$container_case_dir/compose.yaml" --job-id "$job_id" 2>&1 || true)"
-  printf '%s' "$logs" | grep -q 'devcluster-preemption-resumed' \
+  grep -q 'devcluster-preemption-resumed' <<< "$logs" \
     || fail "resumed attempt did not confirm checkpoint recovery"
   pass "USR1 checkpoint, requeue, resumed attempt, assertions, and sacct all passed (job $job_id)"
 }
@@ -207,7 +207,7 @@ trap finish EXIT
 note "Waiting for the node to register idle"
 idle=0
 for _ in $(seq 1 90); do
-  if inctr sinfo -h -o '%T' 2>/dev/null | grep -q '^idle'; then
+  if grep -q '^idle' < <(inctr sinfo -h -o '%T' 2>/dev/null); then
     idle=1
     break
   fi

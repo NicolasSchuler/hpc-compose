@@ -25,7 +25,7 @@ x-slurm:
 
 services:
   server:
-    image: vllm/vllm-openai:v0.6.3
+    image: vllm/vllm-openai:v0.6.3@sha256:b8374cee0a1acaec8b64525ff77560f30443f67bd0fc1956a3529504a89f823b
     command:
       - /bin/sh
       - -lc

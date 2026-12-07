@@ -10,7 +10,11 @@
 #
 # This harness closes that gap. It flips the stand-in into an OTP-requiring mode
 # (publickey + an interactive second factor, counted by a pam_exec hook; see
-# dev-cluster/otp-sim.sh), then drives a realistic multi-command laptop session
+# dev-cluster/otp-sim.sh), then drives a full multi-command laptop workflow:
+#   up --remote (x2) -> status --remote -> artifacts --remote --tarball ->
+#   diff --remote (pairwise + laptop-side --against-spec) ->
+#   reach --remote --format json -> pull --remote --exported --format json ->
+#   execute emitted rsync -> verify sha256sum -c
 # and asserts EXACTLY ONE authentication occurs across all of it -- corroborated
 # by the live ControlMaster socket and `ssh -O check`.
 #
@@ -26,7 +30,6 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 container="hpc-compose-devcluster"
 work_dir="$repo_root/.tmp/devcluster-otp-e2e"
-spec="$repo_root/dev-cluster/specs/hello.yaml"
 ssh_port="${DEVCLUSTER_SSH_PORT:-2222}"
 # Per-run dir for the SSH ControlMaster socket, so the whole session multiplexes
 # through our temp dir instead of the developer's real ~/.ssh (removed in the
@@ -66,18 +69,27 @@ resolve_binary() {
   fi
   local cand
   for cand in "$repo_root/target/release/hpc-compose" "$repo_root/target/debug/hpc-compose"; do
-    if [[ -x "$cand" ]]; then printf '%s' "$cand"; return 0; fi
+    if [[ -x "$cand" ]] && "$cand" --version >/dev/null 2>&1; then printf '%s' "$cand"; return 0; fi
   done
   mkdir -p "$work_dir"
   if "$engine" cp "$container:/usr/local/bin/hpc-compose" "$work_dir/hpc-compose" 2>/dev/null \
-    && [[ -x "$work_dir/hpc-compose" ]]; then
+    && [[ -x "$work_dir/hpc-compose" ]] \
+    && "$work_dir/hpc-compose" --version >/dev/null 2>&1; then
     printf '%s' "$work_dir/hpc-compose"
     return 0
   fi
-  fail "no host hpc-compose binary; set HPC_COMPOSE_BIN or run 'cargo build'"
+  fail "no runnable host hpc-compose binary; set HPC_COMPOSE_BIN or run 'cargo build'"
 }
 
 otp_count() { inctr otp-sim count 2>/dev/null | tr -d '[:space:]'; }
+
+assert_single_otp() {
+  local label="$1" count
+  count="$(otp_count)"
+  [[ "$count" == 1 ]] \
+    || fail "$label re-authenticated (OTP count now $count); ControlMaster not reused"
+  pass "$label reused the master — still exactly 1 OTP authentication"
+}
 
 finish() {
   # Close the laptop's ControlMaster, restore key-only sshd, and drop all state.
@@ -87,9 +99,8 @@ finish() {
   rm -rf "$ssh_ctl_dir" 2>/dev/null || true
   inctr scancel --user=root >/dev/null 2>&1 || true
   inctr otp-sim disable >/dev/null 2>&1 || true
-  inctr rm -rf /root/.hpc-compose-remote >/dev/null 2>&1 || true
+  inctr bash -lc 'rm -rf /root/.hpc-compose-remote /root/.hpc-compose-remote-* /var/cache/hpc-compose/otp-export' >/dev/null 2>&1 || true
   inctr rm -f /root/.ssh/authorized_keys >/dev/null 2>&1 || true
-  rm -f "${up_output:-}" "${status_output:-}" 2>/dev/null || true
   rm -rf "$work_dir" 2>/dev/null || true
   if [[ "${DEVCLUSTER_E2E_DOWN:-0}" == "1" ]]; then
     note "Tearing the cluster down"
@@ -105,14 +116,14 @@ trap finish EXIT
 note "Waiting for the node to register idle"
 idle=0
 for _ in $(seq 1 90); do
-  if inctr sinfo -h -o '%T' 2>/dev/null | grep -q '^idle'; then idle=1; break; fi
+  if grep -q '^idle' < <(inctr sinfo -h -o '%T' 2>/dev/null); then idle=1; break; fi
   sleep 1
 done
 [[ "$idle" == 1 ]] || fail "node did not reach 'idle' (check: scripts/devcluster.sh logs)"
 pass "node is idle"
 
 # --- 2. set up the OTP-requiring login-node stand-in -----------------------
-mkdir -p "$work_dir"
+mkdir -p "$work_dir/project"
 key="$work_dir/id_devcluster"
 rm -f "$key" "$key.pub" "$control_socket"
 ssh-keygen -t ed25519 -N '' -f "$key" -q
@@ -156,7 +167,45 @@ if ssh "${conn_opts[@]}" -o ControlMaster=no -o ControlPath=none -o BatchMode=ye
 fi
 pass "publickey-only (no OTP) login is rejected — second factor enforced"
 
-# --- 3. drive a multi-command laptop session over one ControlMaster --------
+# Stage a dedicated local project copy so we can mutate it for laptop-side
+# `diff --remote --against-spec` without touching tracked repo specs.
+spec="$work_dir/project/compose.yaml"
+cat >"$spec" <<'YAML'
+name: otp-e2e-artifacts
+runtime:
+  backend: host
+x-slurm:
+  job_name: otp-e2e-artifacts
+  time: "00:05:00"
+  nodes: 1
+  cpus_per_task: 1
+  mem: 512M
+  cache_dir: ${CACHE_DIR:-/var/cache/hpc-compose}
+  artifacts:
+    collect: on_success
+    digests: true
+    export_dir: ${CACHE_DIR:-/var/cache/hpc-compose}/otp-export/${SLURM_JOB_ID}
+    paths:
+      - /hpc-compose/job/reports/**
+    bundles:
+      logs:
+        paths:
+          - /hpc-compose/job/reports/run.log
+services:
+  app:
+    command:
+      - /bin/sh
+      - -lc
+      - |
+        set -eu
+        reports="$$HPC_COMPOSE_JOB_DIR/reports"
+        mkdir -p "$$reports"
+        printf 'otp artifact report body\n' >"$$reports/r.txt"
+        printf 'otp collected log line\n' >"$$reports/run.log"
+        echo "otp-e2e artifacts produced"
+YAML
+
+# --- 3. drive a full multi-command laptop session over one ControlMaster ---
 # Zero the counter AFTER readiness probing; the measured session starts clean.
 inctr otp-sim reset >/dev/null
 [[ ! -S "$control_socket" ]] || fail "a ControlMaster socket already exists before the session began"
@@ -165,59 +214,136 @@ pass "no ControlMaster socket yet (counter reset to $(otp_count))"
 bin="$(resolve_binary)"
 pass "using host binary: $bin"
 
-# Command 1: a real `up --remote` submit (internally: mkdir + rsync + delegate =
-# three SSH connections, which must share ONE authentication).
-note "Command 1: up --remote (real submit; 3 internal SSH connections)"
-up_output="$(mktemp)"
+# Command 1: real `up --remote` submit #1 (mkdir + rsync + delegate = 3 SSH calls, 1 auth).
+note "Command 1: up --remote (first artifact-producing run)"
+up1_output="$work_dir/up1.out"
 status=0
-"$bin" up --remote=root@localhost -f "$spec" --watch-mode line >"$up_output" 2>&1 || status=$?
-sed 's/^/    | /' "$up_output"
-[[ "$status" == 0 ]] || fail "up --remote exited $status"
-grep -q 'Submitted batch job' "$up_output" || fail "no remote sbatch submission found"
-remote_jobid="$(grep -oE 'Submitted batch job [0-9]+' "$up_output" | head -n1 | grep -oE '[0-9]+')"
-[[ -n "$remote_jobid" ]] || fail "could not parse the remote job id"
-grep -q 'final state: COMPLETED' "$up_output" || fail "remote job did not reach COMPLETED"
-grep -q 'only prompts on the first connection' "$up_output" \
+"$bin" up --remote=root@localhost -f "$spec" --watch-mode line >"$up1_output" 2>&1 || status=$?
+sed 's/^/    | /' "$up1_output"
+[[ "$status" == 0 ]] || fail "up --remote (#1) exited $status"
+grep -q 'Submitted batch job' "$up1_output" || fail "no remote sbatch submission found (#1)"
+job1="$(grep -oE 'Submitted batch job [0-9]+' "$up1_output" | head -n1 | grep -oE '[0-9]+')"
+[[ -n "$job1" ]] || fail "could not parse remote job id #1"
+grep -Eq 'final state:[[:space:]]+COMPLETED' "$up1_output" || fail "remote job #1 did not reach COMPLETED"
+grep -q 'only prompts on the first connection' "$up1_output" \
   || fail "up --remote did not print the OTP/ControlMaster multiplexing note"
-pass "up --remote submitted, tracked to COMPLETED, and printed the OTP note"
-
-otp_auths_after_up="$(otp_count)"
-[[ "$otp_auths_after_up" == 1 ]] || fail "expected exactly 1 OTP authentication after command 1, got $otp_auths_after_up"
-pass "exactly 1 OTP authentication after command 1 (3 connections, 1 auth)"
+assert_single_otp "command 1 (up --remote #1, job $job1)"
 [[ -S "$control_socket" ]] || fail "ControlMaster socket was not created at $control_socket"
 ssh "${conn_opts[@]}" -o ControlPath="$control_socket" -O check root@localhost >/dev/null 2>&1 \
   || fail "ssh -O check did not find a live master after command 1"
 pass "ControlMaster socket is live ($control_socket)"
 
-# Command 2: a second, distinct remote hpc-compose command in the same session.
-note "Command 2: status --remote (second laptop command)"
-status_output="$(mktemp)"
+# Command 2: second `up --remote` run so pairwise `diff --remote` compares two real runs.
+note "Command 2: up --remote (second run for pairwise diff)"
+up2_output="$work_dir/up2.out"
 status=0
-"$bin" status --remote=root@localhost --format json -f "$spec" >"$status_output" 2>&1 || status=$?
-[[ "$status" == 0 ]] || { sed 's/^/    | /' "$status_output" >&2; fail "remote status exited $status"; }
-grep -q "$remote_jobid" "$status_output" || fail "remote status did not report job $remote_jobid"
-otp_auths_after_status="$(otp_count)"
-[[ "$otp_auths_after_status" == 1 ]] || fail "command 2 re-authenticated (count now $otp_auths_after_status); ControlMaster not reused"
-pass "command 2 reused the master — still exactly 1 OTP authentication"
+"$bin" up --remote=root@localhost -f "$spec" --watch-mode line >"$up2_output" 2>&1 || status=$?
+[[ "$status" == 0 ]] || { sed 's/^/    | /' "$up2_output" >&2; fail "up --remote (#2) exited $status"; }
+job2="$(grep -oE 'Submitted batch job [0-9]+' "$up2_output" | head -n1 | grep -oE '[0-9]+')"
+[[ -n "$job2" ]] || fail "could not parse remote job id #2"
+grep -Eq 'final state:[[:space:]]+COMPLETED' "$up2_output" || fail "remote job #2 did not reach COMPLETED"
+assert_single_otp "command 2 (up --remote #2, job $job2)"
 
-# Command 3: a pull/reach-style transfer over SSH (rsync -e 'ssh <mux opts>'),
-# the exact shape `pull`/`reach` emit. It must also reuse the one master.
-note "Command 3: pull/reach-style rsync over the shared master"
-ssh_e="ssh ${conn_opts[*]} -o ControlMaster=auto -o ControlPath=$control_socket -o ControlPersist=10m"
-mkdir -p "$work_dir/pulled"
-rsync -az -e "$ssh_e" root@localhost:/etc/hostname "$work_dir/pulled/" \
-  || fail "pull-style rsync over the shared master failed"
-[[ -f "$work_dir/pulled/hostname" ]] || fail "pull-style rsync produced no file"
-otp_auths_after_rsync="$(otp_count)"
-[[ "$otp_auths_after_rsync" == 1 ]] || fail "command 3 re-authenticated (count now $otp_auths_after_rsync); ControlMaster not reused"
-pass "command 3 (rsync) reused the master — still exactly 1 OTP authentication"
+# Command 3: status --remote --format json.
+note "Command 3: status --remote"
+status_output="$work_dir/status.json"
+status_err="$work_dir/status.err"
+"$bin" status --remote=root@localhost --format json -f "$spec" --job-id "$job2" >"$status_output" 2>"$status_err" \
+  || { sed 's/^/    | /' "$status_err" >&2; sed 's/^/    | /' "$status_output" >&2; fail "remote status failed"; }
+grep -q "\"job_id\": \"$job2\"" "$status_output" || fail "remote status did not report job $job2"
+assert_single_otp "command 3 (status --remote)"
+
+# Command 4: artifacts --remote --tarball (emits bundles, tarballs, and .sha256 sidecars).
+note "Command 4: artifacts --remote --tarball"
+artifacts_output="$work_dir/artifacts.out"
+"$bin" artifacts --remote=root@localhost -f "$spec" --job-id "$job2" --tarball >"$artifacts_output" 2>&1 \
+  || { sed 's/^/    | /' "$artifacts_output" >&2; fail "artifacts --remote --tarball failed"; }
+assert_single_otp "command 4 (artifacts --remote --tarball)"
+
+# Command 5: pairwise diff --remote.
+note "Command 5: diff --remote (pairwise)"
+diff_pair_output="$work_dir/diff-pair.out"
+"$bin" diff --remote=root@localhost "$job1" "$job2" -f "$spec" >"$diff_pair_output" 2>&1 \
+  || { sed 's/^/    | /' "$diff_pair_output" >&2; fail "pairwise diff --remote failed"; }
+grep -q "$job1 -> $job2" "$diff_pair_output" \
+  || { sed 's/^/    | /' "$diff_pair_output" >&2; fail "pairwise diff --remote missing header"; }
+assert_single_otp "command 5 (diff --remote pairwise)"
+
+# Command 6: laptop-side diff --remote --against-spec (must fetch snapshot read-only
+# and detect an un-uploaded local edit without re-authenticating or clobbering remote).
+note "Command 6: diff --remote --against-spec (laptop-side local edit check)"
+spec_edited="$work_dir/project/compose.edited.yaml"
+sed 's/mem: 512M/mem: 1G/' "$spec" >"$spec_edited"
+diff_spec_output="$work_dir/diff-spec.out"
+"$bin" diff --remote=root@localhost --against-spec --job-id "$job2" -f "$spec_edited" >"$diff_spec_output" 2>&1 \
+  || { sed 's/^/    | /' "$diff_spec_output" >&2; fail "diff --remote --against-spec failed"; }
+if ! grep -q '512M' "$diff_spec_output" || ! grep -q '1G' "$diff_spec_output"; then
+  sed 's/^/    | /' "$diff_spec_output" >&2
+  fail "diff --remote --against-spec did not detect local 512M -> 1G change"
+fi
+assert_single_otp "command 6 (diff --remote --against-spec)"
+
+# Command 7: reach --remote --format json (resolves compute node remotely, formats laptop SSH command).
+note "Command 7: reach --remote --format json"
+reach_output="$work_dir/reach.json"
+reach_err="$work_dir/reach.err"
+"$bin" reach --remote=root@localhost app --port 8080 --job-id "$job2" --format json -f "$spec" >"$reach_output" 2>"$reach_err" \
+  || { sed 's/^/    | /' "$reach_err" >&2; sed 's/^/    | /' "$reach_output" >&2; fail "reach --remote failed"; }
+python3 - "$reach_output" "$job2" "$ssh_ctl_dir" <<'PY' || fail "reach --remote JSON contract failed"
+import json, sys
+
+data = json.loads(open(sys.argv[1]).read())
+assert data["job_id"] == sys.argv[2], data
+assert data["login_host"] == "root@localhost", data
+assert data["remote_port"] == 8080, data
+assert data.get("compute_node"), f"expected resolved compute_node: {data}"
+assert sys.argv[3] in data["ssh_command"], f"expected ControlPath in ssh_command: {data}"
+assert "root@localhost" in data["ssh_command"], data
+PY
+assert_single_otp "command 7 (reach --remote --format json)"
+
+# Command 8: pull --remote --exported --format json -> execute emitted rsync -> sha256sum -c!
+note "Command 8: pull --remote --exported -> execute emitted rsync -> verify sha256sum -c"
+pull_output="$work_dir/pull.json"
+pull_err="$work_dir/pull.err"
+pulled_dir="$work_dir/pulled"
+mkdir -p "$pulled_dir"
+"$bin" pull --remote=root@localhost --exported --into "$pulled_dir" --job-id "$job2" --format json -f "$spec" >"$pull_output" 2>"$pull_err" \
+  || { sed 's/^/    | /' "$pull_err" >&2; sed 's/^/    | /' "$pull_output" >&2; fail "pull --remote --exported failed"; }
+rsync_cmd="$(python3 - "$pull_output" "$job2" <<'PY'
+import json, sys
+data = json.loads(open(sys.argv[1]).read())
+assert data["job_id"] == sys.argv[2], data
+assert data.get("exported") is True, data
+assert data["files"] >= 1, data
+print(data["suggested_command"])
+PY
+)" || fail "pull --remote --exported JSON contract failed"
+assert_single_otp "command 8a (pull --remote --exported --format json)"
+
+# Execute the EXACT suggested rsync command verbatim over the shared ControlMaster!
+bash -euo pipefail -c "$rsync_cmd" \
+  || fail "executing emitted pull rsync command failed: $rsync_cmd"
+assert_single_otp "command 8b (executed emitted rsync command)"
+
+# Verify checksums of every pulled bundle + tarball using the .sha256 sidecars,
+# and confirm the named `logs` bundle actually carried reports/run.log.
+if command -v sha256sum >/dev/null 2>&1; then
+  (cd "$pulled_dir" && sha256sum -c _hpc-compose/bundles/default.sha256 && sha256sum -c _hpc-compose/bundles/logs.sha256) \
+    || fail "sha256sum -c verification failed on pulled artifacts"
+else
+  (cd "$pulled_dir" && shasum -a 256 -c _hpc-compose/bundles/default.sha256 && shasum -a 256 -c _hpc-compose/bundles/logs.sha256) \
+    || fail "shasum -a 256 -c verification failed on pulled artifacts"
+fi
+grep -qF 'otp collected log line' "$pulled_dir/bundles/logs/reports/run.log" \
+  || fail "pulled named bundle 'logs' is missing expected reports/run.log payload"
+pass "pulled artifacts + tarballs + named bundle passed SHA-256 sidecar verification"
 
 # --- 4. final assertion ----------------------------------------------------
 final="$(otp_count)"
 [[ "$final" == 1 ]] \
   || fail "expected EXACTLY ONE OTP authentication across the whole session, got $final"
-note "One-OTP-per-session PROVEN: 3 laptop commands, $final authentication"
-pass "the laptop session authenticated exactly once"
+note "One-OTP-per-session PROVEN: full laptop workflow (up x2, status, artifacts --tarball, diff pairwise & --against-spec, reach, pull --exported + rsync + sha256), $final authentication"
+pass "the entire laptop session authenticated exactly once"
 
-rm -f "$up_output" "$status_output"
 # Socket teardown, sshd restore, and any requested down run in the EXIT trap.

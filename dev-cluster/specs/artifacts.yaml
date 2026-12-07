@@ -23,6 +23,7 @@ x-slurm:
   cache_dir: ${CACHE_DIR:-/var/cache/hpc-compose}
   artifacts:
     collect: on_success
+    digests: true
     export_dir: ${CACHE_DIR:-/var/cache/hpc-compose}/artifacts-export
     paths:
       - /hpc-compose/job/reports/**

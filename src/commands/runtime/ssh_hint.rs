@@ -36,6 +36,18 @@ pub(crate) fn control_master_opts_str() -> String {
     CONTROL_MASTER_SSH_OPTS.join(" ")
 }
 
+/// Joins caller-supplied SSH options (e.g. `HPC_COMPOSE_REMOTE_SSH_OPTS`) ahead
+/// of the shared ControlMaster options so user flags win SSH's first-value-wins
+/// precedence while reusing the active single-OTP master socket.
+pub(crate) fn ssh_opts_string_with_extra(extra_opts: &[String]) -> String {
+    extra_opts
+        .iter()
+        .map(String::as_str)
+        .chain(CONTROL_MASTER_SSH_OPTS)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Renders an `ssh -N -L` port-forward command with connection multiplexing.
 pub(crate) fn ssh_forward_command(
     local_port: u16,
@@ -43,9 +55,21 @@ pub(crate) fn ssh_forward_command(
     compute: &str,
     login: &str,
 ) -> String {
+    ssh_forward_command_with_opts(local_port, remote_port, compute, login, &[])
+}
+
+/// Renders an `ssh -N -L` port-forward command preserving caller SSH options
+/// (such as custom `-p` / `-i` / `ControlPath`) ahead of ControlMaster defaults.
+pub(crate) fn ssh_forward_command_with_opts(
+    local_port: u16,
+    remote_port: u16,
+    compute: &str,
+    login: &str,
+    extra_opts: &[String],
+) -> String {
     format!(
         "ssh -N {opts} -L {local_port}:{compute}:{remote_port} {login}",
-        opts = control_master_opts_str(),
+        opts = ssh_opts_string_with_extra(extra_opts),
     )
 }
 

@@ -43,17 +43,21 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | Global | `--offline` | unchanged | removes `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls` | The CLI rejects SSH, network-backed delegation, scheduler contact, submissions, allocations, and cancels before invoking external tools. Local mutation and sensitive-output guards still apply. |
 | Global | `--verbose` | unchanged | adds `sensitive-output` | Verbose diagnostics may reveal resolved paths, runtime details, or command material. |
 | Global | `--debug` | unchanged | adds `sensitive-output` | Debug diagnostics may reveal resolved paths, runtime details, or command material. |
+| `artifacts` | `--remote` | `explicit-runtime-or-external-mutation` | adds `network-or-ssh` | Delegates tracked artifact export to the login node over SSH. |
 | `cache prune` | `--dry-run` | `automatic-read-only` | removes `local-write`, `local-delete` | Previews the cache entries that would be pruned without deleting anything. |
+| `cancel` | `--graceful` | unchanged | adds `local-write`; removes `scheduler-cancel` | Writes a shared-storage stop.request control file and waits for the in-allocation supervisor to stop services and collect artifacts without calling scancel. |
 | `cancel` | `--remote` | unchanged | adds `network-or-ssh` | Confirms locally, then delegates the cancel to the login node over SSH with --yes. |
 | `clean` | `--dry-run` | `automatic-read-only` | removes `local-write`, `local-delete` | Preview the cleanup plan without deleting files. |
 | `config` | `--show-values` | unchanged | adds `sensitive-output` | Disables redaction of sensitive-looking values. Agents must not use or ingest this output. |
 | `context` | `--show-values` | unchanged | adds `sensitive-output` | Disables redaction of sensitive-looking interpolation values. Agents must not use or ingest this output. |
 | `debug` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the diagnosis over SSH. |
+| `diff` | `--remote` | unchanged | adds `network-or-ssh` | Delegates pairwise/matrix diff over SSH, or fetches the remote snapshot read-only for laptop-side --against-spec comparison. |
 | `doctor fabric-smoke` | `--script-out` | `scoped-local-mutation` | adds `local-write` | Writes the rendered probe script to the requested path. |
 | `doctor fabric-smoke` | `--submit` | `explicit-quota` | adds `local-write`, `executes-user-code`, `scheduler-read`, `scheduler-submit`, `polls` | Submits and waits for the fabric probe. |
 | `doctor mpi-smoke` | `--script-out` | `scoped-local-mutation` | adds `local-write` | Writes the rendered probe script to the requested path. |
 | `doctor mpi-smoke` | `--submit` | `explicit-quota` | adds `local-write`, `executes-user-code`, `scheduler-read`, `scheduler-submit`, `polls` | Submits and waits for the MPI probe. |
 | `doctor readiness` | `--run` | `explicit-runtime-or-external-mutation` | adds `executes-user-code`, `network-or-ssh` | Runs the spec-defined readiness probe from the current host. |
+| `down` | `--graceful` | unchanged | removes `scheduler-cancel` | Writes a shared-storage stop.request control file, waits for supervisor teardown and artifact collection, exports artifacts, and reaps tracked metadata without calling scancel. |
 | `down` | `--remote` | unchanged | adds `network-or-ssh` | Confirms locally, then delegates the teardown to the login node over SSH with --yes. |
 | `lint` | `--fix` | `scoped-local-mutation` | adds `local-write` | Applies auto-fixable findings to the spec. |
 | `lint` | `--dry-run` | `automatic-read-only` | adds `sensitive-output`; removes `local-write` | With --fix, prints a proposed diff without writing. |
@@ -68,6 +72,7 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `ps` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the read over SSH. |
 | `pull` | `--remote` | unchanged | adds `network-or-ssh` | Delegates command resolution over SSH. |
 | `reach` | `--open` | `explicit-runtime-or-external-mutation` | adds `network-or-ssh`, `polls` | Opens the SSH tunnel in the foreground. |
+| `reach` | `--remote` | unchanged | adds `network-or-ssh` | Resolves compute node and port on the login node over SSH, then prints or opens the tunnel locally. |
 | `render` | `--output` | `scoped-local-mutation` | adds `local-write` | Writes the generated script to the requested path. The caller must request an owner-only destination and must not read it back into the conversation. |
 | `run` | `--local` | `explicit-runtime-or-external-mutation` | removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel` | Runs workload code through the local launcher instead of Slurm. |
 | `run` | `--script-out` | `scoped-local-mutation` | adds `local-write` | Writes the rendered script to the requested path. |

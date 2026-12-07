@@ -139,6 +139,10 @@ pub struct EffectiveSlurmConfig {
     pub submit_args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallelism: Option<ParallelismConfig>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub complete_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teardown_grace_seconds: Option<u64>,
 }
 
 /// Stable effective representation of an id-based Slurm dependency.
@@ -218,6 +222,14 @@ pub struct EffectiveArtifactsConfig {
     pub paths: Vec<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub bundles: BTreeMap<String, ArtifactBundleSpec>,
+    #[serde(skip_serializing_if = "is_false", default)]
+    pub digests: bool,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub digest_timeout_seconds: Option<u64>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Stable effective notify config with defaults applied.
@@ -625,6 +637,8 @@ impl ComposeSpec {
                         export_dir: artifacts.export_dir.clone().unwrap_or_default(),
                         paths: artifacts.paths.clone(),
                         bundles: artifacts.bundles.clone(),
+                        digests: artifacts.digests,
+                        digest_timeout_seconds: artifacts.digest_timeout_seconds,
                     }
                 }),
                 resume: self.slurm.resume.clone(),
@@ -644,6 +658,8 @@ impl ComposeSpec {
                 setup: self.slurm.setup.clone(),
                 submit_args: self.slurm.submit_args.clone(),
                 parallelism: self.slurm.parallelism.clone(),
+                complete_on: self.slurm.complete_on.clone().unwrap_or_default(),
+                teardown_grace_seconds: self.slurm.teardown_grace_seconds,
             },
             services,
         })

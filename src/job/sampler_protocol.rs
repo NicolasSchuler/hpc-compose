@@ -1,12 +1,15 @@
+use std::path::Path;
+
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
 use super::analytics::{find_tres_value, parse_tres_map};
 use super::metadata_io::read_json;
 use super::model::SubmissionRecord;
+use super::record::path_within_boundary;
 use super::telemetry::{
     CollectorCoverageSummary, CollectorStatus, StepStats, collector_coverage_summaries,
-    metrics_dir_for_record,
+    load_coverage_events_bounded, metrics_dir_for_record_bounded, reconcile_coverage_with_events,
 };
 
 #[derive(Debug, Deserialize)]
@@ -74,6 +77,8 @@ pub(super) struct GpuProcessSampleRow {
 #[derive(Debug, Deserialize)]
 pub(super) struct CpuSampleRow {
     #[serde(default)]
+    pub(super) sampled_at: Option<String>,
+    #[serde(default)]
     pub(super) node: Option<String>,
     #[serde(default)]
     pub(super) cpu_util_pct: Option<f64>,
@@ -101,10 +106,27 @@ pub fn load_collector_coverage_summaries(
     record: &SubmissionRecord,
     expected_nodes: u32,
 ) -> Vec<CollectorCoverageSummary> {
-    let meta_path = metrics_dir_for_record(record).join("meta.json");
-    read_json::<SamplerMetaFile>(&meta_path)
-        .map(|meta| collector_coverage_summaries(&meta.collectors, expected_nodes))
-        .unwrap_or_default()
+    load_collector_coverage_summaries_bounded(record, expected_nodes, None)
+}
+
+/// Reads sampler metadata bounded by an optional canonical archive boundary and
+/// reconciles sticky degradation from `coverage.jsonl`.
+#[must_use]
+pub(crate) fn load_collector_coverage_summaries_bounded(
+    record: &SubmissionRecord,
+    expected_nodes: u32,
+    archive_boundary: Option<&Path>,
+) -> Vec<CollectorCoverageSummary> {
+    let meta_path = metrics_dir_for_record_bounded(record, archive_boundary).join("meta.json");
+    if !path_within_boundary(&meta_path, archive_boundary) {
+        return Vec::new();
+    }
+    let Ok(mut meta) = read_json::<SamplerMetaFile>(&meta_path) else {
+        return Vec::new();
+    };
+    let events = load_coverage_events_bounded(record, archive_boundary);
+    reconcile_coverage_with_events(&mut meta.collectors, &events);
+    collector_coverage_summaries(&meta.collectors, expected_nodes)
 }
 
 pub(crate) fn step_from_slurm_sample_row(row: SlurmSampleRow) -> Result<StepStats> {

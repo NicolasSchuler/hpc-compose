@@ -781,3 +781,114 @@ fn tool_override_matrix_matches_cli_reference() {
         }
     }
 }
+
+#[test]
+fn documented_cli_subcommands_exist_in_clap() {
+    let cli = build_cli_command_for_test();
+    let mut top_level_names = BTreeSet::new();
+    let mut nested_by_parent: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut subcommand_required_parents = BTreeSet::new();
+
+    for subcommand in cli.get_subcommands() {
+        if subcommand.is_hide_set() {
+            continue;
+        }
+        let name = subcommand.get_name().to_string();
+        top_level_names.insert(name.clone());
+        if subcommand.is_subcommand_required_set() {
+            subcommand_required_parents.insert(name.clone());
+        }
+        let children = subcommand
+            .get_subcommands()
+            .filter(|child| !child.is_hide_set())
+            .map(|child| child.get_name().to_string())
+            .collect::<BTreeSet<_>>();
+        if !children.is_empty() {
+            nested_by_parent.insert(name, children);
+        }
+    }
+    top_level_names.insert("help".to_string());
+
+    let inline_code = Regex::new(
+        r"`(?:\./target/(?:debug|release)/|\./)?hpc-compose\s+([a-z][a-z0-9_-]*)(?:\s+([a-z][a-z0-9_-]*))?[^`]*`",
+    )
+    .expect("inline code regex");
+    let shell_invocation = Regex::new(
+        r"(?:^|[\s;|&(])(?:\./target/(?:debug|release)/|\./)?hpc-compose\s+([a-z][a-z0-9_-]*)(?:\s+([a-z][a-z0-9_-]*))?",
+    )
+    .expect("shell invocation regex");
+
+    let mut checked = 0usize;
+    for (file_name, content) in docs_src_markdown_files() {
+        let mut in_fence = false;
+        let mut fence_is_shell = false;
+        for (line_idx, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("```") {
+                if !in_fence {
+                    in_fence = true;
+                    let lang = rest
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    fence_is_shell =
+                        matches!(lang.as_str(), "bash" | "sh" | "shell" | "console" | "zsh");
+                } else {
+                    in_fence = false;
+                    fence_is_shell = false;
+                }
+                continue;
+            }
+
+            let captures_iter: Vec<(String, Option<String>)> = if in_fence {
+                if !fence_is_shell || trimmed.starts_with('#') {
+                    continue;
+                }
+                shell_invocation
+                    .captures_iter(line)
+                    .map(|cap| {
+                        (
+                            cap[1].to_string(),
+                            cap.get(2).map(|m| m.as_str().to_string()),
+                        )
+                    })
+                    .collect()
+            } else {
+                inline_code
+                    .captures_iter(line)
+                    .map(|cap| {
+                        (
+                            cap[1].to_string(),
+                            cap.get(2).map(|m| m.as_str().to_string()),
+                        )
+                    })
+                    .collect()
+            };
+
+            for (cmd, maybe_sub) in captures_iter {
+                checked += 1;
+                assert!(
+                    top_level_names.contains(&cmd),
+                    "docs/src/{file_name}:{} references unknown top-level CLI subcommand `hpc-compose {cmd}`",
+                    line_idx + 1
+                );
+                if subcommand_required_parents.contains(&cmd)
+                    && let Some(sub) = maybe_sub
+                    && let Some(children) = nested_by_parent.get(&cmd)
+                {
+                    assert!(
+                        children.contains(&sub),
+                        "docs/src/{file_name}:{} references unknown nested CLI subcommand `hpc-compose {cmd} {sub}` (valid: {children:?})",
+                        line_idx + 1
+                    );
+                }
+            }
+        }
+    }
+
+    assert!(
+        checked >= 50,
+        "expected documented_cli_subcommands_exist_in_clap to verify at least 50 references, checked {checked}"
+    );
+}

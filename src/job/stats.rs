@@ -13,26 +13,32 @@ use super::accounting::{AccountingSnapshot, build_accounting_snapshot};
 use super::analytics::{find_tres_value, parse_f64, parse_tres_map, parse_u64};
 use super::metadata_io::read_json;
 use super::model::{SubmissionBackend, SubmissionRecord};
-use super::record::{load_submission_record, load_submission_record_optional};
+use super::record::{
+    load_submission_record, load_submission_record_optional, path_within_boundary,
+};
 use super::runtime_state::{
-    FirstFailure, ServiceRuntimeStateFile, first_failure_from_runtime_state, load_runtime_state,
+    FirstFailure, ServiceRuntimeStateFile, first_failure_from_runtime_state,
+    load_runtime_state_bounded,
 };
 use super::sampler_protocol::{
     CpuSampleRow, GpuDeviceSampleRow, GpuProcessSampleRow, SamplerMetaFile, SlurmSampleRow,
     step_from_slurm_sample_row,
 };
 use super::scheduler::{
-    SchedulerOptions, SchedulerStatus, build_local_scheduler_status, probe_scheduler_status,
-    reconcile_scheduler_status, stats_unavailable_reason,
+    SchedulerOptions, SchedulerStatus, build_archive_scheduler_status,
+    build_local_scheduler_status, probe_scheduler_status, reconcile_scheduler_status,
+    stats_unavailable_reason,
 };
 use super::scheduler_command::{
     SchedulerCommandError, SchedulerCommandUnavailable, command_unavailable_detail,
     command_unavailable_error, run_scheduler_command,
 };
 use super::telemetry::{
-    CollectorStatus, StepStats, collector_coverage_summaries, expected_nodes_for_record,
-    metrics_dir_for_record,
+    CollectorStatus, HostFacts, StepStats, collector_coverage_summaries, expected_nodes_for_record,
+    load_coverage_events_bounded, load_host_facts_bounded, metrics_dir_for_record_bounded,
+    reconcile_coverage_with_events,
 };
+use super::telemetry_summary::{RunTelemetrySummary, build_run_telemetry_summary_bounded};
 use super::watchdog::WatchdogSnapshot;
 
 /// Combined metrics and scheduler view returned by the `stats` command.
@@ -54,6 +60,10 @@ pub struct StatsSnapshot {
     pub first_failure: Option<FirstFailure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watchdog: Option<WatchdogSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<RunTelemetrySummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_facts: Option<HostFacts>,
     pub attempt: Option<u32>,
     pub is_resume: Option<bool>,
     pub resume_dir: Option<PathBuf>,
@@ -177,6 +187,8 @@ pub struct StatsOptions {
     pub sstat_bin: String,
     /// Include `sacct` accounting metrics alongside live/sampler stats.
     pub accounting: bool,
+    /// Compute run-level telemetry rollups (`summary`) and attach `host_facts`.
+    pub summary: bool,
 }
 
 impl Default for StatsOptions {
@@ -185,6 +197,7 @@ impl Default for StatsOptions {
             scheduler: SchedulerOptions::default(),
             sstat_bin: "sstat".to_string(),
             accounting: false,
+            summary: false,
         }
     }
 }
@@ -375,6 +388,25 @@ pub fn build_stats_snapshot_with_status(
     build_stats_snapshot_core(spec_path, job_id, options, prefetched)
 }
 
+/// Builds the tracked metrics snapshot from an already-loaded submission record
+/// (supporting read-only `--archive-root` replay).
+pub fn build_stats_snapshot_from_record(
+    record: SubmissionRecord,
+    options: &StatsOptions,
+    archive_mode: bool,
+) -> Result<StatsSnapshot> {
+    let spec_path = record.compose_file.clone();
+    let job_id = record.job_id.clone();
+    build_stats_snapshot_for_record(
+        &spec_path,
+        job_id,
+        Some(record),
+        options,
+        None,
+        archive_mode,
+    )
+}
+
 fn build_stats_snapshot_core(
     spec_path: &Path,
     job_id: Option<&str>,
@@ -391,38 +423,69 @@ fn build_stats_snapshot_core(
             (record.job_id.clone(), Some(record))
         }
     };
-    let runtime_state = record.as_ref().and_then(load_runtime_state);
-    let raw_scheduler = match (record.as_ref().map(|record| record.backend), prefetched) {
-        (Some(SubmissionBackend::Local), _) => build_local_scheduler_status(runtime_state.as_ref()),
-        (_, Some(status)) => status,
-        (_, None) => probe_scheduler_status(&job_id, &options.scheduler),
-    };
-    let scheduler = if let Some(record) = &record {
-        match record.backend {
-            SubmissionBackend::Slurm => reconcile_scheduler_status(
-                raw_scheduler,
-                record.submitted_at,
-                None,
-                unix_timestamp_now(),
-            ),
-            SubmissionBackend::Local => raw_scheduler,
-        }
+    build_stats_snapshot_for_record(spec_path, job_id, record, options, prefetched, false)
+}
+
+fn build_stats_snapshot_for_record(
+    spec_path: &Path,
+    job_id: String,
+    record: Option<SubmissionRecord>,
+    options: &StatsOptions,
+    prefetched: Option<SchedulerStatus>,
+    archive_mode: bool,
+) -> Result<StatsSnapshot> {
+    let archive_boundary = if archive_mode {
+        record.as_ref().map(|r| r.submit_dir.as_path())
     } else {
-        raw_scheduler
+        None
     };
-    let metrics_dir = record.as_ref().map(metrics_dir_for_record);
+    let runtime_state = record
+        .as_ref()
+        .and_then(|rec| load_runtime_state_bounded(rec, archive_boundary));
+    let scheduler = if archive_mode {
+        build_archive_scheduler_status(runtime_state.as_ref())
+    } else {
+        let raw_scheduler = match (record.as_ref().map(|record| record.backend), prefetched) {
+            (Some(SubmissionBackend::Local), _) => {
+                build_local_scheduler_status(runtime_state.as_ref())
+            }
+            (_, Some(status)) => status,
+            (_, None) => probe_scheduler_status(&job_id, &options.scheduler),
+        };
+        if let Some(record) = &record {
+            match record.backend {
+                SubmissionBackend::Slurm => reconcile_scheduler_status(
+                    raw_scheduler,
+                    record.submitted_at,
+                    None,
+                    unix_timestamp_now(),
+                ),
+                SubmissionBackend::Local => raw_scheduler,
+            }
+        } else {
+            raw_scheduler
+        }
+    };
+    let metrics_dir = record
+        .as_ref()
+        .map(|rec| metrics_dir_for_record_bounded(rec, archive_boundary));
     let attribution = runtime_state
         .as_ref()
         .map(|state| GpuAttributionContext::from_runtime_state(&job_id, state));
     let SamplerLoadOutcome {
         mut sampler,
         mut notes,
-    } = if let Some(metrics_dir) = metrics_dir.as_ref() {
-        load_sampler_snapshot(metrics_dir, attribution.as_ref())
+    } = if let Some(metrics_dir) = metrics_dir
+        .as_ref()
+        .filter(|dir| path_within_boundary(dir, archive_boundary))
+    {
+        load_sampler_snapshot_bounded(metrics_dir, attribution.as_ref(), archive_boundary)
     } else {
         SamplerLoadOutcome::default()
     };
     if let (Some(record), Some(sampler)) = (record.as_ref(), sampler.as_mut()) {
+        let coverage_events = load_coverage_events_bounded(record, archive_boundary);
+        reconcile_coverage_with_events(&mut sampler.collectors, &coverage_events);
         let expected_nodes = expected_nodes_for_record(spec_path, record);
         let summaries = collector_coverage_summaries(&sampler.collectors, expected_nodes);
         for summary in summaries {
@@ -455,6 +518,7 @@ fn build_stats_snapshot_core(
         .unwrap_or_default();
     let sampler_contributed = sampler.as_ref().is_some_and(|snapshot| {
         snapshot.gpu.is_some()
+            || snapshot.cpu.is_some()
             || snapshot
                 .slurm
                 .as_ref()
@@ -464,7 +528,8 @@ fn build_stats_snapshot_core(
     let mut used_live_sstat = false;
     let mut sstat_unavailable_reason = None;
 
-    if steps.is_empty()
+    if !archive_mode
+        && steps.is_empty()
         && record.as_ref().map(|record| record.backend) != Some(SubmissionBackend::Local)
     {
         match probe_step_stats(&job_id, &options.sstat_bin) {
@@ -507,8 +572,7 @@ fn build_stats_snapshot_core(
     let available = !steps.is_empty()
         || sampler
             .as_ref()
-            .and_then(|snapshot| snapshot.gpu.as_ref())
-            .is_some();
+            .is_some_and(|snapshot| snapshot.gpu.is_some() || snapshot.cpu.is_some());
     if record.as_ref().map(|record| record.backend) == Some(SubmissionBackend::Local) {
         notes.push("Slurm step statistics are unavailable for locally launched jobs".to_string());
     }
@@ -531,10 +595,14 @@ fn build_stats_snapshot_core(
         "sampler+sstat"
     } else if sampler_contributed {
         "sampler"
+    } else if archive_mode {
+        "archive"
     } else {
         "sstat"
     };
-    let reason = if !available
+    let reason = if !available && archive_mode {
+        Some("no archived runtime metrics were recorded for this job".to_string())
+    } else if !available
         && record.as_ref().map(|record| record.backend) == Some(SubmissionBackend::Local)
     {
         Some("runtime metrics are not available because no local sampler data has been collected yet".to_string())
@@ -543,12 +611,33 @@ fn build_stats_snapshot_core(
     } else {
         (!available).then(|| stats_unavailable_reason(&scheduler))
     };
-    let accounting = if options.accounting {
+    let accounting = if options.accounting && !archive_mode {
         Some(build_accounting_snapshot(
             &job_id,
             record.as_ref(),
             &options.scheduler.sacct_bin,
         )?)
+    } else {
+        None
+    };
+    let host_facts = if options.summary {
+        record
+            .as_ref()
+            .and_then(|rec| load_host_facts_bounded(rec, archive_boundary))
+    } else {
+        None
+    };
+    let summary = if options.summary {
+        record.as_ref().and_then(|rec| {
+            build_run_telemetry_summary_bounded(
+                rec,
+                runtime_state.as_ref(),
+                host_facts.as_ref(),
+                None,
+                None,
+                archive_boundary,
+            )
+        })
     } else {
         None
     };
@@ -569,6 +658,8 @@ fn build_stats_snapshot_core(
             .as_ref()
             .and_then(first_failure_from_runtime_state),
         watchdog: watchdog.and_then(|outcome| outcome.snapshot),
+        summary,
+        host_facts,
         attempt: runtime_state.as_ref().and_then(|state| state.attempt),
         is_resume: runtime_state.as_ref().and_then(|state| state.is_resume),
         resume_dir: runtime_state
@@ -607,15 +698,27 @@ fn command_unavailable_anyhow_detail(
         .unwrap_or_else(|| format!("{command_name} not available at '{binary}' ({err})"))
 }
 
+#[cfg(test)]
 pub(crate) fn load_sampler_snapshot(
     metrics_dir: &Path,
     attribution: Option<&GpuAttributionContext>,
 ) -> SamplerLoadOutcome {
-    if !metrics_dir.is_dir() {
+    load_sampler_snapshot_bounded(metrics_dir, attribution, None)
+}
+
+fn load_sampler_snapshot_bounded(
+    metrics_dir: &Path,
+    attribution: Option<&GpuAttributionContext>,
+    archive_boundary: Option<&Path>,
+) -> SamplerLoadOutcome {
+    if !metrics_dir.is_dir() || !path_within_boundary(metrics_dir, archive_boundary) {
         return SamplerLoadOutcome::default();
     }
 
     let meta_path = metrics_dir.join("meta.json");
+    if !path_within_boundary(&meta_path, archive_boundary) {
+        return SamplerLoadOutcome::default();
+    }
     let meta: SamplerMetaFile = match read_json(&meta_path) {
         Ok(meta) => meta,
         Err(err) => {
@@ -641,7 +744,13 @@ pub(crate) fn load_sampler_snapshot(
         })
         .collect::<Vec<_>>();
 
-    let gpu = if collector_enabled(&meta.collectors, "gpu") {
+    let gpu_files_ok = (!metrics_dir.join("gpu.jsonl").exists()
+        || path_within_boundary(&metrics_dir.join("gpu.jsonl"), archive_boundary))
+        && (!metrics_dir.join("gpu_processes.jsonl").exists()
+            || path_within_boundary(&metrics_dir.join("gpu_processes.jsonl"), archive_boundary))
+        && (!metrics_dir.join("steps.jsonl").exists()
+            || path_within_boundary(&metrics_dir.join("steps.jsonl"), archive_boundary));
+    let gpu = if collector_enabled(&meta.collectors, "gpu") && gpu_files_ok {
         match load_gpu_snapshot(metrics_dir, attribution) {
             Ok(snapshot) => snapshot,
             Err(err) => {
@@ -656,7 +765,9 @@ pub(crate) fn load_sampler_snapshot(
         None
     };
 
-    let slurm = if collector_enabled(&meta.collectors, "slurm") {
+    let slurm_file_ok = !metrics_dir.join("slurm.jsonl").exists()
+        || path_within_boundary(&metrics_dir.join("slurm.jsonl"), archive_boundary);
+    let slurm = if collector_enabled(&meta.collectors, "slurm") && slurm_file_ok {
         match load_slurm_sampler_snapshot(metrics_dir) {
             Ok(snapshot) => snapshot,
             Err(err) => {
@@ -671,7 +782,9 @@ pub(crate) fn load_sampler_snapshot(
         None
     };
 
-    let cpu = if collector_enabled(&meta.collectors, "cpu") {
+    let cpu_file_ok = !metrics_dir.join("cpu.jsonl").exists()
+        || path_within_boundary(&metrics_dir.join("cpu.jsonl"), archive_boundary);
+    let cpu = if collector_enabled(&meta.collectors, "cpu") && cpu_file_ok {
         match load_cpu_snapshot(metrics_dir) {
             Ok(snapshot) => snapshot,
             Err(err) => {

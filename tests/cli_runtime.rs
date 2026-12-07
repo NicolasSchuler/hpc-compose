@@ -12621,3 +12621,631 @@ exec '{real}' "$@"
     );
     assert!(stderr.contains("hpc-compose logs"), "{stderr}");
 }
+
+#[test]
+fn stats_summary_diff_jobs_csv_and_archive_root_replay() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let archive_root = tmpdir.path().join("moved-archive");
+    let meta_dir = archive_root.join(".hpc-compose");
+    let jobs_dir = meta_dir.join("jobs");
+    fs::create_dir_all(&jobs_dir).expect("jobs dir");
+
+    let write_archived_run = |job_id: &str,
+                              submitted_at: u64,
+                              started_at: u64,
+                              ready_at: u64,
+                              finished_at: u64,
+                              gpu_util: &str,
+                              gpu_mem: &str,
+                              resumed_broken_symlink: bool| {
+        let orig_root = format!("/old-cluster/scratch/proj/.hpc-compose/{job_id}");
+        let record_json = serde_json::json!({
+            "schema_version": 3,
+            "backend": "slurm",
+            "kind": "main",
+            "job_id": job_id,
+            "submitted_at": submitted_at,
+            "compose_file": "/old-cluster/scratch/proj/compose.yaml",
+            "submit_dir": "/old-cluster/scratch/proj",
+            "script_path": "/old-cluster/scratch/proj/hpc-compose.sbatch",
+            "cache_dir": "/old-cluster/scratch/cache",
+            "runtime_root": null,
+            "batch_log": format!("/old-cluster/scratch/proj/.hpc-compose/logs/hpc-compose-{job_id}.out"),
+            "batch_log_managed": false,
+            "service_logs": {
+                "server": format!("{orig_root}/logs/server.log")
+            },
+            "config_snapshot_yaml": format!("name: bench\nx-slurm:\n  gpus: 1\nservices:\n  server:\n    image: vllm/vllm-openai@sha256:aaaa\n    environment:\n      TAG: run-{job_id}\n"),
+        });
+        fs::write(
+            jobs_dir.join(format!("{job_id}.json")),
+            serde_json::to_string_pretty(&record_json).expect("record json"),
+        )
+        .expect("write record");
+
+        let job_dir = meta_dir.join(job_id);
+        let data_root = if resumed_broken_symlink {
+            let attempt_dir = job_dir.join("attempts/2");
+            fs::create_dir_all(&attempt_dir).expect("attempt dir");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::symlink;
+                let _ = symlink(
+                    "/old-cluster/nonexistent/attempts/2/state.json",
+                    job_dir.join("state.json"),
+                );
+                let _ = symlink(
+                    "/old-cluster/nonexistent/attempts/2/host.json",
+                    job_dir.join("host.json"),
+                );
+                let _ = symlink(
+                    "/old-cluster/nonexistent/attempts/2/metrics",
+                    job_dir.join("metrics"),
+                );
+                let _ = symlink(
+                    "/old-cluster/nonexistent/attempts/2/logs",
+                    job_dir.join("logs"),
+                );
+            }
+            attempt_dir
+        } else {
+            fs::create_dir_all(&job_dir).expect("job dir");
+            job_dir
+        };
+
+        let logs_dir = data_root.join("logs");
+        let metrics_dir = data_root.join("metrics");
+        fs::create_dir_all(&logs_dir).expect("logs dir");
+        fs::create_dir_all(&metrics_dir).expect("metrics dir");
+        fs::write(
+            logs_dir.join("server.log"),
+            format!("server ready for {job_id}\n"),
+        )
+        .expect("write server.log");
+
+        fs::write(
+            data_root.join("state.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "job_id": job_id,
+                "job_status": "COMPLETED",
+                "job_exit_code": 0,
+                "attempt": if resumed_broken_symlink { 2 } else { 1 },
+                "services": [{
+                    "service_name": "server",
+                    "step_name": "hpc-compose:server",
+                    "healthy": true,
+                    "completed_successfully": true,
+                    "readiness_configured": true,
+                    "last_exit_code": 0,
+                    "started_at": started_at,
+                    "ready_at": ready_at,
+                    "finished_at": finished_at,
+                    "stop_reason": "completed_trigger"
+                }]
+            }))
+            .expect("state json"),
+        )
+        .expect("write state");
+
+        fs::write(
+            data_root.join("host.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "captured_at_unix": started_at,
+                "nodelist": "gpu-node01",
+                "node_count": 1,
+                "primary_node": "gpu-node01",
+                "kernel": "6.8.0-generic",
+                "arch": "x86_64",
+                "slurm_version": "slurm 24.05.3",
+                "runtime_backend": "pyxis",
+                "gpus": [{"name": "NVIDIA H100 80GB HBM3", "driver_version": "550.90.07", "memory_total_mib": 81559}]
+            }))
+            .expect("host json"),
+        )
+        .expect("write host.json");
+
+        fs::write(
+            metrics_dir.join("meta.json"),
+            r#"{"sampler_pid": 1, "interval_seconds": 5, "collectors": [{"name":"gpu","enabled":true,"available":true,"last_sampled_at":"2026-12-07T10:00:25Z","coverage":{"scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false,"degraded_ticks":0}}]}"#,
+        )
+        .expect("write meta.json");
+        fs::write(
+            metrics_dir.join("gpu.jsonl"),
+            format!(
+                concat!(
+                    "{{\"sampled_at\":\"2026-12-07T10:00:15Z\",\"node\":\"gpu-node01\",\"index\":\"0\",\"utilization_gpu\":\"{u}\",\"memory_used_mib\":\"{m}\",\"memory_total_mib\":\"81559\"}}\n",
+                    "{{\"sampled_at\":\"2026-12-07T10:00:20Z\",\"node\":\"gpu-node01\",\"index\":\"0\",\"utilization_gpu\":\"{u}\",\"memory_used_mib\":\"{m}\",\"memory_total_mib\":\"81559\"}}\n",
+                    "{{\"sampled_at\":\"2026-12-07T10:00:25Z\",\"node\":\"gpu-node01\",\"index\":\"0\",\"utilization_gpu\":\"{u}\",\"memory_used_mib\":\"{m}\",\"memory_total_mib\":\"81559\"}}\n"
+                ),
+                u = gpu_util,
+                m = gpu_mem
+            ),
+        )
+        .expect("write gpu.jsonl");
+        fs::write(
+            metrics_dir.join("coverage.jsonl"),
+            format!(
+                concat!(
+                    "{{\"ts\":{t1},\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}}\n",
+                    "{{\"ts\":{t2},\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}}\n",
+                    "{{\"ts\":{t3},\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}}\n"
+                ),
+                t1 = 1_796_637_615u64,
+                t2 = 1_796_637_620u64,
+                t3 = 1_796_637_625u64,
+            ),
+        )
+        .expect("write coverage.jsonl");
+    };
+
+    // Timestamps aligned with 2026-12-07T10:00:15Z = 1796637615
+    write_archived_run(
+        "101",
+        1_796_637_600,
+        1_796_637_610,
+        1_796_637_615,
+        1_796_637_630,
+        "80",
+        "40000",
+        false,
+    );
+    write_archived_run(
+        "102",
+        1_796_637_600,
+        1_796_637_612,
+        1_796_637_620,
+        1_796_637_642,
+        "40",
+        "60000",
+        true,
+    );
+
+    // Run from a totally unrelated empty CWD with --offline and nonexistent Slurm binaries.
+    let unrelated_cwd = tmpdir.path().join("unrelated-cwd");
+    fs::create_dir_all(&unrelated_cwd).expect("cwd");
+    let archive_arg = archive_root.to_str().expect("archive path");
+    let missing_bin = tmpdir.path().join("definitely-missing-slurm-bin");
+    let missing_arg = missing_bin.to_str().expect("missing bin");
+
+    // 1. status --archive-root --offline
+    let status_out = run_cli(
+        &unrelated_cwd,
+        &[
+            "--offline",
+            "status",
+            "--archive-root",
+            archive_arg,
+            "--job-id",
+            "102",
+            "--squeue-bin",
+            missing_arg,
+            "--sacct-bin",
+            missing_arg,
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&status_out);
+    let status_json: Value = serde_json::from_str(&stdout_text(&status_out)).expect("status json");
+    assert_eq!(status_json["scheduler"]["state"], "COMPLETED");
+    assert_eq!(status_json["attempt"], 2);
+    assert_eq!(status_json["services"][0]["ready_at"], 1_796_637_620);
+
+    // 2. ps --archive-root --offline
+    let ps_out = run_cli(
+        &unrelated_cwd,
+        &[
+            "--offline",
+            "ps",
+            "--archive-root",
+            archive_arg,
+            "--job-id",
+            "102",
+            "--squeue-bin",
+            missing_arg,
+            "--sacct-bin",
+            missing_arg,
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&ps_out);
+    let ps_json: Value = serde_json::from_str(&stdout_text(&ps_out)).expect("ps json");
+    assert_eq!(ps_json["services"][0]["stop_reason"], "completed_trigger");
+
+    // 3. stats --summary --archive-root --offline (both JSON and text)
+    let stats_out = run_cli(
+        &unrelated_cwd,
+        &[
+            "--offline",
+            "stats",
+            "--summary",
+            "--archive-root",
+            archive_arg,
+            "--job-id",
+            "101",
+            "--squeue-bin",
+            missing_arg,
+            "--sacct-bin",
+            missing_arg,
+            "--sstat-bin",
+            missing_arg,
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&stats_out);
+    let stats_json: Value = serde_json::from_str(&stdout_text(&stats_out)).expect("stats json");
+    assert_eq!(
+        stats_json["host_facts"]["gpus"][0]["name"],
+        "NVIDIA H100 80GB HBM3"
+    );
+    assert_eq!(stats_json["summary"]["queue_wait_seconds"], 10);
+    assert_eq!(stats_json["summary"]["time_to_ready_seconds"], 5);
+    assert_eq!(stats_json["summary"]["wall_seconds"], 20);
+    assert_eq!(stats_json["summary"]["peak_gpu_memory_mib"], 40000);
+    assert_eq!(stats_json["summary"]["gpu_util_pct"]["mean"], 80.0);
+
+    let stats_text = run_cli(
+        &unrelated_cwd,
+        &[
+            "--offline",
+            "stats",
+            "--summary",
+            "--archive-root",
+            archive_arg,
+            "--job-id",
+            "101",
+            "--squeue-bin",
+            missing_arg,
+            "--sacct-bin",
+            missing_arg,
+            "--sstat-bin",
+            missing_arg,
+        ],
+    );
+    assert_success(&stats_text);
+    let text = stdout_text(&stats_text);
+    assert!(text.contains("Host facts:"), "{text}");
+    assert!(text.contains("Summary:"), "{text}");
+    assert!(text.contains("NVIDIA H100 80GB HBM3"), "{text}");
+
+    // 4. logs --archive-root (including broken-symlink attempt fallback on job 102)
+    let logs_out = run_cli(
+        &unrelated_cwd,
+        &[
+            "--offline",
+            "logs",
+            "--archive-root",
+            archive_arg,
+            "--job-id",
+            "102",
+        ],
+    );
+    assert_success(&logs_out);
+    assert!(stdout_text(&logs_out).contains("server ready for 102"));
+
+    // 5. diff --jobs 101,102 --archive-root --format csv emits measured metrics rows
+    let diff_csv = run_cli(
+        &unrelated_cwd,
+        &[
+            "--offline",
+            "diff",
+            "--jobs",
+            "101,102",
+            "--archive-root",
+            archive_arg,
+            "--squeue-bin",
+            missing_arg,
+            "--sacct-bin",
+            missing_arg,
+            "--format",
+            "csv",
+        ],
+    );
+    assert_success(&diff_csv);
+    let csv = stdout_text(&diff_csv);
+    assert!(
+        csv.contains("\"metrics\",\"queue_wait_s\",\"10\",\"12\""),
+        "{csv}"
+    );
+    assert!(
+        csv.contains("\"metrics\",\"time_to_ready_s\",\"5\",\"8\""),
+        "{csv}"
+    );
+    assert!(
+        csv.contains("\"metrics\",\"wall_s\",\"20\",\"30\""),
+        "{csv}"
+    );
+    assert!(
+        csv.contains("\"metrics\",\"gpu_util_mean_pct\",\"80.00\",\"40.00\""),
+        "{csv}"
+    );
+    assert!(
+        csv.contains("\"metrics\",\"gpu_mem_peak_mib\",\"40000\",\"60000\""),
+        "{csv}"
+    );
+
+    // 6. Path traversal rejection on --job-id with --archive-root
+    let traversal = run_cli(
+        &unrelated_cwd,
+        &[
+            "status",
+            "--archive-root",
+            archive_arg,
+            "--job-id",
+            "../outside",
+        ],
+    );
+    assert_failure(&traversal);
+
+    // 7. Mutating commands MUST reject --archive-root
+    for subcmd in ["clean", "down", "cancel"] {
+        let mutating = run_cli(&unrelated_cwd, &[subcmd, "--archive-root", archive_arg]);
+        assert_failure(&mutating);
+    }
+}
+
+#[test]
+fn down_graceful_and_cancel_graceful_collect_artifacts_without_scancel() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let cache_root = safe_cache_dir();
+    let cache_dir = cache_root.path().to_path_buf();
+    let bin_dir = root.join("bin");
+    fs::create_dir_all(&bin_dir).expect("bin dir");
+    write_script(
+        &bin_dir.join("srun"),
+        "#!/usr/bin/env bash\nwhile (( $# > 0 )); do case \"$1\" in sh|/bin/sh|bash|/bin/bash) exec \"$@\" ;; *) shift ;; esac; done\nexit 0\n",
+    );
+
+    let ready_marker = root.join("service.ready");
+    let compose = write_compose(
+        root,
+        "compose.yaml",
+        &format!(
+            r#"
+name: graceful-demo
+runtime:
+  backend: host
+x-slurm:
+  cache_dir: {cache}
+  teardown_grace_seconds: 2
+  artifacts:
+    collect: on_success
+    export_dir: results/${{SLURM_JOB_ID}}
+    paths:
+      - /hpc-compose/job/result.txt
+services:
+  worker:
+    command: ["bash", "-lc", "echo graceful-payload > \"$$HPC_COMPOSE_JOB_DIR/result.txt\"; touch '{ready}'; trap 'exit 0' TERM; while true; do sleep 0.05; done"]
+"#,
+            cache = cache_dir.display(),
+            ready = ready_marker.display(),
+        ),
+    );
+
+    // Render script and spawn it as a simulated live Slurm job 66101.
+    let script_path = root.join("graceful.sbatch");
+    let render = run_cli(
+        root,
+        &[
+            "render",
+            "-f",
+            compose.to_str().expect("path"),
+            "-o",
+            script_path.to_str().expect("path"),
+        ],
+    );
+    assert_success(&render);
+
+    let jobs_dir = root.join(".hpc-compose/jobs");
+    fs::create_dir_all(&jobs_dir).expect("jobs dir");
+    let record_json = serde_json::json!({
+        "schema_version": 3,
+        "backend": "slurm",
+        "kind": "main",
+        "job_id": "66101",
+        "submitted_at": 1_765_000_000u64,
+        "compose_file": compose.display().to_string(),
+        "submit_dir": root.display().to_string(),
+        "script_path": script_path.display().to_string(),
+        "cache_dir": cache_dir.display().to_string(),
+        "batch_log": root.join("slurm-66101.out").display().to_string(),
+        "batch_log_managed": false,
+        "service_logs": {
+            "worker": root.join(".hpc-compose/66101/logs/worker.log").display().to_string()
+        },
+        "artifact_export_dir": "results/${SLURM_JOB_ID}",
+    });
+    let record_str = serde_json::to_string_pretty(&record_json).expect("record");
+    fs::write(jobs_dir.join("66101.json"), &record_str).expect("write job record");
+    fs::write(root.join(".hpc-compose/latest.json"), &record_str).expect("write latest");
+
+    let mut child = std::process::Command::new("/usr/bin/env")
+        .arg("bash")
+        .arg(&script_path)
+        .current_dir(root)
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin_dir.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .env("SLURM_JOB_ID", "66101")
+        .env("SLURM_JOB_NODELIST", "node01")
+        .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.05")
+        .spawn()
+        .expect("spawn job script");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !ready_marker.exists() {
+        assert!(std::time::Instant::now() < deadline, "worker never started");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    // Fake scancel that MUST NOT be invoked during graceful down.
+    let scancel_log = root.join("scancel.log");
+    let scancel = write_fake_scancel(root, &scancel_log, false);
+
+    let down = run_cli_with_env(
+        root,
+        &[
+            "down",
+            "--graceful",
+            "--yes",
+            "-f",
+            compose.to_str().expect("path"),
+            "--job-id",
+            "66101",
+            "--scancel-bin",
+            scancel.to_str().expect("path"),
+        ],
+        &[("HPC_COMPOSE_GRACEFUL_TIMEOUT_SECONDS", "10")],
+    );
+    assert_success(&down);
+
+    let child_status = child.wait().expect("wait child");
+    assert!(
+        child_status.success(),
+        "child should exit 0 via graceful stop"
+    );
+    assert!(
+        !scancel_log.exists(),
+        "down --graceful must NOT call scancel when supervisor stops cleanly"
+    );
+    let exported = root.join("results/66101/result.txt");
+    assert_eq!(
+        fs::read_to_string(&exported)
+            .expect("exported artifact")
+            .trim(),
+        "graceful-payload",
+        "down --graceful must wait for collect_artifacts and auto-export before reaping"
+    );
+    assert!(
+        !root.join(".hpc-compose/66101").exists(),
+        "down --graceful should reap runtime root after auto-export"
+    );
+
+    // Also verify `cancel --graceful` triggers graceful stop without calling scancel
+    // and keeps the runtime root intact for post-run inspection.
+    let ready_marker_2 = root.join("service2.ready");
+    let compose_2 = write_compose(
+        root,
+        "compose2.yaml",
+        &format!(
+            r#"
+name: graceful-cancel-demo
+runtime:
+  backend: host
+x-slurm:
+  cache_dir: {cache}
+  teardown_grace_seconds: 2
+  artifacts:
+    collect: on_success
+    export_dir: results/${{SLURM_JOB_ID}}
+    paths:
+      - /hpc-compose/job/cancel-result.txt
+services:
+  worker:
+    command: ["bash", "-lc", "echo cancel-payload > \"$$HPC_COMPOSE_JOB_DIR/cancel-result.txt\"; touch '{ready}'; trap 'exit 0' TERM; while true; do sleep 0.05; done"]
+"#,
+            cache = cache_dir.display(),
+            ready = ready_marker_2.display(),
+        ),
+    );
+    let script_path_2 = root.join("graceful-cancel.sbatch");
+    let render_2 = run_cli(
+        root,
+        &[
+            "render",
+            "-f",
+            compose_2.to_str().expect("path"),
+            "-o",
+            script_path_2.to_str().expect("path"),
+        ],
+    );
+    assert_success(&render_2);
+    let record_json_2 = serde_json::json!({
+        "schema_version": 3,
+        "backend": "slurm",
+        "kind": "main",
+        "job_id": "66102",
+        "submitted_at": 1_765_000_010u64,
+        "compose_file": compose_2.display().to_string(),
+        "submit_dir": root.display().to_string(),
+        "script_path": script_path_2.display().to_string(),
+        "cache_dir": cache_dir.display().to_string(),
+        "batch_log": root.join("slurm-66102.out").display().to_string(),
+        "batch_log_managed": false,
+        "service_logs": {
+            "worker": root.join(".hpc-compose/66102/logs/worker.log").display().to_string()
+        },
+    });
+    fs::write(
+        jobs_dir.join("66102.json"),
+        serde_json::to_string_pretty(&record_json_2).expect("record 2"),
+    )
+    .expect("write job record 2");
+    let mut child_2 = std::process::Command::new("/usr/bin/env")
+        .arg("bash")
+        .arg(&script_path_2)
+        .current_dir(root)
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin_dir.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .env("SLURM_JOB_ID", "66102")
+        .env("SLURM_JOB_NODELIST", "node01")
+        .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.05")
+        .spawn()
+        .expect("spawn job script 2");
+    let deadline_2 = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !ready_marker_2.exists() {
+        assert!(
+            std::time::Instant::now() < deadline_2,
+            "worker 2 never started"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    let cancel = run_cli(
+        root,
+        &[
+            "cancel",
+            "--graceful",
+            "-f",
+            compose_2.to_str().expect("path"),
+            "--job-id",
+            "66102",
+            "--scancel-bin",
+            scancel.to_str().expect("path"),
+        ],
+    );
+    assert_success(&cancel);
+    let child_2_status = child_2.wait().expect("wait child 2");
+    assert!(
+        child_2_status.success(),
+        "cancel --graceful should let supervisor exit 0"
+    );
+    assert!(
+        !scancel_log.exists(),
+        "cancel --graceful must NOT call scancel"
+    );
+    assert!(
+        root.join(".hpc-compose/66102/control/stopped").is_file(),
+        "cancel --graceful must write control/stopped"
+    );
+    assert!(
+        root.join(".hpc-compose/66102/artifacts/manifest.json")
+            .is_file(),
+        "cancel --graceful must collect artifacts before exiting"
+    );
+}

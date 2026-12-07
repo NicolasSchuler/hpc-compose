@@ -353,7 +353,21 @@
           "items": { "$ref": "#/definitions/lineSafeString" },
           "description": "Raw SBATCH pass-through lines for options without a typed field. Planner-owned first-class flags are rejected; remaining entries are line-safe but not otherwise validated against Slurm semantics."
         },
-        "parallelism": { "$ref": "#/definitions/parallelism" }
+        "parallelism": { "$ref": "#/definitions/parallelism" },
+        "complete_on": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Driver services whose joint successful completion ends the Slurm allocation cleanly and stops remaining companion services via bounded SIGTERM->SIGKILL teardown."
+        },
+        "teardown_grace_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600,
+          "default": 15,
+          "description": "Seconds to wait after SIGTERM before escalating remaining live services to SIGKILL during supervisor teardown."
+        }
       }
     },
     "scratch": {
@@ -538,6 +552,14 @@
           "additionalProperties": {
             "$ref": "#/definitions/artifactBundle"
           }
+        },
+        "digests": {
+          "type": "boolean",
+          "default": false
+        },
+        "digest_timeout_seconds": {
+          "$ref": "#/definitions/positiveInteger",
+          "default": 60
         }
       }
     },

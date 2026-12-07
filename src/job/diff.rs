@@ -11,7 +11,10 @@ use super::runtime_state::FirstFailure;
 use super::scheduler::{
     PsServiceRow, QueueDiagnostics, SchedulerOptions, SchedulerStatus, probe_scheduler_status_many,
 };
-use super::status::{StatusSnapshot, build_status_snapshot_with_status};
+use super::status::{
+    StatusSnapshot, build_status_snapshot_from_record, build_status_snapshot_with_status,
+};
+use super::telemetry_summary::summarize_run_telemetry_bounded;
 
 /// Compact comparison between two tracked job submissions.
 #[allow(missing_docs)]
@@ -224,28 +227,52 @@ pub fn build_job_diff_report(
     right: &SubmissionRecord,
     options: &SchedulerOptions,
 ) -> JobDiffReport {
+    build_job_diff_report_with_archive_mode(left, right, options, false)
+}
+
+/// Builds a compact diff report for two tracked jobs, optionally using
+/// read-only `--archive-root` fallback semantics.
+pub fn build_job_diff_report_with_archive_mode(
+    left: &SubmissionRecord,
+    right: &SubmissionRecord,
+    options: &SchedulerOptions,
+    archive_mode: bool,
+) -> JobDiffReport {
     let mut notes = Vec::new();
     // One squeue + (when needed) one sacct for both jobs instead of a probe pair
-    // per side.
-    let probes = batch_scheduler_probes(&[left, right], options);
-    let left_status = match build_status_snapshot_with_status(
-        &left.compose_file,
-        Some(&left.job_id),
-        options,
-        probes.get(&left.job_id).cloned(),
-    ) {
+    // per side; archive replay never contacts the live scheduler.
+    let probes = if archive_mode {
+        BTreeMap::new()
+    } else {
+        batch_scheduler_probes(&[left, right], options)
+    };
+    let load_status = |record: &SubmissionRecord| {
+        if archive_mode {
+            build_status_snapshot_from_record(
+                record.clone(),
+                options,
+                false,
+                probes.get(&record.job_id).cloned(),
+                true,
+                true,
+            )
+        } else {
+            build_status_snapshot_with_status(
+                &record.compose_file,
+                Some(&record.job_id),
+                options,
+                probes.get(&record.job_id).cloned(),
+            )
+        }
+    };
+    let left_status = match load_status(left) {
         Ok(snapshot) => Some(snapshot),
         Err(err) => {
             notes.push(format!("status unavailable for job {}: {err}", left.job_id));
             None
         }
     };
-    let right_status = match build_status_snapshot_with_status(
-        &right.compose_file,
-        Some(&right.job_id),
-        options,
-        probes.get(&right.job_id).cloned(),
-    ) {
+    let right_status = match load_status(right) {
         Ok(snapshot) => Some(snapshot),
         Err(err) => {
             notes.push(format!(
@@ -302,22 +329,48 @@ pub fn build_job_matrix_report(
     records: &[SubmissionRecord],
     options: &SchedulerOptions,
 ) -> JobMatrixReport {
+    build_job_matrix_report_with_archive_mode(records, options, false)
+}
+
+/// Builds an N-way comparison matrix across tracked jobs, optionally using
+/// read-only `--archive-root` fallback semantics.
+pub fn build_job_matrix_report_with_archive_mode(
+    records: &[SubmissionRecord],
+    options: &SchedulerOptions,
+    archive_mode: bool,
+) -> JobMatrixReport {
     let mut notes = Vec::new();
 
     // Project each record into the same per-side view the pairwise diff uses,
     // and parse its config snapshot once. Both reuse the existing primitives.
     // One squeue + (when needed) one sacct across every run instead of a probe
-    // pair per record.
-    let probes = batch_scheduler_probes(&records.iter().collect::<Vec<_>>(), options);
+    // pair per record; archive replay never contacts the live scheduler.
+    let probes = if archive_mode {
+        BTreeMap::new()
+    } else {
+        batch_scheduler_probes(&records.iter().collect::<Vec<_>>(), options)
+    };
     let mut sides = Vec::with_capacity(records.len());
     let mut configs = Vec::with_capacity(records.len());
     for record in records {
-        let status = match build_status_snapshot_with_status(
-            &record.compose_file,
-            Some(&record.job_id),
-            options,
-            probes.get(&record.job_id).cloned(),
-        ) {
+        let status_result = if archive_mode {
+            build_status_snapshot_from_record(
+                record.clone(),
+                options,
+                false,
+                probes.get(&record.job_id).cloned(),
+                true,
+                true,
+            )
+        } else {
+            build_status_snapshot_with_status(
+                &record.compose_file,
+                Some(&record.job_id),
+                options,
+                probes.get(&record.job_id).cloned(),
+            )
+        };
+        let status = match status_result {
             Ok(snapshot) => Some(snapshot),
             Err(err) => {
                 notes.push(format!(
@@ -336,6 +389,7 @@ pub fn build_job_matrix_report(
     matrix_provenance_rows(records, &mut rows);
     matrix_resource_rows(&configs, &mut rows);
     matrix_config_rows(&configs, &mut rows);
+    matrix_metrics_rows(records, archive_mode, &mut rows);
 
     if rows
         .iter()
@@ -385,6 +439,130 @@ fn push_matrix_row_if_different(
         path,
         values,
     });
+}
+
+fn push_matrix_row_if_any_present(
+    rows: &mut Vec<JobMatrixRow>,
+    section: &str,
+    path: &str,
+    values: Vec<Option<String>>,
+) {
+    if values.iter().all(Option::is_none) {
+        return;
+    }
+    rows.push(JobMatrixRow {
+        section: section.to_string(),
+        path: path.to_string(),
+        values,
+    });
+}
+
+fn matrix_metrics_rows(
+    records: &[SubmissionRecord],
+    archive_mode: bool,
+    rows: &mut Vec<JobMatrixRow>,
+) {
+    let summaries: Vec<_> = records
+        .iter()
+        .map(|rec| {
+            let boundary = archive_mode.then_some(rec.submit_dir.as_path());
+            summarize_run_telemetry_bounded(rec, boundary)
+        })
+        .collect();
+    if summaries.iter().all(Option::is_none) {
+        return;
+    }
+    let fmt_u64 = |opt: Option<u64>| opt.map(|v| v.to_string());
+    let fmt_f64 = |opt: Option<f64>| opt.map(|v| format!("{v:.2}"));
+
+    push_matrix_row_if_any_present(
+        rows,
+        "metrics",
+        "queue_wait_s",
+        summaries
+            .iter()
+            .map(|s| fmt_u64(s.as_ref().and_then(|m| m.queue_wait_seconds)))
+            .collect(),
+    );
+    push_matrix_row_if_any_present(
+        rows,
+        "metrics",
+        "time_to_ready_s",
+        summaries
+            .iter()
+            .map(|s| fmt_u64(s.as_ref().and_then(|m| m.time_to_ready_seconds)))
+            .collect(),
+    );
+    push_matrix_row_if_any_present(
+        rows,
+        "metrics",
+        "wall_s",
+        summaries
+            .iter()
+            .map(|s| fmt_u64(s.as_ref().and_then(|m| m.wall_seconds)))
+            .collect(),
+    );
+    push_matrix_row_if_any_present(
+        rows,
+        "metrics",
+        "gpu_util_mean_pct",
+        summaries
+            .iter()
+            .map(|s| {
+                fmt_f64(
+                    s.as_ref()
+                        .and_then(|m| m.gpu_util_pct.as_ref())
+                        .and_then(|g| g.mean),
+                )
+            })
+            .collect(),
+    );
+    push_matrix_row_if_any_present(
+        rows,
+        "metrics",
+        "gpu_mem_peak_mib",
+        summaries
+            .iter()
+            .map(|s| fmt_u64(s.as_ref().and_then(|m| m.peak_gpu_memory_mib)))
+            .collect(),
+    );
+    push_matrix_row_if_any_present(
+        rows,
+        "metrics",
+        "idle_gpu_s",
+        summaries
+            .iter()
+            .map(|s| fmt_f64(s.as_ref().and_then(|m| m.idle_gpu_seconds)))
+            .collect(),
+    );
+    push_matrix_row_if_any_present(
+        rows,
+        "metrics",
+        "observed_s",
+        summaries
+            .iter()
+            .map(|s| {
+                s.as_ref().and_then(|m| {
+                    (m.observed_seconds > 0.0 || m.uncovered_seconds > 0.0)
+                        .then(|| format!("{:.2}", m.observed_seconds))
+                })
+            })
+            .collect(),
+    );
+    push_matrix_row_if_any_present(
+        rows,
+        "metrics",
+        "uncovered_s",
+        summaries
+            .iter()
+            .map(|s| {
+                s.as_ref().and_then(|m| {
+                    (m.observed_seconds > 0.0 || m.uncovered_seconds > 0.0)
+                        .then(|| format!("{:.2}", m.uncovered_seconds))
+                })
+            })
+            .collect(),
+    );
 }
 
 /// Outcome rows mirror [`outcome_changes`]: scheduler.state/failed,

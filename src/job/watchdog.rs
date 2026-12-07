@@ -951,6 +951,7 @@ mod tests {
             expected_nodes: 4,
             observed_nodes: 1,
             degraded: true,
+            degraded_ticks: Some(1),
             reason: Some("fanout failed".into()),
         };
 

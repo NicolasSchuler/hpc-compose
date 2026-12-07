@@ -1225,6 +1225,7 @@ fn build_stats_snapshot_falls_back_when_sampler_data_is_malformed() {
             },
             sstat_bin: sstat.display().to_string(),
             accounting: false,
+            summary: false,
         },
     )
     .expect("snapshot");
@@ -1303,6 +1304,7 @@ fn build_stats_snapshot_uses_tracked_sampler_for_explicit_job_id() {
             },
             sstat_bin: sstat.display().to_string(),
             accounting: false,
+            summary: false,
         },
     )
     .expect("snapshot");
@@ -1350,6 +1352,7 @@ services:
         export_dir: Some("./results/${SLURM_JOB_ID}".into()),
         paths: vec!["/hpc-compose/job/metrics/**".into()],
         bundles: BTreeMap::new(),
+        ..Default::default()
     });
     let record = persist_submission_record(
         &compose,
@@ -1388,6 +1391,7 @@ services:
                     ],
                 },
             )]),
+            file_digests: BTreeMap::new(),
         })
         .expect("manifest"),
     )
@@ -1434,6 +1438,7 @@ services:
         export_dir: Some("./results/${SLURM_JOB_ID}".into()),
         paths: vec!["/hpc-compose/job/metrics/**".into()],
         bundles: BTreeMap::new(),
+        ..Default::default()
     });
     let record = persist_submission_record(
         &compose,
@@ -1470,6 +1475,7 @@ services:
                     warnings: Vec::new(),
                 },
             )]),
+            file_digests: BTreeMap::new(),
         })
         .expect("manifest"),
     )
@@ -1511,6 +1517,7 @@ services:
         export_dir: Some("./results/${SLURM_JOB_ID}".into()),
         paths: vec!["/hpc-compose/job/checkpoints/**".into()],
         bundles: BTreeMap::new(),
+        ..Default::default()
     });
     let record = persist_submission_record(
         &compose,
@@ -1555,6 +1562,7 @@ services:
                     warnings: Vec::new(),
                 },
             )]),
+            file_digests: BTreeMap::new(),
         })
         .expect("manifest"),
     )
@@ -1596,6 +1604,7 @@ fn export_artifacts_requires_manifest_and_configured_block() {
         export_dir: Some("./results".into()),
         paths: vec!["/hpc-compose/job/metrics/**".into()],
         bundles: BTreeMap::new(),
+        ..Default::default()
     });
     fs::write(
         &compose,
@@ -1652,6 +1661,7 @@ services:
         export_dir: Some("./results/${SLURM_JOB_ID}".into()),
         paths: vec!["/hpc-compose/job/metrics/**".into()],
         bundles: BTreeMap::new(),
+        ..Default::default()
     });
     let record = persist_submission_record(
         &compose,
@@ -1687,6 +1697,7 @@ services:
                     warnings: Vec::new(),
                 },
             )]),
+            file_digests: BTreeMap::new(),
         })
         .expect("manifest"),
     )
@@ -1722,6 +1733,7 @@ services:
                     warnings: Vec::new(),
                 },
             )]),
+            file_digests: BTreeMap::new(),
         })
         .expect("manifest"),
     )
@@ -1770,6 +1782,7 @@ services:
                 paths: vec!["/hpc-compose/job/logs/**".into()],
             },
         )]),
+        ..Default::default()
     });
     let record = persist_submission_record(
         &compose,
@@ -1825,6 +1838,7 @@ services:
                     },
                 ),
             ]),
+            file_digests: BTreeMap::new(),
         })
         .expect("manifest"),
     )
@@ -2515,4 +2529,27 @@ fn checkpoint_history_reports_nothing_for_missing_state() {
     assert_eq!(audit.issues.len(), 1);
     assert!(audit.issues[0].is_missing_fallback_state());
     assert!(audit.issues[0].message().contains("could not read state"));
+}
+
+#[test]
+fn explicit_runtime_root_with_precreated_batch_logs_dir_stays_per_job_while_queued() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let shared_runtime = tmpdir.path().join("shared/runs");
+    // Mirrors ensure_default_batch_log_dir before sbatch returns while <job_id> does not exist yet.
+    fs::create_dir_all(shared_runtime.join("logs")).expect("precreated batch logs dir");
+    let compose = tmpdir.path().join("compose.yaml");
+    fs::write(&compose, "services:\n  app:\n    image: alpine:3.20\n").expect("compose");
+    let mut record = checkpoint_record(tmpdir.path());
+    record.compose_file = compose;
+    record.runtime_root = Some(shared_runtime.clone());
+    record.job_id = "88801".to_string();
+    record.batch_log = shared_runtime.join("logs/hpc-compose-88801.out");
+
+    assert_eq!(
+        runtime_job_root_for_record(&record),
+        shared_runtime.join("88801"),
+        "queued live submission with explicit runtime_root must resolve to <runtime_root>/<job_id>"
+    );
+    write_submission_record(&record)
+        .expect("write_submission_record must succeed when <runtime_root>/logs pre-exists");
 }

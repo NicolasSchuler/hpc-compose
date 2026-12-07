@@ -19,7 +19,7 @@ use super::metadata_io::{read_json, write_json};
 use super::model::SubmissionRecord;
 use super::record::{load_submission_record, runtime_job_root_for_record};
 
-pub(super) const ARTIFACT_MANIFEST_SCHEMA_VERSION: u32 = 3;
+pub(super) const ARTIFACT_MANIFEST_SCHEMA_VERSION: u32 = 4;
 const ARTIFACT_PROVENANCE_SCHEMA_VERSION: u32 = 2;
 
 static ARTIFACT_EXPORT_TRANSACTION_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -55,6 +55,8 @@ pub struct ArtifactManifest {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub bundles: BTreeMap<String, ArtifactBundleManifest>,
+    #[serde(default)]
+    pub file_digests: BTreeMap<String, Option<String>>,
 }
 
 /// Bundle-specific entries tracked in an artifact manifest.
@@ -94,7 +96,9 @@ pub struct BundleExportReport {
     pub name: String,
     pub export_dir: PathBuf,
     pub provenance_path: PathBuf,
+    pub checksum_path: PathBuf,
     pub tarball_path: Option<PathBuf>,
+    pub tarball_sha256: Option<String>,
     pub exported_paths: Vec<PathBuf>,
     pub files: Vec<ArtifactEntryMetadata>,
     pub warnings: Vec<String>,
@@ -140,8 +144,12 @@ struct ArtifactBundleProvenance {
     exported_at_unix: u64,
     /// Destination directory where this bundle was exported.
     export_dir: PathBuf,
+    /// Path to the standard `sha256sum -c` checksum sidecar for this bundle.
+    checksum_path: PathBuf,
     /// Optional `.tar.gz` archive path written when `--tarball` is enabled.
     tarball_path: Option<PathBuf>,
+    /// SHA-256 digest of the `.tar.gz` archive when `--tarball` is enabled.
+    tarball_sha256: Option<String>,
     /// Subset of bundle names requested for this export run.
     selected_bundles: Vec<String>,
     /// Source glob/path patterns declared for the bundle.
@@ -237,6 +245,19 @@ impl ArtifactExportTransaction {
     }
 
     fn register(&mut self, staged_path: PathBuf, final_path: PathBuf) -> Result<()> {
+        self.register_entry(staged_path, final_path, false)
+    }
+
+    fn register_generated(&mut self, staged_path: PathBuf, final_path: PathBuf) -> Result<()> {
+        self.register_entry(staged_path, final_path, true)
+    }
+
+    fn register_entry(
+        &mut self,
+        staged_path: PathBuf,
+        final_path: PathBuf,
+        generated: bool,
+    ) -> Result<()> {
         self.validate_final_target(&final_path)?;
         if !staged_path.starts_with(&self.root) {
             bail!(
@@ -250,8 +271,26 @@ impl ArtifactExportTransaction {
             .iter_mut()
             .find(|entry| entry.final_path == final_path)
         {
+            if generated {
+                bail!(
+                    "artifact payload collides with generated export path {}",
+                    final_path.display()
+                );
+            }
             existing.staged_path = staged_path;
             return Ok(());
+        }
+        if generated
+            && let Some(conflict) = self.entries.iter().find(|entry| {
+                final_path.starts_with(&entry.final_path)
+                    || entry.final_path.starts_with(&final_path)
+            })
+        {
+            bail!(
+                "artifact payload {} collides with generated export path {}",
+                conflict.final_path.display(),
+                final_path.display()
+            );
         }
         self.entries.push(PublishEntry {
             staged_path,
@@ -570,20 +609,9 @@ fn export_artifacts_impl(
             transaction.validate_final_target(&destination)?;
             validate_destination_parent(&export_dir, &destination)?;
             let staged_destination = staged_bundle_root.join(relative);
-            if !path_entry_exists(&staged_destination)? && path_entry_exists(&destination)? {
-                copy_existing_target_to_staging(
-                    &destination,
-                    &staged_destination,
-                    &staged_bundle_root,
-                )
-                .context(format!(
-                    "failed to stage previous artifact export '{}'",
-                    destination.display()
-                ))?;
-            }
 
             let source = payload_dir.join(relative);
-            if !source.exists() {
+            if !path_entry_exists(&source)? {
                 let warning = format!(
                     "collected payload path '{}' is missing under {}",
                     relative.display(),
@@ -606,34 +634,55 @@ fn export_artifacts_impl(
                     destination.display()
                 ),
             )?;
+            preserve_existing_dir_permissions(&destination, &staged_destination)?;
             exported_paths.push(destination.clone());
             bundle_exported_paths.push(destination);
             publish_relative_paths.push(relative.clone());
             staged_payloads += 1;
         }
 
-        for relative in minimal_publish_paths(&publish_relative_paths) {
+        let publish_targets = minimal_publish_paths(&publish_relative_paths);
+        for relative in &publish_targets {
             transaction.register(
-                staged_bundle_root.join(&relative),
-                bundle_export_dir.join(&relative),
+                staged_bundle_root.join(relative),
+                bundle_export_dir.join(relative),
             )?;
         }
 
-        let files = collect_bundle_metadata(&staged_bundle_root, &copied_relative_paths)?;
+        let files = collect_bundle_metadata(&staged_bundle_root, &publish_targets)?;
+        verify_compute_node_digests(
+            &manifest.file_digests,
+            &copied_relative_paths,
+            &files,
+            bundle_name,
+        )?;
         let provenance_path = export_dir
             .join("_hpc-compose")
             .join("bundles")
             .join(format!("{bundle_name}.json"));
-        let tarball_path = if options.tarball {
+        let checksum_path = export_dir
+            .join("_hpc-compose")
+            .join("bundles")
+            .join(format!("{bundle_name}.sha256"));
+        let (tarball_path, tarball_sha256) = if options.tarball {
             let tarball = export_dir.join(format!("{bundle_name}.tar.gz"));
             let staged_tarball = transaction.staged_auxiliary_path(bundle_index, "bundle.tar.gz");
-            write_bundle_tarball(&staged_tarball, &staged_bundle_root, &copied_relative_paths)?;
-            transaction.register(staged_tarball, tarball.clone())?;
+            write_bundle_tarball(&staged_tarball, &staged_bundle_root, &publish_targets)?;
+            let tarball_digest = sha256_file(&staged_tarball)?;
+            transaction.register_generated(staged_tarball, tarball.clone())?;
             tarball_paths.push(tarball.clone());
-            Some(tarball)
+            (Some(tarball), Some(tarball_digest))
         } else {
-            None
+            (None, None)
         };
+        let staged_checksum = transaction.staged_auxiliary_path(bundle_index, "checksums.sha256");
+        write_bundle_checksums(
+            &staged_checksum,
+            bundle_name,
+            &files,
+            tarball_sha256.as_deref(),
+        )?;
+        transaction.register_generated(staged_checksum, checksum_path.clone())?;
         let provenance = ArtifactBundleProvenance {
             schema_version: ARTIFACT_PROVENANCE_SCHEMA_VERSION,
             job_id: record.job_id.clone(),
@@ -648,7 +697,9 @@ fn export_artifacts_impl(
             collected_at: manifest.collected_at.clone(),
             exported_at_unix,
             export_dir: bundle_export_dir.clone(),
+            checksum_path: checksum_path.clone(),
             tarball_path: tarball_path.clone(),
+            tarball_sha256: tarball_sha256.clone(),
             selected_bundles: selected_bundles.clone(),
             declared_source_patterns: bundle_manifest.declared_source_patterns.clone(),
             matched_source_paths: bundle_manifest.matched_source_paths.clone(),
@@ -658,12 +709,14 @@ fn export_artifacts_impl(
         };
         let staged_provenance = transaction.staged_auxiliary_path(bundle_index, "provenance.json");
         write_json(&staged_provenance, &provenance)?;
-        transaction.register(staged_provenance, provenance_path.clone())?;
+        transaction.register_generated(staged_provenance, provenance_path.clone())?;
         bundle_reports.push(BundleExportReport {
             name: bundle_name.clone(),
             export_dir: bundle_export_dir,
             provenance_path,
+            checksum_path,
             tarball_path,
+            tarball_sha256,
             exported_paths: bundle_exported_paths,
             files,
             warnings: bundle_warnings,
@@ -828,7 +881,9 @@ pub(super) fn validate_payload_source(payload_dir: &Path, source: &Path) -> Resu
     Ok(())
 }
 
-pub(crate) fn resolve_export_dir(compose_file: &Path, template: &str, job_id: &str) -> PathBuf {
+/// Resolves an `x-slurm.artifacts.export_dir` template relative to `compose_file`,
+/// substituting `${SLURM_JOB_ID}` with `job_id`.
+pub fn resolve_export_dir(compose_file: &Path, template: &str, job_id: &str) -> PathBuf {
     let rendered = template.replace("${SLURM_JOB_ID}", job_id);
     let candidate = PathBuf::from(rendered);
     if candidate.is_absolute() {
@@ -925,6 +980,7 @@ fn write_bundle_tarball(
         .context(format!("failed to create {}", tarball_path.display()))?;
     let encoder = GzEncoder::new(file, Compression::default());
     let mut builder = Builder::new(encoder);
+    builder.follow_symlinks(false);
     for relative in copied_relative_paths {
         let source = bundle_root.join(relative);
         if !source.exists() && fs::symlink_metadata(&source).is_err() {
@@ -1040,29 +1096,132 @@ pub(super) fn copy_path_recursive_within(
     Ok(())
 }
 
-fn copy_existing_target_to_staging(
-    source: &Path,
-    destination: &Path,
-    staging_root: &Path,
-) -> Result<()> {
-    copy_path_recursive_within(source, destination, staging_root)?;
-    mirror_directory_permissions(source, destination)
-}
-
-fn mirror_directory_permissions(source: &Path, destination: &Path) -> Result<()> {
-    let metadata = fs::symlink_metadata(source)
-        .context(format!("failed to read metadata for {}", source.display()))?;
-    if !metadata.is_dir() {
+fn preserve_existing_dir_permissions(existing_dest: &Path, staged_dest: &Path) -> Result<()> {
+    let Ok(existing_meta) = fs::symlink_metadata(existing_dest) else {
+        return Ok(());
+    };
+    let Ok(staged_meta) = fs::symlink_metadata(staged_dest) else {
+        return Ok(());
+    };
+    if !existing_meta.is_dir() || !staged_meta.is_dir() {
         return Ok(());
     }
-    for entry in fs::read_dir(source).context(format!("failed to read {}", source.display()))? {
+    fs::set_permissions(staged_dest, existing_meta.permissions()).with_context(|| {
+        format!(
+            "failed to preserve directory permissions on {}",
+            staged_dest.display()
+        )
+    })?;
+    for entry in fs::read_dir(staged_dest)
+        .with_context(|| format!("failed to read {}", staged_dest.display()))?
+    {
         let entry = entry?;
-        mirror_directory_permissions(&entry.path(), &destination.join(entry.file_name()))?;
+        if entry.file_type()?.is_dir() {
+            preserve_existing_dir_permissions(
+                &existing_dest.join(entry.file_name()),
+                &entry.path(),
+            )?;
+        }
     }
-    fs::set_permissions(destination, metadata.permissions()).context(format!(
-        "failed to preserve permissions on staged directory {}",
-        destination.display()
-    ))
+    Ok(())
+}
+
+fn verify_compute_node_digests(
+    manifest_digests: &BTreeMap<String, Option<String>>,
+    declared_bundle_roots: &[PathBuf],
+    files: &[ArtifactEntryMetadata],
+    bundle_name: &str,
+) -> Result<()> {
+    if manifest_digests.is_empty() {
+        return Ok(());
+    }
+    let mut exported_regular_files = BTreeMap::new();
+    for entry in files {
+        if entry.entry_type == "file"
+            && let Some(actual_sha) = entry.sha256.as_deref()
+        {
+            exported_regular_files.insert(entry.relative_path.as_str(), actual_sha);
+            match manifest_digests.get(&entry.relative_path) {
+                Some(Some(expected_sha)) => {
+                    if !expected_sha.eq_ignore_ascii_case(actual_sha) {
+                        bail!(
+                            "compute-node artifact digest mismatch for bundle '{bundle_name}' file '{}': teardown recorded {expected_sha}, export computed {actual_sha}",
+                            entry.relative_path
+                        );
+                    }
+                }
+                Some(None) => {
+                    // Explicitly recorded with null digest (e.g., digest budget exceeded).
+                }
+                None => {
+                    bail!(
+                        "compute-node artifact digest verification failed for bundle '{bundle_name}': unexpected file '{}' present in payload was not recorded at teardown",
+                        entry.relative_path
+                    );
+                }
+            }
+        }
+    }
+    for (relative_path, expected) in manifest_digests {
+        let Some(_expected_sha) = expected.as_deref() else {
+            continue;
+        };
+        let rel_path = Path::new(relative_path);
+        let in_bundle = declared_bundle_roots
+            .iter()
+            .any(|target| rel_path == target || rel_path.starts_with(target));
+        if in_bundle && !exported_regular_files.contains_key(relative_path.as_str()) {
+            bail!(
+                "compute-node artifact digest verification failed for bundle '{bundle_name}': expected file '{relative_path}' recorded at teardown is missing from exported payload"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn write_bundle_checksums(
+    checksum_path: &Path,
+    bundle_name: &str,
+    files: &[ArtifactEntryMetadata],
+    tarball_sha256: Option<&str>,
+) -> Result<()> {
+    if let Some(parent) = checksum_path.parent() {
+        fs::create_dir_all(parent).context(format!("failed to create {}", parent.display()))?;
+    }
+    let prefix = if bundle_name == "default" {
+        String::new()
+    } else {
+        format!("bundles/{bundle_name}/")
+    };
+    let mut contents = String::new();
+    for entry in files {
+        if entry.entry_type != "file" {
+            continue;
+        }
+        let Some(sha256) = entry.sha256.as_deref() else {
+            continue;
+        };
+        if entry.relative_path.contains(['\n', '\r']) {
+            bail!(
+                "artifact path '{}' contains a newline and cannot be recorded in a .sha256 checksum file",
+                entry.relative_path
+            );
+        }
+        let normalized_rel = entry.relative_path.replace('\\', "/");
+        contents.push_str(&format!("{sha256}  {prefix}{normalized_rel}\n"));
+    }
+    if let Some(tarball_sha) = tarball_sha256 {
+        let tarball_rel = format!("{bundle_name}.tar.gz");
+        if tarball_rel.contains(['\n', '\r']) {
+            bail!(
+                "artifact tarball path '{tarball_rel}' contains a newline and cannot be recorded in a .sha256 checksum file"
+            );
+        }
+        contents.push_str(&format!("{tarball_sha}  {tarball_rel}\n"));
+    }
+    fs::write(checksum_path, contents)
+        .context(format!("failed to write {}", checksum_path.display()))?;
+    Ok(())
 }
 
 fn prepare_destination_parent(destination_root: &Path, destination: &Path) -> Result<()> {
@@ -1199,6 +1358,7 @@ mod tests {
             copied_relative_paths: Vec::new(),
             warnings: Vec::new(),
             bundles: BTreeMap::new(),
+            file_digests: BTreeMap::new(),
         }
     }
 
@@ -1492,10 +1652,10 @@ mod tests {
         );
         assert_no_transaction_debris(&export_dir);
 
-        // Seven targets are published: two default payloads, two tarballs, two
-        // provenance files, and one named-bundle payload. Exercise rollback at
-        // the start, after publishing the new path, and near the end.
-        for fail_after in [0, 2, 4, 6] {
+        // Nine targets are published: two default payloads, two tarballs, two
+        // checksum sidecars, two provenance files, and one named-bundle payload.
+        // Exercise rollback at the start, after publishing the new path, and near the end.
+        for fail_after in [0, 2, 4, 6, 8] {
             let error = export_artifacts_with_commit_failure(
                 &record.compose_file,
                 Some("12345"),
@@ -1923,5 +2083,300 @@ mod tests {
         assert_eq!(file.entry_type, "file");
         assert_eq!(file.size_bytes, Some(6));
         assert!(file.sha256.is_some());
+    }
+
+    #[test]
+    fn export_artifacts_does_not_bleed_stale_files_and_emits_sha256_sidecar() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let record = artifact_record(tmpdir.path(), "12345");
+        let payload_dir = artifact_payload_dir_for_record(&record);
+        fs::create_dir_all(payload_dir.join("metrics")).expect("metrics dir");
+        fs::write(payload_dir.join("metrics/stale.json"), b"old stale\n").expect("stale");
+        fs::write(payload_dir.join("metrics/keep.json"), b"v1\n").expect("keep v1");
+
+        let mut manifest = artifact_manifest("12345");
+        manifest.bundles = BTreeMap::from([(
+            "default".into(),
+            ArtifactBundleManifest {
+                declared_source_patterns: vec!["/hpc-compose/job/metrics/**".into()],
+                matched_source_paths: vec!["/hpc-compose/job/metrics".into()],
+                copied_relative_paths: vec!["metrics".into()],
+                warnings: Vec::new(),
+            },
+        )]);
+        write_artifact_manifest(&record, &manifest);
+
+        let export_dir = resolve_export_dir(
+            &record.compose_file,
+            record.artifact_export_dir.as_deref().expect("export dir"),
+            &record.job_id,
+        );
+        fs::create_dir_all(&export_dir).expect("export dir");
+        fs::write(export_dir.join("unrelated.txt"), b"preserve me\n").expect("unrelated");
+
+        let options = ArtifactExportOptions {
+            selected_bundles: Vec::new(),
+            tarball: true,
+        };
+        export_artifacts(&record.compose_file, Some("12345"), &options).expect("first export");
+        assert!(export_dir.join("metrics/stale.json").exists());
+
+        // Second run: stale.json is gone, keep.json updated, new.json added.
+        fs::remove_file(payload_dir.join("metrics/stale.json")).expect("remove stale");
+        fs::write(payload_dir.join("metrics/keep.json"), b"v2\n").expect("keep v2");
+        fs::write(payload_dir.join("metrics/new.json"), b"fresh\n").expect("new");
+
+        let report =
+            export_artifacts(&record.compose_file, Some("12345"), &options).expect("second export");
+        assert!(
+            !export_dir.join("metrics/stale.json").exists(),
+            "stale file from prior export must not bleed into re-exported directory"
+        );
+        assert_eq!(
+            fs::read_to_string(export_dir.join("unrelated.txt")).expect("unrelated"),
+            "preserve me\n"
+        );
+        assert_eq!(
+            fs::read_to_string(export_dir.join("metrics/keep.json")).expect("keep v2"),
+            "v2\n"
+        );
+        assert_eq!(
+            fs::read_to_string(export_dir.join("metrics/new.json")).expect("new"),
+            "fresh\n"
+        );
+
+        let bundle = &report.bundles[0];
+        assert!(
+            !bundle
+                .files
+                .iter()
+                .any(|entry| entry.relative_path == "metrics/stale.json")
+        );
+        assert!(bundle.checksum_path.exists());
+        let tarball_path = bundle.tarball_path.as_ref().expect("tarball path");
+        let tarball_sha = bundle.tarball_sha256.as_deref().expect("tarball sha256");
+        assert_eq!(tarball_sha, sha256_file(tarball_path).expect("tar sha"));
+
+        // Verify .sha256 sidecar format and digests relative to export_dir.
+        let sidecar = fs::read_to_string(&bundle.checksum_path).expect("read sidecar");
+        let lines: Vec<&str> = sidecar.lines().collect();
+        assert_eq!(lines.len(), 3);
+        for line in lines {
+            let (hex_sha, rel) = line.split_once("  ").expect("two-space sha256sum format");
+            assert_eq!(
+                hex_sha,
+                sha256_file(&export_dir.join(rel)).expect("recompute sidecar target")
+            );
+        }
+        assert!(sidecar.contains("  metrics/keep.json\n"));
+        assert!(sidecar.contains("  metrics/new.json\n"));
+        assert!(sidecar.contains(&format!("{tarball_sha}  default.tar.gz\n")));
+
+        // Verify tarball does not contain stale.json.
+        let tar_file = File::open(tarball_path).expect("open tarball");
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(tar_file));
+        let archived_paths: Vec<String> = archive
+            .entries()
+            .expect("tar entries")
+            .map(|e| {
+                e.expect("entry")
+                    .path()
+                    .expect("path")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert!(!archived_paths.iter().any(|p| p.contains("stale.json")));
+        assert!(archived_paths.iter().any(|p| p == "metrics/keep.json"));
+        assert!(archived_paths.iter().any(|p| p == "metrics/new.json"));
+
+        // Provenance carries checksum_path and tarball_sha256.
+        let provenance: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&bundle.provenance_path).expect("provenance"))
+                .expect("provenance json");
+        assert_eq!(provenance["tarball_sha256"], serde_json::json!(tarball_sha));
+        assert_eq!(
+            provenance["checksum_path"],
+            serde_json::json!(bundle.checksum_path)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_artifacts_preserves_symlinks_in_tarball_without_dereferencing() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let record = artifact_record(tmpdir.path(), "12345");
+        let payload_dir = artifact_payload_dir_for_record(&record);
+        fs::create_dir_all(payload_dir.join("logs")).expect("logs dir");
+        fs::write(payload_dir.join("logs/app.log"), b"ready\n").expect("log");
+        std::os::unix::fs::symlink("app.log", payload_dir.join("logs/latest")).expect("symlink");
+        std::os::unix::fs::symlink(
+            "/nonexistent/outside-target",
+            payload_dir.join("logs/dangling"),
+        )
+        .expect("dangling symlink");
+
+        let mut manifest = artifact_manifest("12345");
+        manifest.bundles = BTreeMap::from([(
+            "logs".into(),
+            ArtifactBundleManifest {
+                declared_source_patterns: vec!["/hpc-compose/job/logs/**".into()],
+                matched_source_paths: vec!["/hpc-compose/job/logs".into()],
+                copied_relative_paths: vec!["logs".into()],
+                warnings: Vec::new(),
+            },
+        )]);
+        write_artifact_manifest(&record, &manifest);
+
+        let report = export_artifacts(
+            &record.compose_file,
+            Some("12345"),
+            &ArtifactExportOptions {
+                selected_bundles: Vec::new(),
+                tarball: true,
+            },
+        )
+        .expect("export");
+        let bundle = &report.bundles[0];
+        let tarball_path = bundle.tarball_path.as_ref().expect("tarball");
+
+        let tar_file = File::open(tarball_path).expect("open tarball");
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(tar_file));
+        let mut symlinks = BTreeMap::new();
+        for entry in archive.entries().expect("entries") {
+            let entry = entry.expect("entry");
+            let path = entry.path().expect("path").to_string_lossy().into_owned();
+            if entry.header().entry_type() == tar::EntryType::Symlink {
+                let target = entry
+                    .link_name()
+                    .expect("link name")
+                    .expect("some target")
+                    .to_string_lossy()
+                    .into_owned();
+                symlinks.insert(path, target);
+            }
+        }
+        assert_eq!(
+            symlinks.get("logs/latest").map(String::as_str),
+            Some("app.log")
+        );
+        assert_eq!(
+            symlinks.get("logs/dangling").map(String::as_str),
+            Some("/nonexistent/outside-target")
+        );
+
+        // Named bundle .sha256 sidecar uses bundles/<name>/ prefix and omits symlinks.
+        let sidecar = fs::read_to_string(&bundle.checksum_path).expect("sidecar");
+        assert!(sidecar.contains("  bundles/logs/logs/app.log\n"));
+        assert!(sidecar.contains("  logs.tar.gz\n"));
+        assert!(!sidecar.contains("latest"));
+        assert!(!sidecar.contains("dangling"));
+    }
+
+    #[test]
+    fn export_artifacts_verifies_compute_node_digests_and_rejects_corruption() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let record = artifact_record(tmpdir.path(), "12345");
+        let payload_dir = artifact_payload_dir_for_record(&record);
+        fs::create_dir_all(payload_dir.join("metrics")).expect("metrics dir");
+        fs::write(payload_dir.join("metrics/a.json"), b"good-a\n").expect("a");
+        fs::write(payload_dir.join("metrics/b.json"), b"good-b\n").expect("b");
+        let sha_a = sha256_file(&payload_dir.join("metrics/a.json")).expect("sha a");
+
+        let mut manifest = artifact_manifest("12345");
+        manifest.bundles = BTreeMap::from([(
+            "default".into(),
+            ArtifactBundleManifest {
+                declared_source_patterns: vec!["/hpc-compose/job/metrics/**".into()],
+                matched_source_paths: vec!["/hpc-compose/job/metrics".into()],
+                copied_relative_paths: vec!["metrics".into()],
+                warnings: Vec::new(),
+            },
+        )]);
+        manifest.file_digests = BTreeMap::from([
+            ("metrics/a.json".into(), Some(sha_a.clone())),
+            ("metrics/b.json".into(), None), // null budget-skipped digest allowed
+        ]);
+        write_artifact_manifest(&record, &manifest);
+
+        export_artifacts(
+            &record.compose_file,
+            Some("12345"),
+            &ArtifactExportOptions::default(),
+        )
+        .expect("matching and null compute-node digests succeed");
+
+        // Corrupt a.json in payload_dir -> export must fail loudly without publishing corruption.
+        fs::write(payload_dir.join("metrics/a.json"), b"tampered-a\n").expect("tamper");
+        let err = export_artifacts(
+            &record.compose_file,
+            Some("12345"),
+            &ArtifactExportOptions::default(),
+        )
+        .expect_err("digest mismatch must fail");
+        assert!(
+            err.to_string()
+                .contains("compute-node artifact digest mismatch")
+        );
+        let export_dir = resolve_export_dir(
+            &record.compose_file,
+            record.artifact_export_dir.as_deref().expect("export dir"),
+            &record.job_id,
+        );
+        assert_eq!(
+            fs::read_to_string(export_dir.join("metrics/a.json")).expect("unchanged export"),
+            "good-a\n"
+        );
+
+        // Restore a.json, record digest for missing file metrics/ghost.json -> fail loudly.
+        fs::write(payload_dir.join("metrics/a.json"), b"good-a\n").expect("restore");
+        manifest
+            .file_digests
+            .insert("metrics/ghost.json".into(), Some(sha_a));
+        write_artifact_manifest(&record, &manifest);
+        let err = export_artifacts(
+            &record.compose_file,
+            Some("12345"),
+            &ArtifactExportOptions::default(),
+        )
+        .expect_err("missing expected file must fail");
+        assert!(err.to_string().contains("missing from exported payload"));
+
+        // Remove ghost, inject an unexpected new file metrics/sneaky.json -> fail loudly.
+        manifest.file_digests.remove("metrics/ghost.json");
+        write_artifact_manifest(&record, &manifest);
+        fs::write(payload_dir.join("metrics/sneaky.json"), b"injected\n").expect("sneaky");
+        let err = export_artifacts(
+            &record.compose_file,
+            Some("12345"),
+            &ArtifactExportOptions::default(),
+        )
+        .expect_err("unexpected injected file must fail");
+        assert!(err.to_string().contains("not recorded at teardown"));
+        fs::remove_file(payload_dir.join("metrics/sneaky.json")).expect("cleanup sneaky");
+
+        // Tightening an existing destination directory to 0700 must be preserved across re-export.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let metrics_dest = export_dir.join("metrics");
+            fs::set_permissions(&metrics_dest, fs::Permissions::from_mode(0o700))
+                .expect("chmod 0700");
+            export_artifacts(
+                &record.compose_file,
+                Some("12345"),
+                &ArtifactExportOptions::default(),
+            )
+            .expect("re-export succeeds");
+            let mode = fs::metadata(&metrics_dest)
+                .expect("metrics dest meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                mode, 0o700,
+                "re-export must preserve restrictive 0700 directory permissions"
+            );
+        }
     }
 }

@@ -14,6 +14,8 @@ x-slurm:
   cpus_per_task: 8
   gpus: 1
   cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
+  complete_on:
+    - trainer
   artifacts:
     export_dir: ./results/${SLURM_JOB_ID}
     paths:
@@ -39,7 +41,6 @@ services:
             time.sleep(1)
         writer.close()
         PY
-        touch /hpc-compose/job/request.done
     x-runtime:
       prepare:
         commands:
@@ -56,17 +57,7 @@ services:
       - |
         set -eu
         mkdir -p /hpc-compose/job/logs
-        tensorboard --logdir /hpc-compose/job/logs --host 0.0.0.0 --port 6006 &
-        tb_pid=$$!
-        while [ ! -f /hpc-compose/job/request.done ]; do
-          if ! kill -0 "$$tb_pid" 2>/dev/null; then
-            wait "$$tb_pid"
-            exit $$?
-          fi
-          sleep 5
-        done
-        kill "$$tb_pid" 2>/dev/null || true
-        wait "$$tb_pid" || true
+        exec tensorboard --logdir /hpc-compose/job/logs --host 0.0.0.0 --port 6006
     readiness:
       type: http
       url: http://127.0.0.1:6006

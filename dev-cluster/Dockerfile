@@ -11,7 +11,7 @@
 # --- Stage 1: build hpc-compose for the container target --------------------
 # Copy only the crate's build inputs (src + compile-time include/generation
 # roots) so edits to dev-cluster/ config don't bust the cargo cache layer.
-FROM rust:1-slim-bookworm AS build
+FROM rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 # Pre-build and cache third-party dependencies in their own Docker layer so
@@ -31,7 +31,7 @@ COPY schema ./schema
 RUN cargo build --release --locked --bin hpc-compose
 
 # --- Stage 2: Slurm controller + worker + accounting + hpc-compose ----------
-FROM ubuntu:24.04
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 ENV DEBIAN_FRONTEND=noninteractive
 # Pin the Slurm packages for reproducible image builds. slurm-wlm and slurmdbd
 # ship from the same source package, so they share one version string.

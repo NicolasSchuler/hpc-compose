@@ -86,10 +86,27 @@ pub(super) fn render_readiness_helpers(out: &mut String) {
     out.push_str("      record_wait_helper_exit \"$pid\"\n");
     out.push_str("      return 1\n");
     out.push_str("    fi\n");
-    out.push_str("    local code\n");
-    out.push_str("    code=$(curl --silent --output /dev/null --write-out '%{http_code}' \"$url\" 2>/dev/null || true)\n");
-    out.push_str("    if [[ \"$code\" == \"$expected\" ]]; then\n");
+    out.push_str("    local elapsed remaining req_timeout code\n");
+    out.push_str("    elapsed=$(( $(date +%s) - start ))\n");
+    out.push_str("    remaining=$(( timeout - elapsed ))\n");
+    out.push_str("    if (( remaining <= 0 )); then\n");
+    out.push_str(
+        "      echo \"Timed out waiting for HTTP $expected from $url for service '$name'\" >&2\n",
+    );
+    out.push_str("      return 1\n");
+    out.push_str("    fi\n");
+    out.push_str("    req_timeout=$remaining\n");
+    out.push_str("    if (( req_timeout > 5 )); then\n");
+    out.push_str("      req_timeout=5\n");
+    out.push_str("    fi\n");
+    out.push_str("    local curl_rc=0\n");
+    out.push_str("    code=$(curl --silent --connect-timeout \"$req_timeout\" --max-time \"$req_timeout\" --output /dev/null --write-out '%{http_code}' \"$url\" 2>/dev/null) || curl_rc=$?\n");
+    out.push_str("    if (( curl_rc == 0 )) && [[ \"$code\" == \"$expected\" ]] && kill -0 \"$pid\" 2>/dev/null; then\n");
     out.push_str("      return 0\n");
+    out.push_str("    fi\n");
+    out.push_str("    if ! kill -0 \"$pid\" 2>/dev/null; then\n");
+    out.push_str("      record_wait_helper_exit \"$pid\"\n");
+    out.push_str("      return 1\n");
     out.push_str("    fi\n");
     out.push_str("    if (( $(date +%s) - start >= timeout )); then\n");
     out.push_str(

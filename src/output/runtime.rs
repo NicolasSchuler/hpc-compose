@@ -3,13 +3,15 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use hpc_compose::cli::OutputFormat;
 use hpc_compose::job::SubmissionBackend;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Machine-readable output for `pull --format json`.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(crate) struct PullOutput {
     pub(crate) schema_version: u32,
     pub(crate) job_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) exported: bool,
     pub(crate) bundles: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) login_host: Option<String>,
@@ -22,7 +24,7 @@ pub(crate) struct PullOutput {
 }
 
 /// Machine-readable output for `reach --format json`.
-#[derive(Debug, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub(crate) struct ReachOutput {
     pub(crate) schema_version: u32,
     pub(crate) service: String,
@@ -35,6 +37,8 @@ pub(crate) struct ReachOutput {
     pub(crate) remote_port: u16,
     pub(crate) url: String,
     pub(crate) ssh_command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) loopback_warning: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]

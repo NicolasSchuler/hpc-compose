@@ -141,11 +141,14 @@ Use `on: restart` for retry notifications and `on: window_exhausted` for crash-l
 
 ## Metrics
 
+Every run writes an allowlisted, redaction-safe hardware and runtime snapshot to `<runtime-root>/<job-id>/host.json` (kernel, architecture, Slurm version, allocation nodelist/node count, runtime backend/version, and GPU model/driver/VRAM capacity — never GPU UUIDs, serial numbers, or environment secrets), even when `x-slurm.metrics` is disabled.
+
 When `x-slurm.metrics` is enabled, sampler files are written under:
 
 ```text
 <runtime-root>/<job-id>/metrics/
   meta.json
+  coverage.jsonl
   gpu.jsonl
   gpu_processes.jsonl
   steps.jsonl
@@ -153,6 +156,10 @@ When `x-slurm.metrics` is enabled, sampler files are written under:
   cpu.jsonl
   diagnostics/
 ```
+
+Each GPU and CPU sampler tick also appends a per-interval coverage record to `coverage.jsonl` (`ts`, `collector`, `scope`, `expected_nodes`, `observed_nodes`, `degraded`, `reason`). In `meta.json`, `coverage.degraded` is sticky across the run (`coverage.degraded_ticks` counts degraded ticks and preserves the first degraded reason) so a transient multi-node fanout failure cannot be hidden by a later healthy tick.
+
+Pass `--summary` to `hpc-compose stats` to compute a deterministic, timestamp-delta-integrated `RunTelemetrySummary` (`observed_seconds`, `uncovered_seconds`, `coverage_ratio`, time-weighted CPU/GPU utilization `min`/`mean`/`p95`/`max`, `peak_gpu_memory_mib`, `idle_gpu_seconds`, `queue_wait_seconds`, `time_to_ready_seconds`, `wall_seconds`) together with the parsed `host.json` facts.
 
 The sampler can collect GPU snapshots through `nvidia-smi`, job-step CPU/memory snapshots through `sstat`, and sampled host CPU utilization from `/proc/stat`. Collector failures are best-effort: missing `nvidia-smi`, missing `sstat`, an unreadable `/proc/stat`, or unsupported queries do not fail the batch job itself.
 
@@ -226,12 +233,21 @@ Use `hpc-compose diff <job-id-1> <job-id-2>` to compare two tracked submissions.
 
 ### N-Way Comparison Matrix
 
-To compare more than two runs at once, drop the positional job ids and pass `--jobs a,b,c` (an explicit comma-separated list of tracked job ids). The result is a matrix with one column per run and one row per field that differs in at least one run — fields identical across every run are collapsed and omitted, so the output stays focused on what actually changed. The same outcome, provenance, resource, and config sections as the pairwise diff are projected across all runs.
+To compare more than two runs at once, drop the positional job ids and pass `--jobs a,b,c` (an explicit comma-separated list of tracked job ids). The result is a matrix with one column per run and one row per field that differs in at least one run — fields identical across every run are collapsed and omitted, so the output stays focused on what actually changed. The same outcome, provenance, resource, and config sections as the pairwise diff are projected across all runs, followed by a `metrics` section (`queue_wait_s`, `time_to_ready_s`, `wall_s`, `gpu_util_mean_pct`, `gpu_mem_peak_mib`, `idle_gpu_s`, `observed_s`, `uncovered_s`) whenever telemetry or phase timings are recorded on any run.
 
 Choose the output with `--format text|csv|json` (default `text`; the older `--matrix-format` spelling still works). `--format csv` emits a `section,field,<job_id>...` table for spreadsheets, while `--format json` serializes the full uncapped matrix (the text view caps the `config` section at 25 rows). This is a pure read-only projection over already-persisted records; like pairwise `diff`, it opens no connection and only probes the scheduler as much as `status` does.
 
 ```bash
-hpc-compose diff --jobs 12345,12346,12347 --format json
+hpc-compose diff --jobs 12345,12346,12347 --format csv
+```
+
+### Offline Archive Replay (`--archive-root`)
+
+To inspect moved or published run archives on a laptop or reviewer machine without live Slurm access, pass `--archive-root <DIR>` to `status`, `ps`, `stats`, `logs`, or `diff` (combine with `--offline` to forbid any scheduler contact). `hpc-compose` rebases tracked runtime paths strictly beneath `<DIR>` in memory, falls back cleanly from broken symlinks to the latest recorded `attempts/<n>` directory, and never writes to disk.
+
+```bash
+hpc-compose --offline stats --summary --archive-root ./archive --job-id 12345
+hpc-compose --offline diff --jobs 12345,12346 --archive-root ./archive --format csv
 ```
 
 ### Pre-Submit: What Changed Since a Run
@@ -246,6 +262,14 @@ Both sides are **effective** configs: the current side is recomputed through the
 hpc-compose diff --against-spec --job-id 12345 -f compose.yaml
 hpc-compose diff --against-spec --fail-on-change && hpc-compose up
 ```
+
+## Live Slurm Control & Interactive Inspection
+
+Every running allocation polls a file-based control directory under `<runtime-root>/<job-id>/control/` on the shared filesystem — no daemon or extra network port is required:
+
+- **Restart a service in-place (`watch` `r` key):** writes a restart request under `<job-root>/control/restart/`. The batch supervisor sends `SIGTERM` to that service's `srun` step, waits up to `x-slurm.teardown_grace_seconds` before `SIGKILL`, clears its previous `ready_at` / `finished_at` / `stop_reason` fields, and re-invokes its launch function inside the existing Slurm allocation.
+- **Graceful stop (`cancel --graceful` / `down --graceful`):** writes `<job-root>/control/stop.request`. The batch supervisor marks live services with `stop_reason: "graceful_stop"`, executes bounded teardown, flushes final metrics, runs `collect_artifacts`, and writes `<job-root>/control/stopped` at the end of `cleanup()`. `down --graceful` waits for that completion marker (up to `HPC_COMPOSE_GRACEFUL_TIMEOUT_SECONDS`, default `30`) so artifacts can be exported cleanly before reaping metadata without calling `scancel`.
+- **Interactive sibling shell (`hpc-compose shell --service <name>`):** opens a fresh interactive `srun --jobid=<id> --overlap --pty --nodes=1 --ntasks=1` step targeting the service's node, image, mounts, environment, and working directory. Because it is a sibling Slurm step rather than `docker exec`, it prints an explicit notice to stderr and does not attach to the running service's process namespace.
 
 ## Related Docs
 

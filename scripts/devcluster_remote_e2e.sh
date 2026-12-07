@@ -69,7 +69,7 @@ resolve_binary() {
   fi
   local cand
   for cand in "$repo_root/target/release/hpc-compose" "$repo_root/target/debug/hpc-compose"; do
-    if [[ -x "$cand" ]]; then
+    if [[ -x "$cand" ]] && "$cand" --version >/dev/null 2>&1; then
       printf '%s' "$cand"
       return 0
     fi
@@ -78,11 +78,12 @@ resolve_binary() {
   # on macOS the loop above already found the locally built binary.
   mkdir -p "$work_dir"
   if "$engine" cp "$container:/usr/local/bin/hpc-compose" "$work_dir/hpc-compose" 2>/dev/null \
-    && [[ -x "$work_dir/hpc-compose" ]]; then
+    && [[ -x "$work_dir/hpc-compose" ]] \
+    && "$work_dir/hpc-compose" --version >/dev/null 2>&1; then
     printf '%s' "$work_dir/hpc-compose"
     return 0
   fi
-  fail "no host hpc-compose binary; set HPC_COMPOSE_BIN or run 'cargo build'"
+  fail "no runnable host hpc-compose binary; set HPC_COMPOSE_BIN or run 'cargo build'"
 }
 
 remote_jobid=""
@@ -134,7 +135,7 @@ finish() {
     rm -rf "$work_dir" 2>/dev/null || true
   fi
   inctr rm -f /root/.ssh/authorized_keys >/dev/null 2>&1 || true
-  inctr rm -rf /root/.hpc-compose-remote >/dev/null 2>&1 || true
+  inctr bash -lc 'rm -rf /root/.hpc-compose-remote /root/.hpc-compose-remote-*' >/dev/null 2>&1 || true
   if [[ "${DEVCLUSTER_E2E_DOWN:-0}" == "1" ]]; then
     note "Tearing the cluster down"
     "$repo_root/scripts/devcluster.sh" down >/dev/null
@@ -149,7 +150,7 @@ trap finish EXIT
 note "Waiting for the node to register idle"
 idle=0
 for _ in $(seq 1 90); do
-  if inctr sinfo -h -o '%T' 2>/dev/null | grep -q '^idle'; then
+  if grep -q '^idle' < <(inctr sinfo -h -o '%T' 2>/dev/null); then
     idle=1
     break
   fi
@@ -206,9 +207,9 @@ if [[ "${DEVCLUSTER_REMOTE_READS:-0}" == "1" ]]; then
   "$bin" up --remote=root@localhost -f "$spec" >"$out" 2>"$err" || remote_status=$?
   [[ "$remote_status" == 0 ]] \
     || { sed 's/^/    | /' "$err" >&2; sed 's/^/    | /' "$out" >&2; fail "remote artifact run exited $remote_status"; }
-  remote_jobid="$(grep -oE 'Submitted batch job [0-9]+' "$out" | head -n1 | grep -oE '[0-9]+')"
+  remote_jobid="$(grep -oE 'Submitted batch job [0-9]+' "$out" "$err" | head -n1 | grep -oE '[0-9]+')"
   [[ -n "$remote_jobid" ]] || fail "could not parse the remote artifact job id"
-  grep -q 'final state: COMPLETED' "$out" || fail "remote artifact job did not reach COMPLETED"
+  grep -Eq 'final state:[[:space:]]+COMPLETED' "$out" || fail "remote artifact job did not reach COMPLETED"
   grep -q 'dev-cluster artifacts produced' "$out" || fail "remote artifact job output was not streamed back"
   pass "remote artifact job $remote_jobid completed"
 
@@ -285,7 +286,7 @@ remote_jobid="$(grep -oE 'Submitted batch job [0-9]+' "$out" | head -n1 | grep -
 [[ -n "$remote_jobid" ]] || fail "could not parse the remote job id"
 pass "remote submission via real sbatch (job $remote_jobid)"
 
-grep -q 'final state: COMPLETED' "$out" || fail "watch did not report COMPLETED for the remote job"
+grep -Eq 'final state:[[:space:]]+COMPLETED' "$out" || fail "watch did not report COMPLETED for the remote job"
 grep -q 'hello from a real' "$out" || fail "expected remote service log output not streamed back"
 pass "remote watch streamed back to COMPLETED with service logs"
 
@@ -295,7 +296,7 @@ state="$(inctr sacct -j "$remote_jobid" -n -P -X --format=State 2>/dev/null | he
 pass "sacct confirms remote job $remote_jobid COMPLETED"
 
 # The project really was staged over rsync (not run from a pre-existing mount).
-inctr test -f "/root/.hpc-compose-remote/specs/hello.yaml" \
+inctr bash -lc 'find /root -maxdepth 3 -path "/root/.hpc-compose-remote*/specs/hello.yaml" -type f | grep -q .' \
   || fail "the project was not rsync-staged into the remote stage dir"
 pass "project was rsync-staged to the remote stage dir"
 rm -f "$out"
@@ -306,7 +307,7 @@ rm -f "$out"
 # The focused fake-tool test proves no transport is invoked; this harness proves
 # the remote stage and scheduler remain untouched after a real remote run.
 note "Local static preview: up --remote=root@localhost --dry-run"
-inctr rm -f /root/.hpc-compose-remote/specs/hpc-compose.sbatch >/dev/null 2>&1 || true
+inctr bash -lc 'rm -f /root/.hpc-compose-remote*/specs/hpc-compose.sbatch' >/dev/null 2>&1 || true
 preview="$work_dir/remote-flag-static-preview.sbatch"
 rm -f "$preview"
 acct_before="$(inctr sacct -n -X -P --format=JobID 2>/dev/null | wc -l | tr -d ' ')"
@@ -317,7 +318,7 @@ dry_status=0
   --script-out "$preview" >"$dry_out" 2>&1 || dry_status=$?
 sed 's/^/    | /' "$dry_out"
 [[ "$dry_status" == 0 ]] || { rm -f "$dry_out"; fail "up --remote --dry-run exited $dry_status"; }
-grep -q 'skipping sbatch submission' "$dry_out" \
+grep -Eq 'sbatch submission skipped|skipping sbatch submission' "$dry_out" \
   || { rm -f "$dry_out"; fail "remote dry-run did not report skipping submission"; }
 if grep -q 'Submitted batch job' "$dry_out"; then
   rm -f "$dry_out"; fail "remote dry-run reported an sbatch submission"
@@ -335,7 +336,7 @@ queue_after="$(inctr squeue -h 2>/dev/null | wc -l | tr -d ' ')"
 pass "remote-flag dry-run submitted nothing (remote sacct=$acct_after, squeue=$queue_after unchanged)"
 [[ -f "$preview" ]] || fail "remote-flag dry-run did not write the local preview"
 grep -q '^#SBATCH ' "$preview" || fail "local preview has no #SBATCH directives"
-if inctr test -f "/root/.hpc-compose-remote/specs/hpc-compose.sbatch"; then
+if inctr bash -lc 'find /root -maxdepth 3 -path "/root/.hpc-compose-remote*/specs/hpc-compose.sbatch" -type f | grep -q .'; then
   fail "remote-flag dry-run recreated a script in the remote stage"
 fi
 pass "remote-flag dry-run rendered locally and did not restage the project"

@@ -7,6 +7,18 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
+### Added
+
+- **Self-verifying artifact exports (schema v4):** `artifacts` now emits standard `sha256sum -c` sidecars (`_hpc-compose/bundles/<bundle>.sha256`), records `tarball_sha256` alongside `--tarball`, and supports opt-in compute-node teardown SHA-256 hashing (`x-slurm.artifacts.digests: true`, bounded by `digest_timeout_seconds`) with cross-verification on export.
+- **Declarative experiment shutdown & readiness timing:** Added `x-slurm.complete_on`, `x-slurm.teardown_grace_seconds` (`1..=600`), bounded `SIGTERM -> SIGKILL` service teardown, per-service `ready_at` and `stop_reason` fields in `state.json`, and an `assert.exit_code: 0` guard when `complete_on` triggers teardown.
+- **Always-on host facts & degradation-aware telemetry rollups:** Every run now captures an allowlisted, redaction-safe `<job>/host.json` snapshot. Enabled samplers emit per-interval `metrics/coverage.jsonl` with sticky `degraded` / `degraded_ticks` counters in `meta.json`. Added `stats --summary` (`RunTelemetrySummary` + `host_facts`) and measured `metrics` rows (`queue_wait_s`, `time_to_ready_s`, `wall_s`, `gpu_util_mean_pct`, `gpu_mem_peak_mib`, `idle_gpu_s`, `observed_s`, `uncovered_s`) in `diff --jobs --format csv`.
+- **Read-only offline archive replay (`--archive-root`):** Added `--archive-root <DIR>` to `status`, `ps`, `stats`, `logs`, and `diff` for zero-Slurm inspection of moved archives (with relative latest-attempt symlinks, broken-symlink fallback to `attempts/<n>`, strict path-containment validation, and zero live scheduler or host-PID probing).
+- **Single-OTP thin-client parity:** Added `artifacts --remote`, `diff --remote` (including read-only laptop-side `--against-spec` snapshot diffing), `pull --exported` with laptop SSH host and ControlMaster preservation under `pull --remote`, two-phase `reach --remote` (resolve remotely, tunnel locally, with loopback-listener warnings), and release-version pinning in `--remote-install`.
+- **File-based live Slurm control & honest sibling shell:** Unified `<job>/control/` polling in live Slurm jobs for in-allocation service restarts (`watch` `r` key) and graceful artifact-preserving teardown (`cancel --graceful`, `down --graceful`), plus `shell --service <name>` to open an interactive `srun --jobid=<id> --overlap --pty` sibling step alongside a running service.
+- **Citation & archival metadata:** Added `.zenodo.json` and `codemeta.json`, digest-pinned `dev-cluster/Dockerfile` and benchmark/artifact example images, and added `tests/archive_replay.rs`.
+
 ### Changed
 
 - **Breaking:** Streamlined the CLI around the core single-allocation lifecycle (36 visible top-level commands):
@@ -53,6 +65,15 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Fixed
 
+- `artifacts` no longer copies stale files from an existing `export_dir` into
+  subsequent `--tarball` archives and preserves symbolic links inside tarballs
+  instead of dereferencing them.
+- `wait_for_http` now bounds each `curl` probe with `--connect-timeout` and
+  `--max-time` clamped to the remaining readiness budget and detects early
+  service exit instead of hanging past `timeout_seconds`.
+- Live supervisor control polling guards `shopt -p nullglob` under
+  `set -euo pipefail` so restart requests cannot abort the batch script when
+  `nullglob` is disabled.
 - `parse_slurm_time_limit` now parses explicit zero-day time limits (`0-HH`,
   `0-HH:MM`) as hours instead of minutes/seconds.
 - Relative `--settings-file` paths now resolve against the resolved request

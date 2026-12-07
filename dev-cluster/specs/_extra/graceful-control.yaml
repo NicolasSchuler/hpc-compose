@@ -1,0 +1,44 @@
+name: dev-cluster-graceful-control
+
+# Long-lived host-backend job used by the live Slurm control block in
+# scripts/devcluster_e2e.sh. Lives under _extra/ so the generic loop never runs
+# it. Exercises file-based service restart (`<job-root>/control/restart/`) and
+# graceful shutdown (`down --graceful` -> `<job-root>/control/stop.request` ->
+# SIGTERM handler writes artifact -> artifact collection + auto-export +
+# COMPLETED exit without scancel).
+runtime:
+  backend: host
+
+x-slurm:
+  job_name: dev-cluster-graceful-control
+  time: "00:10:00"
+  nodes: 1
+  cpus_per_task: 1
+  mem: 256M
+  cache_dir: ${CACHE_DIR:-/var/cache/hpc-compose}
+  teardown_grace_seconds: 5
+  artifacts:
+    collect: on_success
+    digests: true
+    export_dir: ${CACHE_DIR:-/var/cache/hpc-compose}/graceful-export/${SLURM_JOB_ID}
+    paths:
+      - /hpc-compose/job/graceful.txt
+
+services:
+  worker:
+    command:
+      - /bin/sh
+      - -lc
+      - |
+        set -eu
+        echo started >> "$$HPC_COMPOSE_JOB_DIR/launches.log"
+        echo "worker: running (launches=$$(wc -l < "$$HPC_COMPOSE_JOB_DIR/launches.log" | tr -d ' '))"
+        on_term() {
+          printf 'graceful-control-ok\n' > "$$HPC_COMPOSE_JOB_DIR/graceful.txt"
+          echo "worker: received SIGTERM, flushed graceful.txt, exiting cleanly"
+          exit 0
+        }
+        trap on_term TERM
+        while true; do
+          sleep 0.1
+        done

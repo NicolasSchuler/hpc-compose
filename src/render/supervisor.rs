@@ -29,7 +29,7 @@ pub(super) fn render_state_file_writer(out: &mut String, features: &ScriptFeatur
     out.push_str("      if (( first == 0 )); then\n");
     out.push_str("        printf ','\n");
     out.push_str("      fi\n");
-    out.push_str("      printf '\\n    {\"service_name\":\"%s\",\"step_name\":\"%s\",\"log_path\":\"%s\",\"launch_index\":%s,\"launcher_pid\":%s,\"healthy\":%s,\"completed_successfully\":%s,\"readiness_configured\":%s,\"failure_policy_mode\":\"%s\",\"restart_count\":%s,\"max_restarts\":%s,\"window_seconds\":%s,\"max_restarts_in_window\":%s,\"restart_failures_in_window\":%s,\"restart_failure_timestamps\":%s,\"last_exit_code\":%s,\"started_at\":%s,\"finished_at\":%s,\"first_failure_at\":%s,\"first_failure_exit_code\":%s,\"first_failure_node\":%s,\"first_failure_rank\":%s,\"placement_mode\":%s,\"nodes\":%s,\"ntasks\":%s,\"ntasks_per_node\":%s,\"nodelist\":%s' \\\n");
+    out.push_str("      printf '\\n    {\"service_name\":\"%s\",\"step_name\":\"%s\",\"log_path\":\"%s\",\"launch_index\":%s,\"launcher_pid\":%s,\"healthy\":%s,\"completed_successfully\":%s,\"readiness_configured\":%s,\"failure_policy_mode\":\"%s\",\"restart_count\":%s,\"max_restarts\":%s,\"window_seconds\":%s,\"max_restarts_in_window\":%s,\"restart_failures_in_window\":%s,\"restart_failure_timestamps\":%s,\"last_exit_code\":%s,\"started_at\":%s,\"ready_at\":%s,\"finished_at\":%s,\"stop_reason\":%s,\"first_failure_at\":%s,\"first_failure_exit_code\":%s,\"first_failure_node\":%s,\"first_failure_rank\":%s,\"placement_mode\":%s,\"nodes\":%s,\"ntasks\":%s,\"ntasks_per_node\":%s,\"nodelist\":%s' \\\n");
     out.push_str("        \"$(json_escape \"${SERVICE_NAMES[i]}\")\" \\\n");
     out.push_str("        \"$(json_escape \"${SERVICE_STEP_NAMES[i]:-}\")\" \\\n");
     out.push_str("        \"$(json_escape \"${SERVICE_LOG_PATHS[i]:-}\")\" \\\n");
@@ -49,7 +49,9 @@ pub(super) fn render_state_file_writer(out: &mut String, features: &ScriptFeatur
     );
     out.push_str("        \"$(if [[ -n \"${SERVICE_LAST_EXIT_CODE[i]:-}\" ]]; then printf '%s' \"${SERVICE_LAST_EXIT_CODE[i]}\"; else printf null; fi)\" \\\n");
     out.push_str("        \"$(json_number_or_null \"${SERVICE_STARTED_AT[i]:-}\")\" \\\n");
+    out.push_str("        \"$(json_number_or_null \"${SERVICE_READY_AT[i]:-}\")\" \\\n");
     out.push_str("        \"$(json_number_or_null \"${SERVICE_FINISHED_AT[i]:-}\")\" \\\n");
+    out.push_str("        \"$(json_string_or_null \"${SERVICE_STOP_REASON[i]:-}\")\" \\\n");
     out.push_str("        \"$(json_number_or_null \"${SERVICE_FIRST_FAILURE_AT[i]:-}\")\" \\\n");
     out.push_str(
         "        \"$(json_number_or_null \"${SERVICE_FIRST_FAILURE_EXIT_CODE[i]:-}\")\" \\\n",
@@ -92,20 +94,93 @@ pub(super) fn render_state_file_writer(out: &mut String, features: &ScriptFeatur
 
 pub(super) fn render_runtime_bootstrap(out: &mut String, features: &ScriptFeatures) {
     out.push_str("resolve_allocation_metadata\n");
+    out.push_str("CONTROL_STOP_REQUEST_ID=\"\"\n");
+    out.push_str("if [[ -n \"${CONTROL_DIR:-}\" ]]; then\n");
+    out.push_str("  rm -f \"$CONTROL_DIR/stopped\" 2>/dev/null || true\n");
+    out.push_str("fi\n");
     if features.scratch_enabled {
         out.push_str("init_scratch\n");
     }
     out.push_str("update_latest_runtime_links\n");
     out.push_str("write_resume_metadata\n");
+    out.push_str("write_host_facts || true\n");
     out.push_str("write_state_file\n\n");
 }
 
 pub(super) fn render_process_teardown_helpers(out: &mut String, features: &ScriptFeatures) {
+    // On real Slurm, sending SIGTERM directly to the `srun` launcher cancels
+    // the step with SIGKILL instead of delivering SIGTERM to the step tasks.
+    // Deliver SIGTERM via `scancel --signal=TERM <job>.<step>` when the live
+    // step ID is visible, falling back to direct PID signaling for local runs
+    // and fake-srun environments. On KILL escalation, signal both.
+    out.push_str("signal_service_step() {\n");
+    out.push_str("  local index=$1\n");
+    out.push_str("  local sig=$2\n");
+    out.push_str("  local pid=${SERVICE_PIDS[index]:-}\n");
+    out.push_str("  local step_name=${SERVICE_STEP_NAMES[index]:-}\n");
+    out.push_str("  local signaled_step=0\n");
+    out.push_str("  if [[ \"${SLURM_JOB_ID:-}\" =~ ^[0-9]+$ && -n \"$step_name\" ]] && command -v scancel >/dev/null 2>&1 && command -v squeue >/dev/null 2>&1; then\n");
+    out.push_str("    local line sid sname\n");
+    out.push_str("    while IFS=' ' read -r sid sname; do\n");
+    out.push_str("      if [[ -n \"$sid\" && \"$sname\" == \"$step_name\" ]]; then\n");
+    out.push_str("        if scancel --signal=\"$sig\" \"$sid\" 2>/dev/null; then\n");
+    out.push_str("          signaled_step=1\n");
+    out.push_str("        fi\n");
+    out.push_str("      fi\n");
+    out.push_str(
+        "    done < <(squeue -j \"$SLURM_JOB_ID\" --steps -h -o '%i %j' 2>/dev/null || true)\n",
+    );
+    out.push_str("  fi\n");
+    out.push_str(
+        "  if [[ -n \"$pid\" ]] && (( signaled_step == 0 || \"${sig}\" == \"KILL\" )); then\n",
+    );
+    out.push_str("    kill -\"$sig\" \"$pid\" 2>/dev/null || true\n");
+    out.push_str("  fi\n");
+    out.push_str("}\n\n");
+
     out.push_str("kill_services() {\n");
-    out.push_str("  for pid in \"${SERVICE_PIDS[@]:-}\"; do\n");
+    out.push_str("  local grace_seconds=${TEARDOWN_GRACE_SECONDS:-15}\n");
+    out.push_str("  local any_alive=0\n");
+    out.push_str("  local i pid\n");
+    out.push_str("  for i in \"${!SERVICE_PIDS[@]}\"; do\n");
+    out.push_str("    pid=${SERVICE_PIDS[i]:-}\n");
     out.push_str("    [[ -z \"$pid\" ]] && continue\n");
     out.push_str("    if kill -0 \"$pid\" 2>/dev/null; then\n");
-    out.push_str("      kill \"$pid\" 2>/dev/null || true\n");
+    out.push_str("      if [[ -z \"${SERVICE_STOP_REASON[i]:-}\" ]]; then\n");
+    out.push_str("        SERVICE_STOP_REASON[i]=\"cleanup\"\n");
+    out.push_str("      fi\n");
+    out.push_str("      signal_service_step \"$i\" TERM\n");
+    out.push_str("      any_alive=1\n");
+    out.push_str("    fi\n");
+    out.push_str("  done\n");
+    out.push_str("  if (( any_alive == 0 )); then\n");
+    out.push_str("    return 0\n");
+    out.push_str("  fi\n");
+    out.push_str("  local start\n");
+    out.push_str("  start=$(date +%s)\n");
+    out.push_str("  while true; do\n");
+    out.push_str("    any_alive=0\n");
+    out.push_str("    for i in \"${!SERVICE_PIDS[@]}\"; do\n");
+    out.push_str("      pid=${SERVICE_PIDS[i]:-}\n");
+    out.push_str("      [[ -z \"$pid\" ]] && continue\n");
+    out.push_str("      if kill -0 \"$pid\" 2>/dev/null; then\n");
+    out.push_str("        any_alive=1\n");
+    out.push_str("        break\n");
+    out.push_str("      fi\n");
+    out.push_str("    done\n");
+    out.push_str("    if (( any_alive == 0 )); then\n");
+    out.push_str("      return 0\n");
+    out.push_str("    fi\n");
+    out.push_str("    if (( $(date +%s) - start >= grace_seconds )); then\n");
+    out.push_str("      break\n");
+    out.push_str("    fi\n");
+    out.push_str("    internal_poll_sleep\n");
+    out.push_str("  done\n");
+    out.push_str("  for i in \"${!SERVICE_PIDS[@]}\"; do\n");
+    out.push_str("    pid=${SERVICE_PIDS[i]:-}\n");
+    out.push_str("    [[ -z \"$pid\" ]] && continue\n");
+    out.push_str("    if kill -0 \"$pid\" 2>/dev/null; then\n");
+    out.push_str("      signal_service_step \"$i\" KILL\n");
     out.push_str("    fi\n");
     out.push_str("  done\n");
     out.push_str("}\n\n");
@@ -208,6 +283,11 @@ pub(super) fn render_cleanup_and_traps(out: &mut String, features: &ScriptFeatur
     // Runs after stage-out/artifacts so outputs persist before the per-job
     // runtime cache is reaped. No-op unless x-slurm.cleanup.runtime_cache opts in.
     out.push_str("  cleanup_runtime_cache \"$code\" || true\n");
+    out.push_str("  if [[ -n \"${CONTROL_DIR:-}\" ]]; then\n");
+    out.push_str("    mkdir -p \"$CONTROL_DIR\" 2>/dev/null || true\n");
+    out.push_str("    local stopped_tmp=\"$CONTROL_DIR/stopped.tmp.${BASHPID:-$$}\"\n");
+    out.push_str("    printf 'exit_code=%s\\nattempt=%s\\nrequest_id=%s\\n' \"$code\" \"${ATTEMPT:-0}\" \"${CONTROL_STOP_REQUEST_ID:-}\" > \"$stopped_tmp\" 2>/dev/null && mv \"$stopped_tmp\" \"$CONTROL_DIR/stopped\" 2>/dev/null || true\n");
+    out.push_str("  fi\n");
     out.push_str("  exit \"$code\"\n");
     out.push_str("}\n");
     out.push_str("trap cleanup EXIT\n");
@@ -262,7 +342,9 @@ pub(super) fn render_service_registry(out: &mut String, features: &ScriptFeature
     out.push_str("    if [[ -z \"${SERVICE_STARTED_AT[index]:-}\" ]]; then\n");
     out.push_str("      SERVICE_STARTED_AT[index]=\"$launched_at\"\n");
     out.push_str("    fi\n");
+    out.push_str("    SERVICE_READY_AT[index]=\"\"\n");
     out.push_str("    SERVICE_FINISHED_AT[index]=\"\"\n");
+    out.push_str("    SERVICE_STOP_REASON[index]=\"\"\n");
     out.push_str("    SERVICE_HOST_EPILOGUE_SCRIPTS[index]=\"$host_epilogue_script\"\n");
     out.push_str("    SERVICE_HOST_EPILOGUE_RAN[index]=\"0\"\n");
     out.push_str("    SERVICE_EVENT_HOOK_MANIFESTS[index]=\"$event_hooks_manifest\"\n");
@@ -289,7 +371,9 @@ pub(super) fn render_service_registry(out: &mut String, features: &ScriptFeature
     out.push_str("    SERVICE_RESTART_FAILURE_TIMESTAMPS+=(\"\")\n");
     out.push_str("    SERVICE_LAST_EXIT_CODE+=(\"\")\n");
     out.push_str("    SERVICE_STARTED_AT+=(\"$launched_at\")\n");
+    out.push_str("    SERVICE_READY_AT+=(\"\")\n");
     out.push_str("    SERVICE_FINISHED_AT+=(\"\")\n");
+    out.push_str("    SERVICE_STOP_REASON+=(\"\")\n");
     out.push_str("    SERVICE_FIRST_FAILURE_AT+=(\"\")\n");
     out.push_str("    SERVICE_FIRST_FAILURE_EXIT_CODE+=(\"\")\n");
     out.push_str("    SERVICE_FIRST_FAILURE_NODE+=(\"\")\n");
@@ -395,6 +479,9 @@ pub(super) fn render_dependency_wait_helpers(out: &mut String) {
     out.push_str("    local pid=${SERVICE_PIDS[index]}\n");
     out.push_str("    if \"$wait_fn\" \"$pid\" \"$dependency\"; then\n");
     out.push_str("      SERVICE_HEALTHY[index]=\"1\"\n");
+    out.push_str("      if [[ -z \"${SERVICE_READY_AT[index]:-}\" ]]; then\n");
+    out.push_str("        SERVICE_READY_AT[index]=\"$(date +%s)\"\n");
+    out.push_str("      fi\n");
     out.push_str("      write_state_file\n");
     out.push_str("      return 0\n");
     out.push_str("    fi\n");
@@ -510,7 +597,7 @@ pub(super) fn render_exit_handler_and_monitor(out: &mut String, features: &Scrip
     out.push_str("  status=$effective_status\n");
     out.push_str("  SERVICE_FINISHED_AT[index]=\"$(date +%s)\"\n");
     out.push_str("  SERVICE_LAST_EXIT_CODE[index]=\"$status\"\n");
-    out.push_str("  if (( status != 0 )) && [[ -z \"${SERVICE_FIRST_FAILURE_EXIT_CODE[index]:-}\" ]]; then\n");
+    out.push_str("  if (( status != 0 )) && [[ \"$CLEANING_UP\" != \"1\" ]] && [[ -z \"${SERVICE_STOP_REASON[index]:-}\" ]] && [[ -z \"${SERVICE_FIRST_FAILURE_EXIT_CODE[index]:-}\" ]]; then\n");
     out.push_str("    SERVICE_FIRST_FAILURE_AT[index]=\"$(date +%s)\"\n");
     out.push_str("    SERVICE_FIRST_FAILURE_EXIT_CODE[index]=\"$status\"\n");
     out.push_str("    SERVICE_FIRST_FAILURE_NODE[index]=\"$(first_word \"${SERVICE_STEP_NODELIST[index]:-}\")\"\n");
@@ -602,14 +689,24 @@ pub(super) fn render_exit_handler_and_monitor(out: &mut String, features: &Scrip
     out.push_str("  local name=$1\n");
     out.push_str("  local index=${SERVICE_INDEX_BY_NAME[\"$name\"]:-}\n");
     out.push_str("  if [[ -z \"$index\" ]]; then\n");
-    out.push_str("    echo \"dev reload requested unknown service '$name'\" >&2\n");
+    out.push_str("    echo \"control restart requested unknown service '$name'\" >&2\n");
     out.push_str("    return 0\n");
     out.push_str("  fi\n");
     out.push_str("  local pid=${SERVICE_PIDS[index]:-}\n");
+    out.push_str("  local grace_seconds=${TEARDOWN_GRACE_SECONDS:-15}\n");
     out.push_str("  if [[ -n \"$pid\" ]]; then\n");
     out.push_str("    if kill -0 \"$pid\" 2>/dev/null; then\n");
-    out.push_str("      echo \"Dev reload: stopping service '$name'\" >&2\n");
-    out.push_str("      kill \"$pid\" 2>/dev/null || true\n");
+    out.push_str("      echo \"Control request: stopping service '$name'\" >&2\n");
+    out.push_str("      signal_service_step \"$index\" TERM\n");
+    out.push_str("      local stop_start\n");
+    out.push_str("      stop_start=$(date +%s)\n");
+    out.push_str("      while kill -0 \"$pid\" 2>/dev/null; do\n");
+    out.push_str("        if (( $(date +%s) - stop_start >= grace_seconds )); then\n");
+    out.push_str("          signal_service_step \"$index\" KILL\n");
+    out.push_str("          break\n");
+    out.push_str("        fi\n");
+    out.push_str("        internal_poll_sleep\n");
+    out.push_str("      done\n");
     out.push_str("    fi\n");
     out.push_str("    wait \"$pid\" 2>/dev/null || true\n");
     out.push_str("  fi\n");
@@ -617,41 +714,86 @@ pub(super) fn render_exit_handler_and_monitor(out: &mut String, features: &Scrip
     out.push_str("  SERVICE_HEALTHY[index]='0'\n");
     out.push_str("  SERVICE_COMPLETED_SUCCESSFULLY[index]='0'\n");
     out.push_str("  SERVICE_LAST_EXIT_CODE[index]=''\n");
+    out.push_str("  SERVICE_READY_AT[index]=''\n");
     out.push_str("  SERVICE_FINISHED_AT[index]=''\n");
+    out.push_str("  SERVICE_STOP_REASON[index]=''\n");
     out.push_str("  write_state_file\n");
     out.push_str("  local launch_fn=${SERVICE_LAUNCH_FNS[index]:-}\n");
     out.push_str("  if [[ -z \"$launch_fn\" ]]; then\n");
-    out.push_str("    echo \"dev reload requested service '$name' but no launch function is registered\" >&2\n");
+    out.push_str("    echo \"control restart requested service '$name' but no launch function is registered\" >&2\n");
     out.push_str("    return 0\n");
     out.push_str("  fi\n");
-    out.push_str("  echo \"Dev reload: restarting service '$name'\" >&2\n");
+    out.push_str("  echo \"Control request: restarting service '$name'\" >&2\n");
     out.push_str("  \"$launch_fn\"\n");
     out.push_str("}\n\n");
 
     out.push_str("process_dev_restart_requests() {\n");
-    out.push_str("  [[ -n \"${HPC_COMPOSE_DEV_CONTROL_DIR:-}\" ]] || return 0\n");
-    out.push_str("  local request_dir=\"$HPC_COMPOSE_DEV_CONTROL_DIR/restart\"\n");
+    out.push_str("  local control_root=\"${CONTROL_DIR:-${HPC_COMPOSE_DEV_CONTROL_DIR:-}}\"\n");
+    out.push_str("  [[ -n \"$control_root\" ]] || return 0\n");
+    out.push_str("  if [[ -f \"$control_root/stop.request\" ]]; then\n");
+    out.push_str("    local stop_line\n");
+    out.push_str("    while IFS= read -r stop_line; do\n");
+    out.push_str("      if [[ \"$stop_line\" == request_id=* ]]; then\n");
+    out.push_str("        CONTROL_STOP_REQUEST_ID=\"${stop_line#request_id=}\"\n");
+    out.push_str("      fi\n");
+    out.push_str("    done < \"$control_root/stop.request\"\n");
+    out.push_str("    echo \"Control request: graceful stop requested\" >&2\n");
+    out.push_str("    rm -f \"$control_root/stop.request\" || true\n");
+    out.push_str("    CONTROL_STOP_REQUESTED=1\n");
+    out.push_str("    return 0\n");
+    out.push_str("  fi\n");
+    out.push_str("  local request_dir=\"$control_root/restart\"\n");
     out.push_str("  [[ -d \"$request_dir\" ]] || return 0\n");
     out.push_str("  local shopt_state\n");
-    out.push_str("  shopt_state=$(shopt -p nullglob)\n");
+    out.push_str("  shopt_state=$(shopt -p nullglob || true)\n");
     out.push_str("  shopt -s nullglob\n");
     out.push_str("  local -a request_files=(\"$request_dir\"/*.request)\n");
     out.push_str("  eval \"$shopt_state\"\n");
     out.push_str("  local request_file\n");
     out.push_str("  for request_file in \"${request_files[@]}\"; do\n");
     out.push_str("    [[ -f \"$request_file\" ]] || continue\n");
+    out.push_str("    local -a requested_services=()\n");
     out.push_str("    local service_name\n");
     out.push_str("    while IFS= read -r service_name; do\n");
     out.push_str("      [[ -z \"$service_name\" ]] && continue\n");
-    out.push_str("      restart_service_for_dev \"$service_name\"\n");
+    out.push_str("      requested_services+=(\"$service_name\")\n");
     out.push_str("    done < \"$request_file\"\n");
     out.push_str("    rm -f \"$request_file\" || true\n");
+    out.push_str("    for service_name in \"${requested_services[@]}\"; do\n");
+    out.push_str("      restart_service_for_dev \"$service_name\"\n");
+    out.push_str("    done\n");
     out.push_str("  done\n");
     out.push_str("}\n\n");
 
+    out.push_str("complete_on_satisfied() {\n");
+    out.push_str("  if (( ${#COMPLETE_ON_SERVICES[@]} == 0 )); then\n");
+    out.push_str("    return 1\n");
+    out.push_str("  fi\n");
+    out.push_str("  local name index\n");
+    out.push_str("  for name in \"${COMPLETE_ON_SERVICES[@]}\"; do\n");
+    out.push_str("    index=${SERVICE_INDEX_BY_NAME[\"$name\"]:-}\n");
+    out.push_str("    if [[ -z \"$index\" ]]; then\n");
+    out.push_str("      return 1\n");
+    out.push_str("    fi\n");
+    out.push_str("    if [[ \"${SERVICE_COMPLETED_SUCCESSFULLY[index]:-0}\" != \"1\" ]]; then\n");
+    out.push_str("      return 1\n");
+    out.push_str("    fi\n");
+    out.push_str("  done\n");
+    out.push_str("  return 0\n");
+    out.push_str("}\n\n");
+
     out.push_str("monitor_services() {\n");
+    out.push_str("  CONTROL_STOP_REQUESTED=0\n");
     out.push_str("  while true; do\n");
     out.push_str("    process_dev_restart_requests\n");
+    out.push_str("    if (( CONTROL_STOP_REQUESTED == 1 )); then\n");
+    out.push_str("      for i in \"${!SERVICE_PIDS[@]}\"; do\n");
+    out.push_str("        if [[ -n \"${SERVICE_PIDS[i]:-}\" && -z \"${SERVICE_STOP_REASON[i]:-}\" ]]; then\n");
+    out.push_str("          SERVICE_STOP_REASON[i]=\"graceful_stop\"\n");
+    out.push_str("        fi\n");
+    out.push_str("      done\n");
+    out.push_str("      return 0\n");
+    out.push_str("    fi\n");
     out.push_str("    local tracked=0\n");
     out.push_str("    for i in \"${!SERVICE_PIDS[@]}\"; do\n");
     out.push_str("      local pid=${SERVICE_PIDS[i]}\n");
@@ -675,6 +817,14 @@ pub(super) fn render_exit_handler_and_monitor(out: &mut String, features: &Scrip
     out.push_str("        fi\n");
     out.push_str("      fi\n");
     out.push_str("    done\n");
+    out.push_str("    if complete_on_satisfied; then\n");
+    out.push_str("      for i in \"${!SERVICE_PIDS[@]}\"; do\n");
+    out.push_str("        if [[ -n \"${SERVICE_PIDS[i]:-}\" && -z \"${SERVICE_STOP_REASON[i]:-}\" ]]; then\n");
+    out.push_str("          SERVICE_STOP_REASON[i]=\"completed_trigger\"\n");
+    out.push_str("        fi\n");
+    out.push_str("      done\n");
+    out.push_str("      return 0\n");
+    out.push_str("    fi\n");
     out.push_str("    if (( tracked == 0 )); then\n");
     out.push_str("      return 0\n");
     out.push_str("    fi\n");

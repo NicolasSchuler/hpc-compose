@@ -3125,6 +3125,7 @@ fn run_watch_ui_loop(
         scheduler: options.clone(),
         sstat_bin: config.prefs.sstat_bin.clone(),
         accounting: false,
+        summary: false,
     };
     let initial_scheduler = config.initial_snapshot.scheduler.clone();
     let initial_queue = config.initial_snapshot.queue_diagnostics.clone();
@@ -5282,21 +5283,31 @@ fn service_triage_rank(service: &PsServiceRow) -> u8 {
     }
 }
 
-/// True when the record's backend runs a consumer for dev-control restart
-/// requests (the local supervisor). Slurm batch jobs do not.
-fn restart_supported(record: &SubmissionRecord) -> bool {
-    record.backend == SubmissionBackend::Local
+/// True when the record's backend runs a file-based control consumer
+/// (both live Slurm batch jobs and local supervisors poll `$CONTROL_DIR`).
+fn restart_supported(_record: &SubmissionRecord) -> bool {
+    true
 }
 
-/// Writes a dev-control restart request for `service`, the same file-based
-/// mechanism `hpc-compose dev` uses for file-watch reloads. Returns the request
-/// path on success.
+/// Writes a file-based restart request for `service` under the job's shared
+/// control directory (`<job_root>/control`, or `dev-control` for `hpc-compose dev`).
 fn request_service_restart(record: &SubmissionRecord, service: &str) -> Result<PathBuf> {
-    let control_dir = runtime_job_root_for_record(record).join("dev-control");
+    let job_root = runtime_job_root_for_record(record);
+    let control_dir = crate::runtime_control::control_dir_for_job_root(
+        &job_root,
+        record.backend == SubmissionBackend::Local,
+    );
     crate::runtime_control::write_restart_request(&control_dir, [service])
 }
 
 fn service_matches_failure(service: &PsServiceRow) -> bool {
+    if matches!(
+        service.stop_reason.as_deref(),
+        Some("completed_trigger" | "graceful_stop")
+    ) && service.status.as_deref() != Some("failed")
+    {
+        return false;
+    }
     service.status.as_deref() == Some("failed")
         || service.last_exit_code.is_some_and(|code| code != 0)
         || service.completed_successfully == Some(false)

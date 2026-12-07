@@ -1,6 +1,6 @@
 # Lint Rules
 
-`hpc-compose lint` emits stable `HPC` finding codes after validation and planning succeed. `HPC001`–`HPC007`, `HPC009`, and `HPC900` are lint-only or cluster-profile checks; `HPC008` and `HPC010`–`HPC013` are shared static checks that also appear in the Language Server, `preflight`, and `up` (including `up --dry-run` and `up --no-preflight`). A dry run reports these findings without host probes, preparation, SSH, Slurm contact, or job launch. The submission-environment check (`HPC014`) belongs to preflight and submission; it is separate from host-independent lint and editor diagnostics.
+`hpc-compose lint` emits stable `HPC` finding codes after validation and planning succeed. `HPC001`–`HPC007`, `HPC009`, and `HPC900` are lint-only or cluster-profile checks; `HPC008` and `HPC010`–`HPC013` are shared static checks that also appear in `preflight` and `up` (including `up --dry-run` and `up --no-preflight`). A dry run reports these findings without host probes, preparation, SSH, Slurm contact, or job launch. The submission-environment check (`HPC014`) belongs to preflight and submission; it is separate from host-independent lint diagnostics.
 
 For what the resource comparisons establish, see [static resource checks](cli-reference.md#what-static-resource-checks-establish).
 

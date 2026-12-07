@@ -573,7 +573,7 @@ impl StyleContext {
     pub(crate) fn service_status(&self, status: &str) -> String {
         match status {
             "ready" | "running" | "passed" => self.success(status),
-            "completed" => self.info(status),
+            "completed" | "stopped" => self.info(status),
             "starting" | "pending" | "queued" => self.warning(status),
             "failed" | "exited" => self.danger(status),
             "unknown" => self.muted(status),

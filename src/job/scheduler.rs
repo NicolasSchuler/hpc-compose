@@ -83,7 +83,11 @@ pub struct PsServiceRow {
     #[serde(default)]
     pub started_at: Option<u64>,
     #[serde(default)]
+    pub ready_at: Option<u64>,
+    #[serde(default)]
     pub finished_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
     #[serde(default)]
     pub duration_seconds: Option<u64>,
     #[serde(default)]
@@ -343,22 +347,32 @@ pub(super) fn active_launcher_pid(
     }
 }
 
+#[cfg(test)]
 pub(super) fn derive_service_status(
     scheduler: &SchedulerStatus,
     state: Option<&ServiceRuntimeStateEntry>,
     backend: SubmissionBackend,
 ) -> &'static str {
+    derive_service_status_with_mode(scheduler, state, backend, false)
+}
+
+pub(super) fn derive_service_status_with_mode(
+    scheduler: &SchedulerStatus,
+    state: Option<&ServiceRuntimeStateEntry>,
+    backend: SubmissionBackend,
+    archive_mode: bool,
+) -> &'static str {
     let Some(state) = state else {
         return if scheduler.terminal {
             if scheduler.failed { "failed" } else { "exited" }
-        } else if backend == SubmissionBackend::Local {
+        } else if !archive_mode && backend == SubmissionBackend::Local {
             "starting"
         } else {
             "unknown"
         };
     };
 
-    if active_launcher_pid(state, backend).is_some() {
+    if !archive_mode && active_launcher_pid(state, backend).is_some() {
         if state.healthy.unwrap_or(false) {
             return "ready";
         }
@@ -371,6 +385,10 @@ pub(super) fn derive_service_status(
 
     if state.completed_successfully.unwrap_or(false) {
         return "exited";
+    }
+
+    if state.stop_reason.is_some() {
+        return "stopped";
     }
 
     if let Some(last_exit_code) = state.last_exit_code {
@@ -1264,6 +1282,54 @@ pub(crate) fn build_local_scheduler_status(
     }
 }
 
+/// Derives a read-only scheduler status purely from an archived `state.json`
+/// without probing live host PIDs (which could collide on another machine).
+pub(crate) fn build_archive_scheduler_status(
+    runtime_state: Option<&ServiceRuntimeStateFile>,
+) -> SchedulerStatus {
+    if let Some(state) = runtime_state
+        .and_then(|state| state.job_status.clone())
+        .map(|state| normalize_scheduler_state(&state))
+        && is_terminal_state(&state)
+    {
+        return build_scheduler_status(state, SchedulerSource::LocalOnly);
+    }
+
+    if let Some(exit_code) = runtime_state.and_then(|state| state.job_exit_code) {
+        return build_scheduler_status(
+            if exit_code == 0 {
+                JobState::Completed
+            } else {
+                JobState::Failed
+            }
+            .as_str()
+            .to_string(),
+            SchedulerSource::LocalOnly,
+        );
+    }
+
+    if let Some(state) = runtime_state
+        .and_then(|state| state.job_status.clone())
+        .map(|state| normalize_scheduler_state(&state))
+    {
+        return SchedulerStatus {
+            state,
+            source: SchedulerSource::LocalOnly,
+            terminal: false,
+            failed: false,
+            detail: Some("archived runtime state did not record a terminal job status".to_string()),
+        };
+    }
+
+    SchedulerStatus {
+        state: JobState::Unknown.as_str().to_string(),
+        source: SchedulerSource::LocalOnly,
+        terminal: false,
+        failed: false,
+        detail: Some("archived run has no scheduler accounting or runtime state file".to_string()),
+    }
+}
+
 pub(crate) fn pid_is_running(pid: u32) -> bool {
     #[cfg(unix)]
     {
@@ -1612,7 +1678,9 @@ mod tests {
             restart_failure_timestamps: None,
             last_exit_code: None,
             started_at: None,
+            ready_at: None,
             finished_at: None,
+            stop_reason: None,
             duration_seconds: None,
             first_failure_at: None,
             first_failure_exit_code: None,

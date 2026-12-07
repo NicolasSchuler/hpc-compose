@@ -62,6 +62,12 @@ authorization_tier = "scoped-local-mutation"
 effects = ["local-read", "local-write"]
 summary = "Export tracked artifact bundles into the configured local destination."
 
+[[commands.overrides]]
+flags = ["--remote"]
+authorization_tier = "explicit-runtime-or-external-mutation"
+add_effects = ["network-or-ssh"]
+description = "Delegates tracked artifact export to the login node over SSH."
+
 [[commands]]
 path = "cache"
 authorization_tier = "automatic-read-only"
@@ -97,6 +103,12 @@ path = "cancel"
 authorization_tier = "explicit-destructive"
 effects = ["local-read", "scheduler-cancel"]
 summary = "Stop a job but keep its tracked metadata and logs."
+
+[[commands.overrides]]
+flags = ["--graceful"]
+add_effects = ["local-write"]
+remove_effects = ["scheduler-cancel"]
+description = "Writes a shared-storage stop.request control file and waits for the in-allocation supervisor to stop services and collect artifacts without calling scancel."
 
 [[commands.overrides]]
 flags = ["--remote"]
@@ -166,6 +178,11 @@ authorization_tier = "automatic-read-only"
 effects = ["local-read", "scheduler-read"]
 summary = "Compare tracked runs or a tracked snapshot with the current spec."
 
+[[commands.overrides]]
+flags = ["--remote"]
+add_effects = ["network-or-ssh"]
+description = "Delegates pairwise/matrix diff over SSH, or fetches the remote snapshot read-only for laptop-side --against-spec comparison."
+
 [[commands]]
 path = "doctor"
 authorization_tier = "automatic-read-only"
@@ -231,6 +248,11 @@ path = "down"
 authorization_tier = "explicit-destructive"
 effects = ["local-read", "local-write", "local-delete", "scheduler-cancel"]
 summary = "Cancel a tracked job, export by default, and reap tracked state."
+
+[[commands.overrides]]
+flags = ["--graceful"]
+remove_effects = ["scheduler-cancel"]
+description = "Writes a shared-storage stop.request control file, waits for supervisor teardown and artifact collection, exports artifacts, and reaps tracked metadata without calling scancel."
 
 [[commands.overrides]]
 flags = ["--remote"]
@@ -395,6 +417,11 @@ authorization_tier = "explicit-runtime-or-external-mutation"
 add_effects = ["network-or-ssh", "polls"]
 description = "Opens the SSH tunnel in the foreground."
 
+[[commands.overrides]]
+flags = ["--remote"]
+add_effects = ["network-or-ssh"]
+description = "Resolves compute node and port on the login node over SSH, then prints or opens the tunnel locally."
+
 [[commands]]
 path = "render"
 authorization_tier = "automatic-read-only"
@@ -434,8 +461,8 @@ summary = "Print an embedded authoring or command-output JSON Schema."
 [[commands]]
 path = "shell"
 authorization_tier = "explicit-quota"
-effects = ["executes-user-code", "scheduler-submit", "polls", "sensitive-output"]
-summary = "Open an interactive container through srun."
+effects = ["local-read", "executes-user-code", "scheduler-read", "scheduler-submit", "polls", "sensitive-output"]
+summary = "Open an interactive container through srun, either standalone (--image) or as a sibling step alongside a running service (--service)."
 
 [[commands]]
 path = "stats"

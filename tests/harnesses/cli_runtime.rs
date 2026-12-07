@@ -1,6 +1,8 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+#[path = "../archive_replay.rs"]
+mod archive_replay;
 #[path = "../cli_cache.rs"]
 mod cli_cache;
 #[path = "../cli_dev_workflow.rs"]

@@ -1,13 +1,17 @@
 use std::io;
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use hpc_compose::cli::{CsvOutputFormat, HoldOnExit, OutputFormat, StatsOutputFormat, WatchMode};
 use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::{
     ArtifactExportOptions, MetricsProbeOptions, SchedulerOptions, StatsOptions,
-    build_array_status_snapshot, build_job_diff_report, build_job_matrix_report,
-    build_metrics_probe_report, build_ps_snapshot, build_spec_diff_report, build_stats_snapshot,
-    build_status_snapshot_with_array, parse_log_since_duration, print_logs,
+    build_array_status_snapshot, build_job_diff_report_with_archive_mode,
+    build_job_matrix_report_with_archive_mode, build_metrics_probe_report, build_ps_snapshot,
+    build_ps_snapshot_from_record, build_spec_diff_report, build_stats_snapshot,
+    build_stats_snapshot_from_record, build_status_snapshot_from_record,
+    build_status_snapshot_with_array, load_submission_record_from_archive_root,
+    load_submission_records_from_archive_root, parse_log_since_duration, print_logs,
     serialize_metrics_probe_report, validate_metrics_probe_options,
 };
 
@@ -18,6 +22,7 @@ use crate::{output, watch_ui};
 pub(crate) fn status(
     context: ResolvedContext,
     job_id: Option<String>,
+    archive_root: Option<PathBuf>,
     format: Option<OutputFormat>,
     array: bool,
     verify: bool,
@@ -31,28 +36,34 @@ pub(crate) fn status(
     } else {
         job_id.clone()
     };
-    let record = match lookup_job_id.as_deref() {
-        Some(_) => resolve_tracked_record(&context, lookup_job_id.as_deref())?,
-        None => None,
-    };
-    if lookup_job_id.is_some() && record.is_none() {
-        bail!("{}", tracked_job_hint(lookup_job_id.as_deref()));
-    }
-    let compose_file = record
-        .as_ref()
-        .map(|record| record.compose_file.as_path())
-        .unwrap_or(context.compose_file.value.as_path());
     let scheduler_options = SchedulerOptions {
         squeue_bin: context.binaries.squeue.value.clone(),
         sacct_bin: context.binaries.sacct.value.clone(),
     };
-    let mut snapshot = build_status_snapshot_with_array(
-        compose_file,
-        lookup_job_id.as_deref(),
-        &scheduler_options,
-        array,
-    )?;
-    if array && job_id.as_deref() != lookup_job_id.as_deref() {
+    let mut snapshot = if let Some(archive_root) = archive_root.as_deref() {
+        let record =
+            load_submission_record_from_archive_root(archive_root, lookup_job_id.as_deref())?;
+        build_status_snapshot_from_record(record, &scheduler_options, array, None, true, true)?
+    } else {
+        let record = match lookup_job_id.as_deref() {
+            Some(_) => resolve_tracked_record(&context, lookup_job_id.as_deref())?,
+            None => None,
+        };
+        if lookup_job_id.is_some() && record.is_none() {
+            bail!("{}", tracked_job_hint(lookup_job_id.as_deref()));
+        }
+        let compose_file = record
+            .as_ref()
+            .map(|record| record.compose_file.as_path())
+            .unwrap_or(context.compose_file.value.as_path());
+        build_status_snapshot_with_array(
+            compose_file,
+            lookup_job_id.as_deref(),
+            &scheduler_options,
+            array,
+        )?
+    };
+    if array && archive_root.is_none() && job_id.as_deref() != lookup_job_id.as_deref() {
         snapshot.array = Some(build_array_status_snapshot(
             &snapshot.record,
             job_id.as_deref(),
@@ -100,29 +111,34 @@ pub(crate) fn status(
 pub(crate) fn stats(
     context: ResolvedContext,
     job_id: Option<String>,
+    archive_root: Option<PathBuf>,
     format: Option<StatsOutputFormat>,
     accounting: bool,
+    summary: bool,
 ) -> Result<()> {
-    let record = match job_id.as_deref() {
-        Some(_) => resolve_tracked_record(&context, job_id.as_deref())?,
-        None => None,
-    };
-    let compose_file = record
-        .as_ref()
-        .map(|record| record.compose_file.as_path())
-        .unwrap_or(context.compose_file.value.as_path());
-    let snapshot = build_stats_snapshot(
-        compose_file,
-        job_id.as_deref(),
-        &StatsOptions {
-            scheduler: SchedulerOptions {
-                squeue_bin: context.binaries.squeue.value,
-                sacct_bin: context.binaries.sacct.value,
-            },
-            sstat_bin: context.binaries.sstat.value,
-            accounting,
+    let stats_options = StatsOptions {
+        scheduler: SchedulerOptions {
+            squeue_bin: context.binaries.squeue.value.clone(),
+            sacct_bin: context.binaries.sacct.value.clone(),
         },
-    )?;
+        sstat_bin: context.binaries.sstat.value.clone(),
+        accounting,
+        summary,
+    };
+    let snapshot = if let Some(archive_root) = archive_root.as_deref() {
+        let record = load_submission_record_from_archive_root(archive_root, job_id.as_deref())?;
+        build_stats_snapshot_from_record(record, &stats_options, true)?
+    } else {
+        let record = match job_id.as_deref() {
+            Some(_) => resolve_tracked_record(&context, job_id.as_deref())?,
+            None => None,
+        };
+        let compose_file = record
+            .as_ref()
+            .map(|record| record.compose_file.as_path())
+            .unwrap_or(context.compose_file.value.as_path());
+        build_stats_snapshot(compose_file, job_id.as_deref(), &stats_options)?
+    };
     match output::resolve_stats_output_format(format) {
         StatsOutputFormat::Text => {
             output::print_stats_snapshot(&snapshot).context("failed to write stats output")?;
@@ -200,6 +216,7 @@ pub(crate) fn diff(
     context: ResolvedContext,
     job_id_1: Option<String>,
     job_id_2: Option<String>,
+    archive_root: Option<PathBuf>,
     format: Option<OutputFormat>,
 ) -> Result<()> {
     let (Some(job_id_1), Some(job_id_2)) = (job_id_1, job_id_2) else {
@@ -208,17 +225,28 @@ pub(crate) fn diff(
         )
         .into());
     };
-    let left = resolve_tracked_record(&context, Some(&job_id_1))?
-        .with_context(|| format!("tracked job '{job_id_1}' was not found"))?;
-    let right = resolve_tracked_record(&context, Some(&job_id_2))?
-        .with_context(|| format!("tracked job '{job_id_2}' was not found"))?;
-    let report = build_job_diff_report(
+    let archive_mode = archive_root.is_some();
+    let (left, right) = if let Some(archive_root) = archive_root.as_deref() {
+        (
+            load_submission_record_from_archive_root(archive_root, Some(&job_id_1))?,
+            load_submission_record_from_archive_root(archive_root, Some(&job_id_2))?,
+        )
+    } else {
+        (
+            resolve_tracked_record(&context, Some(&job_id_1))?
+                .with_context(|| format!("tracked job '{job_id_1}' was not found"))?,
+            resolve_tracked_record(&context, Some(&job_id_2))?
+                .with_context(|| format!("tracked job '{job_id_2}' was not found"))?,
+        )
+    };
+    let report = build_job_diff_report_with_archive_mode(
         &left,
         &right,
         &SchedulerOptions {
             squeue_bin: context.binaries.squeue.value,
             sacct_bin: context.binaries.sacct.value,
         },
+        archive_mode,
     );
     match output::resolve_output_format(format) {
         OutputFormat::Text => {
@@ -247,11 +275,16 @@ pub(crate) fn diff(
 pub(crate) fn diff_against_spec(
     context: ResolvedContext,
     job_id: Option<String>,
+    archive_root: Option<PathBuf>,
     fail_on_change: bool,
     format: Option<OutputFormat>,
 ) -> Result<()> {
-    let record = resolve_tracked_record(&context, job_id.as_deref())?
-        .with_context(|| tracked_job_hint(job_id.as_deref()))?;
+    let record = if let Some(archive_root) = archive_root.as_deref() {
+        load_submission_record_from_archive_root(archive_root, job_id.as_deref())?
+    } else {
+        resolve_tracked_record(&context, job_id.as_deref())?
+            .with_context(|| tracked_job_hint(job_id.as_deref()))?
+    };
     let Some(snapshot_yaml) = record.config_snapshot_yaml.as_deref() else {
         bail!(
             "tracked job {} has no config snapshot to compare against; `run`-style submissions and records written before config snapshots existed do not carry one",
@@ -302,18 +335,25 @@ pub(crate) fn diff_against_spec(
 pub(crate) fn diff_matrix(
     context: ResolvedContext,
     jobs: Vec<String>,
+    archive_root: Option<PathBuf>,
     format: Option<CsvOutputFormat>,
 ) -> Result<()> {
     let options = SchedulerOptions {
         squeue_bin: context.binaries.squeue.value.clone(),
         sacct_bin: context.binaries.sacct.value.clone(),
     };
-    let mut records = Vec::new();
-    for job_id in &jobs {
-        let record = resolve_tracked_record(&context, Some(job_id))?
-            .with_context(|| format!("tracked job '{job_id}' was not found"))?;
-        records.push(record);
-    }
+    let archive_mode = archive_root.is_some();
+    let records = if let Some(archive_root) = archive_root.as_deref() {
+        load_submission_records_from_archive_root(archive_root, &jobs)?
+    } else {
+        let mut records = Vec::new();
+        for job_id in &jobs {
+            let record = resolve_tracked_record(&context, Some(job_id))?
+                .with_context(|| format!("tracked job '{job_id}' was not found"))?;
+            records.push(record);
+        }
+        records
+    };
     if records.len() < 2 {
         bail!(
             "an N-way diff needs at least two resolvable runs; found {}",
@@ -321,7 +361,7 @@ pub(crate) fn diff_matrix(
         );
     }
 
-    let report = build_job_matrix_report(&records, &options);
+    let report = build_job_matrix_report_with_archive_mode(&records, &options, archive_mode);
 
     match output::resolve_diff_matrix_format(format) {
         CsvOutputFormat::Text => {
@@ -350,6 +390,7 @@ pub(crate) struct LogsTmuxOptions {
 pub(crate) fn logs(
     context: ResolvedContext,
     job_id: Option<String>,
+    archive_root: Option<PathBuf>,
     service: Option<String>,
     follow: bool,
     lines: usize,
@@ -357,8 +398,12 @@ pub(crate) fn logs(
     since: Option<String>,
     tmux: Option<LogsTmuxOptions>,
 ) -> Result<()> {
-    let record = resolve_tracked_record(&context, job_id.as_deref())?
-        .with_context(|| tracked_job_hint(job_id.as_deref()))?;
+    let record = if let Some(archive_root) = archive_root.as_deref() {
+        load_submission_record_from_archive_root(archive_root, job_id.as_deref())?
+    } else {
+        resolve_tracked_record(&context, job_id.as_deref())?
+            .with_context(|| tracked_job_hint(job_id.as_deref()))?
+    };
     if let Some(tmux_opts) = tmux {
         let tmux_bin = tmux_opts.tmux_bin.as_deref().unwrap_or("tmux");
         let session_name = super::tmux::open_tmux_dashboard(
@@ -390,28 +435,31 @@ pub(crate) fn logs(
 pub(crate) fn ps(
     context: ResolvedContext,
     job_id: Option<String>,
+    archive_root: Option<PathBuf>,
     format: Option<OutputFormat>,
     verbose: bool,
 ) -> Result<()> {
-    let record = match job_id.as_deref() {
-        Some(_) => resolve_tracked_record(&context, job_id.as_deref())?,
-        None => None,
+    let scheduler_options = SchedulerOptions {
+        squeue_bin: context.binaries.squeue.value.clone(),
+        sacct_bin: context.binaries.sacct.value.clone(),
     };
-    if job_id.is_some() && record.is_none() {
-        bail!("{}", tracked_job_hint(job_id.as_deref()));
-    }
-    let compose_file = record
-        .as_ref()
-        .map(|record| record.compose_file.as_path())
-        .unwrap_or(context.compose_file.value.as_path());
-    let snapshot = build_ps_snapshot(
-        compose_file,
-        job_id.as_deref(),
-        &SchedulerOptions {
-            squeue_bin: context.binaries.squeue.value.clone(),
-            sacct_bin: context.binaries.sacct.value.clone(),
-        },
-    )?;
+    let snapshot = if let Some(archive_root) = archive_root.as_deref() {
+        let record = load_submission_record_from_archive_root(archive_root, job_id.as_deref())?;
+        build_ps_snapshot_from_record(record, &scheduler_options, true)?
+    } else {
+        let record = match job_id.as_deref() {
+            Some(_) => resolve_tracked_record(&context, job_id.as_deref())?,
+            None => None,
+        };
+        if job_id.is_some() && record.is_none() {
+            bail!("{}", tracked_job_hint(job_id.as_deref()));
+        }
+        let compose_file = record
+            .as_ref()
+            .map(|record| record.compose_file.as_path())
+            .unwrap_or(context.compose_file.value.as_path());
+        build_ps_snapshot(compose_file, job_id.as_deref(), &scheduler_options)?
+    };
     match output::resolve_output_format(format) {
         OutputFormat::Text => {
             let command_context =

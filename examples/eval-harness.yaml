@@ -7,7 +7,10 @@ x-slurm:
   cpus_per_task: 8
   gpus: 1
   cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
+  complete_on:
+    - client
   artifacts:
+    digests: true
     export_dir: ./results/${SLURM_JOB_ID}
     paths:
       - /hpc-compose/job/results/**
@@ -15,7 +18,7 @@ x-slurm:
 # Benchmark a served model (pass MODEL_NAME/env overrides as needed).
 services:
   vllm:
-    image: vllm/vllm-openai:latest
+    image: vllm/vllm-openai:v0.6.3@sha256:b8374cee0a1acaec8b64525ff77560f30443f67bd0fc1956a3529504a89f823b
     environment:
       MODEL_NAME: "${model:-facebook/opt-125m}"
     command:
@@ -23,21 +26,10 @@ services:
       - -lc
       - |
         set -eu
-        rm -f /hpc-compose/job/request.done
-        python -m vllm.entrypoints.openai.api_server \
+        exec python -m vllm.entrypoints.openai.api_server \
           --model "$$MODEL_NAME" \
           --host 0.0.0.0 \
-          --port 8000 &
-        server_pid=$$!
-        while [ ! -f /hpc-compose/job/request.done ]; do
-          if ! kill -0 "$$server_pid" 2>/dev/null; then
-            wait "$$server_pid"
-            exit $$?
-          fi
-          sleep 5
-        done
-        kill "$$server_pid" 2>/dev/null || true
-        wait "$$server_pid" || true
+          --port 8000
     readiness:
       type: http
       url: http://127.0.0.1:8000/health
@@ -47,7 +39,7 @@ services:
       cpus_per_task: 4
 
   client:
-    image: python:3.11-slim
+    image: python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
     depends_on:
       vllm:
         condition: service_healthy
@@ -66,7 +58,6 @@ services:
           --model_args "base_url=$$OPENAI_BASE_URL/completions,model=$$MODEL_NAME,num_concurrent=4" \
           --tasks "$$TASKS" \
           --output_path /hpc-compose/job/results
-        touch /hpc-compose/job/request.done
     x-runtime:
       prepare:
         commands:

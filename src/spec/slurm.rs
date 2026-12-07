@@ -97,6 +97,10 @@ pub struct ResourceProfile {
     pub constraint: Option<String>,
 }
 
+/// Default graceful SIGTERM->SIGKILL teardown grace period in seconds.
+pub(crate) const DEFAULT_TEARDOWN_GRACE_SECONDS: u64 = 15;
+const MAX_TEARDOWN_GRACE_SECONDS: u64 = 600;
+
 /// Top-level `x-slurm` configuration shared by all services.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, schemars::JsonSchema)]
@@ -213,6 +217,12 @@ pub struct SlurmConfig {
     pub submit_args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallelism: Option<ParallelismConfig>,
+    /// Driver services whose joint successful completion ends the allocation cleanly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complete_on: Option<Vec<String>>,
+    /// Seconds to wait after SIGTERM before escalating live services to SIGKILL during teardown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teardown_grace_seconds: Option<u64>,
 }
 
 /// Accepted `x-slurm.after_job` syntaxes.
@@ -873,6 +883,37 @@ impl SlurmConfig {
             .unwrap_or_default()
     }
 
+    /// Returns whether compute-node teardown SHA-256 digesting is enabled.
+    #[must_use]
+    pub fn artifacts_digests_enabled(&self) -> bool {
+        self.artifacts
+            .as_ref()
+            .is_some_and(|artifacts| artifacts.digests)
+    }
+
+    /// Returns the compute-node teardown SHA-256 digest budget in seconds.
+    #[must_use]
+    pub fn artifacts_digest_timeout_seconds(&self) -> u64 {
+        self.artifacts
+            .as_ref()
+            .and_then(|artifacts| artifacts.digest_timeout_seconds)
+            .unwrap_or(super::storage::DEFAULT_ARTIFACT_DIGEST_TIMEOUT_SECONDS)
+    }
+
+    /// Returns the configured driver services whose joint successful completion
+    /// cleanly ends the allocation.
+    #[must_use]
+    pub fn complete_on_services(&self) -> &[String] {
+        self.complete_on.as_deref().unwrap_or(&[])
+    }
+
+    /// Returns the graceful `SIGTERM`→`SIGKILL` teardown grace period in seconds.
+    #[must_use]
+    pub fn teardown_grace_seconds(&self) -> u64 {
+        self.teardown_grace_seconds
+            .unwrap_or(DEFAULT_TEARDOWN_GRACE_SECONDS)
+    }
+
     /// Returns the configured shared resume directory when resume semantics are enabled.
     #[must_use]
     pub fn resume_dir(&self) -> Option<&str> {
@@ -1078,6 +1119,32 @@ impl SlurmConfig {
         if let Some(signal) = &self.signal {
             signal.validate()?;
         }
+        if let Some(complete_on) = &self.complete_on {
+            if complete_on.is_empty() {
+                bail!(
+                    "x-slurm.complete_on must list at least one driver service when specified (omit the key to wait for all services)"
+                );
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for (index, service) in complete_on.iter().enumerate() {
+                if service.trim().is_empty() {
+                    return Err(SpecError::EmptyField {
+                        field: format!("x-slurm.complete_on[{index}]"),
+                    }
+                    .into());
+                }
+                if !seen.insert(service.as_str()) {
+                    bail!("x-slurm.complete_on contains duplicate service '{service}'");
+                }
+            }
+        }
+        if let Some(grace) = self.teardown_grace_seconds
+            && !(1..=MAX_TEARDOWN_GRACE_SECONDS).contains(&grace)
+        {
+            bail!(
+                "x-slurm.teardown_grace_seconds must be between 1 and {MAX_TEARDOWN_GRACE_SECONDS} seconds, got {grace}"
+            );
+        }
         Ok(())
     }
 
@@ -1128,6 +1195,9 @@ impl SlurmConfig {
             notify.interpolate(vars)?;
         }
         interpolate_vec_strings(&mut self.submit_args, vars)?;
+        if let Some(complete_on) = &mut self.complete_on {
+            interpolate_vec_strings(complete_on, vars)?;
+        }
         Ok(())
     }
 }

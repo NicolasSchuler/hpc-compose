@@ -250,6 +250,14 @@
           "type": "boolean",
           "default": false
         },
+        "degraded_ticks": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
         "expected_nodes": {
           "type": "integer",
           "format": "uint32",
@@ -515,6 +523,15 @@
           ],
           "default": null
         },
+        "ready_at": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
         "restart_count": {
           "type": [
             "integer",
@@ -558,6 +575,12 @@
             "null"
           ],
           "default": null
+        },
+        "stop_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "updated_age_seconds": {
           "type": [

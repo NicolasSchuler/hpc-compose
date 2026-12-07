@@ -140,6 +140,17 @@
         "collect": {
           "$ref": "#/$defs/ArtifactCollectPolicy"
         },
+        "digest_timeout_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "digests": {
+          "type": "boolean"
+        },
         "export_dir": {
           "type": "string"
         },
@@ -708,6 +719,12 @@
         "cleanup": {
           "$ref": "#/$defs/CleanupConfig"
         },
+        "complete_on": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "constraint": {
           "type": [
             "string",
@@ -979,6 +996,14 @@
           "items": {
             "type": "string"
           }
+        },
+        "teardown_grace_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
         },
         "time": {
           "type": [

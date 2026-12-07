@@ -7145,3 +7145,120 @@ fn runtime_backend_capability_and_binary_matrix() {
         None
     );
 }
+
+#[test]
+fn complete_on_and_teardown_grace_validation() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+
+    let valid = write_spec(
+        tmpdir.path(),
+        r#"
+x-slurm:
+  complete_on:
+    - client
+  teardown_grace_seconds: 10
+services:
+  server:
+    image: alpine:3.20
+  client:
+    image: alpine:3.20
+    assert:
+      exit_code: 0
+"#,
+    );
+    let parsed = ComposeSpec::load(&valid).expect("valid complete_on spec");
+    assert_eq!(parsed.slurm.complete_on_services(), &["client".to_string()]);
+    assert_eq!(parsed.slurm.teardown_grace_seconds(), 10);
+
+    let empty = write_spec(
+        tmpdir.path(),
+        r#"
+x-slurm:
+  complete_on: []
+services:
+  server:
+    image: alpine:3.20
+"#,
+    );
+    assert!(
+        ComposeSpec::load(&empty)
+            .expect_err("empty complete_on")
+            .to_string()
+            .contains("must list at least one driver service")
+    );
+
+    let duplicate = write_spec(
+        tmpdir.path(),
+        r#"
+x-slurm:
+  complete_on: [client, client]
+services:
+  client:
+    image: alpine:3.20
+"#,
+    );
+    assert!(
+        ComposeSpec::load(&duplicate)
+            .expect_err("duplicate complete_on")
+            .to_string()
+            .contains("duplicate service 'client'")
+    );
+
+    let unknown = write_spec(
+        tmpdir.path(),
+        r#"
+x-slurm:
+  complete_on: [clien]
+services:
+  client:
+    image: alpine:3.20
+"#,
+    );
+    let err = ComposeSpec::load(&unknown).expect_err("unknown complete_on");
+    assert!(
+        err.to_string()
+            .contains("x-slurm.complete_on service 'clien'")
+    );
+
+    let conflicting_assert = write_spec(
+        tmpdir.path(),
+        r#"
+x-slurm:
+  complete_on: [client]
+services:
+  server:
+    image: alpine:3.20
+    assert:
+      exit_code: 0
+  client:
+    image: alpine:3.20
+"#,
+    );
+    assert!(
+        ComposeSpec::load(&conflicting_assert)
+            .expect_err("companion assert exit_code 0")
+            .to_string()
+            .contains("conflicts with x-slurm.complete_on")
+    );
+
+    for bad_grace in [0u64, 601u64] {
+        let grace_spec = write_spec(
+            tmpdir.path(),
+            &format!(
+                r#"
+x-slurm:
+  teardown_grace_seconds: {bad_grace}
+services:
+  app:
+    image: alpine:3.20
+"#
+            ),
+        );
+        assert!(
+            ComposeSpec::load(&grace_spec)
+                .expect_err("out-of-range teardown_grace_seconds")
+                .to_string()
+                .contains("teardown_grace_seconds must be between 1 and 600")
+        );
+    }
+}

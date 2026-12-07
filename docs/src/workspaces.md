@@ -16,7 +16,7 @@ hpc-compose. Configure the workspace name once in settings, then let
 > **Phase 1 scope.** These commands run the `ws_*` tools locally — on the
 > login node, or on a dev machine with fake tools. Deeper integration
 > (up/preflight expiry checks, auto-allocate/auto-extend at submit time,
-> `setup` prompting, and `--remote` support from a laptop) is planned as a
+> and `--remote` support from a laptop) is planned as a
 > follow-up; the `auto_allocate`, `auto_extend`, `warn_days_left`, and
 > `queue_buffer_days` settings below are already defined for that phase.
 

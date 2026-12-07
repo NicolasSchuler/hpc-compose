@@ -179,6 +179,16 @@
             "type": "string"
           }
         },
+        "file_digests": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "default": {}
+        },
         "is_resume": {
           "type": [
             "boolean",
@@ -231,6 +241,9 @@
       "description": "Export result for one artifact bundle.",
       "type": "object",
       "properties": {
+        "checksum_path": {
+          "type": "string"
+        },
         "export_dir": {
           "type": "string"
         },
@@ -258,6 +271,12 @@
             "null"
           ]
         },
+        "tarball_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "warnings": {
           "type": "array",
           "items": {
@@ -269,6 +288,7 @@
         "name",
         "export_dir",
         "provenance_path",
+        "checksum_path",
         "exported_paths",
         "files",
         "warnings"

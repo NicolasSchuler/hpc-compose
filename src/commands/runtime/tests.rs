@@ -296,7 +296,9 @@ fn smoke_evaluation_rejects_missing_readiness_and_completion() {
             restart_failures_in_window: None,
             last_exit_code: Some(1),
             started_at: Some(10),
+            ready_at: None,
             finished_at: Some(11),
+            stop_reason: None,
             duration_seconds: Some(1),
             assertions: None,
             placement_mode: None,
@@ -426,7 +428,9 @@ fn completed_preemption_snapshot(
             restart_failures_in_window: None,
             last_exit_code: Some(0),
             started_at: Some(10),
+            ready_at: None,
             finished_at: Some(20),
+            stop_reason: None,
             duration_seconds: Some(10),
             assertions: Some(hpc_compose::job::ServiceAssertionStatus {
                 configured: true,
@@ -547,6 +551,7 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
     let status_err = status(
         context.clone(),
         Some("12345".into()),
+        None,
         Some(OutputFormat::Json),
         false,
         true,
@@ -558,7 +563,9 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
     stats(
         context.clone(),
         Some("12345".into()),
+        None,
         Some(StatsOutputFormat::Json),
+        false,
         false,
     )
     .expect("stats should degrade when scheduler commands are unavailable");
@@ -578,8 +585,18 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
             .contains("no tracked submission metadata exists")
     );
 
-    let logs_err = logs(context.clone(), None, None, false, 10, None, None, None)
-        .expect_err("logs should require a tracked submission");
+    let logs_err = logs(
+        context.clone(),
+        None,
+        None,
+        None,
+        false,
+        10,
+        None,
+        None,
+        None,
+    )
+    .expect_err("logs should require a tracked submission");
     assert!(
         logs_err
             .to_string()
@@ -1252,6 +1269,7 @@ fn runtime_wrappers_cover_success_paths_with_local_tracking() {
     status(
         context.clone(),
         Some(record.job_id.clone()),
+        None,
         Some(OutputFormat::Json),
         false,
         false,
@@ -1261,13 +1279,16 @@ fn runtime_wrappers_cover_success_paths_with_local_tracking() {
     stats(
         context.clone(),
         Some(record.job_id.clone()),
+        None,
         Some(StatsOutputFormat::Json),
+        false,
         false,
     )
     .expect("stats");
     ps(
         context.clone(),
         Some(record.job_id.clone()),
+        None,
         Some(OutputFormat::Json),
         false,
     )
@@ -1275,6 +1296,7 @@ fn runtime_wrappers_cover_success_paths_with_local_tracking() {
     logs(
         context.clone(),
         Some(record.job_id.clone()),
+        None,
         Some("api".into()),
         false,
         10,

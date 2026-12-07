@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::metadata_io::read_json_optional;
 use super::model::{SubmissionBackend, SubmissionRecord};
-use super::record::state_path_for_record;
+use super::record::{path_within_boundary, state_path_for_record_bounded};
 
 /// Best-effort first service failure observed by the runtime supervisor.
 #[allow(missing_docs)]
@@ -75,7 +75,11 @@ pub(super) struct ServiceRuntimeStateEntry {
     #[serde(default)]
     pub(super) started_at: Option<u64>,
     #[serde(default)]
+    pub(super) ready_at: Option<u64>,
+    #[serde(default)]
     pub(super) finished_at: Option<u64>,
+    #[serde(default)]
+    pub(super) stop_reason: Option<String>,
     #[serde(default)]
     pub(super) duration_seconds: Option<u64>,
     #[serde(default)]
@@ -119,10 +123,18 @@ pub(super) struct ServiceRuntimeAssertionState {
 }
 
 pub(super) fn load_runtime_state(record: &SubmissionRecord) -> Option<ServiceRuntimeStateFile> {
-    // Honor an explicit x-slurm.runtime_root override (schema v3+) exactly like
-    // state_path_for_record does. Rebuilding the default root here silently lost
-    // all runtime state for override jobs.
-    read_json_optional::<ServiceRuntimeStateFile>(&state_path_for_record(record))
+    load_runtime_state_bounded(record, None)
+}
+
+pub(super) fn load_runtime_state_bounded(
+    record: &SubmissionRecord,
+    archive_boundary: Option<&Path>,
+) -> Option<ServiceRuntimeStateFile> {
+    let path = state_path_for_record_bounded(record, archive_boundary);
+    if !path_within_boundary(&path, archive_boundary) {
+        return None;
+    }
+    read_json_optional::<ServiceRuntimeStateFile>(&path)
 }
 
 pub(super) fn active_restart_failures_in_window(

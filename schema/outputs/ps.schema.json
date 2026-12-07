@@ -279,6 +279,15 @@
           ],
           "default": null
         },
+        "ready_at": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
         "restart_count": {
           "type": [
             "integer",
@@ -322,6 +331,12 @@
             "null"
           ],
           "default": null
+        },
+        "stop_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "updated_age_seconds": {
           "type": [

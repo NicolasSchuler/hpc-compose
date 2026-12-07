@@ -1,0 +1,36 @@
+{
+  "title": "hpc-compose: Compose-like specs for single-allocation Slurm jobs across HPC runtime backends",
+  "description": "Declarative, unprivileged experiment-execution and measurement harness that compiles a Compose-like specification into an inspectable Slurm batch script with schema-stable run provenance, self-verifying artifact bundles, and degradation-aware multi-node telemetry.",
+  "version": "0.3.0",
+  "upload_type": "software",
+  "access_right": "open",
+  "license": "MIT",
+  "creators": [
+    {
+      "name": "Schuler, Nicolas",
+      "affiliation": "Karlsruhe Institute of Technology (KIT)"
+    }
+  ],
+  "keywords": [
+    "slurm",
+    "hpc",
+    "compose",
+    "containers",
+    "enroot",
+    "apptainer",
+    "performance-engineering",
+    "reproducibility"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/NicolasSchuler/hpc-compose",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://nicolasschuler.github.io/hpc-compose/",
+      "relation": "isDocumentedBy",
+      "scheme": "url"
+    }
+  ]
+}

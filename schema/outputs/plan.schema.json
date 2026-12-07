@@ -94,6 +94,19 @@
           "$ref": "#/$defs/ArtifactCollectPolicy",
           "default": "always"
         },
+        "digest_timeout_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
+        "digests": {
+          "type": "boolean",
+          "default": false
+        },
         "export_dir": {
           "type": [
             "string",
@@ -1963,6 +1976,16 @@
             "runtime_cache": "never"
           }
         },
+        "complete_on": {
+          "description": "Driver services whose joint successful completion ends the allocation cleanly.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "constraint": {
           "type": [
             "string",
@@ -2280,6 +2303,15 @@
           "items": {
             "type": "string"
           }
+        },
+        "teardown_grace_seconds": {
+          "description": "Seconds to wait after SIGTERM before escalating live services to SIGKILL during teardown.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
         },
         "time": {
           "type": [

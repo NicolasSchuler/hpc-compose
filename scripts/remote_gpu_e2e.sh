@@ -197,7 +197,7 @@ remote_jobid="$(grep -oE 'Submitted batch job [0-9]+' "$out" | head -n1 | grep -
 [[ -n "$remote_jobid" ]] || fail "could not parse the remote job id"
 pass "remote submission via real sbatch (job $remote_jobid)"
 
-grep -q 'final state: COMPLETED' "$out" || fail "watch did not report COMPLETED for job $remote_jobid"
+grep -Eq 'final state:[[:space:]]+COMPLETED' "$out" || fail "watch did not report COMPLETED for job $remote_jobid"
 pass "remote job $remote_jobid tracked to COMPLETED"
 
 # --- 4. stats --remote: assert the sampler surfaced cpu + gpu --------------
