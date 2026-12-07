@@ -169,7 +169,7 @@ pub(crate) fn remote_stage_path(project_dir: &Path) -> String {
 /// submission to a login node. Tool-path overrides are intentionally excluded:
 /// the login node should resolve its own scheduler/runtime binaries from its
 /// environment and staged settings.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct RemoteUpOptions {
     pub keep_failed_prep: bool,
     pub skip_prepare: bool,
@@ -192,6 +192,10 @@ pub(crate) struct RemoteUpOptions {
     /// Skip the confirmation prompt when the rsync preview shows that files on
     /// the login node would be deleted. Not forwarded to the remote `up`.
     pub yes: bool,
+    /// Optional parent job id forwarded to remote `up --parent-job`.
+    pub parent_job: Option<String>,
+    /// Lineage relation forwarded with `--parent-job`.
+    pub relation: crate::cli::LineageRelationArg,
 }
 
 fn output_format_arg(format: OutputFormat) -> &'static str {
@@ -339,6 +343,12 @@ pub(crate) fn forwarded_up_flags(options: RemoteUpOptions) -> Result<Vec<String>
     } else if let Some(interval) = options.metrics_overrides.interval_seconds {
         flags.push("--metrics-interval".to_string());
         flags.push(interval.to_string());
+    }
+    if let Some(parent_job) = options.parent_job {
+        flags.push("--parent-job".to_string());
+        flags.push(parent_job);
+        flags.push("--relation".to_string());
+        flags.push(options.relation.as_str().to_string());
     }
     Ok(flags)
 }
@@ -1909,7 +1919,7 @@ pub(crate) fn remote_up(
     let install_mode = resolve_install_mode(options.install_mode, install_env.as_deref());
     let dry_run = options.dry_run;
     let assume_yes = options.yes;
-    let up_flags = forwarded_up_flags(options)?;
+    let up_flags = forwarded_up_flags(options.clone())?;
     let stage = remote_stage_path(&project_dir);
     ensure_control_master_dir()?;
 
@@ -2177,6 +2187,8 @@ mod tests {
             metrics_overrides: MetricsOverrides::default(),
             prepare_verbose: false,
             yes: false,
+            parent_job: None,
+            relation: crate::cli::LineageRelationArg::Rerun,
         }
     }
 
@@ -2547,6 +2559,8 @@ cd+++++++++ src/
             metrics_overrides: MetricsOverrides::default(),
             prepare_verbose: false,
             yes: true,
+            parent_job: None,
+            relation: crate::cli::LineageRelationArg::Rerun,
         })
         .unwrap();
         assert_eq!(
@@ -2590,6 +2604,8 @@ cd+++++++++ src/
             metrics_overrides: metrics,
             prepare_verbose: false,
             yes: false,
+            parent_job: None,
+            relation: crate::cli::LineageRelationArg::Rerun,
         }
     }
 

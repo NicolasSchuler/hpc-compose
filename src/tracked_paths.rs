@@ -106,6 +106,13 @@ pub(crate) fn jobs_dir_for(spec_path: &Path) -> PathBuf {
     metadata_root_for(spec_path).join(JOBS_DIR_NAME)
 }
 
+/// Returns the immutable per-job submitted script archive path
+/// (`<compose_dir>/.hpc-compose/jobs/<job_id>.sbatch`).
+#[must_use]
+pub(crate) fn submitted_script_archive_path_for(spec_path: &Path, job_id: &str) -> PathBuf {
+    jobs_dir_for(spec_path).join(format!("{job_id}.sbatch"))
+}
+
 #[must_use]
 pub(crate) fn latest_record_path_for(spec_path: &Path) -> PathBuf {
     metadata_root_for(spec_path).join(LATEST_RECORD_FILE_NAME)

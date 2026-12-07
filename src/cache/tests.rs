@@ -541,6 +541,7 @@ fn scan_cache_derives_artifact_path_from_manifest_location() {
         uri: None,
         revision: None,
         content_digest: None,
+        registry_digest: None,
     };
     fs::write(
         manifest_path_for(&artifact),

@@ -170,6 +170,12 @@ pub struct ArtifactStatus {
     pub path: PathBuf,
     pub action: ArtifactAction,
     pub note: Option<String>,
+    /// Lowercase hex SHA-256 of the materialized artifact file on disk (`RW-09`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_sha256: Option<String>,
+    /// Upstream OCI registry manifest digest (`sha256:...`) when known (`RW-09`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_digest: Option<String>,
 }
 
 /// Preparation results for one service.

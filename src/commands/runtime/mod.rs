@@ -103,7 +103,7 @@ pub(crate) struct PrepareFlags {
 /// The eight boolean toggles that drive the internal `launch` core. Bundling
 /// them into a named struct keeps the constructor sites self-documenting instead
 /// of an unlabeled positional-bool run.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct LaunchOptions {
     pub watch: bool,
     pub watch_queue: bool,
@@ -113,12 +113,14 @@ pub(crate) struct LaunchOptions {
     pub dry_run: bool,
     pub print_endpoints: bool,
     pub quiet: bool,
+    pub parent_job: Option<String>,
+    pub relation: hpc_compose::job::LineageRelation,
 }
 
-/// The eight boolean toggles of the public `up` command. `up` forwards to
+/// The options of the public `up` command. `up` forwards to
 /// `launch` and inverts `detach` into `launch`'s `watch`; naming the fields
 /// makes that inversion explicit at the constructor site.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct UpOptions {
     pub local: bool,
     pub allow_resume_changes: bool,
@@ -128,6 +130,8 @@ pub(crate) struct UpOptions {
     pub watch_queue: bool,
     pub print_endpoints: bool,
     pub quiet: bool,
+    pub parent_job: Option<String>,
+    pub relation: hpc_compose::job::LineageRelation,
 }
 
 /// Per-run overrides for runtime metrics sampling, from `up --metrics-interval`
@@ -328,6 +332,184 @@ fn image_source_label(source: &ImageSource) -> String {
         ImageSource::Remote(remote) => remote.clone(),
         ImageSource::Host => "host".to_string(),
     }
+}
+
+/// Enriches `provenance` with per-service resolved container image digests
+/// (from `prepare` summary, committed cache manifests, or local `.sqsh`/`.sif`
+/// artifacts) and staged dataset/model input provenance (`RW-09`). Contacts no
+/// network or scheduler.
+pub(crate) fn attach_resolved_artifact_provenance(
+    provenance: &mut hpc_compose::job::JobProvenance,
+    plan: &RuntimePlan,
+    prepare_summary: Option<&hpc_compose::prepare::PrepareSummary>,
+) {
+    let summary_by_service: std::collections::BTreeMap<
+        &str,
+        &hpc_compose::prepare::ArtifactStatus,
+    > = prepare_summary
+        .map(|summary| {
+            summary
+                .services
+                .iter()
+                .map(|item| (item.service_name.as_str(), &item.runtime_image))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    for service in &plan.ordered_services {
+        if matches!(service.source, ImageSource::Host) {
+            continue;
+        }
+        let mut artifact_sha256 = None;
+        let mut registry_digest = crate::cache::extract_inline_registry_digest(&service.source);
+        if let Some(status) = summary_by_service.get(service.name.as_str()) {
+            artifact_sha256 = status.artifact_sha256.clone();
+            if status.registry_digest.is_some() {
+                registry_digest = status.registry_digest.clone();
+            }
+        }
+        if (artifact_sha256.is_none() || registry_digest.is_none())
+            && let Ok(Some(manifest)) =
+                hpc_compose::cache::load_manifest_if_exists(&service.runtime_image)
+        {
+            if artifact_sha256.is_none() {
+                artifact_sha256 = manifest.content_digest;
+            }
+            if registry_digest.is_none() {
+                registry_digest = manifest.registry_digest;
+            }
+        }
+        if artifact_sha256.is_none() && service.runtime_image.is_file() {
+            artifact_sha256 = crate::cache::sha256_artifact_file(&service.runtime_image);
+        }
+        if artifact_sha256.is_some() || registry_digest.is_some() {
+            provenance.image_digests.insert(
+                service.name.clone(),
+                hpc_compose::job::ResolvedImageDigest {
+                    artifact_sha256,
+                    registry_digest,
+                },
+            );
+        }
+    }
+
+    for entry in &plan.slurm.stage_in {
+        let Some(hf) = entry.hf.as_ref() else {
+            continue;
+        };
+        let kind = match hf.kind {
+            hpc_compose::spec::HfStageKind::Model => {
+                hpc_compose::cache::dataset::StagedInputKind::Model
+            }
+            hpc_compose::spec::HfStageKind::Dataset => {
+                hpc_compose::cache::dataset::StagedInputKind::Dataset
+            }
+        };
+        let uri = format!("hf://{}", hf.repo);
+        let spec = hpc_compose::cache::dataset::StagedInputSpec::new(
+            kind,
+            &uri,
+            Some(hf.revision.clone()),
+        );
+        let key = hpc_compose::cache::dataset::dataset_cache_key(&spec);
+        let dir = hpc_compose::cache::dataset::staged_input_dir(&plan.cache_dir, kind, &key);
+        let digest = crate::cache::dataset::read_staged_content_digest(&dir)
+            .unwrap_or_else(|| format!("cas:{key}@{}", hf.revision));
+        provenance.staged_inputs.insert(uri, digest);
+    }
+}
+
+/// Resolves parent-child job lineage (`RW-05`) from either an explicit
+/// `--parent-job` / `--relation` override or an existing `x-slurm.resume`
+/// directory's previous job metadata.
+pub(crate) fn resolve_submission_lineage(
+    cwd: &Path,
+    compose_file: &Path,
+    resume_dir: Option<&Path>,
+    explicit_parent: Option<(&str, hpc_compose::job::LineageRelation)>,
+) -> Result<Option<hpc_compose::job::JobLineage>> {
+    let lookup_parent = |parent_id: &str| -> Option<SubmissionRecord> {
+        if let Some(record) =
+            hpc_compose::job::load_submission_record_optional(compose_file, Some(parent_id))
+        {
+            return Some(record);
+        }
+        let repo_root = crate::path_util::repo_root_or_cwd(cwd);
+        hpc_compose::job::find_submission_record_in_repo(&repo_root, parent_id).ok()
+    };
+
+    if let Some((parent_id, relation)) = explicit_parent {
+        let parent_id = parent_id.trim();
+        if parent_id.is_empty() {
+            return Err(crate::exit::UsageError::new("--parent-job must not be empty").into());
+        }
+        let parent_record = lookup_parent(parent_id);
+        if parent_record.is_none() {
+            hpc_compose::diagnostics::warn(format!(
+                "parent job '{parent_id}' was not found in local tracked records; recording best-effort lineage edge"
+            ));
+        }
+        let root_job_id = parent_record
+            .as_ref()
+            .and_then(|record| record.lineage.as_ref().map(|l| l.root_job_id.clone()))
+            .unwrap_or_else(|| parent_id.to_string());
+        let parent_compose_file = parent_record
+            .as_ref()
+            .filter(|record| record.compose_file != compose_file)
+            .map(|record| record.compose_file.clone());
+        return Ok(Some(hpc_compose::job::JobLineage {
+            parent_job_id: parent_id.to_string(),
+            root_job_id,
+            relation,
+            parent_compose_file,
+        }));
+    }
+
+    let Some(resume_dir) = resume_dir else {
+        return Ok(None);
+    };
+
+    let meta_path = resume_dir
+        .join(crate::tracked_paths::RESUME_METADATA_DIR_NAME)
+        .join(crate::tracked_paths::LATEST_RECORD_FILE_NAME);
+    let mut parent_id: Option<String> = fs::read_to_string(&meta_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|val| {
+            val.get("job_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+        .filter(|id| !id.trim().is_empty());
+
+    if parent_id.is_none()
+        && let Ok(records) = hpc_compose::job::scan_job_records(compose_file)
+    {
+        parent_id = records
+            .into_iter()
+            .filter(|record| record.resume_dir.as_deref() == Some(resume_dir))
+            .max_by_key(|record| record.submitted_at)
+            .map(|record| record.job_id);
+    }
+
+    let Some(parent_id) = parent_id else {
+        return Ok(None);
+    };
+    let parent_record = lookup_parent(&parent_id);
+    let root_job_id = parent_record
+        .as_ref()
+        .and_then(|record| record.lineage.as_ref().map(|l| l.root_job_id.clone()))
+        .unwrap_or_else(|| parent_id.clone());
+    let parent_compose_file = parent_record
+        .as_ref()
+        .filter(|record| record.compose_file != compose_file)
+        .map(|record| record.compose_file.clone());
+    Ok(Some(hpc_compose::job::JobLineage {
+        parent_job_id: parent_id,
+        root_job_id,
+        relation: hpc_compose::job::LineageRelation::Resume,
+        parent_compose_file,
+    }))
 }
 
 fn requested_walltime(plan: &RuntimePlan) -> Option<RequestedWalltime> {
@@ -1126,7 +1308,7 @@ where
     precheck(&runtime_plan)?;
     let submit_dir = env::current_dir().context("failed to determine submit working directory")?;
     let progress = ProgressReporter::new(!quiet && output_format == OutputFormat::Text);
-    let record_options = SubmissionRecordBuildOptions {
+    let mut record_options = SubmissionRecordBuildOptions {
         kind: SubmissionKind::Main,
         service_name: None,
         command_override: None,
@@ -1135,6 +1317,13 @@ where
         config_snapshot_yaml: Some(effective_config_yaml.clone()),
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
         provenance: collect_submit_provenance_with_progress(progress, &context.cwd, &runtime_plan),
+        script_sha256: None,
+        lineage: resolve_submission_lineage(
+            &context.cwd,
+            &file,
+            runtime_plan.slurm.resume_dir().map(Path::new),
+            None,
+        )?,
     };
 
     if maybe_check_resume_diff(
@@ -1193,6 +1382,7 @@ where
         );
     }
 
+    let mut prepare_summary = None;
     if !skip_prepare {
         let prepare_progress =
             PrepareProgress::new(&runtime_plan, !quiet && output_format == OutputFormat::Text);
@@ -1206,6 +1396,10 @@ where
         if !quiet && output_format == OutputFormat::Text {
             output::print_prepare_summary(&summary);
         }
+        prepare_summary = Some(summary);
+    }
+    if let Some(provenance) = record_options.provenance.as_mut() {
+        attach_resolved_artifact_provenance(provenance, &runtime_plan, prepare_summary.as_ref());
     }
 
     let script = progress.run_result("Rendering submission script", || {
@@ -1269,6 +1463,8 @@ pub(crate) fn launch(
         dry_run,
         print_endpoints,
         quiet,
+        parent_job,
+        relation,
     } = options;
     let file = context.compose_file.value.clone();
     let load::LoadedSubmission {
@@ -1384,6 +1580,7 @@ pub(crate) fn launch(
         );
     }
 
+    let mut prepare_summary = None;
     if !dry_run && !skip_prepare {
         let prepare_progress = PrepareProgress::new_with_step(
             &runtime_plan,
@@ -1401,6 +1598,7 @@ pub(crate) fn launch(
         if !quiet && output_format == OutputFormat::Text {
             output::print_prepare_summary(&summary);
         }
+        prepare_summary = Some(summary);
         ensure_not_interrupted("prepare")?;
     }
 
@@ -1493,6 +1691,20 @@ pub(crate) fn launch(
     // Provenance snapshots stage source into the shared cache. A dry-run is a
     // render-only preview, so defer every tracking-only input until after its
     // early return and keep the preview free of provenance/cache side effects.
+    let mut provenance = collect_submit_provenance_with_progress(
+        progress.with_step(stepper.step("submit")),
+        &context.cwd,
+        &runtime_plan,
+    );
+    if let Some(prov) = provenance.as_mut() {
+        attach_resolved_artifact_provenance(prov, &runtime_plan, prepare_summary.as_ref());
+    }
+    let lineage = resolve_submission_lineage(
+        &context.cwd,
+        &file,
+        runtime_plan.slurm.resume_dir().map(Path::new),
+        parent_job.as_deref().map(|id| (id, relation)),
+    )?;
     let record_options = SubmissionRecordBuildOptions {
         kind: SubmissionKind::Main,
         service_name: None,
@@ -1501,11 +1713,9 @@ pub(crate) fn launch(
         slurm_array: runtime_plan.slurm.array.clone(),
         config_snapshot_yaml: Some(effective_config_yaml.clone()),
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
-        provenance: collect_submit_provenance_with_progress(
-            progress.with_step(stepper.step("submit")),
-            &context.cwd,
-            &runtime_plan,
-        ),
+        provenance,
+        script_sha256: None,
+        lineage,
     };
     ensure_not_interrupted("render")?;
 
@@ -1663,6 +1873,8 @@ pub(crate) fn up(
         watch_queue,
         print_endpoints,
         quiet,
+        parent_job,
+        relation,
     } = options;
     let _up_lock = if dry_run {
         None
@@ -1682,6 +1894,8 @@ pub(crate) fn up(
             dry_run,
             print_endpoints,
             quiet,
+            parent_job,
+            relation,
         },
         queue_warn_after_seconds,
         format.or(Some(OutputFormat::Text)),

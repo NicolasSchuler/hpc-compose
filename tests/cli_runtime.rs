@@ -7797,6 +7797,8 @@ services:
             branch: Some("main".to_string()),
         }),
         image_refs: std::collections::BTreeMap::new(),
+        image_digests: std::collections::BTreeMap::new(),
+        staged_inputs: std::collections::BTreeMap::new(),
         source_content_hash: None,
     });
     second.provenance = Some(JobProvenance {
@@ -7807,6 +7809,8 @@ services:
             branch: Some("main".to_string()),
         }),
         image_refs: std::collections::BTreeMap::new(),
+        image_digests: std::collections::BTreeMap::new(),
+        staged_inputs: std::collections::BTreeMap::new(),
         source_content_hash: None,
     });
     write_submission_record(&first).expect("write first");

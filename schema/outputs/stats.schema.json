@@ -842,6 +842,32 @@
       },
       "type": "object"
     },
+    "JobLineage": {
+      "description": "Parent-child lineage edge stored on a tracked submission record (`RW-05`).",
+      "properties": {
+        "parent_compose_file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent_job_id": {
+          "type": "string"
+        },
+        "relation": {
+          "$ref": "#/$defs/LineageRelation"
+        },
+        "root_job_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "parent_job_id",
+        "root_job_id",
+        "relation"
+      ],
+      "type": "object"
+    },
     "JobProvenance": {
       "description": "Provenance pinned into a tracked submission record. Descriptive only.",
       "properties": {
@@ -854,6 +880,13 @@
               "type": "null"
             }
           ]
+        },
+        "image_digests": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ResolvedImageDigest"
+          },
+          "description": "Per-service resolved container image digests captured during `prepare`\nor loaded from committed cache sidecar manifests (`RW-09`).",
+          "type": "object"
         },
         "image_refs": {
           "additionalProperties": {
@@ -868,6 +901,13 @@
             "null"
           ]
         },
+        "staged_inputs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Staged dataset/model input provenance keyed by URI (`hf://...` or path)\nmapping to cache key or content digest when known.",
+          "type": "object"
+        },
         "tool_version": {
           "type": "string"
         }
@@ -876,6 +916,26 @@
         "tool_version"
       ],
       "type": "object"
+    },
+    "LineageRelation": {
+      "description": "Relationship between a tracked job and its recorded parent job (`RW-05`).",
+      "oneOf": [
+        {
+          "const": "resume",
+          "description": "Resumed from a predecessor's shared `x-slurm.resume` checkpoint directory.",
+          "type": "string"
+        },
+        {
+          "const": "rerun",
+          "description": "Explicit rerun of a previous tracked job.",
+          "type": "string"
+        },
+        {
+          "const": "derived",
+          "description": "Derived follow-up experiment building on a previous tracked job.",
+          "type": "string"
+        }
+      ]
     },
     "RequestedWalltime": {
       "description": "Parsed requested allocation walltime persisted with a tracked record.",
@@ -893,6 +953,26 @@
         "original",
         "seconds"
       ],
+      "type": "object"
+    },
+    "ResolvedImageDigest": {
+      "description": "Content-addressed digests captured for one service's container image at\nprepare/submit time (`RW-09`).",
+      "properties": {
+        "artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the materialized runtime image artifact\n(`.sqsh` or `.sif`) on disk.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "registry_digest": {
+          "description": "Upstream OCI registry manifest digest (`sha256:...`) when pinned in the\nspec reference or reported by the container backend.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "RunTelemetrySummary": {
@@ -1216,6 +1296,13 @@
     "SubmissionRecord": {
       "description": "Metadata persisted for a submitted job tracked under `.hpc-compose/`.",
       "properties": {
+        "archived_script_path": {
+          "description": "Path to the immutable per-job archived copy of the submitted script\n(`.hpc-compose/jobs/<job_id>.sbatch`), preserved across subsequent `up`\nruns that overwrite `script_path`. Optional and additive.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "artifact_export_dir": {
           "default": null,
           "type": [
@@ -1271,6 +1358,17 @@
           "$ref": "#/$defs/SubmissionKind",
           "default": "main"
         },
+        "lineage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobLineage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional parent-child lineage linking a resumed, rerun, or derived job\nto its predecessor (`RW-05`)."
+        },
         "provenance": {
           "anyOf": [
             {
@@ -1280,7 +1378,7 @@
               "type": "null"
             }
           ],
-          "description": "Best-effort provenance pinned at submit time (tool version, git state,\nper-service image refs). Optional and additive; legacy records load with\n`None`. Descriptive only — capturing it contacts no scheduler."
+          "description": "Best-effort provenance pinned at submit time (tool version, git state,\nper-service image refs, resolved image digests). Optional and additive;\nlegacy records load with `None`. Descriptive only — capturing it contacts\nno scheduler."
         },
         "requested_walltime": {
           "anyOf": [
@@ -1314,6 +1412,13 @@
         },
         "script_path": {
           "type": "string"
+        },
+        "script_sha256": {
+          "description": "Lowercase hex SHA-256 of the exact rendered script bytes submitted to\nSlurm (or launched locally). Optional and additive.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "service_logs": {
           "additionalProperties": {

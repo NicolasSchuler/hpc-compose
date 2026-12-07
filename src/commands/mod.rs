@@ -651,6 +651,8 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             print_endpoints,
             metrics_interval,
             no_metrics,
+            parent_job,
+            relation,
             yes,
             remote,
             remote_install,
@@ -744,6 +746,8 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                             watch_queue,
                             print_endpoints,
                             quiet: options.quiet,
+                            parent_job: parent_job.clone(),
+                            relation: relation.into_relation(),
                         },
                         queue_warn_after_seconds,
                         watch_mode,
@@ -774,6 +778,8 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                         install_mode: remote_install,
                         prepare_verbose,
                         yes,
+                        parent_job,
+                        relation,
                     },
                 );
             }
@@ -795,6 +801,8 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     watch_queue,
                     print_endpoints,
                     quiet: options.quiet,
+                    parent_job,
+                    relation: relation.into_relation(),
                 },
                 queue_warn_after_seconds,
                 watch_mode,
@@ -1645,9 +1653,14 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
         }
         Commands::Jobs { command } => match command.unwrap_or(JobsCommands::List {
             disk_usage: false,
+            lineage: false,
             format: None,
         }) {
-            JobsCommands::List { disk_usage, format } => runtime::jobs_list(disk_usage, format),
+            JobsCommands::List {
+                disk_usage,
+                lineage,
+                format,
+            } => runtime::jobs_list(disk_usage, lineage, format),
         },
         Commands::Clean {
             age,
@@ -2601,6 +2614,7 @@ mod tests {
                     command: Commands::Jobs {
                         command: Some(JobsCommands::List {
                             disk_usage: false,
+                            lineage: false,
                             format: Some(hpc_compose::cli::OutputFormat::Json),
                         }),
                     },

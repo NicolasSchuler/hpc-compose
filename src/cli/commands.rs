@@ -820,6 +820,23 @@ pub enum Commands {
         )]
         no_metrics: bool,
         #[arg(
+            long,
+            value_name = "JOB_ID",
+            help_heading = LAUNCH_HEADING,
+            help = "Record parent-child lineage linking this submission to a previous job id"
+        )]
+        parent_job: Option<String>,
+        #[arg(
+            long,
+            value_enum,
+            value_name = "RELATION",
+            requires = "parent_job",
+            default_value = "rerun",
+            help_heading = LAUNCH_HEADING,
+            help = "Lineage relation to --parent-job (resume, rerun, or derived)"
+        )]
+        relation: LineageRelationArg,
+        #[arg(
             short = 'y',
             long,
             help_heading = REMOTE_HEADING,
@@ -2603,7 +2620,46 @@ pub enum JobsCommands {
             help = "Include recursive disk-usage totals for tracked job paths"
         )]
         disk_usage: bool,
+        #[arg(
+            long,
+            help = "Show parent-child lineage edges between resumed, rerun, and derived jobs"
+        )]
+        lineage: bool,
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
+}
+
+/// CLI value enum for `up --relation` when recording explicit parent-child lineage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum LineageRelationArg {
+    /// Resumed from a predecessor's shared resume directory.
+    Resume,
+    /// Explicit rerun of a previous tracked job.
+    #[default]
+    Rerun,
+    /// Derived follow-up run building on a previous tracked job.
+    Derived,
+}
+
+impl LineageRelationArg {
+    /// Converts the CLI argument into the persisted job lineage relation.
+    #[must_use]
+    pub fn into_relation(self) -> crate::job::LineageRelation {
+        match self {
+            Self::Resume => crate::job::LineageRelation::Resume,
+            Self::Rerun => crate::job::LineageRelation::Rerun,
+            Self::Derived => crate::job::LineageRelation::Derived,
+        }
+    }
+
+    /// Returns the CLI flag spelling for remote forwarding.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Resume => "resume",
+            Self::Rerun => "rerun",
+            Self::Derived => "derived",
+        }
+    }
 }

@@ -772,6 +772,26 @@ pub(super) fn render_poll_sleep_helper(out: &mut String) {
 pub(super) fn render_resume_metadata_writer(out: &mut String) {
     out.push_str("write_resume_metadata() {\n");
     out.push_str("  [[ \"$RESUME_ENABLED\" == \"1\" ]] || return 0\n");
+    out.push_str("  local prev_job_id=\"\"\n");
+    out.push_str("  if [[ -f \"$RESUME_META_FILE\" ]]; then\n");
+    out.push_str("    local existing_job_id=\"\"\n");
+    out.push_str("    local existing_prev_id=\"\"\n");
+    out.push_str("    local meta_line\n");
+    out.push_str("    while IFS= read -r meta_line; do\n");
+    out.push_str("      if [[ \"$meta_line\" =~ \\\"job_id\\\"[[:space:]]*:[[:space:]]*\\\"([^\\\"]+)\\\" ]]; then\n");
+    out.push_str("        existing_job_id=\"${BASH_REMATCH[1]}\"\n");
+    out.push_str("      elif [[ \"$meta_line\" =~ \\\"previous_job_id\\\"[[:space:]]*:[[:space:]]*\\\"([^\\\"]+)\\\" ]]; then\n");
+    out.push_str("        existing_prev_id=\"${BASH_REMATCH[1]}\"\n");
+    out.push_str("      fi\n");
+    out.push_str("    done < \"$RESUME_META_FILE\"\n");
+    out.push_str(
+        "    if [[ -n \"$existing_job_id\" && \"$existing_job_id\" != \"$SLURM_JOB_ID\" ]]; then\n",
+    );
+    out.push_str("      prev_job_id=\"$existing_job_id\"\n");
+    out.push_str("    elif [[ -n \"$existing_prev_id\" ]]; then\n");
+    out.push_str("      prev_job_id=\"$existing_prev_id\"\n");
+    out.push_str("    fi\n");
+    out.push_str("  fi\n");
     out.push_str("  local tmp_resume=\"$RESUME_META_FILE.tmp\"\n");
     out.push_str("  {\n");
     out.push_str("    printf '{\\n'\n");
@@ -780,6 +800,11 @@ pub(super) fn render_resume_metadata_writer(out: &mut String) {
         "    printf '  \"compose_name\": \"%s\",\\n' \"$(json_escape \"$RESUME_COMPOSE_NAME\")\"\n",
     );
     out.push_str("    printf '  \"job_id\": \"%s\",\\n' \"$(json_escape \"$SLURM_JOB_ID\")\"\n");
+    out.push_str("    if [[ -n \"$prev_job_id\" ]]; then\n");
+    out.push_str(
+        "      printf '  \"previous_job_id\": \"%s\",\\n' \"$(json_escape \"$prev_job_id\")\"\n",
+    );
+    out.push_str("    fi\n");
     out.push_str("    printf '  \"attempt\": %s,\\n' \"$ATTEMPT\"\n");
     out.push_str("    printf '  \"updated_at\": \"%s\"\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"\n");
     out.push_str("    printf '}\\n'\n");

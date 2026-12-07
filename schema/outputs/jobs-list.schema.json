@@ -46,6 +46,16 @@
         "legacy_runtime_job_root_present": {
           "type": "boolean"
         },
+        "lineage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobLineage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "record_path": {
           "type": "string"
         },
@@ -88,6 +98,52 @@
         "legacy_runtime_job_root_present"
       ],
       "type": "object"
+    },
+    "JobLineage": {
+      "description": "Parent-child lineage edge stored on a tracked submission record (`RW-05`).",
+      "properties": {
+        "parent_compose_file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent_job_id": {
+          "type": "string"
+        },
+        "relation": {
+          "$ref": "#/$defs/LineageRelation"
+        },
+        "root_job_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "parent_job_id",
+        "root_job_id",
+        "relation"
+      ],
+      "type": "object"
+    },
+    "LineageRelation": {
+      "description": "Relationship between a tracked job and its recorded parent job (`RW-05`).",
+      "oneOf": [
+        {
+          "const": "resume",
+          "description": "Resumed from a predecessor's shared `x-slurm.resume` checkpoint directory.",
+          "type": "string"
+        },
+        {
+          "const": "rerun",
+          "description": "Explicit rerun of a previous tracked job.",
+          "type": "string"
+        },
+        {
+          "const": "derived",
+          "description": "Derived follow-up experiment building on a previous tracked job.",
+          "type": "string"
+        }
+      ]
     },
     "SubmissionKind": {
       "description": "High-level submission flow used to create a tracked job.",

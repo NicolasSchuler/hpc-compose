@@ -28,6 +28,7 @@ fn write_cache_manifest(artifact: &Path, kind: CacheEntryKind, service_name: &st
         uri: None,
         revision: None,
         content_digest: None,
+        registry_digest: None,
     };
     let manifest_path = hpc_compose::cache::manifest_path_for(artifact);
     if let Some(parent) = manifest_path.parent() {

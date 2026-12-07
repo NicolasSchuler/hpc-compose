@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 
-use crate::cache::touch_manifest;
+use crate::cache::{sha256_artifact_file, touch_manifest};
 use crate::planner::ImageSource;
 use crate::runtime_plan::{
     RuntimePlan, base_image_cache_key, base_image_path_for_backend, prepared_image_cache_key,
@@ -77,6 +77,8 @@ fn prepare_container_runtime_plan<B: ContainerPrepareBackend>(
                 path: service.runtime_image.clone(),
                 action: ArtifactAction::Present,
                 note: None,
+                artifact_sha256: None,
+                registry_digest: None,
             },
         };
 
@@ -90,6 +92,8 @@ fn prepare_container_runtime_plan<B: ContainerPrepareBackend>(
                         path: path.to_path_buf(),
                         action: ArtifactAction::Present,
                         note: Some(direct_note.to_string()),
+                        artifact_sha256: sha256_artifact_file(path),
+                        registry_digest: None,
                     };
                     true
                 }
@@ -101,7 +105,7 @@ fn prepare_container_runtime_plan<B: ContainerPrepareBackend>(
                     let base_path =
                         base_image_path_for_backend(&plan.cache_dir, service, plan.runtime.backend);
                     let base_cache_key = base_image_cache_key(service);
-                    let base_action = run_base_artifact_transaction(
+                    let base_outcome = run_base_artifact_transaction(
                         &base_path,
                         service,
                         &base_cache_key,
@@ -112,14 +116,18 @@ fn prepare_container_runtime_plan<B: ContainerPrepareBackend>(
                     )?;
                     result.base_image = Some(ArtifactStatus {
                         path: base_path.clone(),
-                        action: base_action,
+                        action: base_outcome.action,
                         note: None,
+                        artifact_sha256: base_outcome.artifact_sha256.clone(),
+                        registry_digest: base_outcome.registry_digest.clone(),
                     });
                     if service.prepare.is_none() {
                         result.runtime_image = ArtifactStatus {
                             path: base_path,
-                            action: base_action,
+                            action: base_outcome.action,
                             note: Some(backend.direct_base_note().to_string()),
+                            artifact_sha256: base_outcome.artifact_sha256,
+                            registry_digest: base_outcome.registry_digest,
                         };
                     }
                     false
@@ -178,6 +186,8 @@ fn prepare_host_runtime_plan(plan: &RuntimePlan) -> Result<PrepareSummary> {
                 path: PathBuf::new(),
                 action: ArtifactAction::Present,
                 note: Some("host runtime does not use image artifacts".to_string()),
+                artifact_sha256: None,
+                registry_digest: None,
             },
         });
     }

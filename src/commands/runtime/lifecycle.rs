@@ -505,12 +505,16 @@ pub(crate) fn cancel_confirmation_details(
     Ok(details)
 }
 
-pub(crate) fn jobs_list(disk_usage: bool, format: Option<OutputFormat>) -> Result<()> {
+pub(crate) fn jobs_list(
+    disk_usage: bool,
+    lineage: bool,
+    format: Option<OutputFormat>,
+) -> Result<()> {
     let cwd = env::current_dir().context("failed to determine current working directory")?;
     let report = scan_job_inventory(&cwd, disk_usage)?;
     match output::resolve_output_format(format) {
         OutputFormat::Text => {
-            output::print_job_inventory_scan(&report, disk_usage)
+            output::print_job_inventory_scan(&report, disk_usage, lineage)
                 .context("failed to write jobs list output")?;
         }
         OutputFormat::Json => {

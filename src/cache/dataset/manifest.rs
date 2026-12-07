@@ -43,6 +43,7 @@ pub(in crate::cache) fn upsert(
             uri: Some(uri.to_string()),
             revision: revision.map(str::to_string),
             content_digest: content_digest.map(str::to_string),
+            registry_digest: None,
         });
         manifest.kind = kind.clone();
         manifest.artifact_path = staged_dir.display().to_string();

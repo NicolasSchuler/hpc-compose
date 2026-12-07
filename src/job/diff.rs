@@ -839,6 +839,71 @@ fn matrix_provenance_rows(records: &[SubmissionRecord], rows: &mut Vec<JobMatrix
                 .collect(),
         );
     }
+    let digest_services = provenances
+        .iter()
+        .flatten()
+        .flat_map(|prov| prov.image_digests.keys().cloned())
+        .collect::<BTreeSet<_>>();
+    for service in digest_services {
+        push_matrix_row_if_different(
+            rows,
+            "provenance",
+            format!("provenance.image_digests.{service}.artifact_sha256"),
+            provenances
+                .iter()
+                .map(|prov| {
+                    prov.and_then(|prov| prov.image_digests.get(&service))
+                        .and_then(|d| d.artifact_sha256.clone())
+                })
+                .collect(),
+        );
+        push_matrix_row_if_different(
+            rows,
+            "provenance",
+            format!("provenance.image_digests.{service}.registry_digest"),
+            provenances
+                .iter()
+                .map(|prov| {
+                    prov.and_then(|prov| prov.image_digests.get(&service))
+                        .and_then(|d| d.registry_digest.clone())
+                })
+                .collect(),
+        );
+    }
+    let staged_keys = provenances
+        .iter()
+        .flatten()
+        .flat_map(|prov| prov.staged_inputs.keys().cloned())
+        .collect::<BTreeSet<_>>();
+    for uri in staged_keys {
+        push_matrix_row_if_different(
+            rows,
+            "provenance",
+            format!("provenance.staged_inputs.{uri}"),
+            provenances
+                .iter()
+                .map(|prov| prov.and_then(|prov| prov.staged_inputs.get(&uri).cloned()))
+                .collect(),
+        );
+    }
+    push_matrix_row_if_different(
+        rows,
+        "provenance",
+        "script_sha256".to_string(),
+        records
+            .iter()
+            .map(|record| record.script_sha256.clone())
+            .collect(),
+    );
+    push_matrix_row_if_different(
+        rows,
+        "provenance",
+        "lineage.parent_job_id".to_string(),
+        records
+            .iter()
+            .map(|record| record.lineage.as_ref().map(|l| l.parent_job_id.clone()))
+            .collect(),
+    );
 }
 
 /// Resource rows reuse [`RESOURCE_FIELDS`]/[`SERVICE_RESOURCE_FIELDS`] projected
@@ -1011,6 +1076,62 @@ fn provenance_changes(left: &SubmissionRecord, right: &SubmissionRecord) -> Vec<
             right_prov.and_then(|prov| prov.image_refs.get(service).cloned()),
         );
     }
+    let mut digest_services: BTreeSet<&str> = BTreeSet::new();
+    if let Some(prov) = left_prov {
+        digest_services.extend(prov.image_digests.keys().map(String::as_str));
+    }
+    if let Some(prov) = right_prov {
+        digest_services.extend(prov.image_digests.keys().map(String::as_str));
+    }
+    for service in digest_services {
+        push_change_if_different(
+            &mut changes,
+            &format!("provenance.image_digests.{service}.artifact_sha256"),
+            left_prov
+                .and_then(|prov| prov.image_digests.get(service))
+                .and_then(|d| d.artifact_sha256.clone()),
+            right_prov
+                .and_then(|prov| prov.image_digests.get(service))
+                .and_then(|d| d.artifact_sha256.clone()),
+        );
+        push_change_if_different(
+            &mut changes,
+            &format!("provenance.image_digests.{service}.registry_digest"),
+            left_prov
+                .and_then(|prov| prov.image_digests.get(service))
+                .and_then(|d| d.registry_digest.clone()),
+            right_prov
+                .and_then(|prov| prov.image_digests.get(service))
+                .and_then(|d| d.registry_digest.clone()),
+        );
+    }
+    let mut staged_keys: BTreeSet<&str> = BTreeSet::new();
+    if let Some(prov) = left_prov {
+        staged_keys.extend(prov.staged_inputs.keys().map(String::as_str));
+    }
+    if let Some(prov) = right_prov {
+        staged_keys.extend(prov.staged_inputs.keys().map(String::as_str));
+    }
+    for uri in staged_keys {
+        push_change_if_different(
+            &mut changes,
+            &format!("provenance.staged_inputs.{uri}"),
+            left_prov.and_then(|prov| prov.staged_inputs.get(uri).cloned()),
+            right_prov.and_then(|prov| prov.staged_inputs.get(uri).cloned()),
+        );
+    }
+    push_change_if_different(
+        &mut changes,
+        "script_sha256",
+        left.script_sha256.clone(),
+        right.script_sha256.clone(),
+    );
+    push_change_if_different(
+        &mut changes,
+        "lineage.parent_job_id",
+        left.lineage.as_ref().map(|l| l.parent_job_id.clone()),
+        right.lineage.as_ref().map(|l| l.parent_job_id.clone()),
+    );
     changes
 }
 
@@ -1338,6 +1459,9 @@ mod tests {
             config_snapshot_yaml: Some(config_snapshot_yaml.to_string()),
             cached_artifacts: Vec::new(),
             provenance: None,
+            script_sha256: None,
+            archived_script_path: None,
+            lineage: None,
         }
     }
 
@@ -1370,6 +1494,8 @@ mod tests {
             image_refs: [("app".to_string(), "img:1".to_string())]
                 .into_iter()
                 .collect(),
+            image_digests: BTreeMap::new(),
+            staged_inputs: BTreeMap::new(),
             source_content_hash: None,
         });
         right.provenance = Some(JobProvenance {
@@ -1382,6 +1508,8 @@ mod tests {
             image_refs: [("app".to_string(), "img:2".to_string())]
                 .into_iter()
                 .collect(),
+            image_digests: BTreeMap::new(),
+            staged_inputs: BTreeMap::new(),
             source_content_hash: None,
         });
         let changes = provenance_changes(&left, &right);
@@ -1725,6 +1853,8 @@ mod tests {
                 image_refs: [("app".to_string(), "img:1".to_string())]
                     .into_iter()
                     .collect(),
+                image_digests: BTreeMap::new(),
+                staged_inputs: BTreeMap::new(),
                 source_content_hash: None,
             })
         };
@@ -1859,6 +1989,8 @@ mod tests {
             tool_version: "0.2.4".into(),
             git: None,
             image_refs: BTreeMap::new(),
+            image_digests: BTreeMap::new(),
+            staged_inputs: BTreeMap::new(),
             source_content_hash: Some("sha256:aaa".into()),
         });
         let mut right = local_diff_record(
@@ -1870,6 +2002,8 @@ mod tests {
             tool_version: "0.2.4".into(),
             git: None,
             image_refs: BTreeMap::new(),
+            image_digests: BTreeMap::new(),
+            staged_inputs: BTreeMap::new(),
             source_content_hash: Some("sha256:bbb".into()),
         });
 

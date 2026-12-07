@@ -731,6 +731,7 @@ fn print_helpers_cover_manifest_and_summary_paths() {
         uri: None,
         revision: None,
         content_digest: None,
+        registry_digest: None,
     };
     let service = runtime_service(
         ImageSource::Remote("docker://redis:7".into()),
@@ -814,11 +815,15 @@ fn print_helpers_cover_manifest_and_summary_paths() {
                 path: tmpdir.path().join("base.sqsh"),
                 action: ArtifactAction::Built,
                 note: None,
+                artifact_sha256: None,
+                registry_digest: None,
             }),
             runtime_image: hpc_compose::prepare::ArtifactStatus {
                 path: runtime_image.clone(),
                 action: ArtifactAction::Reused,
                 note: Some("cached".into()),
+                artifact_sha256: None,
+                registry_digest: None,
             },
         }],
     });
@@ -1800,6 +1805,7 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
             .join(".hpc-compose/logs/hpc-compose-12345.out"),
         batch_log_managed: true,
         disk_usage_bytes: Some(2_048),
+        lineage: None,
     };
     let scan = JobInventoryScan {
         scan_root: tmpdir.path().to_path_buf(),
@@ -1825,8 +1831,14 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
     };
 
     let mut inventory_text = Vec::new();
-    write_job_inventory_scan(&mut inventory_text, &StyleContext::plain(), &scan, true)
-        .expect("write inventory text");
+    write_job_inventory_scan(
+        &mut inventory_text,
+        &StyleContext::plain(),
+        &scan,
+        true,
+        false,
+    )
+    .expect("write inventory text");
     let inventory_text = String::from_utf8(inventory_text).expect("inventory UTF-8");
     let inventory_lines = normalized_lines(&inventory_text);
     assert!(
@@ -1862,7 +1874,7 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
     print_stats_snapshot(&stats).expect("print stats snapshot");
     print_artifact_export_report(&artifact_report).expect("print artifact export report");
     print_plan_inspect_verbose_with_profile(&plan, &runtime, None).expect("print verbose inspect");
-    print_job_inventory_scan(&scan, true).expect("print job inventory");
+    print_job_inventory_scan(&scan, true, false).expect("print job inventory");
     print_cleanup_report(&cleanup, true).expect("print cleanup report");
 }
 
@@ -2027,6 +2039,8 @@ fn run_command_covers_success_and_error_arms() {
             print_endpoints: false,
             metrics_interval: None,
             no_metrics: false,
+            parent_job: None,
+            relation: crate::cli::LineageRelationArg::Rerun,
             yes: false,
             remote: None,
             remote_install: RemoteInstallMode::Auto,
@@ -2067,6 +2081,8 @@ fn run_command_covers_success_and_error_arms() {
             print_endpoints: false,
             metrics_interval: None,
             no_metrics: false,
+            parent_job: None,
+            relation: crate::cli::LineageRelationArg::Rerun,
             yes: false,
             remote: None,
             remote_install: RemoteInstallMode::Auto,
@@ -2105,6 +2121,8 @@ fn run_command_covers_success_and_error_arms() {
             print_endpoints: false,
             metrics_interval: None,
             no_metrics: false,
+            parent_job: None,
+            relation: crate::cli::LineageRelationArg::Rerun,
             yes: false,
             remote: None,
             remote_install: RemoteInstallMode::Auto,

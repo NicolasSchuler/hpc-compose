@@ -50,10 +50,50 @@ pub struct SubmissionRecord {
     #[serde(default)]
     pub cached_artifacts: Vec<PathBuf>,
     /// Best-effort provenance pinned at submit time (tool version, git state,
-    /// per-service image refs). Optional and additive; legacy records load with
-    /// `None`. Descriptive only — capturing it contacts no scheduler.
+    /// per-service image refs, resolved image digests). Optional and additive;
+    /// legacy records load with `None`. Descriptive only — capturing it contacts
+    /// no scheduler.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<JobProvenance>,
+    /// Lowercase hex SHA-256 of the exact rendered script bytes submitted to
+    /// Slurm (or launched locally). Optional and additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_sha256: Option<String>,
+    /// Path to the immutable per-job archived copy of the submitted script
+    /// (`.hpc-compose/jobs/<job_id>.sbatch`), preserved across subsequent `up`
+    /// runs that overwrite `script_path`. Optional and additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_script_path: Option<PathBuf>,
+    /// Optional parent-child lineage linking a resumed, rerun, or derived job
+    /// to its predecessor (`RW-05`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lineage: Option<JobLineage>,
+}
+
+/// Relationship between a tracked job and its recorded parent job (`RW-05`).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LineageRelation {
+    /// Resumed from a predecessor's shared `x-slurm.resume` checkpoint directory.
+    Resume,
+    /// Explicit rerun of a previous tracked job.
+    #[default]
+    Rerun,
+    /// Derived follow-up experiment building on a previous tracked job.
+    Derived,
+}
+
+/// Parent-child lineage edge stored on a tracked submission record (`RW-05`).
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct JobLineage {
+    pub parent_job_id: String,
+    pub root_job_id: String,
+    pub relation: LineageRelation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_compose_file: Option<PathBuf>,
 }
 
 /// Backend used to execute a tracked submission.
@@ -109,8 +149,13 @@ pub struct SubmissionRecordBuildOptions {
     pub config_snapshot_yaml: Option<String>,
     /// Cache artifact paths recorded during `prepare` for garbage-collection protection.
     pub cached_artifacts: Vec<PathBuf>,
-    /// Best-effort submit-time provenance (tool version, git state, image refs).
+    /// Best-effort submit-time provenance (tool version, git state, image refs,
+    /// resolved image digests).
     pub provenance: Option<JobProvenance>,
+    /// Pre-computed SHA-256 of the exact rendered script bytes handed to Slurm.
+    pub script_sha256: Option<String>,
+    /// Optional parent-child lineage linking this job to a predecessor.
+    pub lineage: Option<JobLineage>,
 }
 
 /// Source used to determine scheduler state.

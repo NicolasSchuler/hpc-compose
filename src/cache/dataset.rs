@@ -277,6 +277,15 @@ pub(super) fn read_staged_completion(staged_dir: &Path) -> Result<Option<StagedI
     store::read_staged_completion(staged_dir)
 }
 
+/// Returns the recorded content digest from a completed staged-input directory,
+/// if present and readable.
+pub(crate) fn read_staged_content_digest(staged_dir: &Path) -> Option<String> {
+    store::read_staged_completion(staged_dir)
+        .ok()
+        .flatten()
+        .and_then(|record| record.content_digest)
+}
+
 /// Write-through staged-input store.
 ///
 /// Returns the staged directory and whether it was [`StagedInputAction::Reused`]

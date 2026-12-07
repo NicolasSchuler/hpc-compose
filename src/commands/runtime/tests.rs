@@ -256,6 +256,9 @@ fn smoke_evaluation_rejects_missing_readiness_and_completion() {
             config_snapshot_yaml: None,
             cached_artifacts: Vec::new(),
             provenance: None,
+            script_sha256: None,
+            archived_script_path: None,
+            lineage: None,
         },
         scheduler: hpc_compose::job::SchedulerStatus {
             state: "COMPLETED".into(),
@@ -388,6 +391,9 @@ fn completed_preemption_snapshot(
             config_snapshot_yaml: None,
             cached_artifacts: Vec::new(),
             provenance: None,
+            script_sha256: None,
+            archived_script_path: None,
+            lineage: None,
         },
         scheduler: hpc_compose::job::SchedulerStatus {
             state: "COMPLETED".into(),
@@ -603,7 +609,7 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
             .contains("no tracked submission metadata exists")
     );
 
-    jobs_list(false, Some(OutputFormat::Json)).expect("jobs list");
+    jobs_list(false, false, Some(OutputFormat::Json)).expect("jobs list");
     clean(
         context,
         Some(7),
@@ -1344,7 +1350,7 @@ fn runtime_wrappers_cover_success_paths_with_local_tracking() {
             .exists(),
         "down must remove the tracked record"
     );
-    jobs_list(true, Some(OutputFormat::Json)).expect("jobs list");
+    jobs_list(true, false, Some(OutputFormat::Json)).expect("jobs list");
     clean(
         context,
         Some(0),
@@ -1671,6 +1677,8 @@ fn attach_submit_source_snapshot_pins_hash_only_inside_a_git_tree() {
         tool_version: "9.9.9".to_string(),
         git: None,
         image_refs: BTreeMap::new(),
+        image_digests: BTreeMap::new(),
+        staged_inputs: BTreeMap::new(),
         source_content_hash: None,
     };
 

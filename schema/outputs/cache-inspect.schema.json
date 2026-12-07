@@ -74,7 +74,7 @@
           "type": "string"
         },
         "content_digest": {
-          "description": "Content digest recorded after a staged input is materialized, when the\nmaterializer can compute one. Only set for `Dataset`/`Model` entries;\nomitted when `None`.",
+          "description": "Content digest recorded after an artifact or staged input is\nmaterialized (`sha256` lowercase hex). Populated for container image\nartifacts (`Base`/`Prepared`) during `prepare` as well as staged inputs.",
           "type": [
             "string",
             "null"
@@ -121,6 +121,13 @@
           ]
         },
         "registry": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "registry_digest": {
+          "description": "Upstream OCI registry manifest digest (`sha256:...`) when pinned in the\nspec reference or resolved from the backend during import (`RW-09`).",
           "type": [
             "string",
             "null"

@@ -242,6 +242,7 @@ pub fn run_cleanup_report(report: &CleanupReport) -> Result<()> {
     // live through latest-pointer repair.
     for (_record_lock, record, _paths) in &plans {
         let record_path = checked_record_path_for_job_id(&record.compose_file, &record.job_id)?;
+        remove_path_if_present(&record_path.with_extension("sbatch"))?;
         remove_path_if_present(&record_path)?;
     }
     repair_latest_records(&report.compose_file)

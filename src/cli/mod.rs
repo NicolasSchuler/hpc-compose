@@ -15,7 +15,8 @@ mod help;
 pub use crate::term::ColorPolicy;
 pub use commands::{
     CacheCommands, Cli, Commands, CompletionValueKind, DoctorCommands, JobsCommands,
-    NotebookCommands, RemoteArgs, RuntimeLaunchArgs, WorkspaceCommands, WorkspaceToolArgs,
+    LineageRelationArg, NotebookCommands, RemoteArgs, RuntimeLaunchArgs, WorkspaceCommands,
+    WorkspaceToolArgs,
 };
 
 /// ANSI-16 help palette so styled help follows the terminal theme. Clap strips

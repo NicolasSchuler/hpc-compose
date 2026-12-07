@@ -353,6 +353,7 @@ pub(crate) fn run_service(
                 config_snapshot_yaml: None,
                 cached_artifacts: tracked_cached_artifacts(&runtime_plan),
                 provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
+                ..SubmissionRecordBuildOptions::default()
             },
         )?;
         write_submission_record(&record)
@@ -419,6 +420,7 @@ pub(crate) fn run_service(
             config_snapshot_yaml: None,
             cached_artifacts: tracked_cached_artifacts(&runtime_plan),
             provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
+            ..SubmissionRecordBuildOptions::default()
         },
     )?;
     write_submission_record(&record)?;
@@ -629,6 +631,7 @@ pub(crate) fn run_ephemeral(
         config_snapshot_yaml: None,
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
         provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
+        ..SubmissionRecordBuildOptions::default()
     };
 
     if local {
@@ -1460,6 +1463,7 @@ pub(crate) fn notebook(
         config_snapshot_yaml: None,
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
         provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
+        ..SubmissionRecordBuildOptions::default()
     };
 
     let scheduler_options = SchedulerOptions {

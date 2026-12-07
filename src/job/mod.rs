@@ -84,10 +84,10 @@ pub use metrics_probe::{
     serialize_metrics_probe_report, validate_metrics_probe_options,
 };
 pub use model::{
-    RequestedWalltime, SchedulerSource, SubmissionBackend, SubmissionKind, SubmissionRecord,
-    SubmissionRecordBuildOptions,
+    JobLineage, LineageRelation, RequestedWalltime, SchedulerSource, SubmissionBackend,
+    SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
 };
-pub use provenance::{GitProvenance, JobProvenance, collect_provenance};
+pub use provenance::{GitProvenance, JobProvenance, ResolvedImageDigest, collect_provenance};
 pub use ps::{
     PsSnapshot, build_ps_snapshot, build_ps_snapshot_from_record, build_ps_snapshot_with_status,
 };

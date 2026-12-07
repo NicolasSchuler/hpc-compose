@@ -60,11 +60,54 @@ pub struct CacheEntryManifest {
     /// for `Dataset`/`Model` entries; omitted when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
-    /// Content digest recorded after a staged input is materialized, when the
-    /// materializer can compute one. Only set for `Dataset`/`Model` entries;
-    /// omitted when `None`.
+    /// Content digest recorded after an artifact or staged input is
+    /// materialized (`sha256` lowercase hex). Populated for container image
+    /// artifacts (`Base`/`Prepared`) during `prepare` as well as staged inputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_digest: Option<String>,
+    /// Upstream OCI registry manifest digest (`sha256:...`) when pinned in the
+    /// spec reference or resolved from the backend during import (`RW-09`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_digest: Option<String>,
+}
+
+/// Computes the streaming lowercase hex SHA-256 digest of a regular artifact
+/// file on disk, returning `None` if the path is not a readable regular file.
+pub(crate) fn sha256_artifact_file(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0_u8; 8192];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(hex::encode(hasher.finalize()))
+}
+
+/// Extracts an inline `@sha256:<64-hex>` registry digest from a remote image
+/// reference, if pinned.
+#[must_use]
+pub(crate) fn extract_inline_registry_digest(source: &ImageSource) -> Option<String> {
+    let ImageSource::Remote(raw) = source else {
+        return None;
+    };
+    let (_, digest) = raw.split_once("@sha256:")?;
+    let hex_part = digest.trim();
+    if hex_part.len() == 64 && hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(format!("sha256:{}", hex_part.to_ascii_lowercase()))
+    } else {
+        None
+    }
 }
 
 /// How long [`with_manifest_lock`] waits for the advisory lock before degrading
@@ -234,16 +277,45 @@ pub fn upsert_base_manifest(
     source: &ImageSource,
     cache_key: &str,
 ) -> Result<CacheEntryManifest> {
+    upsert_base_manifest_with_digest(artifact_path, service_name, source, cache_key, false)
+}
+
+/// Creates or updates a base-image manifest, recomputing `content_digest` when
+/// `recompute_digest` is true or no digest was previously persisted.
+pub(crate) fn upsert_base_manifest_with_digest(
+    artifact_path: &Path,
+    service_name: &str,
+    source: &ImageSource,
+    cache_key: &str,
+    recompute_digest: bool,
+) -> Result<CacheEntryManifest> {
     with_manifest_lock(artifact_path, || {
-        upsert_base_manifest_locked(artifact_path, service_name, source, cache_key)
+        upsert_base_manifest_locked_with_digest(
+            artifact_path,
+            service_name,
+            source,
+            cache_key,
+            recompute_digest,
+        )
     })
 }
 
+#[cfg(test)]
 pub(super) fn upsert_base_manifest_locked(
     artifact_path: &Path,
     service_name: &str,
     source: &ImageSource,
     cache_key: &str,
+) -> Result<CacheEntryManifest> {
+    upsert_base_manifest_locked_with_digest(artifact_path, service_name, source, cache_key, false)
+}
+
+fn upsert_base_manifest_locked_with_digest(
+    artifact_path: &Path,
+    service_name: &str,
+    source: &ImageSource,
+    cache_key: &str,
+    recompute_digest: bool,
 ) -> Result<CacheEntryManifest> {
     let mut manifest =
         load_compatible_image_manifest(artifact_path, &CacheEntryKind::Base, cache_key)
@@ -255,6 +327,7 @@ pub(super) fn upsert_base_manifest_locked(
         service_name,
         source,
         cache_key,
+        recompute_digest,
     );
     write_manifest(&manifest)?;
     Ok(manifest)
@@ -274,6 +347,25 @@ pub fn upsert_prepared_manifest(
     cache_key: &str,
     prepare: &PreparedImageSpec,
 ) -> Result<CacheEntryManifest> {
+    upsert_prepared_manifest_with_digest(
+        artifact_path,
+        service_name,
+        source,
+        cache_key,
+        prepare,
+        true,
+    )
+}
+
+/// Creates or updates a prepared-image manifest with explicit digest refresh control.
+pub(crate) fn upsert_prepared_manifest_with_digest(
+    artifact_path: &Path,
+    service_name: &str,
+    source: &ImageSource,
+    cache_key: &str,
+    prepare: &PreparedImageSpec,
+    recompute_digest: bool,
+) -> Result<CacheEntryManifest> {
     with_manifest_lock(artifact_path, || {
         let mut manifest =
             load_compatible_image_manifest(artifact_path, &CacheEntryKind::Prepared, cache_key)
@@ -287,10 +379,29 @@ pub fn upsert_prepared_manifest(
             service_name,
             source,
             cache_key,
+            recompute_digest,
         );
         refresh_prepare_metadata(&mut manifest, prepare);
         write_manifest(&manifest)?;
         Ok(manifest)
+    })
+}
+
+/// Touches an existing manifest and ensures its `content_digest` is populated
+/// if the backing regular artifact exists (backfilling legacy sidecars once).
+pub(crate) fn touch_manifest_returning_digests(
+    artifact_path: &Path,
+) -> Result<(Option<String>, Option<String>)> {
+    with_manifest_lock(artifact_path, || {
+        let Some(mut manifest) = load_manifest_if_exists(artifact_path)? else {
+            return Ok((sha256_artifact_file(artifact_path), None));
+        };
+        manifest.last_used_at = unix_timestamp_now();
+        if manifest.content_digest.is_none() {
+            manifest.content_digest = sha256_artifact_file(artifact_path);
+        }
+        write_manifest(&manifest)?;
+        Ok((manifest.content_digest, manifest.registry_digest))
     })
 }
 
@@ -475,6 +586,7 @@ pub(super) fn new_base_manifest(
         uri: None,
         revision: None,
         content_digest: None,
+        registry_digest: extract_inline_registry_digest(source),
     }
 }
 
@@ -496,6 +608,7 @@ fn refresh_manifest_common(
     service_name: &str,
     source: &ImageSource,
     cache_key: &str,
+    recompute_digest: bool,
 ) {
     merge_service_name(&mut manifest.service_names, service_name);
     manifest.last_used_at = unix_timestamp_now();
@@ -504,6 +617,12 @@ fn refresh_manifest_common(
     manifest.source_image = image_source_string(source);
     manifest.registry = parse_remote_registry(source);
     manifest.tool_version = env!("CARGO_PKG_VERSION").to_string();
+    if let Some(inline_digest) = extract_inline_registry_digest(source) {
+        manifest.registry_digest = Some(inline_digest);
+    }
+    if recompute_digest || manifest.content_digest.is_none() {
+        manifest.content_digest = sha256_artifact_file(artifact_path);
+    }
 }
 
 fn refresh_prepare_metadata(manifest: &mut CacheEntryManifest, prepare: &PreparedImageSpec) {

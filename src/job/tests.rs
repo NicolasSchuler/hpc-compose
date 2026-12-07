@@ -288,6 +288,9 @@ fn defaults_and_path_helpers_cover_remaining_helpers() {
         config_snapshot_yaml: None,
         cached_artifacts: Vec::new(),
         provenance: None,
+        script_sha256: None,
+        archived_script_path: None,
+        lineage: None,
     };
     assert_eq!(
         log_dir_for_record(&fallback_record),

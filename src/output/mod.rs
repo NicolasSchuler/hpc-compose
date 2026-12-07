@@ -547,12 +547,14 @@ pub(crate) fn print_plan_inspect(plan: &RuntimePlan) -> io::Result<()> {
 pub(crate) fn print_job_inventory_scan(
     report: &JobInventoryScan,
     disk_usage: bool,
+    lineage: bool,
 ) -> io::Result<()> {
     write_job_inventory_scan(
         &mut io::stdout(),
         &StyleContext::stdout(),
         report,
         disk_usage,
+        lineage,
     )
 }
 
@@ -580,11 +582,20 @@ fn submission_kind_label(kind: hpc_compose::job::SubmissionKind) -> &'static str
     }
 }
 
+fn lineage_relation_label(relation: hpc_compose::job::LineageRelation) -> &'static str {
+    match relation {
+        hpc_compose::job::LineageRelation::Resume => "resume",
+        hpc_compose::job::LineageRelation::Rerun => "rerun",
+        hpc_compose::job::LineageRelation::Derived => "derived",
+    }
+}
+
 fn write_job_inventory_scan(
     writer: &mut impl Write,
     style: &StyleContext,
     report: &JobInventoryScan,
     disk_usage: bool,
+    lineage: bool,
 ) -> io::Result<()> {
     writeln!(
         writer,
@@ -606,6 +617,9 @@ fn write_job_inventory_scan(
         Column::new("submit dir").shrink(Shrink::Middle),
         Column::new("runtime"),
     ];
+    if lineage {
+        columns.push(Column::new("lineage"));
+    }
     if disk_usage {
         columns.push(Column::new("disk").right());
     }
@@ -633,6 +647,18 @@ fn write_job_inventory_scan(
                 Cell::plain(runtime)
             },
         ];
+        if lineage {
+            let cell = match &job.lineage {
+                Some(edge) => Cell::plain(format!(
+                    "{} <- {} (root {})",
+                    lineage_relation_label(edge.relation),
+                    edge.parent_job_id,
+                    edge.root_job_id
+                )),
+                None => Cell::muted("-"),
+            };
+            row.push(cell);
+        }
         if disk_usage {
             row.push(Cell::plain(format_binary_bytes(
                 job.disk_usage_bytes.unwrap_or(0),
@@ -1108,6 +1134,21 @@ fn write_status_snapshot(
     }
     if let Some(resume_dir) = &snapshot.resume_dir {
         runtime.push(("resume dir", resume_dir.display().to_string()));
+    }
+    if let Some(sha) = &snapshot.record.script_sha256 {
+        let short = &sha[..sha.len().min(12)];
+        runtime.push(("script sha256", short.to_string()));
+    }
+    if let Some(lineage) = &snapshot.record.lineage {
+        runtime.push((
+            "lineage",
+            format!(
+                "{} of job {} (root {})",
+                lineage_relation_label(lineage.relation),
+                lineage.parent_job_id,
+                lineage.root_job_id
+            ),
+        ));
     }
     write_kv_block(writer, style, 2, &runtime)?;
 

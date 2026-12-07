@@ -504,6 +504,7 @@ fn staged_input_manifest_from_marker(dir: &Path) -> Result<Option<CacheEntryMani
             uri: Some(completion.uri),
             revision: completion.revision,
             content_digest: completion.content_digest,
+            registry_digest: None,
         }));
     }
 
@@ -543,6 +544,7 @@ fn staged_input_manifest_from_marker(dir: &Path) -> Result<Option<CacheEntryMani
         uri: None,
         revision: None,
         content_digest: None,
+        registry_digest: None,
     }))
 }
 

@@ -63,6 +63,8 @@ pub struct JobInventoryEntry {
     pub batch_log_managed: bool,
     #[serde(default)]
     pub disk_usage_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lineage: Option<super::model::JobLineage>,
 }
 
 /// Repo-tree scan result returned by `jobs list`.
@@ -217,6 +219,16 @@ pub fn build_submission_record_with_backend_and_options(
         })
         .collect::<BTreeMap<_, _>>();
 
+    let script_sha256 = options.script_sha256.clone().or_else(|| {
+        script_path
+            .is_file()
+            .then(|| super::file_digest::sha256_file(&script_path).ok())
+            .flatten()
+    });
+    let archived_script_path = script_path
+        .is_file()
+        .then(|| tracked_paths::submitted_script_archive_path_for(&compose_file, job_id));
+
     Ok(SubmissionRecord {
         schema_version: SUBMISSION_SCHEMA_VERSION,
         backend,
@@ -247,6 +259,9 @@ pub fn build_submission_record_with_backend_and_options(
         config_snapshot_yaml: options.config_snapshot_yaml.clone(),
         cached_artifacts: options.cached_artifacts.clone(),
         provenance: options.provenance.clone(),
+        script_sha256,
+        archived_script_path,
+        lineage: options.lineage.clone(),
     })
 }
 
@@ -281,6 +296,30 @@ pub fn write_submission_record(record: &SubmissionRecord) -> Result<()> {
         Err(error) => {
             return Err(error)
                 .with_context(|| format!("failed to inspect {}", record_path.display()));
+        }
+    }
+
+    if let Some(archive_path) = record.archived_script_path.as_deref() {
+        let expected_archive =
+            tracked_paths::submitted_script_archive_path_for(&record.compose_file, &record.job_id);
+        if normalized(archive_path) == normalized(&expected_archive)
+            && !expected_archive.exists()
+            && record.script_path.is_file()
+        {
+            let bytes = fs::read(&record.script_path).with_context(|| {
+                format!(
+                    "failed to read submitted script {} for per-job archive",
+                    record.script_path.display()
+                )
+            })?;
+            crate::secure_io::write_atomic(&expected_archive, &bytes, false).with_context(
+                || {
+                    format!(
+                        "failed to seal per-job submitted script {}",
+                        expected_archive.display()
+                    )
+                },
+            )?;
         }
     }
 
@@ -355,6 +394,7 @@ pub fn remove_submission_record(record: &SubmissionRecord) -> Result<()> {
     // removals succeed.
     let latest_path = latest_pointer_path_for_kind(&canonical.compose_file, canonical.kind);
     let _latest_lock = lock_latest_pointer(&latest_path)?;
+    remove_path_if_present(&record_path.with_extension("sbatch"))?;
     remove_path_if_present(&record_path)?;
     repair_latest_record_for_kind_locked(&canonical.compose_file, canonical.kind, &latest_path)?;
     Ok(())
@@ -795,12 +835,29 @@ fn rebase_archive_record(
     record.runtime_root = Some(rebased_runtime_root);
     record.service_logs = rebased_service_logs;
     record.batch_log = rebased_batch_log;
-    record.script_path = rebased_job_root.join(
-        record
-            .script_path
-            .file_name()
-            .unwrap_or_else(|| std::ffi::OsStr::new("hpc-compose-run.sbatch")),
-    );
+    let archived_candidates = [
+        canonical_root
+            .join(tracked_paths::METADATA_DIR_NAME)
+            .join(tracked_paths::JOBS_DIR_NAME)
+            .join(format!("{}.sbatch", record.job_id)),
+        canonical_root
+            .join(tracked_paths::JOBS_DIR_NAME)
+            .join(format!("{}.sbatch", record.job_id)),
+        rebased_job_root.join(format!("{}.sbatch", record.job_id)),
+    ];
+    if let Some(archived) = archived_candidates.into_iter().find(|p| p.is_file()) {
+        ensure_within_archive_root(canonical_root, &archived)?;
+        record.archived_script_path = Some(archived.clone());
+        record.script_path = archived;
+    } else {
+        record.archived_script_path = None;
+        record.script_path = rebased_job_root.join(
+            record
+                .script_path
+                .file_name()
+                .unwrap_or_else(|| std::ffi::OsStr::new("hpc-compose-run.sbatch")),
+        );
+    }
     Ok(record)
 }
 
@@ -1422,6 +1479,7 @@ pub(super) fn build_inventory_entries_for_metadata_root(
             batch_log,
             batch_log_managed: record.batch_log_managed,
             disk_usage_bytes,
+            lineage: record.lineage.clone(),
         });
     }
 

@@ -10,7 +10,8 @@ use anyhow::{Context, Result, bail};
 use super::options::{ArtifactAction, ArtifactStatus, PrepareReporter};
 use crate::cache::{
     CacheEntryKind, acquire_image_artifact_build_lock_with_wait_notice,
-    image_artifact_is_committed, touch_manifest, upsert_base_manifest, upsert_prepared_manifest,
+    image_artifact_is_committed, touch_manifest_returning_digests,
+    upsert_base_manifest_with_digest, upsert_prepared_manifest_with_digest,
 };
 use crate::planner::PreparedImageSpec;
 use crate::runtime_plan::{RuntimePlan, RuntimeService};
@@ -92,6 +93,12 @@ pub(super) fn ensure_parent_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(super) struct BaseArtifactOutcome {
+    pub(super) action: ArtifactAction,
+    pub(super) artifact_sha256: Option<String>,
+    pub(super) registry_digest: Option<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_base_artifact_transaction(
     target: &Path,
@@ -101,7 +108,7 @@ pub(super) fn run_base_artifact_transaction(
     refreshed: &mut HashSet<PathBuf>,
     reporter: &dyn PrepareReporter,
     build: impl FnOnce(&Path) -> Result<()>,
-) -> Result<ArtifactAction> {
+) -> Result<BaseArtifactOutcome> {
     ensure_parent_dir(target)?;
     let _build_lock = acquire_build_lock_reporting_wait(target, &service.name, reporter)?;
     let committed = image_artifact_is_committed(target, CacheEntryKind::Base, cache_key);
@@ -113,8 +120,18 @@ pub(super) fn run_base_artifact_transaction(
     } else {
         ArtifactAction::Reused
     };
-    upsert_base_manifest(target, &service.name, &service.source, cache_key)?;
-    Ok(action)
+    let manifest = upsert_base_manifest_with_digest(
+        target,
+        &service.name,
+        &service.source,
+        cache_key,
+        needs_build,
+    )?;
+    Ok(BaseArtifactOutcome {
+        action,
+        artifact_sha256: manifest.content_digest,
+        registry_digest: manifest.registry_digest,
+    })
 }
 
 pub(super) fn run_prepared_artifact_transaction(
@@ -141,24 +158,30 @@ pub(super) fn run_prepared_artifact_transaction(
         } else {
             None
         };
-        upsert_prepared_manifest(
+        let manifest = upsert_prepared_manifest_with_digest(
             &service.runtime_image,
             &service.name,
             &service.source,
             cache_key,
             prepare,
+            true,
         )?;
         Ok(ArtifactStatus {
             path: service.runtime_image.clone(),
             action: ArtifactAction::Built,
             note,
+            artifact_sha256: manifest.content_digest,
+            registry_digest: manifest.registry_digest,
         })
     } else {
-        touch_manifest(&service.runtime_image)?;
+        let (artifact_sha256, registry_digest) =
+            touch_manifest_returning_digests(&service.runtime_image)?;
         Ok(ArtifactStatus {
             path: service.runtime_image.clone(),
             action: ArtifactAction::Reused,
             note: None,
+            artifact_sha256,
+            registry_digest,
         })
     }
 }

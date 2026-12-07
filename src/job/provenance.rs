@@ -22,6 +22,21 @@ pub struct GitProvenance {
     pub branch: Option<String>,
 }
 
+/// Content-addressed digests captured for one service's container image at
+/// prepare/submit time (`RW-09`).
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct ResolvedImageDigest {
+    /// Lowercase hex SHA-256 of the materialized runtime image artifact
+    /// (`.sqsh` or `.sif`) on disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_sha256: Option<String>,
+    /// Upstream OCI registry manifest digest (`sha256:...`) when pinned in the
+    /// spec reference or reported by the container backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_digest: Option<String>,
+}
+
 /// Provenance pinned into a tracked submission record. Descriptive only.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -31,6 +46,14 @@ pub struct JobProvenance {
     pub git: Option<GitProvenance>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub image_refs: BTreeMap<String, String>,
+    /// Per-service resolved container image digests captured during `prepare`
+    /// or loaded from committed cache sidecar manifests (`RW-09`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub image_digests: BTreeMap<String, ResolvedImageDigest>,
+    /// Staged dataset/model input provenance keyed by URI (`hf://...` or path)
+    /// mapping to cache key or content digest when known.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub staged_inputs: BTreeMap<String, String>,
     /// Content hash of the working-tree source snapshot captured at submit (the
     /// CAS key from [`crate::cache::source::stage_source`]). Populated only on
     /// the approval-gated submit path; `None` when source was not snapshotted.
@@ -50,6 +73,8 @@ pub fn collect_provenance(
         tool_version: tool_version.to_string(),
         git: read_git_provenance(repo_root),
         image_refs,
+        image_digests: BTreeMap::new(),
+        staged_inputs: BTreeMap::new(),
         source_content_hash: None,
     }
 }

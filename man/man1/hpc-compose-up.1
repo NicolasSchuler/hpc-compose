@@ -56,6 +56,12 @@ Enable runtime metrics sampling and override x\-slurm.metrics.interval_seconds f
 \fB--no\-metrics\fR
 Disable runtime metrics sampling for this run.
 .TP
+\fB--parent\-job\fR \fIJOB_ID\fR
+Record parent\-child lineage linking this submission to a previous job id.
+.TP
+\fB--relation\fR \fIRELATION\fR
+Lineage relation to \-\-parent\-job (resume, rerun, or derived). Default: rerun. Possible values: resume, rerun, derived.
+.TP
 \fB-y\fR, \fB--yes\fR
 Skip interactive confirmation prompts (e.g. \-\-remote sync deletions on the login node).
 .TP

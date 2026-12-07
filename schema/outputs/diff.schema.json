@@ -190,6 +190,13 @@
             }
           ]
         },
+        "image_digests": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ResolvedImageDigest"
+          },
+          "description": "Per-service resolved container image digests captured during `prepare`\nor loaded from committed cache sidecar manifests (`RW-09`).",
+          "type": "object"
+        },
         "image_refs": {
           "additionalProperties": {
             "type": "string"
@@ -203,6 +210,13 @@
             "null"
           ]
         },
+        "staged_inputs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Staged dataset/model input provenance keyed by URI (`hf://...` or path)\nmapping to cache key or content digest when known.",
+          "type": "object"
+        },
         "tool_version": {
           "type": "string"
         }
@@ -210,6 +224,26 @@
       "required": [
         "tool_version"
       ],
+      "type": "object"
+    },
+    "ResolvedImageDigest": {
+      "description": "Content-addressed digests captured for one service's container image at\nprepare/submit time (`RW-09`).",
+      "properties": {
+        "artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the materialized runtime image artifact\n(`.sqsh` or `.sif`) on disk.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "registry_digest": {
+          "description": "Upstream OCI registry manifest digest (`sha256:...`) when pinned in the\nspec reference or reported by the container backend.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "SubmissionBackend": {

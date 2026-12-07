@@ -497,6 +497,9 @@ mod tests {
             config_snapshot_yaml: None,
             cached_artifacts: Vec::new(),
             provenance: None,
+            script_sha256: None,
+            archived_script_path: None,
+            lineage: None,
         }
     }
 

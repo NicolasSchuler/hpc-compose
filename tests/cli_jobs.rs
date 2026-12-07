@@ -500,3 +500,199 @@ fn latest_row(text: &str, job_id: &str) -> Option<String> {
             || line.starts_with(&format!("* {job_id} "))
     })
 }
+
+#[test]
+fn up_seals_submitted_script_records_image_digests_and_tracks_lineage() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let cache_dir = root.join("cache");
+    let resume_dir = root.join("resume");
+    let local_img = root.join("worker.sqsh");
+    fs::write(&local_img, b"worker-image-bytes-v1").expect("write image v1");
+
+    let compose = root.join("compose.yaml");
+    let spec_v1 = format!(
+        "name: lineage-demo\nx-slurm:\n  cache_dir: {}\n  resume:\n    path: {}\nservices:\n  app:\n    image: {}\n    command: [echo, run-1]\n",
+        cache_dir.display(),
+        resume_dir.display(),
+        local_img.display(),
+    );
+    fs::write(&compose, &spec_v1).expect("write compose v1");
+
+    let job_counter = root.join("sbatch.counter");
+    fs::write(&job_counter, "7000\n").expect("counter");
+    let sbatch = root.join("fake-sbatch");
+    write_script(
+        &sbatch,
+        &format!(
+            "#!/usr/bin/env bash\nset -euo pipefail\nc=$(cat '{}')\nc=$((c + 1))\necho \"$c\" > '{}'\necho \"Submitted batch job $c\"\n",
+            job_counter.display(),
+            job_counter.display()
+        ),
+    );
+    let enroot = root.join("fake-enroot");
+    write_script(&enroot, "#!/usr/bin/env bash\nexit 0\n");
+    let srun = root.join("fake-srun");
+    write_script(&srun, "#!/usr/bin/env bash\nexit 0\n");
+
+    let run_up = |extra_args: &[&str]| {
+        let mut args = vec![
+            "up",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--detach",
+            "--no-preflight",
+            "--sbatch-bin",
+            sbatch.to_str().expect("sbatch"),
+            "--enroot-bin",
+            enroot.to_str().expect("enroot"),
+            "--srun-bin",
+            srun.to_str().expect("srun"),
+        ];
+        args.extend_from_slice(extra_args);
+        run_cli(root, &args)
+    };
+
+    // 1. First submit seals .hpc-compose/jobs/7001.sbatch, records script_sha256,
+    // and records local image artifact_sha256 in provenance.image_digests.
+    let first_out = run_up(&[]);
+    assert_success(&first_out);
+    let rec1 = load_submission_record(&compose, Some("7001")).expect("rec1");
+    let archived1 = root.join(".hpc-compose/jobs/7001.sbatch");
+    assert!(
+        archived1.is_file(),
+        "expected sealed script {}",
+        archived1.display()
+    );
+    let script1_bytes = fs::read(&archived1).expect("read archived1");
+    assert!(rec1.script_sha256.as_deref().is_some_and(|s| s.len() == 64));
+    assert_eq!(
+        rec1.archived_script_path.as_deref(),
+        Some(archived1.as_path())
+    );
+    let prov1 = rec1.provenance.as_ref().expect("prov1");
+    let digest1 = prov1
+        .image_digests
+        .get("app")
+        .and_then(|d| d.artifact_sha256.clone())
+        .expect("app artifact_sha256");
+    assert_eq!(digest1.len(), 64);
+    assert!(rec1.lineage.is_none());
+
+    // 2. Edit the image bytes and command, then submit again: hpc-compose.sbatch is
+    // overwritten, 7001.sbatch stays byte-identical, 7002.sbatch records new bytes/digest,
+    // and automatic resume lineage links 7002 -> 7001 (root 7001).
+    fs::write(&local_img, b"worker-image-bytes-v2-changed").expect("write image v2");
+    fs::write(&compose, spec_v1.replace("run-1", "run-2")).expect("write compose v2");
+    let second_out = run_up(&["--allow-resume-changes"]);
+    assert_success(&second_out);
+    let rec2 = load_submission_record(&compose, Some("7002")).expect("rec2");
+    assert_eq!(
+        fs::read(&archived1).expect("archived1 intact"),
+        script1_bytes,
+        "subsequent `up` must never overwrite prior job's sealed .sbatch"
+    );
+    let archived2 = root.join(".hpc-compose/jobs/7002.sbatch");
+    assert!(archived2.is_file());
+    assert_ne!(rec1.script_sha256, rec2.script_sha256);
+    let digest2 = rec2
+        .provenance
+        .as_ref()
+        .expect("prov2")
+        .image_digests
+        .get("app")
+        .and_then(|d| d.artifact_sha256.clone())
+        .expect("app artifact_sha256 v2");
+    assert_ne!(digest1, digest2);
+    let lineage2 = rec2.lineage.as_ref().expect("automatic resume lineage");
+    assert_eq!(lineage2.parent_job_id, "7001");
+    assert_eq!(lineage2.root_job_id, "7001");
+    assert_eq!(lineage2.relation, hpc_compose::job::LineageRelation::Resume);
+
+    // 3. Explicit --parent-job 7002 --relation derived preserves transitive root 7001.
+    let third_out = run_up(&[
+        "--allow-resume-changes",
+        "--parent-job",
+        "7002",
+        "--relation",
+        "derived",
+    ]);
+    assert_success(&third_out);
+    let rec3 = load_submission_record(&compose, Some("7003")).expect("rec3");
+    let lineage3 = rec3.lineage.as_ref().expect("explicit derived lineage");
+    assert_eq!(lineage3.parent_job_id, "7002");
+    assert_eq!(lineage3.root_job_id, "7001");
+    assert_eq!(
+        lineage3.relation,
+        hpc_compose::job::LineageRelation::Derived
+    );
+
+    // 4. `jobs list --lineage` displays the parent-child chain cleanly.
+    let list_out = run_cli(root, &["jobs", "list", "--lineage"]);
+    assert_success(&list_out);
+    let list_text = stdout_text(&list_out);
+    assert!(
+        list_text.contains("resume <- 7001 (root 7001)"),
+        "{list_text}"
+    );
+    assert!(
+        list_text.contains("derived <- 7002 (root 7001)"),
+        "{list_text}"
+    );
+
+    // 5. `diff 7001 7002` surfaces script_sha256, lineage, and image_digests deltas.
+    let diff_out = run_cli(
+        root,
+        &[
+            "diff",
+            "-f",
+            compose.to_str().expect("compose"),
+            "7001",
+            "7002",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&diff_out);
+    let diff_json: Value = serde_json::from_str(&stdout_text(&diff_out)).expect("diff json");
+    let prov_paths: Vec<&str> = diff_json["provenance_changes"]
+        .as_array()
+        .expect("provenance_changes")
+        .iter()
+        .filter_map(|c| c["path"].as_str())
+        .collect();
+    assert!(
+        prov_paths.contains(&"provenance.image_digests.app.artifact_sha256"),
+        "{prov_paths:?}"
+    );
+    assert!(prov_paths.contains(&"script_sha256"), "{prov_paths:?}");
+    assert!(
+        prov_paths.contains(&"lineage.parent_job_id"),
+        "{prov_paths:?}"
+    );
+
+    // 6. Cleaning old jobs removes their sealed .sbatch files too.
+    let clean_out = run_cli(
+        root,
+        &[
+            "clean",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--all",
+            "--yes",
+        ],
+    );
+    assert_success(&clean_out);
+    assert!(
+        !archived1.exists(),
+        "clean should remove sealed 7001.sbatch"
+    );
+    assert!(
+        !archived2.exists(),
+        "clean should remove sealed 7002.sbatch"
+    );
+    assert!(
+        root.join(".hpc-compose/jobs/7003.sbatch").exists(),
+        "clean --all should keep latest job 7003.sbatch"
+    );
+}

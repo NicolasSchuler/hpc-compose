@@ -522,7 +522,7 @@ where
     let progress = ProgressReporter::new(!quiet && output_format == OutputFormat::Text);
     ensure_local_submit_supported(&runtime_plan)?;
     warn_local_ignored_scheduler_settings(&runtime_plan);
-    let record_options = SubmissionRecordBuildOptions {
+    let mut record_options = SubmissionRecordBuildOptions {
         kind: SubmissionKind::Main,
         service_name: None,
         command_override: None,
@@ -531,6 +531,13 @@ where
         config_snapshot_yaml: Some(effective_config_yaml),
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
         provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
+        script_sha256: None,
+        lineage: super::resolve_submission_lineage(
+            &context.cwd,
+            &file,
+            runtime_plan.slurm.resume_dir().map(Path::new),
+            None,
+        )?,
     };
 
     if !no_preflight {
@@ -576,6 +583,7 @@ where
         );
     }
 
+    let mut prepare_summary = None;
     if !skip_prepare {
         let prepare_progress =
             PrepareProgress::new(&runtime_plan, !quiet && output_format == OutputFormat::Text);
@@ -589,6 +597,14 @@ where
         if !quiet && output_format == OutputFormat::Text {
             output::print_prepare_summary(&summary);
         }
+        prepare_summary = Some(summary);
+    }
+    if let Some(provenance) = record_options.provenance.as_mut() {
+        super::attach_resolved_artifact_provenance(
+            provenance,
+            &runtime_plan,
+            prepare_summary.as_ref(),
+        );
     }
 
     let local_job_id = generate_local_job_id();
