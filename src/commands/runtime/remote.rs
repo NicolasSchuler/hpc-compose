@@ -32,10 +32,9 @@ use crate::progress::ProgressReporter;
 use crate::shell_quote;
 use crate::term::StyleContext;
 
-/// Optional env var of extra ssh options (whitespace-split) appended to every
-/// ssh/rsync connection for this run — e.g. `-p 2222 -i ~/.ssh/cluster` for a
-/// host not described in `~/.ssh/config`. Options with embedded spaces are not
-/// supported here; put those in your ssh config instead.
+/// Optional env var of extra ssh options (POSIX shell-quoted word list)
+/// appended to every ssh/rsync connection for this run — e.g.
+/// `-p 2222 -i "/path with spaces/id_ed25519" -o 'ProxyCommand=ssh -W %h:%p jump'`.
 const REMOTE_SSH_OPTS_ENV: &str = "HPC_COMPOSE_REMOTE_SSH_OPTS";
 
 /// Env override for the SSH username applied to a bare `up --remote` host.
@@ -720,11 +719,15 @@ impl RemoteFollowupTarget {
     pub(crate) fn spec_rel(&self) -> &str {
         &self.spec_rel
     }
+
+    pub(crate) fn stage(&self) -> &str {
+        &self.stage
+    }
 }
 
-/// Returns the caller's configured `HPC_COMPOSE_REMOTE_SSH_OPTS` split into
-/// arguments for forwarding to remote-assisted laptop commands (`pull`, `reach`).
-pub(crate) fn effective_remote_ssh_opts() -> Vec<String> {
+/// Returns the caller's configured `HPC_COMPOSE_REMOTE_SSH_OPTS` parsed with
+/// POSIX shell-quoting rules for forwarding to remote-assisted laptop commands.
+pub(crate) fn effective_remote_ssh_opts() -> Result<Vec<String>> {
     parse_extra_ssh_opts(env::var(REMOTE_SSH_OPTS_ENV).ok().as_deref())
 }
 
@@ -746,7 +749,7 @@ pub(crate) fn run_remote_followup_capture(
     let show_banner = !quiet
         && crate::diagnostics::current_notice_format() != crate::diagnostics::NoticeFormat::Json;
     ensure_control_master_dir()?;
-    let extra_opts = effective_remote_ssh_opts();
+    let extra_opts = effective_remote_ssh_opts()?;
     let base_ssh_args = build_base_ssh_args(&extra_opts);
     let ssh_bin = context.binaries.ssh.value.as_str();
     let required = parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0));
@@ -854,17 +857,32 @@ pub(crate) fn remote_diff_against_spec(
         );
     };
 
-    let effective_config = crate::commands::load::load_effective_config(
-        crate::commands::load::LoadRequest::from_context(context),
-    )?;
+    let (effective_config, explicit_cache_dir) =
+        crate::commands::load::load_effective_config_with_spec_cache_dir(
+            crate::commands::load::LoadRequest::from_context(context),
+        )?;
     let current_yaml =
         crate::job::effective_config_snapshot_yaml(&effective_config, &context.secret_values())?;
-    let report = hpc_compose::job::build_spec_diff_report(
+    let project_dir = remote_stage_root(context, &context.compose_file.value)?;
+    let local_cache_path = Path::new(&effective_config.slurm.cache_dir);
+    let relative_cache_dir_suffix = local_cache_path
+        .strip_prefix(&project_dir)
+        .ok()
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+        .filter(|rel| !rel.is_empty())
+        .map(|rel| (target.stage().to_string(), rel));
+    let diff_options = hpc_compose::job::SpecDiffOptions {
+        normalize_implicit_cache_dir: explicit_cache_dir.is_none()
+            && context.cache_dir.source == crate::context::ValueSource::Builtin,
+        relative_cache_dir_suffix,
+    };
+    let report = hpc_compose::job::build_spec_diff_report_with_options(
         &record.job_id,
         record.submitted_at,
         &context.compose_file.value,
         snapshot_yaml,
         &current_yaml,
+        &diff_options,
     )?;
     let changed = report.has_changes();
     match crate::output::resolve_output_format(format) {
@@ -921,7 +939,7 @@ pub(crate) fn remote_followup_to(
     let show_banner = !quiet
         && crate::diagnostics::current_notice_format() != crate::diagnostics::NoticeFormat::Json;
     ensure_control_master_dir()?;
-    let extra_opts = parse_extra_ssh_opts(env::var(REMOTE_SSH_OPTS_ENV).ok().as_deref());
+    let extra_opts = effective_remote_ssh_opts()?;
     let base_ssh_args = build_base_ssh_args(&extra_opts);
     let ssh_bin = context.binaries.ssh.value.as_str();
     let required = parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0));
@@ -1284,10 +1302,18 @@ fn export_dir_protect_prefix(
     (!rel.is_empty()).then_some(rel)
 }
 
-/// Parse [`REMOTE_SSH_OPTS_ENV`] into individual ssh arguments (whitespace-split).
-pub(crate) fn parse_extra_ssh_opts(raw: Option<&str>) -> Vec<String> {
-    raw.map(|value| value.split_whitespace().map(str::to_string).collect())
-        .unwrap_or_default()
+/// Parse [`REMOTE_SSH_OPTS_ENV`] into individual ssh arguments using POSIX
+/// shell-word quoting rules (supporting embedded spaces in quotes or escapes).
+pub(crate) fn parse_extra_ssh_opts(raw: Option<&str>) -> Result<Vec<String>> {
+    match raw {
+        None => Ok(Vec::new()),
+        Some(value) => shell_quote::split_shell_words(value).map_err(|reason| {
+            crate::exit::UsageError::new(format!(
+                "invalid {REMOTE_SSH_OPTS_ENV}: {reason} (got: {value})"
+            ))
+            .into()
+        }),
+    }
 }
 
 /// The ssh option vector shared by every connection a remote command makes
@@ -1887,7 +1913,7 @@ pub(crate) fn remote_up(
     let stage = remote_stage_path(&project_dir);
     ensure_control_master_dir()?;
 
-    let extra_opts = parse_extra_ssh_opts(env::var(REMOTE_SSH_OPTS_ENV).ok().as_deref());
+    let extra_opts = effective_remote_ssh_opts()?;
     // One option set for every connection this run makes (mkdir, probe, rsync,
     // delegate): multiplexing so an OTP login node authenticates once, plus
     // RemoteCommand=none/RequestTTY=no so an interactive Host alias does not
@@ -1895,7 +1921,9 @@ pub(crate) fn remote_up(
     let base_ssh_args = build_base_ssh_args(&extra_opts);
     let ssh_bin = context.binaries.ssh.value.as_str();
     let rsync_bin = context.binaries.rsync.value.as_str();
-    let ssh_command = format!("{} {}", ssh_bin, base_ssh_args.join(" "));
+    let ssh_command = shell_quote::join_quoted_for_shell(
+        std::iter::once(ssh_bin).chain(base_ssh_args.iter().map(String::as_str)),
+    );
     let hpcignore_path = project_dir.join(".hpcignore");
     let hpcignore = hpcignore_path.exists().then_some(hpcignore_path.as_path());
     // When the spec cannot be read locally, fall back to protecting only the
@@ -3468,12 +3496,32 @@ cd+++++++++ src/
     }
 
     #[test]
-    fn parse_extra_ssh_opts_splits_on_whitespace() {
-        assert_eq!(parse_extra_ssh_opts(None), Vec::<String>::new());
-        assert_eq!(parse_extra_ssh_opts(Some("")), Vec::<String>::new());
+    fn parse_extra_ssh_opts_splits_shell_quoted_words() {
+        assert_eq!(parse_extra_ssh_opts(None).unwrap(), Vec::<String>::new());
         assert_eq!(
-            parse_extra_ssh_opts(Some("-p 2222 -i /k")),
+            parse_extra_ssh_opts(Some("")).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            parse_extra_ssh_opts(Some("-p 2222 -i /k")).unwrap(),
             vec!["-p", "2222", "-i", "/k"]
         );
+        assert_eq!(
+            parse_extra_ssh_opts(Some(
+                r#"-p 2222 -i "/path with spaces/id_ed25519" -o 'ProxyCommand=ssh -W %h:%p jump'"#
+            ))
+            .unwrap(),
+            vec![
+                "-p",
+                "2222",
+                "-i",
+                "/path with spaces/id_ed25519",
+                "-o",
+                "ProxyCommand=ssh -W %h:%p jump",
+            ]
+        );
+        let err = parse_extra_ssh_opts(Some("-i '/unclosed")).unwrap_err();
+        assert!(err.to_string().contains("HPC_COMPOSE_REMOTE_SSH_OPTS"));
+        assert!(err.downcast_ref::<crate::exit::UsageError>().is_some());
     }
 }

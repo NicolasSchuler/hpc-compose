@@ -788,6 +788,12 @@ pub struct SiblingShellRequest<'a> {
     pub job_runtime_host_dir: &'a Path,
     /// Optional shared resume host directory mounted at `/hpc-compose/resume`.
     pub resume_host_dir: Option<&'a Path>,
+    /// Optional job-scoped scratch bind mount `(host_dir, container_path)`.
+    pub scratch_mount: Option<(&'a Path, &'a str)>,
+    /// Current tracked attempt number when running under `x-slurm.resume`.
+    pub attempt: Option<u32>,
+    /// Whether this tracked run is a resume-enabled attempt.
+    pub is_resume: bool,
     /// Render tool paths (`apptainer_bin`, `singularity_bin`).
     pub options: &'a RenderOptions,
     /// Whether the parent allocation requested GPUs (for Apptainer/Singularity `--nv`).
@@ -805,7 +811,59 @@ pub struct SiblingShellRequest<'a> {
 /// Host backends without touching the filesystem or Slurm.
 #[must_use]
 pub fn build_sibling_shell_step_args(request: &SiblingShellRequest<'_>) -> SiblingShellInvocation {
+    let uses_container = request.runtime.backend.uses_srun_container_flags()
+        || request
+            .runtime
+            .backend
+            .select_sif_binary(
+                &request.options.apptainer_bin,
+                &request.options.singularity_bin,
+            )
+            .is_some();
+
     let mut env = BTreeMap::new();
+    env.insert(
+        "HPC_COMPOSE_JOB_DIR".to_string(),
+        if uses_container {
+            tracked_paths::JOB_CONTAINER_DIR.to_string()
+        } else {
+            request.job_runtime_host_dir.display().to_string()
+        },
+    );
+    env.insert(
+        "HPC_COMPOSE_IS_RESUME".to_string(),
+        if request.is_resume { "1" } else { "0" }.to_string(),
+    );
+    if let Some(attempt) = request.attempt {
+        env.insert("HPC_COMPOSE_ATTEMPT".to_string(), attempt.to_string());
+    }
+    if let Some(resume_dir) = request.resume_host_dir {
+        env.insert(
+            "HPC_COMPOSE_RESUME_DIR".to_string(),
+            if uses_container {
+                tracked_paths::RESUME_CONTAINER_DIR.to_string()
+            } else {
+                resume_dir.display().to_string()
+            },
+        );
+    }
+    if let Some((scratch_host, scratch_container)) = request.scratch_mount {
+        env.insert(
+            "HPC_COMPOSE_SCRATCH_HOST_PATH".to_string(),
+            scratch_host.display().to_string(),
+        );
+        env.insert(
+            "HPC_COMPOSE_SCRATCH_DIR".to_string(),
+            if uses_container {
+                scratch_container.to_string()
+            } else {
+                scratch_host.display().to_string()
+            },
+        );
+    }
+    if let Some(node) = request.compute_node.filter(|node| !node.trim().is_empty()) {
+        env.insert("HPC_COMPOSE_PRIMARY_NODE".to_string(), node.to_string());
+    }
     for (key, value) in &request.service.environment {
         env.insert(key.clone(), value.clone());
     }
@@ -817,7 +875,7 @@ pub fn build_sibling_shell_step_args(request: &SiblingShellRequest<'_>) -> Sibli
         request.service.name.clone(),
     );
 
-    let mut mounts = Vec::with_capacity(request.service.volumes.len() + 2);
+    let mut mounts = Vec::with_capacity(request.service.volumes.len() + 3);
     mounts.push(format!(
         "{}:{}",
         request.job_runtime_host_dir.display(),
@@ -829,6 +887,9 @@ pub fn build_sibling_shell_step_args(request: &SiblingShellRequest<'_>) -> Sibli
             resume_dir.display(),
             tracked_paths::RESUME_CONTAINER_DIR
         ));
+    }
+    if let Some((scratch_host, scratch_container)) = request.scratch_mount {
+        mounts.push(format!("{}:{scratch_container}", scratch_host.display()));
     }
     for spec in &request.service.volumes {
         mounts.push(resolve_sibling_mount_spec(spec, request.compose_dir));

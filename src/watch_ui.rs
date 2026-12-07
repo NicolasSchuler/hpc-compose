@@ -2813,7 +2813,7 @@ impl<'r> WatchSession<'r> {
         let notice = match self.selected_name() {
             None => "restart: no service selected".to_string(),
             Some(_) if !restart_supported(self.record) => {
-                "restart: only supported for local supervised jobs".to_string()
+                "restart: not supported for this job".to_string()
             }
             Some(service) => match request_service_restart(self.record, &service) {
                 Ok(_) => format!("restart requested: {service}"),
@@ -4127,7 +4127,7 @@ fn footer_keys(m: &WatchFrameModel<'_>) -> String {
                 "a all",
                 "z zoom",
             ];
-            if m.snapshot.record.backend == SubmissionBackend::Local {
+            if restart_supported(&m.snapshot.record) {
                 keys.push("r restart");
             }
             keys.push("y copy");
@@ -4923,7 +4923,7 @@ fn help_entries(m: &WatchFrameModel<'_>) -> Vec<(&'static str, &'static str)> {
         ("y", "copy logs command"),
         ("d l s", "copy debug/logs/stats"),
     ];
-    if m.snapshot.record.backend == SubmissionBackend::Local {
+    if restart_supported(&m.snapshot.record) {
         entries.push(("r", "restart service"));
     }
     let quit = if m.hold_state.is_some() {

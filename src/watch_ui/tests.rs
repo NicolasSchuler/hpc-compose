@@ -2425,7 +2425,7 @@ fn wide_frame_uses_the_split_mission_control_layout() {
     assert_eq!(lines[28], "\u{2500}".repeat(120));
     assert_eq!(
         lines[29],
-        "q detach (job keeps running)  ? help  Tab logs  Enter details  / filter  f find  a all  z zoom  y copy"
+        "q detach (job keeps running)  ? help  Tab logs  Enter details  / filter  f find  a all  z zoom  r restart  y copy"
     );
 }
 
@@ -2711,8 +2711,8 @@ fn help_is_a_centered_two_column_overlay_that_fits_80x24() {
         }
         assert!(!help.contains("more: resize taller"));
         assert!(
-            !help.contains("restart service"),
-            "Slurm jobs cannot restart"
+            help.contains("restart service"),
+            "Slurm jobs support file-based restart:\n{help}"
         );
         assert!(
             lines

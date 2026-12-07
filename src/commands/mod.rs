@@ -1080,7 +1080,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             if let Some(remote_flag) = remote.remote.as_deref() {
                 let target = runtime::RemoteFollowupTarget::resolve(&context, remote_flag)?;
                 let ssh_opts =
-                    runtime::ssh_opts_string_with_extra(&runtime::effective_remote_ssh_opts());
+                    runtime::ssh_opts_string_with_extra(&runtime::effective_remote_ssh_opts()?);
                 runtime::remote_followup_to(
                     &context,
                     &target,
@@ -1487,6 +1487,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             image,
             service,
             job_id,
+            allow_drift,
             command,
             resources,
             time,
@@ -1524,7 +1525,14 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                         ("--singularity-bin", &singularity_bin),
                     ],
                 )?;
-                return runtime::shell_service(context, service_name, job_id, command, env);
+                return runtime::shell_service(
+                    context,
+                    service_name,
+                    job_id,
+                    allow_drift,
+                    command,
+                    env,
+                );
             }
             let image = image.ok_or_else(|| {
                 hpc_compose::exit::UsageError::new(

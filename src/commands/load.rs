@@ -133,6 +133,15 @@ pub(crate) fn load_effective_config(request: LoadRequest<'_>) -> Result<Effectiv
     effective_config_from_spec_and_plan(spec, &plan)
 }
 
+pub(crate) fn load_effective_config_with_spec_cache_dir(
+    request: LoadRequest<'_>,
+) -> Result<(EffectiveComposeConfig, Option<String>)> {
+    let (spec, plan) = load_spec_and_plan(request)?;
+    let explicit_cache_dir = spec.slurm.cache_dir.clone();
+    let effective = effective_config_from_spec_and_plan(spec, &plan)?;
+    Ok((effective, explicit_cache_dir))
+}
+
 pub(crate) fn load_submission_inputs(request: LoadRequest<'_>) -> Result<LoadedSubmission> {
     let (spec, plan) = load_spec_and_plan(request)?;
     let effective_config = effective_config_from_spec_and_plan(spec, &plan)?;

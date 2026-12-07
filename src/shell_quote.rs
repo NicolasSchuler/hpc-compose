@@ -51,9 +51,126 @@ pub(crate) fn quote_if_needed_for_display(value: &str) -> String {
     }
 }
 
+/// Joins argv tokens into a command string suitable for POSIX shells and
+/// `rsync -e`, leaving safe SSH-style option tokens unquoted and wrapping any
+/// token containing whitespace, quotes, or shell metacharacters with [`quote`].
+#[must_use]
+pub(crate) fn join_quoted_for_shell<'a, I>(tokens: I) -> String
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    tokens
+        .into_iter()
+        .map(quote_if_needed_for_shell_word)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn quote_if_needed_for_shell_word(value: &str) -> String {
+    if !value.is_empty()
+        && value.chars().all(|ch| {
+            ch.is_ascii_alphanumeric()
+                || matches!(
+                    ch,
+                    '/' | '.' | '_' | '-' | ':' | '@' | '%' | '=' | '+' | ',' | '~'
+                )
+        })
+    {
+        value.to_string()
+    } else {
+        quote(value)
+    }
+}
+
+/// Splits a shell-style option string into individual argument tokens using
+/// POSIX single-quote, double-quote, and backslash-escape rules.
+///
+/// Returns an error on unclosed single/double quotes or a trailing lone
+/// backslash rather than silently truncating arguments.
+pub(crate) fn split_shell_words(input: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut in_word = false;
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            c if c.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut current));
+                    in_word = false;
+                }
+            }
+            '\'' => {
+                in_word = true;
+                let mut closed = false;
+                for next in chars.by_ref() {
+                    if next == '\'' {
+                        closed = true;
+                        break;
+                    }
+                    current.push(next);
+                }
+                if !closed {
+                    return Err("unclosed single quote".to_string());
+                }
+            }
+            '"' => {
+                in_word = true;
+                let mut closed = false;
+                while let Some(next) = chars.next() {
+                    match next {
+                        '"' => {
+                            closed = true;
+                            break;
+                        }
+                        '\\' => match chars.next() {
+                            Some(escaped @ ('"' | '\\' | '$' | '`' | '\n')) => {
+                                if escaped != '\n' {
+                                    current.push(escaped);
+                                }
+                            }
+                            Some(other) => {
+                                current.push('\\');
+                                current.push(other);
+                            }
+                            None => return Err("unclosed double quote".to_string()),
+                        },
+                        other => current.push(other),
+                    }
+                }
+                if !closed {
+                    return Err("unclosed double quote".to_string());
+                }
+            }
+            '\\' => {
+                in_word = true;
+                match chars.next() {
+                    Some('\n') => {}
+                    Some(escaped) => current.push(escaped),
+                    None => return Err("trailing backslash escape".to_string()),
+                }
+            }
+            other => {
+                in_word = true;
+                current.push(other);
+            }
+        }
+    }
+
+    if in_word {
+        words.push(current);
+    }
+
+    Ok(words)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{quote, quote_always_with_backslash_apostrophe, quote_if_needed_for_display};
+    use super::{
+        join_quoted_for_shell, quote, quote_always_with_backslash_apostrophe,
+        quote_if_needed_for_display, split_shell_words,
+    };
     use proptest::prelude::*;
 
     /// Interprets the POSIX quoting that [`quote`] produces, concatenating the
@@ -136,12 +253,73 @@ mod tests {
         }
     }
 
+    #[test]
+    fn split_shell_words_handles_quotes_escapes_and_errors() {
+        assert_eq!(split_shell_words("").unwrap(), Vec::<String>::new());
+        assert_eq!(split_shell_words("   \t\n ").unwrap(), Vec::<String>::new());
+        assert_eq!(
+            split_shell_words(
+                r#"-p 2222 -i "/path with spaces/id_ed25519" -o 'ProxyCommand=ssh -W %h:%p jump'"#
+            )
+            .unwrap(),
+            vec![
+                "-p",
+                "2222",
+                "-i",
+                "/path with spaces/id_ed25519",
+                "-o",
+                "ProxyCommand=ssh -W %h:%p jump",
+            ]
+        );
+        assert_eq!(
+            split_shell_words(r#"-i /my\ key/id -o "User=\"alice\"""#).unwrap(),
+            vec!["-i", "/my key/id", "-o", "User=\"alice\""]
+        );
+        assert_eq!(split_shell_words("'' \"\"").unwrap(), vec!["", ""]);
+        assert!(split_shell_words("-o 'unclosed").is_err());
+        assert!(split_shell_words("-o \"unclosed").is_err());
+        assert!(split_shell_words("-i /path\\").is_err());
+    }
+
+    #[test]
+    fn join_quoted_for_shell_preserves_control_master_and_quotes_spaces() {
+        let joined = join_quoted_for_shell([
+            "-i",
+            "/path with spaces/key",
+            "-o",
+            "ProxyCommand=ssh -W %h:%p jump",
+            "-o",
+            "ControlPath=~/.ssh/cm-%r@%h:%p",
+        ]);
+        assert_eq!(
+            joined,
+            "-i '/path with spaces/key' -o 'ProxyCommand=ssh -W %h:%p jump' -o ControlPath=~/.ssh/cm-%r@%h:%p"
+        );
+        assert_eq!(
+            split_shell_words(&joined).unwrap(),
+            vec![
+                "-i",
+                "/path with spaces/key",
+                "-o",
+                "ProxyCommand=ssh -W %h:%p jump",
+                "-o",
+                "ControlPath=~/.ssh/cm-%r@%h:%p",
+            ]
+        );
+    }
+
     proptest! {
         /// For any input, the quoted form must reverse back to the original,
         /// which would have caught every historical allowlist divergence.
         #[test]
         fn quote_round_trips(s in ".*") {
             prop_assert_eq!(unquote(&quote(&s)), s);
+        }
+
+        #[test]
+        fn split_join_round_trips(words in prop::collection::vec("[^\n]*", 0..8)) {
+            let joined = join_quoted_for_shell(words.iter().map(String::as_str));
+            prop_assert_eq!(split_shell_words(&joined).unwrap(), words);
         }
     }
 }

@@ -1,77 +1,19 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "DiffOutput",
-  "description": "`diff` two-run comparison (`--format json`).",
-  "type": "object",
-  "properties": {
-    "config_changes": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/JobDiffChange"
-      }
-    },
-    "left": {
-      "$ref": "#/$defs/JobDiffSide"
-    },
-    "notes": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "outcome_changes": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/JobDiffChange"
-      }
-    },
-    "provenance_changes": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/JobDiffChange"
-      }
-    },
-    "resource_changes": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/JobDiffChange"
-      }
-    },
-    "right": {
-      "$ref": "#/$defs/JobDiffSide"
-    },
-    "schema_version": {
-      "type": "integer",
-      "format": "uint32",
-      "minimum": 0
-    }
-  },
-  "required": [
-    "schema_version",
-    "left",
-    "right",
-    "outcome_changes",
-    "provenance_changes",
-    "resource_changes",
-    "config_changes",
-    "notes"
-  ],
   "$defs": {
     "FirstFailure": {
       "description": "Best-effort first service failure observed by the runtime supervisor.",
-      "type": "object",
       "properties": {
         "at_unix": {
+          "format": "uint64",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
+          ]
         },
         "exit_code": {
-          "type": "integer",
-          "format": "int32"
+          "format": "int32",
+          "type": "integer"
         },
         "node": {
           "type": [
@@ -92,11 +34,11 @@
       "required": [
         "service",
         "exit_code"
-      ]
+      ],
+      "type": "object"
     },
     "GitProvenance": {
       "description": "Git state captured at submit time; only populated inside a working tree.",
-      "type": "object",
       "properties": {
         "branch": {
           "type": [
@@ -114,11 +56,11 @@
       "required": [
         "sha",
         "dirty"
-      ]
+      ],
+      "type": "object"
     },
     "JobDiffChange": {
       "description": "One value-level difference.",
-      "type": "object",
       "properties": {
         "left": {
           "type": [
@@ -138,18 +80,18 @@
       },
       "required": [
         "path"
-      ]
+      ],
+      "type": "object"
     },
     "JobDiffServiceStatus": {
       "description": "Service status projected into a diff report.",
-      "type": "object",
       "properties": {
         "last_exit_code": {
+          "format": "int32",
           "type": [
             "integer",
             "null"
-          ],
-          "format": "int32"
+          ]
         },
         "service_name": {
           "type": "string"
@@ -163,11 +105,11 @@
       },
       "required": [
         "service_name"
-      ]
+      ],
+      "type": "object"
     },
     "JobDiffSide": {
       "description": "One side of a tracked job diff.",
-      "type": "object",
       "properties": {
         "backend": {
           "$ref": "#/$defs/SubmissionBackend"
@@ -214,15 +156,15 @@
           ]
         },
         "services": {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/JobDiffServiceStatus"
-          }
+          },
+          "type": "array"
         },
         "submitted_at": {
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -232,11 +174,11 @@
         "backend",
         "kind",
         "services"
-      ]
+      ],
+      "type": "object"
     },
     "JobProvenance": {
       "description": "Provenance pinned into a tracked submission record. Descriptive only.",
-      "type": "object",
       "properties": {
         "git": {
           "anyOf": [
@@ -249,10 +191,10 @@
           ]
         },
         "image_refs": {
-          "type": "object",
           "additionalProperties": {
             "type": "string"
-          }
+          },
+          "type": "object"
         },
         "source_content_hash": {
           "description": "Content hash of the working-tree source snapshot captured at submit (the\nCAS key from [`crate::cache::source::stage_source`]). Populated only on\nthe approval-gated submit path; `None` when source was not snapshotted.",
@@ -267,20 +209,21 @@
       },
       "required": [
         "tool_version"
-      ]
+      ],
+      "type": "object"
     },
     "SubmissionBackend": {
       "description": "Backend used to execute a tracked submission.",
       "oneOf": [
         {
+          "const": "slurm",
           "description": "The job was submitted to Slurm.",
-          "type": "string",
-          "const": "slurm"
+          "type": "string"
         },
         {
+          "const": "local",
           "description": "The job was launched locally without Slurm.",
-          "type": "string",
-          "const": "local"
+          "type": "string"
         }
       ]
     },
@@ -288,21 +231,79 @@
       "description": "High-level submission flow used to create a tracked job.",
       "oneOf": [
         {
+          "const": "main",
           "description": "A normal compose application submission from `up`.",
-          "type": "string",
-          "const": "main"
+          "type": "string"
         },
         {
+          "const": "run",
           "description": "A one-off `run` submission scoped to one service.",
-          "type": "string",
-          "const": "run"
+          "type": "string"
         },
         {
+          "const": "notebook",
           "description": "A tracked interactive notebook server submitted by `notebook`.",
-          "type": "string",
-          "const": "notebook"
+          "type": "string"
         }
       ]
     }
-  }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/diff.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`diff` two-run comparison (`--format json`).",
+  "properties": {
+    "config_changes": {
+      "items": {
+        "$ref": "#/$defs/JobDiffChange"
+      },
+      "type": "array"
+    },
+    "left": {
+      "$ref": "#/$defs/JobDiffSide"
+    },
+    "notes": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "outcome_changes": {
+      "items": {
+        "$ref": "#/$defs/JobDiffChange"
+      },
+      "type": "array"
+    },
+    "provenance_changes": {
+      "items": {
+        "$ref": "#/$defs/JobDiffChange"
+      },
+      "type": "array"
+    },
+    "resource_changes": {
+      "items": {
+        "$ref": "#/$defs/JobDiffChange"
+      },
+      "type": "array"
+    },
+    "right": {
+      "$ref": "#/$defs/JobDiffSide"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "left",
+    "right",
+    "outcome_changes",
+    "provenance_changes",
+    "resource_changes",
+    "config_changes",
+    "notes"
+  ],
+  "title": "DiffOutput",
+  "type": "object"
 }

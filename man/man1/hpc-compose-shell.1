@@ -20,6 +20,9 @@ Tracked running service to launch an interactive sibling srun step alongside.
 \fB--job\-id\fR \fIJOB_ID\fR
 Tracked Slurm job id to join with \-\-service instead of the latest recorded submission.
 .TP
+\fB--allow\-drift\fR
+Proceed with shell \-\-service even if the local spec drifted from the submitted job's config snapshot.
+.TP
 \fICOMMAND\fR
 Optional command to run after \-\-; defaults to bash \-l.
 .TP

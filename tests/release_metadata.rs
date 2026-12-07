@@ -502,6 +502,61 @@ fn schema_nested_definitions_match_spec_struct_fields() {
 }
 
 #[test]
+fn settings_schema_matches_context_struct_fields() {
+    use hpc_compose::context::{
+        BinaryOverrides, CacheSettings, ResourceProfile, Settings, SettingsDefaults,
+        SettingsProfile, WatchSettings, WorkspaceSettings,
+    };
+
+    let schema: JsonValue = serde_json::from_str(
+        &fs::read_to_string(repo_root().join("schema/hpc-compose-settings.schema.json"))
+            .expect("read settings schema"),
+    )
+    .expect("parse settings schema");
+
+    assert_eq!(
+        json_object_keys(&schema, "/properties"),
+        serde_deny_unknown_fields::<Settings>(),
+        "settings schema root properties should match Settings serde fields"
+    );
+    assert_eq!(
+        json_object_keys(&schema, "/definitions/profileDefaults/properties"),
+        serde_deny_unknown_fields::<SettingsDefaults>(),
+        "settings schema profileDefaults should match SettingsDefaults serde fields"
+    );
+    assert_eq!(
+        json_object_keys(&schema, "/definitions/profileDefaults/properties"),
+        serde_deny_unknown_fields::<SettingsProfile>(),
+        "settings schema profileDefaults should match SettingsProfile serde fields"
+    );
+    assert_eq!(
+        json_object_keys(&schema, "/definitions/binaryOverrides/properties"),
+        serde_deny_unknown_fields::<BinaryOverrides>(),
+        "settings schema binaryOverrides should match BinaryOverrides serde fields"
+    );
+    assert_eq!(
+        json_object_keys(&schema, "/definitions/cacheSettings/properties"),
+        serde_deny_unknown_fields::<CacheSettings>(),
+        "settings schema cacheSettings should match CacheSettings serde fields"
+    );
+    assert_eq!(
+        json_object_keys(&schema, "/definitions/workspaceSettings/properties"),
+        serde_deny_unknown_fields::<WorkspaceSettings>(),
+        "settings schema workspaceSettings should match WorkspaceSettings serde fields"
+    );
+    assert_eq!(
+        json_object_keys(&schema, "/definitions/resourceProfile/properties"),
+        serde_deny_unknown_fields::<ResourceProfile>(),
+        "settings schema resourceProfile should match ResourceProfile serde fields"
+    );
+    assert_eq!(
+        json_object_keys(&schema, "/definitions/watchSettings/properties"),
+        serde_deny_unknown_fields::<WatchSettings>(),
+        "settings schema watchSettings should match WatchSettings serde fields"
+    );
+}
+
+#[test]
 fn root_generated_sbatch_artifacts_stay_out_of_the_repo() {
     let artifact = repo_root().join("hpc-compose-run.sbatch");
     assert!(

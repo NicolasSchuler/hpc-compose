@@ -92,6 +92,21 @@ impl SpecDiffReport {
     }
 }
 
+/// Options controlling normalization in [`build_spec_diff_report_with_options`].
+#[derive(Debug, Clone, Default)]
+pub struct SpecDiffOptions {
+    /// When `true`, normalizes host-specific default `x-slurm.cache_dir` values
+    /// (paths ending in `/.cache/hpc-compose` or matching a stage-relative path)
+    /// so cross-host `diff --remote --against-spec` comparisons do not emit
+    /// spurious laptop-vs-cluster `$HOME` diffs when the spec omits
+    /// `x-slurm.cache_dir`.
+    pub normalize_implicit_cache_dir: bool,
+    /// Optional project-relative suffix of the local `cache_dir` (when resolved
+    /// under `project_dir`) paired with the remote stage path, allowing relative
+    /// `cache_dir` paths to normalize cleanly across laptop vs. remote stage.
+    pub relative_cache_dir_suffix: Option<(String, String)>,
+}
+
 /// Builds a semantic diff of the current effective config (`current_yaml`)
 /// against the config snapshot recorded on a tracked run (`snapshot_yaml`).
 /// Left = the past run's snapshot, right = the current spec.
@@ -102,14 +117,40 @@ pub fn build_spec_diff_report(
     snapshot_yaml: &str,
     current_yaml: &str,
 ) -> Result<SpecDiffReport> {
-    let snapshot: Value = serde_norway::from_str(snapshot_yaml)
+    build_spec_diff_report_with_options(
+        job_id,
+        submitted_at,
+        compose_file,
+        snapshot_yaml,
+        current_yaml,
+        &SpecDiffOptions::default(),
+    )
+}
+
+/// Builds a semantic diff like [`build_spec_diff_report`] with optional
+/// cross-host normalization controls.
+pub fn build_spec_diff_report_with_options(
+    job_id: &str,
+    submitted_at: u64,
+    compose_file: &Path,
+    snapshot_yaml: &str,
+    current_yaml: &str,
+    options: &SpecDiffOptions,
+) -> Result<SpecDiffReport> {
+    let mut snapshot: Value = serde_norway::from_str(snapshot_yaml)
         .with_context(|| format!("config snapshot for job {job_id} could not be parsed as yaml"))?;
-    let current: Value = serde_norway::from_str(current_yaml)
+    let mut current: Value = serde_norway::from_str(current_yaml)
         .context("current effective config could not be parsed as yaml")?;
+    let mut notes = Vec::new();
+    if normalize_spec_diff_cache_dir(&mut snapshot, &mut current, options) {
+        notes.push(
+            "normalized host-default x-slurm.cache_dir across laptop and remote cluster; pin an absolute x-slurm.cache_dir to diff cache paths"
+                .to_string(),
+        );
+    }
     let mut config_changes = Vec::new();
     diff_json_values("", &snapshot, &current, &mut config_changes);
     let resource_changes = resource_changes(&snapshot, &current);
-    let mut notes = Vec::new();
     if snapshot_yaml.contains(crate::redaction::REDACTED_PLACEHOLDER)
         || current_yaml.contains(crate::redaction::REDACTED_PLACEHOLDER)
     {
@@ -126,6 +167,74 @@ pub fn build_spec_diff_report(
         resource_changes,
         notes,
     })
+}
+
+fn is_builtin_default_cache_dir_path(path: &str) -> bool {
+    let normalized = path.replace('\\', "/");
+    normalized.ends_with("/.cache/hpc-compose") || normalized == ".cache/hpc-compose"
+}
+
+fn normalize_spec_diff_cache_dir(
+    snapshot: &mut Value,
+    current: &mut Value,
+    options: &SpecDiffOptions,
+) -> bool {
+    let Some(snap_cache) = snapshot
+        .get("x-slurm")
+        .and_then(|s| s.get("cache_dir"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return false;
+    };
+    let Some(curr_cache) = current
+        .get("x-slurm")
+        .and_then(|s| s.get("cache_dir"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return false;
+    };
+    if snap_cache == curr_cache {
+        return false;
+    }
+
+    let should_normalize = if options.normalize_implicit_cache_dir
+        && is_builtin_default_cache_dir_path(&snap_cache)
+        && is_builtin_default_cache_dir_path(&curr_cache)
+    {
+        true
+    } else if let Some((stage, rel)) = &options.relative_cache_dir_suffix {
+        let stage_trimmed = stage.trim_end_matches('/');
+        let rel_trimmed = rel.trim_start_matches('/');
+        let expected_remote_suffix = format!("/{stage_trimmed}/{rel_trimmed}");
+        let snap_norm = snap_cache.replace('\\', "/");
+        snap_norm.ends_with(&expected_remote_suffix)
+            || snap_norm == format!("{stage_trimmed}/{rel_trimmed}")
+    } else {
+        false
+    };
+
+    if !should_normalize {
+        return false;
+    }
+
+    let placeholder = Value::String("<host-default-cache-dir>".to_string());
+    if let Some(slot) = snapshot
+        .get_mut("x-slurm")
+        .and_then(Value::as_object_mut)
+        .and_then(|m| m.get_mut("cache_dir"))
+    {
+        *slot = placeholder.clone();
+    }
+    if let Some(slot) = current
+        .get_mut("x-slurm")
+        .and_then(Value::as_object_mut)
+        .and_then(|m| m.get_mut("cache_dir"))
+    {
+        *slot = placeholder;
+    }
+    true
 }
 
 /// N-way comparison matrix across several tracked job submissions.

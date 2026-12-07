@@ -1,8 +1,7 @@
 {
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/workspace-status.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "WorkspaceStatusOutput",
   "description": "`workspace status` JSON output (`--format json`).",
-  "type": "object",
   "properties": {
     "exists": {
       "description": "Whether `ws_find` located the workspace.",
@@ -17,21 +16,21 @@
     },
     "expiry_epoch": {
       "description": "Absolute expiry time (unix seconds) computed from `ws_list`'s\nremaining time; `None` when unavailable.",
+      "format": "uint64",
+      "minimum": 0,
       "type": [
         "integer",
         "null"
-      ],
-      "format": "uint64",
-      "minimum": 0
+      ]
     },
     "extensions_remaining": {
       "description": "Extensions still available per `ws_list`.",
+      "format": "uint32",
+      "minimum": 0,
       "type": [
         "integer",
         "null"
-      ],
-      "format": "uint32",
-      "minimum": 0
+      ]
     },
     "name": {
       "description": "Configured workspace name.",
@@ -59,9 +58,9 @@
       ]
     },
     "schema_version": {
-      "type": "integer",
       "format": "uint32",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "state_path": {
       "description": "Persisted workspace state file refreshed by this command.",
@@ -73,5 +72,7 @@
     "name",
     "exists",
     "state_path"
-  ]
+  ],
+  "title": "WorkspaceStatusOutput",
+  "type": "object"
 }

@@ -1,93 +1,19 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SmokeTestOutput",
-  "type": "object",
-  "properties": {
-    "backend": {
-      "$ref": "#/$defs/SubmissionBackend"
-    },
-    "compose_file": {
-      "type": "string"
-    },
-    "failure_reason": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "job_id": {
-      "type": "string"
-    },
-    "mode": {
-      "$ref": "#/$defs/SmokeTestMode"
-    },
-    "ok": {
-      "type": "boolean"
-    },
-    "phases": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/SmokePhase"
-      }
-    },
-    "preemption": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/PreemptionTestSummary"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "schema_version": {
-      "type": "integer",
-      "format": "uint32",
-      "minimum": 0
-    },
-    "script_path": {
-      "type": "string"
-    },
-    "services": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/SmokeServiceResult"
-      }
-    },
-    "timeout_seconds": {
-      "type": "integer",
-      "format": "uint64",
-      "minimum": 0
-    }
-  },
-  "required": [
-    "schema_version",
-    "mode",
-    "ok",
-    "backend",
-    "compose_file",
-    "job_id",
-    "script_path",
-    "timeout_seconds",
-    "phases",
-    "services"
-  ],
   "$defs": {
     "PreemptionTestSummary": {
-      "type": "object",
       "properties": {
         "grace_seconds": {
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "observed_attempt": {
+          "format": "uint32",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
+          ]
         },
         "observed_is_resume": {
           "type": [
@@ -106,10 +32,10 @@
         "signal",
         "signal_target",
         "grace_seconds"
-      ]
+      ],
+      "type": "object"
     },
     "SmokePhase": {
-      "type": "object",
       "properties": {
         "name": {
           "type": "string"
@@ -121,10 +47,10 @@
       "required": [
         "name",
         "status"
-      ]
+      ],
+      "type": "object"
     },
     "SmokeServiceResult": {
-      "type": "object",
       "properties": {
         "appeared": {
           "type": "boolean"
@@ -133,17 +59,17 @@
           "type": "boolean"
         },
         "failures": {
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "last_exit_code": {
+          "format": "int32",
           "type": [
             "integer",
             "null"
-          ],
-          "format": "int32"
+          ]
         },
         "launched": {
           "type": "boolean"
@@ -172,29 +98,104 @@
         "ready",
         "completed_successfully",
         "failures"
-      ]
+      ],
+      "type": "object"
     },
     "SmokeTestMode": {
-      "type": "string",
       "enum": [
         "smoke",
         "preemption"
-      ]
+      ],
+      "type": "string"
     },
     "SubmissionBackend": {
       "description": "Backend used to execute a tracked submission.",
       "oneOf": [
         {
+          "const": "slurm",
           "description": "The job was submitted to Slurm.",
-          "type": "string",
-          "const": "slurm"
+          "type": "string"
         },
         {
+          "const": "local",
           "description": "The job was launched locally without Slurm.",
-          "type": "string",
-          "const": "local"
+          "type": "string"
         }
       ]
     }
-  }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/test.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "backend": {
+      "$ref": "#/$defs/SubmissionBackend"
+    },
+    "compose_file": {
+      "type": "string"
+    },
+    "failure_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "job_id": {
+      "type": "string"
+    },
+    "mode": {
+      "$ref": "#/$defs/SmokeTestMode"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "phases": {
+      "items": {
+        "$ref": "#/$defs/SmokePhase"
+      },
+      "type": "array"
+    },
+    "preemption": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PreemptionTestSummary"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "script_path": {
+      "type": "string"
+    },
+    "services": {
+      "items": {
+        "$ref": "#/$defs/SmokeServiceResult"
+      },
+      "type": "array"
+    },
+    "timeout_seconds": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "mode",
+    "ok",
+    "backend",
+    "compose_file",
+    "job_id",
+    "script_path",
+    "timeout_seconds",
+    "phases",
+    "services"
+  ],
+  "title": "SmokeTestOutput",
+  "type": "object"
 }

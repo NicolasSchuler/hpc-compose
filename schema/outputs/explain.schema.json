@@ -1,46 +1,20 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ExplainOutput",
-  "description": "`explain --format json` output: the provenance entries selected by the\nquery (or the full map when no query is given).",
-  "type": "object",
-  "properties": {
-    "compose_file": {
-      "type": "string"
-    },
-    "entries": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/ExplainEntry"
-      }
-    },
-    "schema_version": {
-      "type": "integer",
-      "format": "uint32",
-      "minimum": 0
-    }
-  },
-  "required": [
-    "schema_version",
-    "compose_file",
-    "entries"
-  ],
   "$defs": {
     "ExplainEntry": {
       "description": "One provenance span: a spec field and the preview-script line range it\nproduced.",
-      "type": "object",
       "properties": {
         "end_line": {
           "description": "Last script line of the span (1-based, inclusive).",
-          "type": "integer",
           "format": "uint",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "lines": {
           "description": "The matching script lines, secret-redacted. Empty in full-map mode,\nwhich reports line ranges without echoing contents.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "section": {
           "description": "Feature-block section name for banner-level entries, e.g.\n`artifact helpers`.",
@@ -55,9 +29,9 @@
         },
         "start_line": {
           "description": "First script line of the span (1-based, inclusive).",
-          "type": "integer",
           "format": "uint",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -65,7 +39,34 @@
         "start_line",
         "end_line",
         "lines"
-      ]
+      ],
+      "type": "object"
     }
-  }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/explain.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`explain --format json` output: the provenance entries selected by the\nquery (or the full map when no query is given).",
+  "properties": {
+    "compose_file": {
+      "type": "string"
+    },
+    "entries": {
+      "items": {
+        "$ref": "#/$defs/ExplainEntry"
+      },
+      "type": "array"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "compose_file",
+    "entries"
+  ],
+  "title": "ExplainOutput",
+  "type": "object"
 }

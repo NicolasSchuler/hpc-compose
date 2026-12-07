@@ -1,8 +1,7 @@
 {
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/reach.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ReachOutput",
   "description": "Machine-readable output for `reach --format json`.",
-  "type": "object",
   "properties": {
     "compute_node": {
       "type": [
@@ -14,10 +13,10 @@
       "type": "string"
     },
     "local_port": {
-      "type": "integer",
       "format": "uint16",
       "maximum": 65535,
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "login_host": {
       "type": [
@@ -32,15 +31,15 @@
       ]
     },
     "remote_port": {
-      "type": "integer",
       "format": "uint16",
       "maximum": 65535,
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "schema_version": {
-      "type": "integer",
       "format": "uint32",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "service": {
       "type": "string"
@@ -60,5 +59,7 @@
     "remote_port",
     "url",
     "ssh_command"
-  ]
+  ],
+  "title": "ReachOutput",
+  "type": "object"
 }

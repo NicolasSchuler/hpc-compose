@@ -1,8 +1,189 @@
 {
+  "$defs": {
+    "CleanupJobReport": {
+      "description": "Cleanup planning details for one tracked job.",
+      "properties": {
+        "age_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "batch_log": {
+          "default": "",
+          "type": "string"
+        },
+        "batch_log_managed": {
+          "default": false,
+          "type": "boolean"
+        },
+        "bytes_reclaimed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "compose_file": {
+          "type": "string"
+        },
+        "compose_metadata_root": {
+          "type": "string"
+        },
+        "disk_usage_bytes": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "is_latest": {
+          "type": "boolean"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SubmissionKind"
+        },
+        "legacy_runtime_job_root": {
+          "type": "string"
+        },
+        "legacy_runtime_job_root_present": {
+          "type": "boolean"
+        },
+        "record_path": {
+          "type": "string"
+        },
+        "runtime_cache_dir": {
+          "default": "",
+          "type": "string"
+        },
+        "runtime_cache_dir_present": {
+          "default": false,
+          "type": "boolean"
+        },
+        "runtime_job_root": {
+          "type": "string"
+        },
+        "runtime_job_root_present": {
+          "type": "boolean"
+        },
+        "selected": {
+          "type": "boolean"
+        },
+        "submit_dir": {
+          "type": "string"
+        },
+        "submitted_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "compose_file",
+        "compose_metadata_root",
+        "job_id",
+        "kind",
+        "is_latest",
+        "submitted_at",
+        "age_seconds",
+        "submit_dir",
+        "record_path",
+        "runtime_job_root",
+        "runtime_job_root_present",
+        "legacy_runtime_job_root",
+        "legacy_runtime_job_root_present",
+        "selected"
+      ],
+      "type": "object"
+    },
+    "DeepCleanupDetails": {
+      "description": "Extra cleanup details included by `clean --deep`.",
+      "properties": {
+        "cache_dir": {
+          "type": "string"
+        },
+        "orphan_runtime_dirs": {
+          "items": {
+            "$ref": "#/$defs/OrphanRuntimeDirReport"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "cache_dir",
+        "orphan_runtime_dirs"
+      ],
+      "type": "object"
+    },
+    "OrphanRuntimeDirReport": {
+      "description": "One per-job enroot runtime directory found under `cache_dir/runtime/`.",
+      "properties": {
+        "bytes_reclaimed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "modified_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "selected": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "job_id",
+        "path",
+        "selected",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "SubmissionKind": {
+      "description": "High-level submission flow used to create a tracked job.",
+      "oneOf": [
+        {
+          "const": "main",
+          "description": "A normal compose application submission from `up`.",
+          "type": "string"
+        },
+        {
+          "const": "run",
+          "description": "A one-off `run` submission scoped to one service.",
+          "type": "string"
+        },
+        {
+          "const": "notebook",
+          "description": "A tracked interactive notebook server submitted by `notebook`.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/clean.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "CleanOutput",
   "description": "`clean` / `gc` tracked-job cleanup report (`--format json`).",
-  "type": "object",
   "properties": {
     "compose_file": {
       "type": "string"
@@ -21,16 +202,16 @@
       "type": "boolean"
     },
     "jobs": {
-      "type": "array",
       "items": {
         "$ref": "#/$defs/CleanupJobReport"
-      }
+      },
+      "type": "array"
     },
     "kept_job_ids": {
-      "type": "array",
       "items": {
         "type": "string"
-      }
+      },
+      "type": "array"
     },
     "latest_job_id_after": {
       "type": [
@@ -54,23 +235,23 @@
       "type": "string"
     },
     "removed_job_ids": {
-      "type": "array",
       "items": {
         "type": "string"
-      }
+      },
+      "type": "array"
     },
     "schema_version": {
-      "type": "integer",
       "format": "uint32",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "total_bytes_reclaimed": {
+      "format": "uint64",
+      "minimum": 0,
       "type": [
         "integer",
         "null"
-      ],
-      "format": "uint64",
-      "minimum": 0
+      ]
     }
   },
   "required": [
@@ -82,186 +263,6 @@
     "kept_job_ids",
     "jobs"
   ],
-  "$defs": {
-    "CleanupJobReport": {
-      "description": "Cleanup planning details for one tracked job.",
-      "type": "object",
-      "properties": {
-        "age_seconds": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "batch_log": {
-          "type": "string",
-          "default": ""
-        },
-        "batch_log_managed": {
-          "type": "boolean",
-          "default": false
-        },
-        "bytes_reclaimed": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "compose_file": {
-          "type": "string"
-        },
-        "compose_metadata_root": {
-          "type": "string"
-        },
-        "disk_usage_bytes": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "default": null,
-          "minimum": 0
-        },
-        "is_latest": {
-          "type": "boolean"
-        },
-        "job_id": {
-          "type": "string"
-        },
-        "kind": {
-          "$ref": "#/$defs/SubmissionKind"
-        },
-        "legacy_runtime_job_root": {
-          "type": "string"
-        },
-        "legacy_runtime_job_root_present": {
-          "type": "boolean"
-        },
-        "record_path": {
-          "type": "string"
-        },
-        "runtime_cache_dir": {
-          "type": "string",
-          "default": ""
-        },
-        "runtime_cache_dir_present": {
-          "type": "boolean",
-          "default": false
-        },
-        "runtime_job_root": {
-          "type": "string"
-        },
-        "runtime_job_root_present": {
-          "type": "boolean"
-        },
-        "selected": {
-          "type": "boolean"
-        },
-        "submit_dir": {
-          "type": "string"
-        },
-        "submitted_at": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "compose_file",
-        "compose_metadata_root",
-        "job_id",
-        "kind",
-        "is_latest",
-        "submitted_at",
-        "age_seconds",
-        "submit_dir",
-        "record_path",
-        "runtime_job_root",
-        "runtime_job_root_present",
-        "legacy_runtime_job_root",
-        "legacy_runtime_job_root_present",
-        "selected"
-      ]
-    },
-    "DeepCleanupDetails": {
-      "description": "Extra cleanup details included by `clean --deep`.",
-      "type": "object",
-      "properties": {
-        "cache_dir": {
-          "type": "string"
-        },
-        "orphan_runtime_dirs": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/OrphanRuntimeDirReport"
-          }
-        }
-      },
-      "required": [
-        "cache_dir",
-        "orphan_runtime_dirs"
-      ]
-    },
-    "OrphanRuntimeDirReport": {
-      "description": "One per-job enroot runtime directory found under `cache_dir/runtime/`.",
-      "type": "object",
-      "properties": {
-        "bytes_reclaimed": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "job_id": {
-          "type": "string"
-        },
-        "modified_at": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "path": {
-          "type": "string"
-        },
-        "reason": {
-          "type": "string"
-        },
-        "selected": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "job_id",
-        "path",
-        "selected",
-        "reason"
-      ]
-    },
-    "SubmissionKind": {
-      "description": "High-level submission flow used to create a tracked job.",
-      "oneOf": [
-        {
-          "description": "A normal compose application submission from `up`.",
-          "type": "string",
-          "const": "main"
-        },
-        {
-          "description": "A one-off `run` submission scoped to one service.",
-          "type": "string",
-          "const": "run"
-        },
-        {
-          "description": "A tracked interactive notebook server submitted by `notebook`.",
-          "type": "string",
-          "const": "notebook"
-        }
-      ]
-    }
-  }
+  "title": "CleanOutput",
+  "type": "object"
 }

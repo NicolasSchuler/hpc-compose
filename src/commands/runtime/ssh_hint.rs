@@ -40,12 +40,12 @@ pub(crate) fn control_master_opts_str() -> String {
 /// of the shared ControlMaster options so user flags win SSH's first-value-wins
 /// precedence while reusing the active single-OTP master socket.
 pub(crate) fn ssh_opts_string_with_extra(extra_opts: &[String]) -> String {
-    extra_opts
-        .iter()
-        .map(String::as_str)
-        .chain(CONTROL_MASTER_SSH_OPTS)
-        .collect::<Vec<_>>()
-        .join(" ")
+    crate::shell_quote::join_quoted_for_shell(
+        extra_opts
+            .iter()
+            .map(String::as_str)
+            .chain(CONTROL_MASTER_SSH_OPTS),
+    )
 }
 
 /// Renders an `ssh -N -L` port-forward command with connection multiplexing.

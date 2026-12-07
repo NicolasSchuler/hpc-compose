@@ -148,7 +148,7 @@ macro_rules! output_schemas {
         /// `None` when the command has no registered output schema.
         pub(crate) fn output_schema_json(command: &str) -> Option<String> {
             match command {
-                $($command => Some(schema_string::<$ty>()),)+
+                $($command => Some(schema_string::<$ty>($command)),)+
                 _ => None,
             }
         }
@@ -205,12 +205,21 @@ output_schemas! {
     "vars" => InterpolationVarsOutput,
 }
 
-/// Pretty-prints the JSON Schema for `T` with a trailing newline. The same
-/// helper backs both the checked-in files and the `schema --output` subcommand,
-/// so the two are identical by construction.
-fn schema_string<T: JsonSchema>() -> String {
-    let schema = schemars::schema_for!(T);
-    let mut json = serde_json::to_string_pretty(&schema).expect("json schema serializes");
+const OUTPUT_SCHEMA_ID_BASE: &str = "https://nicolasschuler.github.io/hpc-compose/schema/outputs";
+
+/// Pretty-prints the JSON Schema for `T` with a canonical `$id` URI and
+/// trailing newline. The same helper backs both the checked-in files and the
+/// `schema --output` subcommand, so the two are identical by construction.
+fn schema_string<T: JsonSchema>(command: &str) -> String {
+    let mut value =
+        serde_json::to_value(schemars::schema_for!(T)).expect("json schema converts to value");
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(
+            "$id".to_string(),
+            serde_json::Value::String(format!("{OUTPUT_SCHEMA_ID_BASE}/{command}.schema.json")),
+        );
+    }
+    let mut json = serde_json::to_string_pretty(&value).expect("json schema serializes");
     json.push('\n');
     json
 }

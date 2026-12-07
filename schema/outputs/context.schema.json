@@ -1,74 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ContextOutput",
-  "type": "object",
-  "properties": {
-    "binaries": {
-      "$ref": "#/$defs/ResolvedBinaries"
-    },
-    "compose_file": {
-      "$ref": "#/$defs/ResolvedValue"
-    },
-    "compose_load_error": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "cwd": {
-      "type": "string"
-    },
-    "interpolation_var_sources": {
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/ValueSource"
-      }
-    },
-    "interpolation_vars": {
-      "type": "object",
-      "additionalProperties": {
-        "type": "string"
-      }
-    },
-    "runtime_paths": {
-      "$ref": "#/$defs/ContextRuntimePaths"
-    },
-    "schema_version": {
-      "type": "integer",
-      "format": "uint32",
-      "minimum": 0
-    },
-    "selected_profile": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "settings_base_dir": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "settings_path": {
-      "type": [
-        "string",
-        "null"
-      ]
-    }
-  },
-  "required": [
-    "schema_version",
-    "cwd",
-    "compose_file",
-    "binaries",
-    "interpolation_vars",
-    "interpolation_var_sources",
-    "runtime_paths"
-  ],
   "$defs": {
     "ContextRuntimePaths": {
-      "type": "object",
       "properties": {
         "artifact_export_dir": {
           "anyOf": [
@@ -100,8 +32,8 @@
           "type": "string"
         },
         "enroot_temp_dir": {
-          "description": "Resolved enroot prepare-time temporary scratch directory\n(`ENROOT_TEMP_PATH`).",
-          "$ref": "#/$defs/ResolvedValue"
+          "$ref": "#/$defs/ResolvedValue",
+          "description": "Resolved enroot prepare-time temporary scratch directory\n(`ENROOT_TEMP_PATH`)."
         },
         "jobs_dir": {
           "$ref": "#/$defs/ResolvedValue"
@@ -131,11 +63,11 @@
         "enroot_temp_dir",
         "metadata_root",
         "jobs_dir"
-      ]
+      ],
+      "type": "object"
     },
     "ResolvedBinaries": {
       "description": "Fully resolved binaries.",
-      "type": "object",
       "properties": {
         "apptainer": {
           "$ref": "#/$defs/ResolvedValue"
@@ -144,8 +76,8 @@
           "$ref": "#/$defs/ResolvedValue"
         },
         "rsync": {
-          "description": "`rsync` used by `up --remote` to mirror the project to the login node.\nOverridable via the settings `binaries` block; defaults to bare `rsync`.",
-          "$ref": "#/$defs/ResolvedValue"
+          "$ref": "#/$defs/ResolvedValue",
+          "description": "`rsync` used by `up --remote` to mirror the project to the login node.\nOverridable via the settings `binaries` block; defaults to bare `rsync`."
         },
         "sacct": {
           "$ref": "#/$defs/ResolvedValue"
@@ -175,8 +107,8 @@
           "$ref": "#/$defs/ResolvedValue"
         },
         "ssh": {
-          "description": "`ssh` client for the remote delegation path (`up --remote`, follow-ups,\n`reach --open`). Overridable via the settings `binaries` block; defaults\nto bare `ssh` on `PATH`.",
-          "$ref": "#/$defs/ResolvedValue"
+          "$ref": "#/$defs/ResolvedValue",
+          "description": "`ssh` client for the remote delegation path (`up --remote`, follow-ups,\n`reach --open`). Overridable via the settings `binaries` block; defaults\nto bare `ssh` on `PATH`."
         },
         "sstat": {
           "$ref": "#/$defs/ResolvedValue"
@@ -197,15 +129,15 @@
         "scancel",
         "ssh",
         "rsync"
-      ]
+      ],
+      "type": "object"
     },
     "ResolvedValue": {
       "description": "A resolved value and where it came from.",
-      "type": "object",
       "properties": {
         "source": {
-          "description": "Source that won resolution.",
-          "$ref": "#/$defs/ValueSource"
+          "$ref": "#/$defs/ValueSource",
+          "description": "Source that won resolution."
         },
         "value": {
           "description": "Final value.",
@@ -215,47 +147,116 @@
       "required": [
         "value",
         "source"
-      ]
+      ],
+      "type": "object"
     },
     "ValueSource": {
       "description": "Source that provided a resolved value.",
       "oneOf": [
         {
+          "const": "cli",
           "description": "Explicit CLI argument.",
-          "type": "string",
-          "const": "cli"
+          "type": "string"
         },
         {
+          "const": "profile",
           "description": "Active profile in settings.",
-          "type": "string",
-          "const": "profile"
+          "type": "string"
         },
         {
+          "const": "defaults",
           "description": "Shared defaults in settings.",
-          "type": "string",
-          "const": "defaults"
+          "type": "string"
         },
         {
+          "const": "compose",
           "description": "Compose file adjacency (for example `.env`).",
-          "type": "string",
-          "const": "compose"
+          "type": "string"
         },
         {
+          "const": "builtin",
           "description": "Built-in fallback.",
-          "type": "string",
-          "const": "builtin"
+          "type": "string"
         },
         {
+          "const": "process_env",
           "description": "Process environment variable.",
-          "type": "string",
-          "const": "process_env"
+          "type": "string"
         },
         {
+          "const": "secret",
           "description": "A value resolved through the top-level `secrets:` block (file or env).\nAlways treated as sensitive for redaction regardless of its name.",
-          "type": "string",
-          "const": "secret"
+          "type": "string"
         }
       ]
     }
-  }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/context.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "binaries": {
+      "$ref": "#/$defs/ResolvedBinaries"
+    },
+    "compose_file": {
+      "$ref": "#/$defs/ResolvedValue"
+    },
+    "compose_load_error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cwd": {
+      "type": "string"
+    },
+    "interpolation_var_sources": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ValueSource"
+      },
+      "type": "object"
+    },
+    "interpolation_vars": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "runtime_paths": {
+      "$ref": "#/$defs/ContextRuntimePaths"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "selected_profile": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "settings_base_dir": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "settings_path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "cwd",
+    "compose_file",
+    "binaries",
+    "interpolation_vars",
+    "interpolation_var_sources",
+    "runtime_paths"
+  ],
+  "title": "ContextOutput",
+  "type": "object"
 }

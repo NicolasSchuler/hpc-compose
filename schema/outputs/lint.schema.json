@@ -1,75 +1,7 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "LintOutput",
-  "description": "`lint --format json`.",
-  "type": "object",
-  "properties": {
-    "applied_fixes": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/AppliedFix"
-      }
-    },
-    "compose_file": {
-      "type": "string"
-    },
-    "error_count": {
-      "type": "integer",
-      "format": "uint",
-      "minimum": 0
-    },
-    "findings": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/LintFinding"
-      }
-    },
-    "fixable_count": {
-      "type": "integer",
-      "format": "uint",
-      "minimum": 0
-    },
-    "limitation_details": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/AnalysisLimitation"
-      }
-    },
-    "limitations": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "passed": {
-      "type": "boolean"
-    },
-    "schema_version": {
-      "type": "integer",
-      "format": "uint32",
-      "minimum": 0
-    },
-    "warning_count": {
-      "type": "integer",
-      "format": "uint",
-      "minimum": 0
-    }
-  },
-  "required": [
-    "schema_version",
-    "passed",
-    "compose_file",
-    "warning_count",
-    "error_count",
-    "fixable_count",
-    "findings",
-    "limitations",
-    "applied_fixes"
-  ],
   "$defs": {
     "AnalysisLimitation": {
       "description": "Non-failing explanation of an undetermined static comparison.",
-      "type": "object",
       "properties": {
         "code": {
           "description": "Stable, descriptive reason identifier, separate from warning codes.",
@@ -92,8 +24,8 @@
           "type": "string"
         },
         "scope": {
-          "description": "Comparison scope; a per-node unknown need not prevent a total comparison.",
-          "$ref": "#/$defs/LimitationScope"
+          "$ref": "#/$defs/LimitationScope",
+          "description": "Comparison scope; a per-node unknown need not prevent a total comparison."
         },
         "service": {
           "description": "Service whose declaration is unresolved; absent for allocation settings.",
@@ -110,11 +42,11 @@
         "scope",
         "message",
         "recommendation"
-      ]
+      ],
+      "type": "object"
     },
     "AppliedFix": {
       "description": "A fix that was successfully applied to the source text.",
-      "type": "object",
       "properties": {
         "code": {
           "description": "Lint rule code that produced the fix.",
@@ -138,36 +70,36 @@
         "service",
         "field",
         "description"
-      ]
+      ],
+      "type": "object"
     },
     "LimitationScope": {
       "description": "Which part of a static comparison could not be established.",
       "oneOf": [
         {
+          "const": "total",
           "description": "The total request across the allocation.",
-          "type": "string",
-          "const": "total"
+          "type": "string"
         },
         {
+          "const": "per_node",
           "description": "The request on an individual allocation node.",
-          "type": "string",
-          "const": "per_node"
+          "type": "string"
         },
         {
+          "const": "total_and_per_node",
           "description": "Both total and per-node requests.",
-          "type": "string",
-          "const": "total_and_per_node"
+          "type": "string"
         },
         {
+          "const": "injected_threads",
           "description": "The injected OpenMP setting compared with a service CPU request.",
-          "type": "string",
-          "const": "injected_threads"
+          "type": "string"
         }
       ]
     },
     "LintFinding": {
       "description": "One stable lint finding emitted by `hpc-compose lint`.",
-      "type": "object",
       "properties": {
         "code": {
           "description": "Stable native rule code (for example `HPC001` or `HPC900`).",
@@ -181,7 +113,6 @@
           ]
         },
         "fix": {
-          "description": "Machine-readable fix `lint --fix` can apply, when available.",
           "anyOf": [
             {
               "$ref": "#/$defs/SuggestedFix"
@@ -189,11 +120,12 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Machine-readable fix `lint --fix` can apply, when available."
         },
         "level": {
-          "description": "Finding severity.",
-          "$ref": "#/$defs/LintLevel"
+          "$ref": "#/$defs/LintLevel",
+          "description": "Finding severity."
         },
         "message": {
           "description": "Human-readable finding message.",
@@ -218,20 +150,21 @@
         "level",
         "code",
         "message"
-      ]
+      ],
+      "type": "object"
     },
     "LintLevel": {
       "description": "Severity for a lint finding.",
       "oneOf": [
         {
+          "const": "warning",
           "description": "Advisory finding that is worth reviewing.",
-          "type": "string",
-          "const": "warning"
+          "type": "string"
         },
         {
+          "const": "error",
           "description": "Finding severe enough to reject a spec.",
-          "type": "string",
-          "const": "error"
+          "type": "string"
         }
       ]
     },
@@ -240,7 +173,6 @@
       "oneOf": [
         {
           "description": "Rewrite a `depends_on` edge so its condition is explicit instead of\nrelying on the implicit `service_started` default.",
-          "type": "object",
           "properties": {
             "condition": {
               "description": "Condition to write into the source file.",
@@ -251,8 +183,8 @@
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "depends_on_condition"
+              "const": "depends_on_condition",
+              "type": "string"
             },
             "service": {
               "description": "Service that owns the `depends_on` block.",
@@ -264,9 +196,78 @@
             "service",
             "dependency",
             "condition"
-          ]
+          ],
+          "type": "object"
         }
       ]
     }
-  }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/lint.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`lint --format json`.",
+  "properties": {
+    "applied_fixes": {
+      "items": {
+        "$ref": "#/$defs/AppliedFix"
+      },
+      "type": "array"
+    },
+    "compose_file": {
+      "type": "string"
+    },
+    "error_count": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/$defs/LintFinding"
+      },
+      "type": "array"
+    },
+    "fixable_count": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "limitation_details": {
+      "items": {
+        "$ref": "#/$defs/AnalysisLimitation"
+      },
+      "type": "array"
+    },
+    "limitations": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "passed": {
+      "type": "boolean"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "warning_count": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "passed",
+    "compose_file",
+    "warning_count",
+    "error_count",
+    "fixable_count",
+    "findings",
+    "limitations",
+    "applied_fixes"
+  ],
+  "title": "LintOutput",
+  "type": "object"
 }

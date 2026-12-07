@@ -1,46 +1,20 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "JobListOutput",
-  "description": "`jobs list` / `ls` tracked-job inventory (`--format json`).",
-  "type": "object",
-  "properties": {
-    "jobs": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/JobInventoryEntry"
-      }
-    },
-    "scan_root": {
-      "type": "string"
-    },
-    "schema_version": {
-      "type": "integer",
-      "format": "uint32",
-      "minimum": 0
-    }
-  },
-  "required": [
-    "schema_version",
-    "scan_root",
-    "jobs"
-  ],
   "$defs": {
     "JobInventoryEntry": {
       "description": "One tracked job discovered from recorded submission metadata.",
-      "type": "object",
       "properties": {
         "age_seconds": {
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "batch_log": {
-          "type": "string",
-          "default": ""
+          "default": "",
+          "type": "string"
         },
         "batch_log_managed": {
-          "type": "boolean",
-          "default": false
+          "default": false,
+          "type": "boolean"
         },
         "compose_file": {
           "type": "string"
@@ -49,13 +23,13 @@
           "type": "string"
         },
         "disk_usage_bytes": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint64",
-          "default": null,
-          "minimum": 0
+          ]
         },
         "is_latest": {
           "type": "boolean"
@@ -76,12 +50,12 @@
           "type": "string"
         },
         "runtime_cache_dir": {
-          "type": "string",
-          "default": ""
+          "default": "",
+          "type": "string"
         },
         "runtime_cache_dir_present": {
-          "type": "boolean",
-          "default": false
+          "default": false,
+          "type": "boolean"
         },
         "runtime_job_root": {
           "type": "string"
@@ -93,9 +67,9 @@
           "type": "string"
         },
         "submitted_at": {
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -112,27 +86,54 @@
         "runtime_job_root_present",
         "legacy_runtime_job_root",
         "legacy_runtime_job_root_present"
-      ]
+      ],
+      "type": "object"
     },
     "SubmissionKind": {
       "description": "High-level submission flow used to create a tracked job.",
       "oneOf": [
         {
+          "const": "main",
           "description": "A normal compose application submission from `up`.",
-          "type": "string",
-          "const": "main"
+          "type": "string"
         },
         {
+          "const": "run",
           "description": "A one-off `run` submission scoped to one service.",
-          "type": "string",
-          "const": "run"
+          "type": "string"
         },
         {
+          "const": "notebook",
           "description": "A tracked interactive notebook server submitted by `notebook`.",
-          "type": "string",
-          "const": "notebook"
+          "type": "string"
         }
       ]
     }
-  }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/jobs-list.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`jobs list` / `ls` tracked-job inventory (`--format json`).",
+  "properties": {
+    "jobs": {
+      "items": {
+        "$ref": "#/$defs/JobInventoryEntry"
+      },
+      "type": "array"
+    },
+    "scan_root": {
+      "type": "string"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "scan_root",
+    "jobs"
+  ],
+  "title": "JobListOutput",
+  "type": "object"
 }

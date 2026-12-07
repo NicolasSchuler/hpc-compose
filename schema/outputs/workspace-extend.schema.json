@@ -1,14 +1,13 @@
 {
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/workspace-extend.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "WorkspaceExtendOutput",
   "description": "`workspace extend` JSON output (`--format json`).",
-  "type": "object",
   "properties": {
     "days": {
       "description": "Days passed to `ws_extend`.",
-      "type": "integer",
       "format": "uint32",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "expiry_display": {
       "type": [
@@ -17,20 +16,20 @@
       ]
     },
     "expiry_epoch": {
+      "format": "uint64",
+      "minimum": 0,
       "type": [
         "integer",
         "null"
-      ],
-      "format": "uint64",
-      "minimum": 0
+      ]
     },
     "extensions_remaining": {
+      "format": "uint32",
+      "minimum": 0,
       "type": [
         "integer",
         "null"
-      ],
-      "format": "uint32",
-      "minimum": 0
+      ]
     },
     "name": {
       "type": "string"
@@ -51,9 +50,9 @@
       ]
     },
     "schema_version": {
-      "type": "integer",
       "format": "uint32",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "state_path": {
       "type": "string"
@@ -65,5 +64,7 @@
     "days",
     "path",
     "state_path"
-  ]
+  ],
+  "title": "WorkspaceExtendOutput",
+  "type": "object"
 }

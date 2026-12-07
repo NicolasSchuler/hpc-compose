@@ -796,6 +796,171 @@ fn remote_diff_against_spec_compares_laptop_edits_without_rsync() {
 }
 
 #[test]
+fn remote_diff_against_spec_normalizes_implicit_cache_dir_and_catches_explicit_removal() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = &fs::canonicalize(tmpdir.path()).expect("canonicalize tmpdir");
+    let root = root.as_path();
+    let compose = root.join("compose.yaml");
+    // Omit x-slurm.cache_dir so laptop resolves to <HOME>/.cache/hpc-compose.
+    fs::write(
+        &compose,
+        "name: compose\nx-slurm:\n  time: 00:10:00\nservices:\n  app:\n    image: alpine:3.20\n    command: [echo, ok]\n",
+    )
+    .expect("compose");
+
+    let ssh_log = root.join("ssh.log");
+    let rsync_log = root.join("rsync.log");
+    let rules = root.join("ssh-rules");
+    let ssh = write_fake_ssh(root, &ssh_log, &rules);
+    let rsync = write_fake_rsync(root, &rsync_log);
+    write_remote_settings(root, &ssh, &rsync);
+    write_ssh_rule(
+        &rules,
+        "20-probe",
+        "--version",
+        0,
+        "hpc-compose\thpc-compose 999.0.0\n",
+    );
+
+    // Generate a realistic snapshot matching `hpc-compose config` and rewrite its
+    // cache_dir to a cluster-side default `/home/clusteruser/.cache/hpc-compose`.
+    let cfg_out = run_cli_with_env(
+        root,
+        &["config", "-f", compose.to_str().expect("path")],
+        &[("HOME", root.to_str().expect("home"))],
+    );
+    assert_success(&cfg_out);
+    let local_cache_dir = root.join(".cache/hpc-compose");
+    let local_snapshot = stdout_text(&cfg_out);
+    let remote_default_snapshot = local_snapshot.replace(
+        &local_cache_dir.display().to_string(),
+        "/home/clusteruser/.cache/hpc-compose",
+    );
+    let remote_explicit_snapshot =
+        local_snapshot.replace(&local_cache_dir.display().to_string(), "/shared/cache");
+
+    // Remote snapshot used cluster default /home/clusteruser/.cache/hpc-compose.
+    let status_payload = serde_json::json!({
+        "schema_version": 1,
+        "record": {
+            "schema_version": 3,
+            "backend": "slurm",
+            "kind": "main",
+            "job_id": "558",
+            "submitted_at": 1_765_000_000u64,
+            "compose_file": "/remote/stage/compose.yaml",
+            "submit_dir": "/remote/stage",
+            "script_path": "/remote/stage/hpc-compose.sbatch",
+            "cache_dir": "/home/clusteruser/.cache/hpc-compose",
+            "batch_log": "/remote/stage/slurm-558.out",
+            "batch_log_managed": false,
+            "service_logs": {},
+            "config_snapshot_yaml": remote_default_snapshot
+        }
+    });
+    write_ssh_rule(
+        &rules,
+        "30-status",
+        "'status'",
+        0,
+        &format!(
+            "{}\n",
+            serde_json::to_string(&status_payload).expect("json")
+        ),
+    );
+
+    let unchanged = run_cli_with_env(
+        root,
+        &[
+            "diff",
+            "--remote=fakehost",
+            "--against-spec",
+            "--job-id",
+            "558",
+            "--fail-on-change",
+            "--format",
+            "json",
+            "-f",
+            compose.to_str().expect("path"),
+        ],
+        &[("HOME", root.to_str().expect("home"))],
+    );
+    assert_success(&unchanged);
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout_text(&unchanged)).expect("diff spec json");
+    assert!(
+        json["config_changes"].as_array().unwrap().is_empty(),
+        "implicit host-default cache_dir should not produce a false diff: {json}"
+    );
+    assert!(
+        json["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str().unwrap_or("").contains("cache_dir")),
+        "expected transparent normalization note: {json}"
+    );
+
+    // If the remote run had an EXPLICIT /shared/cache and the user deleted it locally,
+    // --fail-on-change must still catch the real change.
+    let explicit_payload = serde_json::json!({
+        "schema_version": 1,
+        "record": {
+            "schema_version": 3,
+            "backend": "slurm",
+            "kind": "main",
+            "job_id": "559",
+            "submitted_at": 1_765_000_000u64,
+            "compose_file": "/remote/stage/compose.yaml",
+            "submit_dir": "/remote/stage",
+            "script_path": "/remote/stage/hpc-compose.sbatch",
+            "cache_dir": "/shared/cache",
+            "batch_log": "/remote/stage/slurm-559.out",
+            "batch_log_managed": false,
+            "service_logs": {},
+            "config_snapshot_yaml": remote_explicit_snapshot
+        }
+    });
+    write_ssh_rule(
+        &rules,
+        "30-status",
+        "'status'",
+        0,
+        &format!(
+            "{}\n",
+            serde_json::to_string(&explicit_payload).expect("json")
+        ),
+    );
+    let removed_explicit = run_cli_with_env(
+        root,
+        &[
+            "diff",
+            "--remote=fakehost",
+            "--against-spec",
+            "--job-id",
+            "559",
+            "--fail-on-change",
+            "--format",
+            "json",
+            "-f",
+            compose.to_str().expect("path"),
+        ],
+        &[("HOME", root.to_str().expect("home"))],
+    );
+    assert_failure(&removed_explicit);
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout_text(&removed_explicit)).expect("diff spec json");
+    assert!(
+        json["config_changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["path"] == "x-slurm.cache_dir"),
+        "deleting explicit /shared/cache must still be reported: {json}"
+    );
+}
+
+#[test]
 fn pull_exported_and_remote_ssh_host_mux_preservation() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let root = &fs::canonicalize(tmpdir.path()).expect("canonicalize tmpdir");

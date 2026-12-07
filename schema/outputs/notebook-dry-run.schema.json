@@ -1,7 +1,6 @@
 {
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/notebook-dry-run.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "NotebookDryRunOutput",
-  "type": "object",
   "properties": {
     "cache_dir": {
       "type": "string"
@@ -13,9 +12,9 @@
       "type": "string"
     },
     "schema_version": {
-      "type": "integer",
       "format": "uint32",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "script_path": {
       "type": "string"
@@ -31,5 +30,7 @@
     "kind",
     "script_path",
     "cache_dir"
-  ]
+  ],
+  "title": "NotebookDryRunOutput",
+  "type": "object"
 }

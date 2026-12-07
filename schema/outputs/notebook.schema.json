@@ -1,8 +1,7 @@
 {
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/notebook.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "NotebookConnectionOutput",
   "description": "Machine-readable form of [`NotebookConnection`] for `--format json`.\n\nMirrors the human-readable output. `compute_node` and `login_host` are the\nresolved hosts used to render the tunnel hint; they are descriptive only —\nnothing here opens a connection.",
-  "type": "object",
   "properties": {
     "compute_node": {
       "description": "Resolved compute node the server runs on.",
@@ -24,16 +23,16 @@
     },
     "next_commands": {
       "description": "Suggested follow-up commands an agent can run next.",
-      "type": "array",
       "items": {
         "type": "string"
-      }
+      },
+      "type": "array"
     },
     "schema_version": {
       "description": "Version of this output document's schema.",
-      "type": "integer",
       "format": "uint32",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "tunnel_hint": {
       "description": "SSH tunnel hint, when one is needed.",
@@ -52,5 +51,7 @@
     "url",
     "job_id",
     "next_commands"
-  ]
+  ],
+  "title": "NotebookConnectionOutput",
+  "type": "object"
 }

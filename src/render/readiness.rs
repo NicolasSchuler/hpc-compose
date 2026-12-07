@@ -14,6 +14,9 @@ pub(super) fn render_readiness_helpers(out: &mut String) {
     out.push_str("  start=$(date +%s)\n");
     out.push_str("  reset_wait_helper_exit_state\n");
     out.push_str("  while (( $(date +%s) - start < seconds )); do\n");
+    out.push_str("    if declare -F poll_wait_control >/dev/null 2>&1; then\n");
+    out.push_str("      poll_wait_control \"$name\" \"$pid\" || return 1\n");
+    out.push_str("    fi\n");
     out.push_str("    if ! kill -0 \"$pid\" 2>/dev/null; then\n");
     out.push_str("      record_wait_helper_exit \"$pid\"\n");
     out.push_str("      return 1\n");
@@ -36,6 +39,9 @@ pub(super) fn render_readiness_helpers(out: &mut String) {
     out.push_str("  start=$(date +%s)\n");
     out.push_str("  reset_wait_helper_exit_state\n");
     out.push_str("  until bash -lc \"</dev/tcp/${host}/${port}\" >/dev/null 2>&1; do\n");
+    out.push_str("    if declare -F poll_wait_control >/dev/null 2>&1; then\n");
+    out.push_str("      poll_wait_control \"$name\" \"$pid\" || return 1\n");
+    out.push_str("    fi\n");
     out.push_str("    if ! kill -0 \"$pid\" 2>/dev/null; then\n");
     out.push_str("      record_wait_helper_exit \"$pid\"\n");
     out.push_str("      return 1\n");
@@ -58,6 +64,9 @@ pub(super) fn render_readiness_helpers(out: &mut String) {
     out.push_str("  start=$(date +%s)\n");
     out.push_str("  reset_wait_helper_exit_state\n");
     out.push_str("  until grep -E -q \"$pattern\" \"$logfile\" 2>/dev/null; do\n");
+    out.push_str("    if declare -F poll_wait_control >/dev/null 2>&1; then\n");
+    out.push_str("      poll_wait_control \"$name\" \"$pid\" || return 1\n");
+    out.push_str("    fi\n");
     out.push_str("    if ! kill -0 \"$pid\" 2>/dev/null; then\n");
     out.push_str("      record_wait_helper_exit \"$pid\"\n");
     out.push_str("      return 1\n");
@@ -82,6 +91,9 @@ pub(super) fn render_readiness_helpers(out: &mut String) {
     out.push_str("  start=$(date +%s)\n");
     out.push_str("  reset_wait_helper_exit_state\n");
     out.push_str("  while true; do\n");
+    out.push_str("    if declare -F poll_wait_control >/dev/null 2>&1; then\n");
+    out.push_str("      poll_wait_control \"$name\" \"$pid\" || return 1\n");
+    out.push_str("    fi\n");
     out.push_str("    if ! kill -0 \"$pid\" 2>/dev/null; then\n");
     out.push_str("      record_wait_helper_exit \"$pid\"\n");
     out.push_str("      return 1\n");

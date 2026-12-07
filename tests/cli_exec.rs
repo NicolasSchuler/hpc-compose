@@ -335,3 +335,164 @@ services:
     assert_failure(&bad);
     assert!(stderr_text(&bad).contains("cannot be combined with allocation resource flags"));
 }
+
+#[test]
+fn shell_service_mounts_active_attempt_dir_and_guards_config_drift() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let local_image = root.join("app.sqsh");
+    let other_image = root.join("app-v2.sqsh");
+    fs::write(&local_image, b"fake-sqsh").expect("write image");
+    fs::write(&other_image, b"fake-sqsh-v2").expect("write image v2");
+
+    let compose = root.join("compose.yaml");
+    let spec_v1 = format!(
+        "name: demo\nx-slurm:\n  cache_dir: {}\n  resume:\n    path: {}\nservices:\n  app:\n    image: {}\n    command: [sleep, '60']\n    working_dir: /workspace\n",
+        root.join("cache").display(),
+        root.join("resume").display(),
+        local_image.display(),
+    );
+    fs::write(&compose, &spec_v1).expect("write compose v1");
+
+    // Capture exact effective config snapshot matching v1.
+    let cfg_out = run_cli(root, &["config", "-f", compose.to_str().expect("path")]);
+    assert_success(&cfg_out);
+    let snapshot_yaml = stdout_text(&cfg_out);
+
+    let jobs_dir = root.join(".hpc-compose/jobs");
+    let attempt2_dir = root.join(".hpc-compose/55502/attempts/2");
+    fs::create_dir_all(&jobs_dir).expect("jobs dir");
+    fs::create_dir_all(&attempt2_dir).expect("attempt2 dir");
+    let record = serde_json::json!({
+        "schema_version": 3,
+        "backend": "slurm",
+        "kind": "main",
+        "job_id": "55502",
+        "submitted_at": 1_700_000_000,
+        "compose_file": compose,
+        "submit_dir": root,
+        "script_path": root.join("hpc-compose.sbatch"),
+        "cache_dir": root.join("cache"),
+        "batch_log": root.join(".hpc-compose/logs/hpc-compose-55502.out"),
+        "batch_log_managed": true,
+        "service_logs": { "app": attempt2_dir.join("logs/app.log") },
+        "resume_dir": root.join("resume"),
+        "config_snapshot_yaml": snapshot_yaml
+    });
+    fs::write(
+        jobs_dir.join("55502.json"),
+        serde_json::to_string_pretty(&record).expect("record json"),
+    )
+    .expect("write record");
+    fs::write(
+        attempt2_dir.join("state.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "job_id": "55502",
+            "job_status": "RUNNING",
+            "attempt": 2,
+            "is_resume": true,
+            "services": [{
+                "service_name": "app",
+                "nodelist": "gpu09"
+            }]
+        }))
+        .expect("state"),
+    )
+    .expect("write state");
+
+    let squeue_state = root.join("squeue.state");
+    let sacct_state = root.join("sacct.state");
+    fs::write(&squeue_state, "RUNNING\n").expect("squeue");
+    fs::write(&sacct_state, "RUNNING\n").expect("sacct");
+    let squeue = write_fake_squeue(root, &squeue_state);
+    let sacct = write_fake_sacct(root, &sacct_state);
+    let srun_log = root.join("srun.log");
+    let srun = root.join("fake-srun");
+    write_script(
+        &srun,
+        &format!(
+            "#!/usr/bin/env bash\nprintf 'ARGS:%s\\nATTEMPT:%s\\n' \"$*\" \"${{HPC_COMPOSE_ATTEMPT:-}}\" > '{}'\nexit 0\n",
+            srun_log.display()
+        ),
+    );
+
+    // 1. Unchanged spec mounts attempts/2:/hpc-compose/job and exports HPC_COMPOSE_ATTEMPT=2.
+    let ok = run_cli(
+        root,
+        &[
+            "shell",
+            "-f",
+            compose.to_str().expect("path"),
+            "--service",
+            "app",
+            "--job-id",
+            "55502",
+            "--srun-bin",
+            srun.to_str().expect("path"),
+            "--squeue-bin",
+            squeue.to_str().expect("path"),
+            "--sacct-bin",
+            sacct.to_str().expect("path"),
+        ],
+    );
+    assert_success(&ok);
+    let recorded = fs::read_to_string(&srun_log).expect("srun log");
+    assert!(
+        recorded.contains(&format!("{}:/hpc-compose/job", attempt2_dir.display())),
+        "expected attempt-dir mount parity, got:\n{recorded}"
+    );
+    assert!(recorded.contains("ATTEMPT:2"), "{recorded}");
+
+    // 2. Structural drift (image changed locally) fails cleanly without --allow-drift.
+    let spec_v2 = spec_v1.replace(
+        &local_image.display().to_string(),
+        &other_image.display().to_string(),
+    );
+    fs::write(&compose, &spec_v2).expect("write compose v2");
+    let drifted = run_cli(
+        root,
+        &[
+            "shell",
+            "-f",
+            compose.to_str().expect("path"),
+            "--service",
+            "app",
+            "--job-id",
+            "55502",
+            "--srun-bin",
+            srun.to_str().expect("path"),
+            "--squeue-bin",
+            squeue.to_str().expect("path"),
+            "--sacct-bin",
+            sacct.to_str().expect("path"),
+        ],
+    );
+    assert_failure(&drifted);
+    assert_eq!(drifted.status.code(), Some(2));
+    let drifted_err = stderr_text(&drifted);
+    assert!(drifted_err.contains("services.app.image"), "{drifted_err}");
+    assert!(drifted_err.contains("--allow-drift"), "{drifted_err}");
+
+    // 3. Passing --allow-drift warns and proceeds.
+    let allowed = run_cli(
+        root,
+        &[
+            "shell",
+            "-f",
+            compose.to_str().expect("path"),
+            "--service",
+            "app",
+            "--job-id",
+            "55502",
+            "--allow-drift",
+            "--srun-bin",
+            srun.to_str().expect("path"),
+            "--squeue-bin",
+            squeue.to_str().expect("path"),
+            "--sacct-bin",
+            sacct.to_str().expect("path"),
+        ],
+    );
+    assert_success(&allowed);
+    assert!(stderr_text(&allowed).contains("--allow-drift"));
+}

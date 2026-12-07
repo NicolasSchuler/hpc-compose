@@ -332,6 +332,7 @@ pub(super) fn render_service_state_arrays(
     out.push_str("CLEANING_UP=0\n");
     out.push_str("WAIT_HELPER_EXITED=0\n");
     out.push_str("WAIT_HELPER_EXIT_STATUS=\"\"\n");
+    out.push_str("WAIT_HELPER_RESTARTED=0\n");
     out.push_str("declare -A SERVICE_INDEX_BY_NAME=()\n\n");
     if features.artifacts_enabled {
         out.push_str(&format!(
@@ -566,6 +567,7 @@ pub(super) fn render_json_and_link_helpers(out: &mut String, features: &ScriptFe
     out.push_str("reset_wait_helper_exit_state() {\n");
     out.push_str("  WAIT_HELPER_EXITED=0\n");
     out.push_str("  WAIT_HELPER_EXIT_STATUS=\"\"\n");
+    out.push_str("  WAIT_HELPER_RESTARTED=0\n");
     out.push_str("}\n\n");
 
     out.push_str("record_wait_helper_exit() {\n");

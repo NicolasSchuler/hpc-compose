@@ -1,7 +1,6 @@
 {
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/cancel.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "CancelOutput",
-  "type": "object",
   "properties": {
     "cancelled": {
       "type": "boolean"
@@ -16,15 +15,15 @@
       "type": "string"
     },
     "purged_cache_paths": {
-      "type": "array",
       "items": {
         "type": "string"
-      }
+      },
+      "type": "array"
     },
     "schema_version": {
-      "type": "integer",
       "format": "uint32",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "tracking_removed": {
       "type": [
@@ -37,5 +36,7 @@
     "schema_version",
     "job_id",
     "cancelled"
-  ]
+  ],
+  "title": "CancelOutput",
+  "type": "object"
 }

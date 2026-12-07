@@ -1,72 +1,7 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "DoctorOutput",
-  "description": "`doctor` grouped environment diagnostics (`--format json`).",
-  "type": "object",
-  "properties": {
-    "actionable_warnings": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/Item"
-      }
-    },
-    "blockers": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/Item"
-      }
-    },
-    "contextual_warnings": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/Item"
-      }
-    },
-    "limitation_details": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/AnalysisLimitation"
-      }
-    },
-    "limitations": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "passed_checks": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/Item"
-      }
-    },
-    "schema_version": {
-      "type": "integer",
-      "format": "uint32",
-      "minimum": 0
-    },
-    "static_findings": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/LintFinding"
-      }
-    },
-    "summary": {
-      "$ref": "#/$defs/ReportSummary"
-    }
-  },
-  "required": [
-    "schema_version",
-    "summary",
-    "blockers",
-    "actionable_warnings",
-    "contextual_warnings",
-    "passed_checks"
-  ],
   "$defs": {
     "AnalysisLimitation": {
       "description": "Non-failing explanation of an undetermined static comparison.",
-      "type": "object",
       "properties": {
         "code": {
           "description": "Stable, descriptive reason identifier, separate from warning codes.",
@@ -89,8 +24,8 @@
           "type": "string"
         },
         "scope": {
-          "description": "Comparison scope; a per-node unknown need not prevent a total comparison.",
-          "$ref": "#/$defs/LimitationScope"
+          "$ref": "#/$defs/LimitationScope",
+          "description": "Comparison scope; a per-node unknown need not prevent a total comparison."
         },
         "service": {
           "description": "Service whose declaration is unresolved; absent for allocation settings.",
@@ -107,11 +42,11 @@
         "scope",
         "message",
         "recommendation"
-      ]
+      ],
+      "type": "object"
     },
     "Item": {
       "description": "One diagnostic finding.",
-      "type": "object",
       "properties": {
         "level": {
           "$ref": "#/$defs/Level"
@@ -129,25 +64,26 @@
       "required": [
         "level",
         "message"
-      ]
+      ],
+      "type": "object"
     },
     "Level": {
       "description": "Severity level for one diagnostic finding.",
       "oneOf": [
         {
+          "const": "ok",
           "description": "The check passed.",
-          "type": "string",
-          "const": "ok"
+          "type": "string"
         },
         {
+          "const": "warn",
           "description": "The check found a non-fatal issue worth surfacing.",
-          "type": "string",
-          "const": "warn"
+          "type": "string"
         },
         {
+          "const": "error",
           "description": "The check found a blocking issue.",
-          "type": "string",
-          "const": "error"
+          "type": "string"
         }
       ]
     },
@@ -155,30 +91,29 @@
       "description": "Which part of a static comparison could not be established.",
       "oneOf": [
         {
+          "const": "total",
           "description": "The total request across the allocation.",
-          "type": "string",
-          "const": "total"
+          "type": "string"
         },
         {
+          "const": "per_node",
           "description": "The request on an individual allocation node.",
-          "type": "string",
-          "const": "per_node"
+          "type": "string"
         },
         {
+          "const": "total_and_per_node",
           "description": "Both total and per-node requests.",
-          "type": "string",
-          "const": "total_and_per_node"
+          "type": "string"
         },
         {
+          "const": "injected_threads",
           "description": "The injected OpenMP setting compared with a service CPU request.",
-          "type": "string",
-          "const": "injected_threads"
+          "type": "string"
         }
       ]
     },
     "LintFinding": {
       "description": "One stable lint finding emitted by `hpc-compose lint`.",
-      "type": "object",
       "properties": {
         "code": {
           "description": "Stable native rule code (for example `HPC001` or `HPC900`).",
@@ -192,7 +127,6 @@
           ]
         },
         "fix": {
-          "description": "Machine-readable fix `lint --fix` can apply, when available.",
           "anyOf": [
             {
               "$ref": "#/$defs/SuggestedFix"
@@ -200,11 +134,12 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Machine-readable fix `lint --fix` can apply, when available."
         },
         "level": {
-          "description": "Finding severity.",
-          "$ref": "#/$defs/LintLevel"
+          "$ref": "#/$defs/LintLevel",
+          "description": "Finding severity."
         },
         "message": {
           "description": "Human-readable finding message.",
@@ -229,46 +164,46 @@
         "level",
         "code",
         "message"
-      ]
+      ],
+      "type": "object"
     },
     "LintLevel": {
       "description": "Severity for a lint finding.",
       "oneOf": [
         {
+          "const": "warning",
           "description": "Advisory finding that is worth reviewing.",
-          "type": "string",
-          "const": "warning"
+          "type": "string"
         },
         {
+          "const": "error",
           "description": "Finding severe enough to reject a spec.",
-          "type": "string",
-          "const": "error"
+          "type": "string"
         }
       ]
     },
     "ReportSummary": {
       "description": "Count summary for a grouped preflight report.",
-      "type": "object",
       "properties": {
         "actionable_warnings": {
-          "type": "integer",
           "format": "uint",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "blockers": {
-          "type": "integer",
           "format": "uint",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "contextual_warnings": {
-          "type": "integer",
           "format": "uint",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "passed_checks": {
-          "type": "integer",
           "format": "uint",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -276,14 +211,14 @@
         "actionable_warnings",
         "contextual_warnings",
         "passed_checks"
-      ]
+      ],
+      "type": "object"
     },
     "SuggestedFix": {
       "description": "A machine-readable remediation that `lint --fix` can apply to the source\ncompose file.\n\nOnly findings whose fix is deterministic and semantics-preserving carry a\n[`SuggestedFix`]; everything else stays advisory.",
       "oneOf": [
         {
           "description": "Rewrite a `depends_on` edge so its condition is explicit instead of\nrelying on the implicit `service_started` default.",
-          "type": "object",
           "properties": {
             "condition": {
               "description": "Condition to write into the source file.",
@@ -294,8 +229,8 @@
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "depends_on_condition"
+              "const": "depends_on_condition",
+              "type": "string"
             },
             "service": {
               "description": "Service that owns the `depends_on` block.",
@@ -307,9 +242,75 @@
             "service",
             "dependency",
             "condition"
-          ]
+          ],
+          "type": "object"
         }
       ]
     }
-  }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/doctor.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`doctor` grouped environment diagnostics (`--format json`).",
+  "properties": {
+    "actionable_warnings": {
+      "items": {
+        "$ref": "#/$defs/Item"
+      },
+      "type": "array"
+    },
+    "blockers": {
+      "items": {
+        "$ref": "#/$defs/Item"
+      },
+      "type": "array"
+    },
+    "contextual_warnings": {
+      "items": {
+        "$ref": "#/$defs/Item"
+      },
+      "type": "array"
+    },
+    "limitation_details": {
+      "items": {
+        "$ref": "#/$defs/AnalysisLimitation"
+      },
+      "type": "array"
+    },
+    "limitations": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "passed_checks": {
+      "items": {
+        "$ref": "#/$defs/Item"
+      },
+      "type": "array"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "static_findings": {
+      "items": {
+        "$ref": "#/$defs/LintFinding"
+      },
+      "type": "array"
+    },
+    "summary": {
+      "$ref": "#/$defs/ReportSummary"
+    }
+  },
+  "required": [
+    "schema_version",
+    "summary",
+    "blockers",
+    "actionable_warnings",
+    "contextual_warnings",
+    "passed_checks"
+  ],
+  "title": "DoctorOutput",
+  "type": "object"
 }

@@ -1,35 +1,216 @@
 {
+  "$defs": {
+    "MpiImplementation": {
+      "description": "MPI implementation family used by a service image or host bind path.",
+      "oneOf": [
+        {
+          "const": "openmpi",
+          "description": "Open MPI.",
+          "type": "string"
+        },
+        {
+          "const": "mpich",
+          "description": "MPICH.",
+          "type": "string"
+        },
+        {
+          "const": "intel_mpi",
+          "description": "Intel MPI.",
+          "type": "string"
+        },
+        {
+          "const": "mvapich2",
+          "description": "MVAPICH2.",
+          "type": "string"
+        },
+        {
+          "const": "cray_mpi",
+          "description": "Cray MPI.",
+          "type": "string"
+        },
+        {
+          "const": "hpe_mpi",
+          "description": "HPE MPI.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "Implementation is intentionally unspecified.",
+          "type": "string"
+        }
+      ]
+    },
+    "MpiInstallationProfile": {
+      "additionalProperties": false,
+      "description": "Best-effort MPI installation snapshot discovered from the login-node environment.",
+      "properties": {
+        "bin_dir": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bind_paths": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "implementation": {
+          "$ref": "#/$defs/MpiImplementation",
+          "default": "unknown"
+        },
+        "lib_dir": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mpi_types": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        },
+        "pmi_library": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "MpiSmokeSubmitResult": {
+      "properties": {
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/SmokeCheckRecord"
+          },
+          "type": "array"
+        },
+        "service_log": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stderr": {
+          "type": "string"
+        },
+        "stdout": {
+          "type": "string"
+        },
+        "success": {
+          "type": "boolean"
+        },
+        "timed_out": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "success",
+        "stdout",
+        "stderr",
+        "checks",
+        "timed_out"
+      ],
+      "type": "object"
+    },
+    "SmokeCheckRecord": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/SmokeCheckStatus"
+        },
+        "stderr": {
+          "type": "string"
+        },
+        "stdout": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "status",
+        "reason",
+        "stdout",
+        "stderr"
+      ],
+      "type": "object"
+    },
+    "SmokeCheckStatus": {
+      "enum": [
+        "passed",
+        "failed",
+        "skipped"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/doctor-mpi-smoke.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "MpiSmokeJsonOutput",
-  "type": "object",
   "properties": {
     "advertised_mpi_types": {
-      "type": "array",
       "items": {
         "type": "string"
-      }
+      },
+      "type": "array"
     },
     "discovered_mpi_installations": {
-      "type": "array",
       "items": {
         "$ref": "#/$defs/MpiInstallationProfile"
-      }
+      },
+      "type": "array"
     },
     "expected_ranks": {
-      "type": "integer",
       "format": "uint32",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "host_mpi_bind_paths": {
-      "type": "array",
       "items": {
         "type": "string"
-      }
+      },
+      "type": "array"
     },
     "host_mpi_env": {
-      "type": "array",
       "items": {
-        "type": "array",
         "maxItems": 2,
         "minItems": 2,
         "prefixItems": [
@@ -39,14 +220,16 @@
           {
             "type": "string"
           }
-        ]
-      }
+        ],
+        "type": "array"
+      },
+      "type": "array"
     },
     "profile_warnings": {
-      "type": "array",
       "items": {
         "type": "string"
-      }
+      },
+      "type": "array"
     },
     "rendered_srun": {
       "type": "string"
@@ -65,9 +248,9 @@
       ]
     },
     "schema_version": {
-      "type": "integer",
       "format": "uint32",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "script": {
       "type": [
@@ -113,188 +296,6 @@
     "rendered_srun",
     "submitted"
   ],
-  "$defs": {
-    "MpiImplementation": {
-      "description": "MPI implementation family used by a service image or host bind path.",
-      "oneOf": [
-        {
-          "description": "Open MPI.",
-          "type": "string",
-          "const": "openmpi"
-        },
-        {
-          "description": "MPICH.",
-          "type": "string",
-          "const": "mpich"
-        },
-        {
-          "description": "Intel MPI.",
-          "type": "string",
-          "const": "intel_mpi"
-        },
-        {
-          "description": "MVAPICH2.",
-          "type": "string",
-          "const": "mvapich2"
-        },
-        {
-          "description": "Cray MPI.",
-          "type": "string",
-          "const": "cray_mpi"
-        },
-        {
-          "description": "HPE MPI.",
-          "type": "string",
-          "const": "hpe_mpi"
-        },
-        {
-          "description": "Implementation is intentionally unspecified.",
-          "type": "string",
-          "const": "unknown"
-        }
-      ]
-    },
-    "MpiInstallationProfile": {
-      "description": "Best-effort MPI installation snapshot discovered from the login-node environment.",
-      "type": "object",
-      "properties": {
-        "bin_dir": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "bind_paths": {
-          "type": "array",
-          "default": [],
-          "items": {
-            "type": "string"
-          }
-        },
-        "env": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "string"
-          },
-          "default": {}
-        },
-        "implementation": {
-          "$ref": "#/$defs/MpiImplementation",
-          "default": "unknown"
-        },
-        "lib_dir": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "mpi_types": {
-          "type": "array",
-          "default": [],
-          "items": {
-            "type": "string"
-          }
-        },
-        "name": {
-          "type": "string",
-          "default": ""
-        },
-        "pmi_library": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "version": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        }
-      },
-      "additionalProperties": false
-    },
-    "MpiSmokeSubmitResult": {
-      "type": "object",
-      "properties": {
-        "checks": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/SmokeCheckRecord"
-          }
-        },
-        "service_log": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "status": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "int32"
-        },
-        "stderr": {
-          "type": "string"
-        },
-        "stdout": {
-          "type": "string"
-        },
-        "success": {
-          "type": "boolean"
-        },
-        "timed_out": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "success",
-        "stdout",
-        "stderr",
-        "checks",
-        "timed_out"
-      ]
-    },
-    "SmokeCheckRecord": {
-      "type": "object",
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "reason": {
-          "type": "string"
-        },
-        "status": {
-          "$ref": "#/$defs/SmokeCheckStatus"
-        },
-        "stderr": {
-          "type": "string"
-        },
-        "stdout": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "name",
-        "status",
-        "reason",
-        "stdout",
-        "stderr"
-      ]
-    },
-    "SmokeCheckStatus": {
-      "type": "string",
-      "enum": [
-        "passed",
-        "failed",
-        "skipped"
-      ]
-    }
-  }
+  "title": "MpiSmokeJsonOutput",
+  "type": "object"
 }

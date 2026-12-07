@@ -1910,6 +1910,12 @@ pub enum Commands {
         )]
         job_id: Option<String>,
         #[arg(
+            long,
+            requires = "service",
+            help = "Proceed with shell --service even if the local spec drifted from the submitted job's config snapshot"
+        )]
+        allow_drift: bool,
+        #[arg(
             value_name = "COMMAND",
             num_args = 0..,
             trailing_var_arg = true,

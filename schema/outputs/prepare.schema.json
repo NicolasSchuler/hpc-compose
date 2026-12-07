@@ -1,49 +1,27 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "PrepareOutput",
-  "description": "`spec prepare` image-preparation summary (`--format json`).",
-  "type": "object",
-  "properties": {
-    "schema_version": {
-      "type": "integer",
-      "format": "uint32",
-      "minimum": 0
-    },
-    "services": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/ServicePrepareResult"
-      }
-    }
-  },
-  "required": [
-    "schema_version",
-    "services"
-  ],
   "$defs": {
     "ArtifactAction": {
       "description": "How a runtime artifact was obtained during preparation.",
       "oneOf": [
         {
+          "const": "present",
           "description": "The artifact already existed and was used as-is.",
-          "type": "string",
-          "const": "present"
+          "type": "string"
         },
         {
+          "const": "reused",
           "description": "The artifact existed in cache and was refreshed for tracking purposes.",
-          "type": "string",
-          "const": "reused"
+          "type": "string"
         },
         {
+          "const": "built",
           "description": "The artifact was built or imported during this run.",
-          "type": "string",
-          "const": "built"
+          "type": "string"
         }
       ]
     },
     "ArtifactStatus": {
       "description": "Status for one concrete artifact path produced or reused during prepare.",
-      "type": "object",
       "properties": {
         "action": {
           "$ref": "#/$defs/ArtifactAction"
@@ -61,11 +39,11 @@
       "required": [
         "path",
         "action"
-      ]
+      ],
+      "type": "object"
     },
     "ServicePrepareResult": {
       "description": "Preparation results for one service.",
-      "type": "object",
       "properties": {
         "base_image": {
           "anyOf": [
@@ -87,7 +65,30 @@
       "required": [
         "service_name",
         "runtime_image"
-      ]
+      ],
+      "type": "object"
     }
-  }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/prepare.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`spec prepare` image-preparation summary (`--format json`).",
+  "properties": {
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "services": {
+      "items": {
+        "$ref": "#/$defs/ServicePrepareResult"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "services"
+  ],
+  "title": "PrepareOutput",
+  "type": "object"
 }

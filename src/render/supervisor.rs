@@ -94,6 +94,7 @@ pub(super) fn render_state_file_writer(out: &mut String, features: &ScriptFeatur
 
 pub(super) fn render_runtime_bootstrap(out: &mut String, features: &ScriptFeatures) {
     out.push_str("resolve_allocation_metadata\n");
+    out.push_str("CONTROL_STOP_REQUESTED=0\n");
     out.push_str("CONTROL_STOP_REQUEST_ID=\"\"\n");
     out.push_str("if [[ -n \"${CONTROL_DIR:-}\" ]]; then\n");
     out.push_str("  rm -f \"$CONTROL_DIR/stopped\" 2>/dev/null || true\n");
@@ -434,11 +435,40 @@ pub(super) fn render_service_registry(out: &mut String, features: &ScriptFeature
 }
 
 pub(super) fn render_dependency_wait_helpers(out: &mut String) {
+    out.push_str("handle_control_stop_if_requested() {\n");
+    out.push_str("  if (( ${CONTROL_STOP_REQUESTED:-0} == 1 )); then\n");
+    out.push_str("    local idx\n");
+    out.push_str("    for idx in \"${!SERVICE_PIDS[@]}\"; do\n");
+    out.push_str("      if [[ -n \"${SERVICE_PIDS[idx]:-}\" && -z \"${SERVICE_STOP_REASON[idx]:-}\" ]]; then\n");
+    out.push_str("        SERVICE_STOP_REASON[idx]=\"graceful_stop\"\n");
+    out.push_str("      fi\n");
+    out.push_str("    done\n");
+    out.push_str("    exit 0\n");
+    out.push_str("  fi\n");
+    out.push_str("}\n\n");
+
+    out.push_str("poll_wait_control() {\n");
+    out.push_str("  local target_service=$1\n");
+    out.push_str("  local tracked_pid=$2\n");
+    out.push_str("  process_dev_restart_requests\n");
+    out.push_str("  handle_control_stop_if_requested\n");
+    out.push_str("  local idx=${SERVICE_INDEX_BY_NAME[\"$target_service\"]:-}\n");
+    out.push_str(
+        "  if [[ -n \"$idx\" && \"${SERVICE_PIDS[idx]:-}\" != \"$tracked_pid\" ]]; then\n",
+    );
+    out.push_str("    WAIT_HELPER_RESTARTED=1\n");
+    out.push_str("    return 1\n");
+    out.push_str("  fi\n");
+    out.push_str("  return 0\n");
+    out.push_str("}\n\n");
+
     out.push_str("wait_for_service_started() {\n");
     out.push_str("  local dependency=$1\n");
     out.push_str("  local target=$2\n");
     out.push_str("  local index\n");
     out.push_str("  while true; do\n");
+    out.push_str("    process_dev_restart_requests\n");
+    out.push_str("    handle_control_stop_if_requested\n");
     out.push_str("    index=$(service_index_for \"$dependency\") || return 1\n");
     out.push_str("    local pid=${SERVICE_PIDS[index]:-}\n");
     out.push_str("    if [[ -z \"$pid\" ]]; then\n");
@@ -470,6 +500,8 @@ pub(super) fn render_dependency_wait_helpers(out: &mut String) {
     out.push_str("  local wait_fn=$3\n");
     out.push_str("  local index\n");
     out.push_str("  while true; do\n");
+    out.push_str("    process_dev_restart_requests\n");
+    out.push_str("    handle_control_stop_if_requested\n");
     out.push_str("    index=$(service_index_for \"$dependency\") || return 1\n");
     out.push_str("    wait_for_service_started \"$dependency\" \"$target\" || return 1\n");
     out.push_str("    index=$(service_index_for \"$dependency\") || return 1\n");
@@ -484,6 +516,10 @@ pub(super) fn render_dependency_wait_helpers(out: &mut String) {
     out.push_str("      fi\n");
     out.push_str("      write_state_file\n");
     out.push_str("      return 0\n");
+    out.push_str("    fi\n");
+    out.push_str("    if [[ \"${WAIT_HELPER_RESTARTED:-0}\" == \"1\" ]]; then\n");
+    out.push_str("      WAIT_HELPER_RESTARTED=0\n");
+    out.push_str("      continue\n");
     out.push_str("    fi\n");
     out.push_str("    if [[ \"$WAIT_HELPER_EXITED\" == \"1\" ]]; then\n");
     out.push_str("      local status=$WAIT_HELPER_EXIT_STATUS\n");
@@ -507,6 +543,8 @@ pub(super) fn render_dependency_wait_helpers(out: &mut String) {
     out.push_str("  local target=$2\n");
     out.push_str("  local index\n");
     out.push_str("  while true; do\n");
+    out.push_str("    process_dev_restart_requests\n");
+    out.push_str("    handle_control_stop_if_requested\n");
     out.push_str("    index=$(service_index_for \"$dependency\") || return 1\n");
     out.push_str("    if [[ \"${SERVICE_COMPLETED_SUCCESSFULLY[index]:-0}\" == \"1\" ]]; then\n");
     out.push_str("      return 0\n");
@@ -520,6 +558,19 @@ pub(super) fn render_dependency_wait_helpers(out: &mut String) {
     out.push_str("      fi\n");
     out.push_str("      echo \"Dependency '$dependency' for service '$target' did not complete successfully\" >&2\n");
     out.push_str("      return 1\n");
+    out.push_str("    fi\n");
+    out.push_str("    local restarted=0\n");
+    out.push_str("    while kill -0 \"$pid\" 2>/dev/null; do\n");
+    out.push_str("      process_dev_restart_requests\n");
+    out.push_str("      handle_control_stop_if_requested\n");
+    out.push_str("      if [[ \"${SERVICE_PIDS[index]:-}\" != \"$pid\" ]]; then\n");
+    out.push_str("        restarted=1\n");
+    out.push_str("        break\n");
+    out.push_str("      fi\n");
+    out.push_str("      internal_poll_sleep\n");
+    out.push_str("    done\n");
+    out.push_str("    if (( restarted == 1 )); then\n");
+    out.push_str("      continue\n");
     out.push_str("    fi\n");
     out.push_str("    local status=0\n");
     out.push_str("    wait \"$pid\" || status=$?\n");

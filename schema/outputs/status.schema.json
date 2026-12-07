@@ -1,8 +1,1083 @@
 {
+  "$defs": {
+    "ArrayStatusSnapshot": {
+      "description": "Slurm array task rows observed by `status --array`.",
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "filtered_task_id": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "parent_job_id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rerun_array": {
+          "description": "Indices of tasks that ended without completing, as an `x-slurm.array`\nvalue for rerunning only those tasks.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state_counts": {
+          "additionalProperties": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        "tasks": {
+          "items": {
+            "$ref": "#/$defs/ArrayTaskStatus"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "available",
+        "parent_job_id",
+        "tasks",
+        "state_counts"
+      ],
+      "type": "object"
+    },
+    "ArrayTaskStatus": {
+      "description": "One Slurm array task row.",
+      "properties": {
+        "elapsed": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "elapsed_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "job_id_raw": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/SchedulerSource"
+        },
+        "state": {
+          "type": "string"
+        },
+        "task_id": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "job_id_raw",
+        "state",
+        "source"
+      ],
+      "type": "object"
+    },
+    "BatchLogStatus": {
+      "description": "Presence and freshness information for the top-level batch log.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "present": {
+          "type": "boolean"
+        },
+        "updated_age_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "updated_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "present"
+      ],
+      "type": "object"
+    },
+    "CollectorCoverage": {
+      "description": "Evidence completeness for one node-scoped metrics collector.",
+      "properties": {
+        "degraded": {
+          "default": false,
+          "type": "boolean"
+        },
+        "degraded_ticks": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expected_nodes": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "observed_nodes": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/CollectorCoverageScope",
+          "default": "unknown"
+        }
+      },
+      "type": "object"
+    },
+    "CollectorCoverageScope": {
+      "description": "Node scope covered by one job-local metrics collector.",
+      "enum": [
+        "allocation",
+        "batch_node",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "CollectorCoverageSummary": {
+      "description": "Lightweight collector coverage row exposed by status and analysis reports.",
+      "properties": {
+        "collector": {
+          "type": "string"
+        },
+        "coverage": {
+          "$ref": "#/$defs/CollectorCoverage"
+        }
+      },
+      "required": [
+        "collector",
+        "coverage"
+      ],
+      "type": "object"
+    },
+    "GitProvenance": {
+      "description": "Git state captured at submit time; only populated inside a working tree.",
+      "properties": {
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dirty": {
+          "type": "boolean"
+        },
+        "sha": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha",
+        "dirty"
+      ],
+      "type": "object"
+    },
+    "JobProvenance": {
+      "description": "Provenance pinned into a tracked submission record. Descriptive only.",
+      "properties": {
+        "git": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "image_refs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "source_content_hash": {
+          "description": "Content hash of the working-tree source snapshot captured at submit (the\nCAS key from [`crate::cache::source::stage_source`]). Populated only on\nthe approval-gated submit path; `None` when source was not snapshotted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_version"
+      ],
+      "type": "object"
+    },
+    "PsServiceRow": {
+      "description": "Presence and freshness information for one tracked service log.",
+      "properties": {
+        "assertions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServiceAssertionStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "completed_successfully": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "duration_seconds": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "failure_policy_mode": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finished_at": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "healthy": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "last_exit_code": {
+          "default": null,
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "launch_index": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "launcher_pid": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "log_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_restarts": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_restarts_in_window": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "nodelist": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nodes": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ntasks": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ntasks_per_node": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "placement_mode": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "present": {
+          "type": "boolean"
+        },
+        "readiness_configured": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "ready_at": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "restart_count": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "restart_failures_in_window": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "service_name": {
+          "type": "string"
+        },
+        "started_at": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "step_name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stop_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated_age_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "updated_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "window_seconds": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "service_name",
+        "path",
+        "present"
+      ],
+      "type": "object"
+    },
+    "QueueDiagnostics": {
+      "description": "Optional queue-facing scheduler diagnostics returned only by `status`.",
+      "properties": {
+        "eligible_time": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pending_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start_time": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RequestedWalltime": {
+      "description": "Parsed requested allocation walltime persisted with a tracked record.",
+      "properties": {
+        "original": {
+          "type": "string"
+        },
+        "seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "original",
+        "seconds"
+      ],
+      "type": "object"
+    },
+    "SchedulerSource": {
+      "description": "Source used to determine scheduler state.",
+      "oneOf": [
+        {
+          "const": "squeue",
+          "description": "State came from `squeue`.",
+          "type": "string"
+        },
+        {
+          "const": "sacct",
+          "description": "State came from `sacct`.",
+          "type": "string"
+        },
+        {
+          "const": "local_only",
+          "description": "No scheduler data was available; only local tracking data exists.",
+          "type": "string"
+        }
+      ]
+    },
+    "SchedulerStatus": {
+      "description": "Scheduler state as observed by the tracker.",
+      "properties": {
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "failed": {
+          "type": "boolean"
+        },
+        "source": {
+          "$ref": "#/$defs/SchedulerSource"
+        },
+        "state": {
+          "type": "string"
+        },
+        "terminal": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "state",
+        "source",
+        "terminal",
+        "failed"
+      ],
+      "type": "object"
+    },
+    "ServiceAssertionStatus": {
+      "description": "Post-run assertion result for one tracked service.",
+      "properties": {
+        "artifacts_contain": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "configured": {
+          "type": "boolean"
+        },
+        "duration_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expected_exit_code": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "failures": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "max_duration_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "configured",
+        "failures"
+      ],
+      "type": "object"
+    },
+    "StatusVerificationCheck": {
+      "description": "One verification check result.",
+      "properties": {
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "severity": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "suggestion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "severity",
+        "status",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "StatusVerificationReport": {
+      "description": "Local consistency report for a tracked job status snapshot.",
+      "properties": {
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/StatusVerificationCheck"
+          },
+          "type": "array"
+        },
+        "errors": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "schema_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warnings": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema_version",
+        "ok",
+        "errors",
+        "warnings",
+        "checks"
+      ],
+      "type": "object"
+    },
+    "SubmissionBackend": {
+      "description": "Backend used to execute a tracked submission.",
+      "oneOf": [
+        {
+          "const": "slurm",
+          "description": "The job was submitted to Slurm.",
+          "type": "string"
+        },
+        {
+          "const": "local",
+          "description": "The job was launched locally without Slurm.",
+          "type": "string"
+        }
+      ]
+    },
+    "SubmissionKind": {
+      "description": "High-level submission flow used to create a tracked job.",
+      "oneOf": [
+        {
+          "const": "main",
+          "description": "A normal compose application submission from `up`.",
+          "type": "string"
+        },
+        {
+          "const": "run",
+          "description": "A one-off `run` submission scoped to one service.",
+          "type": "string"
+        },
+        {
+          "const": "notebook",
+          "description": "A tracked interactive notebook server submitted by `notebook`.",
+          "type": "string"
+        }
+      ]
+    },
+    "SubmissionRecord": {
+      "description": "Metadata persisted for a submitted job tracked under `.hpc-compose/`.",
+      "properties": {
+        "artifact_export_dir": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "backend": {
+          "$ref": "#/$defs/SubmissionBackend",
+          "default": "slurm"
+        },
+        "batch_log": {
+          "type": "string"
+        },
+        "batch_log_managed": {
+          "description": "True when `batch_log` is the hpc-compose-owned default path and can be\nremoved by tracked-job cleanup. False for user-pinned `x-slurm.output`.",
+          "type": "boolean"
+        },
+        "cache_dir": {
+          "type": "string"
+        },
+        "cached_artifacts": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "command_override": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "compose_file": {
+          "type": "string"
+        },
+        "config_snapshot_yaml": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SubmissionKind",
+          "default": "main"
+        },
+        "provenance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Best-effort provenance pinned at submit time (tool version, git state,\nper-service image refs). Optional and additive; legacy records load with\n`None`. Descriptive only — capturing it contacts no scheduler."
+        },
+        "requested_walltime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestedWalltime"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "resume_dir": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runtime_root": {
+          "description": "Resolved `x-slurm.runtime_root` override (the parent of `<job_id>/`).\n`None` when the default `<submit_dir>/.hpc-compose` layout is used;\nreaders fall back to that default via `runtime_job_root_for_record`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schema_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "script_path": {
+          "type": "string"
+        },
+        "service_logs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "service_name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slurm_array": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "submit_dir": {
+          "type": "string"
+        },
+        "submitted_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema_version",
+        "job_id",
+        "submitted_at",
+        "compose_file",
+        "submit_dir",
+        "script_path",
+        "cache_dir",
+        "batch_log",
+        "service_logs"
+      ],
+      "type": "object"
+    },
+    "WatchdogAction": {
+      "description": "Advisory idle-resource watchdog action.",
+      "oneOf": [
+        {
+          "const": "warn",
+          "description": "Surface an advisory in status/watch/stats output.",
+          "type": "string"
+        },
+        {
+          "const": "cancel",
+          "description": "Reserved for a future runtime-enforced self-cancel policy.",
+          "type": "string"
+        }
+      ]
+    },
+    "WatchdogClassification": {
+      "description": "Resource state inferred from sustained sampler history.",
+      "enum": [
+        "active",
+        "idle",
+        "resident_idle",
+        "wrapper_stuck",
+        "io_wait_like",
+        "insufficient_window",
+        "no_samples",
+        "missing_compute_signal"
+      ],
+      "type": "string"
+    },
+    "WatchdogObservation": {
+      "description": "One watchdog observation over a sustained history window.",
+      "properties": {
+        "classification": {
+          "$ref": "#/$defs/WatchdogClassification"
+        },
+        "max_compute_pct": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mean_compute_pct": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "memory_resident_pct": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "memory_signal": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "observed_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "resource": {
+          "$ref": "#/$defs/WatchdogResource"
+        },
+        "sample_count": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/WatchdogStatus"
+        },
+        "window_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "resource",
+        "status",
+        "classification",
+        "window_seconds",
+        "observed_seconds",
+        "sample_count",
+        "message"
+      ],
+      "type": "object"
+    },
+    "WatchdogResource": {
+      "description": "Resource classified by the idle-resource watchdog.",
+      "enum": [
+        "gpu",
+        "cpu"
+      ],
+      "type": "string"
+    },
+    "WatchdogSnapshot": {
+      "description": "Advisory watchdog snapshot included in status/stats outputs.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/WatchdogAction"
+        },
+        "confidence_notes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "grace_period_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "message": {
+          "type": "string"
+        },
+        "observations": {
+          "items": {
+            "$ref": "#/$defs/WatchdogObservation"
+          },
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/WatchdogStatus"
+        },
+        "telemetry_coverage": {
+          "items": {
+            "$ref": "#/$defs/CollectorCoverageSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "enabled",
+        "action",
+        "status",
+        "message",
+        "grace_period_seconds",
+        "observations"
+      ],
+      "type": "object"
+    },
+    "WatchdogStatus": {
+      "description": "Status of the advisory idle-resource watchdog.",
+      "enum": [
+        "ok",
+        "warning",
+        "pending",
+        "unavailable"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/status.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "StatusOutput",
   "description": "`status` combined tracked-job status (`--format json`).",
-  "type": "object",
   "properties": {
     "array": {
       "anyOf": [
@@ -15,12 +1090,12 @@
       ]
     },
     "attempt": {
+      "format": "uint32",
+      "minimum": 0,
       "type": [
         "integer",
         "null"
-      ],
-      "format": "uint32",
-      "minimum": 0
+      ]
     },
     "batch_log": {
       "$ref": "#/$defs/BatchLogStatus"
@@ -57,21 +1132,21 @@
       "$ref": "#/$defs/SchedulerStatus"
     },
     "schema_version": {
-      "type": "integer",
       "format": "uint32",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "services": {
-      "type": "array",
       "items": {
         "$ref": "#/$defs/PsServiceRow"
-      }
+      },
+      "type": "array"
     },
     "telemetry_coverage": {
-      "type": "array",
       "items": {
         "$ref": "#/$defs/CollectorCoverageSummary"
-      }
+      },
+      "type": "array"
     },
     "verification": {
       "anyOf": [
@@ -102,1080 +1177,6 @@
     "batch_log",
     "services"
   ],
-  "$defs": {
-    "ArrayStatusSnapshot": {
-      "description": "Slurm array task rows observed by `status --array`.",
-      "type": "object",
-      "properties": {
-        "available": {
-          "type": "boolean"
-        },
-        "filtered_task_id": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
-        },
-        "parent_job_id": {
-          "type": "string"
-        },
-        "reason": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "rerun_array": {
-          "description": "Indices of tasks that ended without completing, as an `x-slurm.array`\nvalue for rerunning only those tasks.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "state_counts": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "integer",
-            "format": "uint",
-            "minimum": 0
-          }
-        },
-        "tasks": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ArrayTaskStatus"
-          }
-        }
-      },
-      "required": [
-        "available",
-        "parent_job_id",
-        "tasks",
-        "state_counts"
-      ]
-    },
-    "ArrayTaskStatus": {
-      "description": "One Slurm array task row.",
-      "type": "object",
-      "properties": {
-        "elapsed": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "elapsed_seconds": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "exit_code": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "job_id_raw": {
-          "type": "string"
-        },
-        "reason": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "source": {
-          "$ref": "#/$defs/SchedulerSource"
-        },
-        "state": {
-          "type": "string"
-        },
-        "task_id": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "job_id_raw",
-        "state",
-        "source"
-      ]
-    },
-    "BatchLogStatus": {
-      "description": "Presence and freshness information for the top-level batch log.",
-      "type": "object",
-      "properties": {
-        "path": {
-          "type": "string"
-        },
-        "present": {
-          "type": "boolean"
-        },
-        "updated_age_seconds": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "updated_at": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "path",
-        "present"
-      ]
-    },
-    "CollectorCoverage": {
-      "description": "Evidence completeness for one node-scoped metrics collector.",
-      "type": "object",
-      "properties": {
-        "degraded": {
-          "type": "boolean",
-          "default": false
-        },
-        "degraded_ticks": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "expected_nodes": {
-          "type": "integer",
-          "format": "uint32",
-          "default": 0,
-          "minimum": 0
-        },
-        "observed_nodes": {
-          "type": "integer",
-          "format": "uint32",
-          "default": 0,
-          "minimum": 0
-        },
-        "reason": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "scope": {
-          "$ref": "#/$defs/CollectorCoverageScope",
-          "default": "unknown"
-        }
-      }
-    },
-    "CollectorCoverageScope": {
-      "description": "Node scope covered by one job-local metrics collector.",
-      "type": "string",
-      "enum": [
-        "allocation",
-        "batch_node",
-        "unknown"
-      ]
-    },
-    "CollectorCoverageSummary": {
-      "description": "Lightweight collector coverage row exposed by status and analysis reports.",
-      "type": "object",
-      "properties": {
-        "collector": {
-          "type": "string"
-        },
-        "coverage": {
-          "$ref": "#/$defs/CollectorCoverage"
-        }
-      },
-      "required": [
-        "collector",
-        "coverage"
-      ]
-    },
-    "GitProvenance": {
-      "description": "Git state captured at submit time; only populated inside a working tree.",
-      "type": "object",
-      "properties": {
-        "branch": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "dirty": {
-          "type": "boolean"
-        },
-        "sha": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "sha",
-        "dirty"
-      ]
-    },
-    "JobProvenance": {
-      "description": "Provenance pinned into a tracked submission record. Descriptive only.",
-      "type": "object",
-      "properties": {
-        "git": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/GitProvenance"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "image_refs": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "string"
-          }
-        },
-        "source_content_hash": {
-          "description": "Content hash of the working-tree source snapshot captured at submit (the\nCAS key from [`crate::cache::source::stage_source`]). Populated only on\nthe approval-gated submit path; `None` when source was not snapshotted.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "tool_version": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "tool_version"
-      ]
-    },
-    "PsServiceRow": {
-      "description": "Presence and freshness information for one tracked service log.",
-      "type": "object",
-      "properties": {
-        "assertions": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ServiceAssertionStatus"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "completed_successfully": {
-          "type": [
-            "boolean",
-            "null"
-          ],
-          "default": null
-        },
-        "duration_seconds": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "default": null,
-          "minimum": 0
-        },
-        "failure_policy_mode": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "finished_at": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "default": null,
-          "minimum": 0
-        },
-        "healthy": {
-          "type": [
-            "boolean",
-            "null"
-          ],
-          "default": null
-        },
-        "last_exit_code": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "int32",
-          "default": null
-        },
-        "launch_index": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "default": null,
-          "minimum": 0
-        },
-        "launcher_pid": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "default": null,
-          "minimum": 0
-        },
-        "log_path": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "max_restarts": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "default": null,
-          "minimum": 0
-        },
-        "max_restarts_in_window": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "default": null,
-          "minimum": 0
-        },
-        "nodelist": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "nodes": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "default": null,
-          "minimum": 0
-        },
-        "ntasks": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "default": null,
-          "minimum": 0
-        },
-        "ntasks_per_node": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "default": null,
-          "minimum": 0
-        },
-        "path": {
-          "type": "string"
-        },
-        "placement_mode": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "present": {
-          "type": "boolean"
-        },
-        "readiness_configured": {
-          "type": [
-            "boolean",
-            "null"
-          ],
-          "default": null
-        },
-        "ready_at": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "default": null,
-          "minimum": 0
-        },
-        "restart_count": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "default": null,
-          "minimum": 0
-        },
-        "restart_failures_in_window": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "default": null,
-          "minimum": 0
-        },
-        "service_name": {
-          "type": "string"
-        },
-        "started_at": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "default": null,
-          "minimum": 0
-        },
-        "status": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "step_name": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "stop_reason": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "updated_age_seconds": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "updated_at": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "window_seconds": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "default": null,
-          "minimum": 0
-        }
-      },
-      "required": [
-        "service_name",
-        "path",
-        "present"
-      ]
-    },
-    "QueueDiagnostics": {
-      "description": "Optional queue-facing scheduler diagnostics returned only by `status`.",
-      "type": "object",
-      "properties": {
-        "eligible_time": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "pending_reason": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "start_time": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      }
-    },
-    "RequestedWalltime": {
-      "description": "Parsed requested allocation walltime persisted with a tracked record.",
-      "type": "object",
-      "properties": {
-        "original": {
-          "type": "string"
-        },
-        "seconds": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "original",
-        "seconds"
-      ]
-    },
-    "SchedulerSource": {
-      "description": "Source used to determine scheduler state.",
-      "oneOf": [
-        {
-          "description": "State came from `squeue`.",
-          "type": "string",
-          "const": "squeue"
-        },
-        {
-          "description": "State came from `sacct`.",
-          "type": "string",
-          "const": "sacct"
-        },
-        {
-          "description": "No scheduler data was available; only local tracking data exists.",
-          "type": "string",
-          "const": "local_only"
-        }
-      ]
-    },
-    "SchedulerStatus": {
-      "description": "Scheduler state as observed by the tracker.",
-      "type": "object",
-      "properties": {
-        "detail": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "failed": {
-          "type": "boolean"
-        },
-        "source": {
-          "$ref": "#/$defs/SchedulerSource"
-        },
-        "state": {
-          "type": "string"
-        },
-        "terminal": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "state",
-        "source",
-        "terminal",
-        "failed"
-      ]
-    },
-    "ServiceAssertionStatus": {
-      "description": "Post-run assertion result for one tracked service.",
-      "type": "object",
-      "properties": {
-        "artifacts_contain": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "configured": {
-          "type": "boolean"
-        },
-        "duration_seconds": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "expected_exit_code": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "int32"
-        },
-        "failures": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "max_duration_seconds": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "status": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "configured",
-        "failures"
-      ]
-    },
-    "StatusVerificationCheck": {
-      "description": "One verification check result.",
-      "type": "object",
-      "properties": {
-        "detail": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "id": {
-          "type": "string"
-        },
-        "severity": {
-          "type": "string"
-        },
-        "status": {
-          "type": "string"
-        },
-        "suggestion": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "summary": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "severity",
-        "status",
-        "summary"
-      ]
-    },
-    "StatusVerificationReport": {
-      "description": "Local consistency report for a tracked job status snapshot.",
-      "type": "object",
-      "properties": {
-        "checks": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/StatusVerificationCheck"
-          }
-        },
-        "errors": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "ok": {
-          "type": "boolean"
-        },
-        "schema_version": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "warnings": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "schema_version",
-        "ok",
-        "errors",
-        "warnings",
-        "checks"
-      ]
-    },
-    "SubmissionBackend": {
-      "description": "Backend used to execute a tracked submission.",
-      "oneOf": [
-        {
-          "description": "The job was submitted to Slurm.",
-          "type": "string",
-          "const": "slurm"
-        },
-        {
-          "description": "The job was launched locally without Slurm.",
-          "type": "string",
-          "const": "local"
-        }
-      ]
-    },
-    "SubmissionKind": {
-      "description": "High-level submission flow used to create a tracked job.",
-      "oneOf": [
-        {
-          "description": "A normal compose application submission from `up`.",
-          "type": "string",
-          "const": "main"
-        },
-        {
-          "description": "A one-off `run` submission scoped to one service.",
-          "type": "string",
-          "const": "run"
-        },
-        {
-          "description": "A tracked interactive notebook server submitted by `notebook`.",
-          "type": "string",
-          "const": "notebook"
-        }
-      ]
-    },
-    "SubmissionRecord": {
-      "description": "Metadata persisted for a submitted job tracked under `.hpc-compose/`.",
-      "type": "object",
-      "properties": {
-        "artifact_export_dir": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "backend": {
-          "$ref": "#/$defs/SubmissionBackend",
-          "default": "slurm"
-        },
-        "batch_log": {
-          "type": "string"
-        },
-        "batch_log_managed": {
-          "description": "True when `batch_log` is the hpc-compose-owned default path and can be\nremoved by tracked-job cleanup. False for user-pinned `x-slurm.output`.",
-          "type": "boolean"
-        },
-        "cache_dir": {
-          "type": "string"
-        },
-        "cached_artifacts": {
-          "type": "array",
-          "default": [],
-          "items": {
-            "type": "string"
-          }
-        },
-        "command_override": {
-          "type": [
-            "array",
-            "null"
-          ],
-          "default": null,
-          "items": {
-            "type": "string"
-          }
-        },
-        "compose_file": {
-          "type": "string"
-        },
-        "config_snapshot_yaml": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "job_id": {
-          "type": "string"
-        },
-        "kind": {
-          "$ref": "#/$defs/SubmissionKind",
-          "default": "main"
-        },
-        "provenance": {
-          "description": "Best-effort provenance pinned at submit time (tool version, git state,\nper-service image refs). Optional and additive; legacy records load with\n`None`. Descriptive only — capturing it contacts no scheduler.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JobProvenance"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "requested_walltime": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RequestedWalltime"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "resume_dir": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "runtime_root": {
-          "description": "Resolved `x-slurm.runtime_root` override (the parent of `<job_id>/`).\n`None` when the default `<submit_dir>/.hpc-compose` layout is used;\nreaders fall back to that default via `runtime_job_root_for_record`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "schema_version": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "script_path": {
-          "type": "string"
-        },
-        "service_logs": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "string"
-          }
-        },
-        "service_name": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "slurm_array": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "submit_dir": {
-          "type": "string"
-        },
-        "submitted_at": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "schema_version",
-        "job_id",
-        "submitted_at",
-        "compose_file",
-        "submit_dir",
-        "script_path",
-        "cache_dir",
-        "batch_log",
-        "service_logs"
-      ]
-    },
-    "WatchdogAction": {
-      "description": "Advisory idle-resource watchdog action.",
-      "oneOf": [
-        {
-          "description": "Surface an advisory in status/watch/stats output.",
-          "type": "string",
-          "const": "warn"
-        },
-        {
-          "description": "Reserved for a future runtime-enforced self-cancel policy.",
-          "type": "string",
-          "const": "cancel"
-        }
-      ]
-    },
-    "WatchdogClassification": {
-      "description": "Resource state inferred from sustained sampler history.",
-      "type": "string",
-      "enum": [
-        "active",
-        "idle",
-        "resident_idle",
-        "wrapper_stuck",
-        "io_wait_like",
-        "insufficient_window",
-        "no_samples",
-        "missing_compute_signal"
-      ]
-    },
-    "WatchdogObservation": {
-      "description": "One watchdog observation over a sustained history window.",
-      "type": "object",
-      "properties": {
-        "classification": {
-          "$ref": "#/$defs/WatchdogClassification"
-        },
-        "max_compute_pct": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "format": "double"
-        },
-        "mean_compute_pct": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "format": "double"
-        },
-        "memory_resident_pct": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "format": "double"
-        },
-        "memory_signal": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "message": {
-          "type": "string"
-        },
-        "observed_seconds": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "resource": {
-          "$ref": "#/$defs/WatchdogResource"
-        },
-        "sample_count": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "status": {
-          "$ref": "#/$defs/WatchdogStatus"
-        },
-        "window_seconds": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "resource",
-        "status",
-        "classification",
-        "window_seconds",
-        "observed_seconds",
-        "sample_count",
-        "message"
-      ]
-    },
-    "WatchdogResource": {
-      "description": "Resource classified by the idle-resource watchdog.",
-      "type": "string",
-      "enum": [
-        "gpu",
-        "cpu"
-      ]
-    },
-    "WatchdogSnapshot": {
-      "description": "Advisory watchdog snapshot included in status/stats outputs.",
-      "type": "object",
-      "properties": {
-        "action": {
-          "$ref": "#/$defs/WatchdogAction"
-        },
-        "confidence_notes": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "enabled": {
-          "type": "boolean"
-        },
-        "grace_period_seconds": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "message": {
-          "type": "string"
-        },
-        "observations": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/WatchdogObservation"
-          }
-        },
-        "status": {
-          "$ref": "#/$defs/WatchdogStatus"
-        },
-        "telemetry_coverage": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/CollectorCoverageSummary"
-          }
-        }
-      },
-      "required": [
-        "enabled",
-        "action",
-        "status",
-        "message",
-        "grace_period_seconds",
-        "observations"
-      ]
-    },
-    "WatchdogStatus": {
-      "description": "Status of the advisory idle-resource watchdog.",
-      "type": "string",
-      "enum": [
-        "ok",
-        "warning",
-        "pending",
-        "unavailable"
-      ]
-    }
-  }
+  "title": "StatusOutput",
+  "type": "object"
 }

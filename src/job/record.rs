@@ -1271,6 +1271,22 @@ pub fn runtime_job_root_for_record(record: &SubmissionRecord) -> PathBuf {
     }
 }
 
+/// Returns the active host directory mounted at `/hpc-compose/job` for a
+/// tracked submission.
+///
+/// For resume-enabled jobs whose latest attempt lives under
+/// `<job_root>/attempts/<attempt>`, returns that attempt directory so sibling
+/// steps (such as `shell --service`) observe the exact same `/hpc-compose/job`
+/// mount as the live service. Otherwise returns [`runtime_job_root_for_record`].
+#[must_use]
+pub fn active_job_runtime_dir_for_record(record: &SubmissionRecord) -> PathBuf {
+    let job_root = runtime_job_root_for_record(record);
+    if let Some(attempt_dir) = latest_attempt_dir(&job_root, None) {
+        return attempt_dir;
+    }
+    job_root
+}
+
 /// Returns the tracked runtime state path for a submission record.
 pub fn state_path_for_record(record: &SubmissionRecord) -> PathBuf {
     latest_or_attempt_child(

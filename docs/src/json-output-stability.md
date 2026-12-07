@@ -44,11 +44,20 @@ hpc-compose schema --output status
 hpc-compose schema --output jobs-list
 ```
 
-Passing an unknown name lists the commands that have a published schema. The
-schemas are generated from the same Rust types that produce the output, and a
-test fails the build if a checked-in schema drifts from those types. Use the
-published schema for the selected command; similarly named commands can expose
-different structures.
+Passing an unknown name lists the commands that have a published schema. Each
+output schema carries a canonical `$id` URI under
+`https://nicolasschuler.github.io/hpc-compose/schema/outputs/<command>.schema.json`,
+is generated from the same Rust types that produce the output, and is guarded
+by an automated drift check in CI. Use the published schema for the selected
+command; similarly named commands can expose different structures.
+
+On-disk tracked state (such as `.hpc-compose/jobs/<job-id>.json`, `state.json`,
+`host.json`, and `artifacts/manifest.json`) evolves under additive
+backward-compatible fields independently from CLI output `schema_version`
+envelopes. Persisted records written by older `0.x` releases remain readable by
+newer builds, and `schema/hpc-compose.schema.json` and
+`schema/hpc-compose-settings.schema.json` are both gated against their backing
+Rust structs in CI.
 
 ## A few outputs are intentionally unwrapped
 

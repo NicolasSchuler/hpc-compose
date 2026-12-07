@@ -64,8 +64,10 @@ pub use cleanup::{
 pub(crate) use config_snapshot::effective_config_snapshot_yaml;
 pub use diff::{
     JobDiffChange, JobDiffReport, JobDiffServiceStatus, JobDiffSide, JobMatrixReport, JobMatrixRow,
-    JobMatrixRun, SpecDiffReport, build_job_diff_report, build_job_diff_report_with_archive_mode,
-    build_job_matrix_report, build_job_matrix_report_with_archive_mode, build_spec_diff_report,
+    JobMatrixRun, SpecDiffOptions, SpecDiffReport, build_job_diff_report,
+    build_job_diff_report_with_archive_mode, build_job_matrix_report,
+    build_job_matrix_report_with_archive_mode, build_spec_diff_report,
+    build_spec_diff_report_with_options,
 };
 pub use history::submission_history_advice;
 pub use logs::{
@@ -90,15 +92,15 @@ pub use ps::{
     PsSnapshot, build_ps_snapshot, build_ps_snapshot_from_record, build_ps_snapshot_with_status,
 };
 pub use record::{
-    JobInventoryEntry, JobInventoryScan, build_submission_record,
-    build_submission_record_with_backend, build_submission_record_with_backend_and_options,
-    build_submission_record_with_options, find_submission_record_in_repo, jobs_dir_for,
-    latest_notebook_record_path_for, latest_record_path_for, latest_run_record_path_for,
-    load_submission_record, load_submission_record_from_archive_root,
-    load_submission_record_optional, load_submission_records_from_archive_root, log_dir_for_record,
-    metadata_root_for, persist_submission_record, remove_submission_record,
-    runtime_job_root_for_record, scan_job_inventory, scan_job_records, state_path_for_record,
-    write_submission_record,
+    JobInventoryEntry, JobInventoryScan, active_job_runtime_dir_for_record,
+    build_submission_record, build_submission_record_with_backend,
+    build_submission_record_with_backend_and_options, build_submission_record_with_options,
+    find_submission_record_in_repo, jobs_dir_for, latest_notebook_record_path_for,
+    latest_record_path_for, latest_run_record_path_for, load_submission_record,
+    load_submission_record_from_archive_root, load_submission_record_optional,
+    load_submission_records_from_archive_root, log_dir_for_record, metadata_root_for,
+    persist_submission_record, remove_submission_record, runtime_job_root_for_record,
+    scan_job_inventory, scan_job_records, state_path_for_record, write_submission_record,
 };
 pub use runtime_state::FirstFailure;
 pub use sampler_protocol::load_collector_coverage_summaries;

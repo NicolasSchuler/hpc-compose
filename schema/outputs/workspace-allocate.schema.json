@@ -1,8 +1,7 @@
 {
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/workspace-allocate.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "WorkspaceAllocateOutput",
   "description": "`workspace allocate` JSON output (`--format json`).",
-  "type": "object",
   "properties": {
     "already_allocated": {
       "description": "True when the workspace already existed and `ws_allocate` was skipped.",
@@ -10,12 +9,12 @@
     },
     "duration_days": {
       "description": "Days passed to `ws_allocate`; `None` when it already existed.",
+      "format": "uint32",
+      "minimum": 0,
       "type": [
         "integer",
         "null"
-      ],
-      "format": "uint32",
-      "minimum": 0
+      ]
     },
     "expiry_display": {
       "type": [
@@ -24,20 +23,20 @@
       ]
     },
     "expiry_epoch": {
+      "format": "uint64",
+      "minimum": 0,
       "type": [
         "integer",
         "null"
-      ],
-      "format": "uint64",
-      "minimum": 0
+      ]
     },
     "extensions_remaining": {
+      "format": "uint32",
+      "minimum": 0,
       "type": [
         "integer",
         "null"
-      ],
-      "format": "uint32",
-      "minimum": 0
+      ]
     },
     "name": {
       "type": "string"
@@ -58,9 +57,9 @@
       ]
     },
     "schema_version": {
-      "type": "integer",
       "format": "uint32",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "state_path": {
       "type": "string"
@@ -72,5 +71,7 @@
     "already_allocated",
     "path",
     "state_path"
-  ]
+  ],
+  "title": "WorkspaceAllocateOutput",
+  "type": "object"
 }

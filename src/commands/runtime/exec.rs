@@ -809,6 +809,7 @@ pub(crate) fn shell_service(
     context: ResolvedContext,
     service_name: String,
     job_id: Option<String>,
+    allow_drift: bool,
     command_override: Vec<String>,
     extra_env: Vec<String>,
 ) -> Result<()> {
@@ -821,9 +822,10 @@ pub(crate) fn shell_service(
         );
     }
 
-    let plan = load::load_runtime_plan(
+    let loaded = load::load_submission_inputs(
         load::LoadRequest::from_context(&context).with_path(&record.compose_file),
     )?;
+    let plan = loaded.runtime_plan;
     let Some(service) = plan
         .ordered_services
         .iter()
@@ -844,6 +846,14 @@ pub(crate) fn shell_service(
             )
         );
     };
+
+    check_shell_service_config_drift(
+        &record,
+        &service_name,
+        &loaded.effective_config,
+        &context.secret_values(),
+        allow_drift,
+    )?;
 
     let scheduler_options = SchedulerOptions {
         squeue_bin: context.binaries.squeue.value.clone(),
@@ -879,13 +889,25 @@ pub(crate) fn shell_service(
         .compose_file
         .parent()
         .unwrap_or_else(|| Path::new("."));
-    let job_runtime_host_dir = hpc_compose::job::runtime_job_root_for_record(&record);
+    let job_runtime_host_dir = hpc_compose::job::active_job_runtime_dir_for_record(&record);
+    let scratch_host_dir = plan
+        .slurm
+        .scratch
+        .as_ref()
+        .filter(|_| crate::runtime_plan::service_allows_configured_scratch(service))
+        .map(|scratch| {
+            (
+                Path::new(&scratch.base).join(&record.job_id),
+                scratch.mount.as_str(),
+            )
+        });
+    let cluster_profile = load::load_discovered_cluster_profile(&context)?;
     let render_options = RenderOptions {
         apptainer_bin: context.binaries.apptainer.value.clone(),
         singularity_bin: context.binaries.singularity.value.clone(),
         huggingface_cli_bin: context.huggingface_cli_bin.clone(),
-        cluster_profile: None,
-        runtime_root: None,
+        cluster_profile,
+        runtime_root: record.runtime_root.clone(),
         annotate: false,
     };
     let invocation = build_sibling_shell_step_args(&SiblingShellRequest {
@@ -896,6 +918,11 @@ pub(crate) fn shell_service(
         compose_dir,
         job_runtime_host_dir: &job_runtime_host_dir,
         resume_host_dir: record.resume_dir.as_deref(),
+        scratch_mount: scratch_host_dir
+            .as_ref()
+            .map(|(host, mount)| (host.as_path(), *mount)),
+        attempt: snapshot.attempt,
+        is_resume: snapshot.is_resume == Some(true) || record.resume_dir.is_some(),
         options: &render_options,
         allocation_gpu_requested: plan.slurm.requests_gpu(),
         command: &command_override,
@@ -921,6 +948,90 @@ pub(crate) fn shell_service(
             return Err(crate::exit::ExitCodeError(code).into());
         }
         bail!("srun failed with status {status}");
+    }
+    Ok(())
+}
+
+fn is_structural_shell_drift_path(path: &str, service_name: &str) -> bool {
+    if matches!(path, "x-runtime" | "x-runtime.backend" | "x-slurm.scratch")
+        || path.starts_with("x-slurm.scratch.")
+    {
+        return true;
+    }
+    let service_prefix = format!("services.{service_name}");
+    if path == service_prefix {
+        return true;
+    }
+    let Some(rest) = path.strip_prefix(&format!("{service_prefix}.")) else {
+        return false;
+    };
+    matches!(
+        rest,
+        "image" | "volumes" | "working_dir" | "x-runtime" | "x-enroot"
+    ) || rest.starts_with("volumes[")
+        || rest.starts_with("volumes.")
+        || rest.starts_with("x-runtime.")
+        || rest.starts_with("x-enroot.")
+}
+
+fn check_shell_service_config_drift(
+    record: &hpc_compose::job::SubmissionRecord,
+    service_name: &str,
+    effective_config: &hpc_compose::spec::EffectiveComposeConfig,
+    secret_values: &std::collections::BTreeSet<String>,
+    allow_drift: bool,
+) -> Result<()> {
+    let Some(snapshot_yaml) = record.config_snapshot_yaml.as_deref() else {
+        eprintln!(
+            "note: job {} predates config snapshots; cannot verify local spec drift before launching sibling shell",
+            record.job_id
+        );
+        return Ok(());
+    };
+    let current_yaml = crate::job::effective_config_snapshot_yaml(effective_config, secret_values)?;
+    let report = hpc_compose::job::build_spec_diff_report(
+        &record.job_id,
+        record.submitted_at,
+        &record.compose_file,
+        snapshot_yaml,
+        &current_yaml,
+    )?;
+    if !report.has_changes() {
+        return Ok(());
+    }
+    let structural_paths: Vec<&str> = report
+        .config_changes
+        .iter()
+        .map(|change| change.path.as_str())
+        .filter(|path| is_structural_shell_drift_path(path, service_name))
+        .collect();
+    if !structural_paths.is_empty() {
+        let joined = structural_paths.join(", ");
+        if !allow_drift {
+            return Err(crate::exit::UsageError::new(format!(
+                "local spec drifted from submitted job {} on structural field(s) for service '{service_name}': {joined}; inspect with `hpc-compose diff --against-spec --job-id {}` or pass `--allow-drift` to launch the sibling shell anyway",
+                record.job_id, record.job_id
+            ))
+            .into());
+        }
+        eprintln!(
+            "warning: launching sibling shell with --allow-drift despite structural spec drift from job {} ({joined})",
+            record.job_id
+        );
+        return Ok(());
+    }
+    let other_paths: Vec<&str> = report
+        .config_changes
+        .iter()
+        .map(|change| change.path.as_str())
+        .filter(|path| path.starts_with(&format!("services.{service_name}.")))
+        .collect();
+    if !other_paths.is_empty() {
+        eprintln!(
+            "warning: local spec for service '{service_name}' changed since job {} ({}); sibling shell uses current spec values",
+            record.job_id,
+            other_paths.join(", ")
+        );
     }
     Ok(())
 }

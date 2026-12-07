@@ -1,45 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "MetricsProbeReport",
-  "description": "Top-level report produced by `hpc-compose metrics-probe`.",
-  "type": "object",
-  "properties": {
-    "capabilities": {
-      "$ref": "#/$defs/MetricsProbeCapabilities"
-    },
-    "duration_seconds": {
-      "type": "integer",
-      "format": "uint64",
-      "minimum": 0
-    },
-    "generated_at_unix": {
-      "type": "integer",
-      "format": "uint64",
-      "minimum": 0
-    },
-    "measurements": {
-      "$ref": "#/$defs/MetricsProbeMeasurements"
-    },
-    "recommendation": {
-      "$ref": "#/$defs/MetricsProbeRecommendation"
-    },
-    "schema_version": {
-      "type": "integer",
-      "format": "uint32",
-      "minimum": 0
-    }
-  },
-  "required": [
-    "schema_version",
-    "generated_at_unix",
-    "duration_seconds",
-    "capabilities",
-    "measurements",
-    "recommendation"
-  ],
   "$defs": {
     "MetricsProbeCapabilities": {
-      "type": "object",
       "properties": {
         "nvml": {
           "$ref": "#/$defs/NvmlCapability"
@@ -55,10 +16,10 @@
         "perf_event_open",
         "nvml",
         "tracepoints"
-      ]
+      ],
+      "type": "object"
     },
     "MetricsProbeMeasurements": {
-      "type": "object",
       "properties": {
         "nvidia_smi": {
           "anyOf": [
@@ -90,30 +51,30 @@
             }
           ]
         }
-      }
+      },
+      "type": "object"
     },
     "MetricsProbeRecommendation": {
-      "type": "string",
       "enum": [
         "perf_only",
         "perf_nvml_polling",
         "admin_required_for_ebpf",
         "not_viable"
-      ]
+      ],
+      "type": "string"
     },
     "NvidiaSmiComparison": {
-      "type": "object",
       "properties": {
         "available": {
           "type": "boolean"
         },
         "elapsed_ns": {
+          "format": "uint128",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint128",
-          "minimum": 0
+          ]
         },
         "note": {
           "type": [
@@ -122,30 +83,30 @@
           ]
         },
         "status": {
+          "format": "int32",
           "type": [
             "integer",
             "null"
-          ],
-          "format": "int32"
+          ]
         }
       },
       "required": [
         "available"
-      ]
+      ],
+      "type": "object"
     },
     "NvmlCapability": {
-      "type": "object",
       "properties": {
         "available": {
           "type": "boolean"
         },
         "device_count": {
+          "format": "uint32",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
+          ]
         },
         "library": {
           "type": "string"
@@ -157,49 +118,49 @@
           ]
         },
         "supported_event_mask": {
+          "format": "uint64",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
+          ]
         },
         "supported_event_names": {
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         }
       },
       "required": [
         "available",
         "library",
         "supported_event_names"
-      ]
+      ],
+      "type": "object"
     },
     "NvmlDeviceMeasurement": {
-      "type": "object",
       "properties": {
         "index": {
-          "type": "integer",
           "format": "uint32",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "memory_total_bytes": {
+          "format": "uint64",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
+          ]
         },
         "memory_used_bytes": {
+          "format": "uint64",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
+          ]
         },
         "note": {
           "type": [
@@ -208,68 +169,68 @@
           ]
         },
         "power_draw_mw": {
+          "format": "uint32",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
+          ]
         },
         "process_count": {
+          "format": "uint32",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
+          ]
         },
         "utilization_gpu_percent": {
+          "format": "uint32",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
+          ]
         },
         "utilization_memory_percent": {
+          "format": "uint32",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
+          ]
         }
       },
       "required": [
         "index"
-      ]
+      ],
+      "type": "object"
     },
     "NvmlMeasurement": {
-      "type": "object",
       "properties": {
         "devices": {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/NvmlDeviceMeasurement"
-          }
+          },
+          "type": "array"
         }
       },
       "required": [
         "devices"
-      ]
+      ],
+      "type": "object"
     },
     "PerfEventOpenCapability": {
-      "type": "object",
       "properties": {
         "available": {
           "type": "boolean"
         },
         "errno": {
+          "format": "int32",
           "type": [
             "integer",
             "null"
-          ],
-          "format": "int32"
+          ]
         },
         "errno_name": {
           "type": [
@@ -292,47 +253,47 @@
       },
       "required": [
         "available"
-      ]
+      ],
+      "type": "object"
     },
     "PerfMeasurement": {
-      "type": "object",
       "properties": {
         "cycles": {
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "elapsed_ns": {
-          "type": "integer",
           "format": "uint128",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "instructions": {
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "ipc": {
+          "format": "double",
           "type": [
             "number",
             "null"
-          ],
-          "format": "double"
+          ]
         },
         "time_enabled_ns": {
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "time_running_ns": {
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "workload_iterations": {
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -342,10 +303,10 @@
         "time_enabled_ns",
         "time_running_ns",
         "workload_iterations"
-      ]
+      ],
+      "type": "object"
     },
     "TracepointCapability": {
-      "type": "object",
       "properties": {
         "available_events_readable": {
           "type": "boolean"
@@ -357,10 +318,10 @@
           ]
         },
         "selected_tracepoints": {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/TracepointProbe"
-          }
+          },
+          "type": "array"
         },
         "tracing_root": {
           "type": [
@@ -378,21 +339,21 @@
       "required": [
         "available_events_readable",
         "selected_tracepoints"
-      ]
+      ],
+      "type": "object"
     },
     "TracepointProbe": {
-      "type": "object",
       "properties": {
         "available": {
           "type": "boolean"
         },
         "id": {
+          "format": "uint64",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
+          ]
         },
         "name": {
           "type": "string"
@@ -407,7 +368,47 @@
       "required": [
         "name",
         "available"
-      ]
+      ],
+      "type": "object"
     }
-  }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/metrics-probe.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Top-level report produced by `hpc-compose metrics-probe`.",
+  "properties": {
+    "capabilities": {
+      "$ref": "#/$defs/MetricsProbeCapabilities"
+    },
+    "duration_seconds": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "generated_at_unix": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "measurements": {
+      "$ref": "#/$defs/MetricsProbeMeasurements"
+    },
+    "recommendation": {
+      "$ref": "#/$defs/MetricsProbeRecommendation"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "generated_at_unix",
+    "duration_seconds",
+    "capabilities",
+    "measurements",
+    "recommendation"
+  ],
+  "title": "MetricsProbeReport",
+  "type": "object"
 }

@@ -5200,6 +5200,9 @@ fn build_sibling_shell_step_args_supports_pyxis_apptainer_singularity_and_host()
         compose_dir: Path::new("/proj"),
         job_runtime_host_dir: Path::new("/proj/.hpc-compose/4242"),
         resume_host_dir: Some(Path::new("/shared/resume")),
+        scratch_mount: None,
+        attempt: None,
+        is_resume: true,
         options: &options,
         allocation_gpu_requested: true,
         command: &[],
@@ -5248,8 +5251,11 @@ fn build_sibling_shell_step_args_supports_pyxis_apptainer_singularity_and_host()
         service: &svc,
         runtime: &app_rt,
         compose_dir: Path::new("/proj"),
-        job_runtime_host_dir: Path::new("/proj/.hpc-compose/4242"),
+        job_runtime_host_dir: Path::new("/proj/.hpc-compose/4242/attempts/2"),
         resume_host_dir: None,
+        scratch_mount: Some((Path::new("/scratch/jobs/4242"), "/work")),
+        attempt: Some(2),
+        is_resume: true,
         options: &options,
         allocation_gpu_requested: true,
         command: &cmd,
@@ -5260,6 +5266,26 @@ fn build_sibling_shell_step_args_supports_pyxis_apptainer_singularity_and_host()
     assert!(app.args.contains(&"--nv".to_string()));
     assert!(app.args.contains(&"--pwd".to_string()));
     assert!(app.args.contains(&"/workspace".to_string()));
+    assert!(app.args.iter().any(|a| {
+        a.contains("/proj/.hpc-compose/4242/attempts/2:/hpc-compose/job")
+            && a.contains("/scratch/jobs/4242:/work")
+    }));
+    assert_eq!(
+        app.env.get("HPC_COMPOSE_ATTEMPT").map(String::as_str),
+        Some("2")
+    );
+    assert_eq!(
+        app.env.get("HPC_COMPOSE_IS_RESUME").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        app.env.get("HPC_COMPOSE_SCRATCH_DIR").map(String::as_str),
+        Some("/work")
+    );
+    assert_eq!(
+        app.env.get("HPC_COMPOSE_JOB_DIR").map(String::as_str),
+        Some("/hpc-compose/job")
+    );
     assert!(app.args.ends_with(&cmd));
 
     // 3. Singularity
@@ -5275,6 +5301,9 @@ fn build_sibling_shell_step_args_supports_pyxis_apptainer_singularity_and_host()
         compose_dir: Path::new("/proj"),
         job_runtime_host_dir: Path::new("/proj/.hpc-compose/4242"),
         resume_host_dir: None,
+        scratch_mount: None,
+        attempt: None,
+        is_resume: false,
         options: &options,
         allocation_gpu_requested: false,
         command: &[],
@@ -5296,6 +5325,9 @@ fn build_sibling_shell_step_args_supports_pyxis_apptainer_singularity_and_host()
         compose_dir: Path::new("/proj"),
         job_runtime_host_dir: Path::new("/proj/.hpc-compose/4242"),
         resume_host_dir: None,
+        scratch_mount: None,
+        attempt: None,
+        is_resume: false,
         options: &options,
         allocation_gpu_requested: false,
         command: &cmd,
@@ -5304,4 +5336,96 @@ fn build_sibling_shell_step_args_supports_pyxis_apptainer_singularity_and_host()
     assert!(host.args.contains(&"--chdir=/workspace".to_string()));
     assert!(!host.args.iter().any(|a| a.contains("--container-image")));
     assert!(host.args.ends_with(&cmd));
+}
+
+#[test]
+fn dependency_wait_polls_control_stop_and_restart_requests() {
+    let mut server = runtime_service();
+    server.name = "server".into();
+    server.readiness = Some(ReadinessSpec::Sleep { seconds: 30 });
+
+    let mut worker = runtime_service();
+    worker.name = "worker".into();
+    worker.depends_on = vec![ServiceDependency {
+        name: "server".into(),
+        condition: DependencyCondition::ServiceHealthy,
+        implicit: false,
+    }];
+
+    let plan = RuntimePlan {
+        name: "wait-control".into(),
+        cache_dir: PathBuf::from("/shared/cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![server, worker],
+    };
+    let script = render_script(&plan).expect("render");
+    assert_bash_syntax(&script);
+
+    assert!(script.contains("CONTROL_STOP_REQUESTED=0"));
+    assert!(script.contains("handle_control_stop_if_requested()"));
+    assert!(script.contains("poll_wait_control()"));
+    assert!(script.contains("poll_wait_control \"$name\" \"$pid\" || return 1"));
+    assert!(script.contains("WAIT_HELPER_RESTARTED"));
+
+    // Behavioral bash execution test: graceful stop written while wait_for_service_healthy
+    // is blocked on a 30s sleep readiness probe exits 0 quickly with graceful_stop.
+    let tmp = tempfile::tempdir().expect("tmp");
+    let control_dir = tmp.path().join("control");
+    let restart_dir = control_dir.join("restart");
+    fs::create_dir_all(&restart_dir).expect("control dir");
+
+    let mut harness = String::new();
+    harness.push_str("#!/usr/bin/env bash\nset -euo pipefail\n");
+    harness.push_str(&format!("CONTROL_DIR='{}'\n", control_dir.display()));
+    harness.push_str("CONTROL_STOP_REQUESTED=0\nCONTROL_STOP_REQUEST_ID=\"\"\n");
+    harness
+        .push_str("WAIT_HELPER_EXITED=0\nWAIT_HELPER_EXIT_STATUS=\"\"\nWAIT_HELPER_RESTARTED=0\n");
+    harness.push_str("declare -a SERVICE_PIDS=() SERVICE_HEALTHY=() SERVICE_COMPLETED_SUCCESSFULLY=() SERVICE_LAST_EXIT_CODE=() SERVICE_READY_AT=() SERVICE_FINISHED_AT=() SERVICE_STOP_REASON=() SERVICE_LAUNCH_FNS=()\n");
+    harness.push_str("declare -A SERVICE_INDEX_BY_NAME=([server]=0)\n");
+    harness.push_str("internal_poll_sleep() { sleep 0.05; }\n");
+    harness.push_str("write_state_file() { :; }\n");
+    harness.push_str(
+        "signal_service_step() { kill -\"$2\" \"${SERVICE_PIDS[$1]}\" 2>/dev/null || true; }\n",
+    );
+    harness.push_str("reset_wait_helper_exit_state() { WAIT_HELPER_EXITED=0; WAIT_HELPER_EXIT_STATUS=\"\"; WAIT_HELPER_RESTARTED=0; }\n");
+    harness.push_str("record_wait_helper_exit() { WAIT_HELPER_EXITED=1; WAIT_HELPER_EXIT_STATUS=0; wait \"$1\" || WAIT_HELPER_EXIT_STATUS=$?; }\n");
+    harness.push_str("service_index_for() { printf '%s' \"${SERVICE_INDEX_BY_NAME[$1]}\"; }\n");
+    harness.push_str("handle_service_exit() { return 1; }\n");
+    harness.push_str("launch_server() { sleep 30 & SERVICE_PIDS[0]=$!; }\n");
+    harness.push_str("SERVICE_LAUNCH_FNS[0]=launch_server\n");
+    harness.push_str("cleanup() { local c=$?; for p in \"${SERVICE_PIDS[@]}\"; do [[ -n \"$p\" ]] && kill \"$p\" 2>/dev/null || true; done; printf 'code=%s reason=%s req=%s\\n' \"$c\" \"${SERVICE_STOP_REASON[0]:-}\" \"$CONTROL_STOP_REQUEST_ID\" > \"$CONTROL_DIR/result\"; }\n");
+    harness.push_str("trap cleanup EXIT\n");
+
+    let mut helpers = String::new();
+    super::readiness::render_readiness_helpers(&mut helpers);
+    super::supervisor::render_dependency_wait_helpers(&mut helpers);
+    super::supervisor::render_exit_handler_and_monitor(
+        &mut helpers,
+        &super::features::ScriptFeatures::from_plan(&plan),
+    );
+    harness.push_str(&helpers);
+    harness.push_str("wait_until_server_ready() { wait_for_sleep \"$1\" \"$2\" 30; }\n");
+    harness.push_str("launch_server\n");
+    harness.push_str(
+        "( sleep 0.15; printf 'request_id=stop-wait-1\\n' > \"$CONTROL_DIR/stop.request\" ) &\n",
+    );
+    harness.push_str("wait_for_service_healthy server worker wait_until_server_ready\n");
+
+    let script_path = tmp.path().join("test-wait-control.sh");
+    fs::write(&script_path, harness).expect("write harness");
+    let out = Command::new(bash_executable())
+        .arg(&script_path)
+        .output()
+        .expect("run bash");
+    assert!(
+        out.status.success(),
+        "expected graceful stop during readiness wait to exit 0, stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let result = fs::read_to_string(control_dir.join("result")).expect("read result");
+    assert_eq!(result.trim(), "code=0 reason=graceful_stop req=stop-wait-1");
 }

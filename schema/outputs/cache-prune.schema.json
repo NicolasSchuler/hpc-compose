@@ -1,7 +1,6 @@
 {
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/cache-prune.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "CachePruneReport",
-  "type": "object",
   "properties": {
     "cache_dir": {
       "type": "string"
@@ -14,20 +13,20 @@
       "type": "string"
     },
     "removed_count": {
-      "type": "integer",
       "format": "uint",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "removed_paths": {
-      "type": "array",
       "items": {
         "type": "string"
-      }
+      },
+      "type": "array"
     },
     "schema_version": {
-      "type": "integer",
       "format": "uint32",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     }
   },
   "required": [
@@ -37,5 +36,7 @@
     "dry_run",
     "removed_count",
     "removed_paths"
-  ]
+  ],
+  "title": "CachePruneReport",
+  "type": "object"
 }

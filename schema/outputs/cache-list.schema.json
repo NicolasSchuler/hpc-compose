@@ -1,49 +1,42 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Array_of_CacheEntryManifest",
-  "type": "array",
-  "items": {
-    "$ref": "#/$defs/CacheEntryManifest"
-  },
   "$defs": {
     "CacheEntryKind": {
       "description": "The kind of artifact tracked in the cache manifest.",
       "oneOf": [
         {
+          "const": "base",
           "description": "A base image imported directly from a remote reference.",
-          "type": "string",
-          "const": "base"
+          "type": "string"
         },
         {
+          "const": "prepared",
           "description": "A prepared runtime image derived from a base image.",
-          "type": "string",
-          "const": "prepared"
+          "type": "string"
         },
         {
+          "const": "dataset",
           "description": "A staged dataset materialized into the content-addressed store.",
-          "type": "string",
-          "const": "dataset"
+          "type": "string"
         },
         {
+          "const": "model",
           "description": "A staged model materialized into the content-addressed store.",
-          "type": "string",
-          "const": "model"
+          "type": "string"
         },
         {
+          "const": "source",
           "description": "A content-addressed snapshot of a project's working-tree source.",
-          "type": "string",
-          "const": "source"
+          "type": "string"
         },
         {
+          "const": "unknown",
           "description": "A kind produced by a newer (or older) tool version. Kept so that\n[`scan_cache`] never fails on a manifest it does not recognize and the\nentry still round-trips through deserialize/serialize.",
-          "type": "string",
-          "const": "unknown"
+          "type": "string"
         }
       ]
     },
     "CacheEntryManifest": {
       "description": "Metadata stored next to a cached artifact.",
-      "type": "object",
       "properties": {
         "artifact_path": {
           "type": "string"
@@ -59,9 +52,9 @@
           ]
         },
         "created_at": {
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "force_rebuild_due_to_mounts": {
           "type": "boolean"
@@ -70,27 +63,27 @@
           "$ref": "#/$defs/CacheEntryKind"
         },
         "last_used_at": {
-          "type": "integer",
           "format": "uint64",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "prepare_commands": {
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "prepare_env": {
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "prepare_mounts": {
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "prepare_root": {
           "type": [
@@ -112,10 +105,10 @@
           ]
         },
         "service_names": {
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "source_image": {
           "type": "string"
@@ -144,7 +137,15 @@
         "created_at",
         "last_used_at",
         "tool_version"
-      ]
+      ],
+      "type": "object"
     }
-  }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/cache-list.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "items": {
+    "$ref": "#/$defs/CacheEntryManifest"
+  },
+  "title": "Array_of_CacheEntryManifest",
+  "type": "array"
 }
