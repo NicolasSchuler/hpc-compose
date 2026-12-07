@@ -131,14 +131,29 @@ pub(super) fn check_metrics_collectors(report: &mut Report, plan: &RuntimePlan) 
     for collector in plan.slurm.metrics_collectors() {
         match collector {
             MetricsCollector::Gpu => {
-                check_optional_binary(
-                    report,
-                    "nvidia-smi",
-                    "metrics collector 'gpu' can query nvidia-smi",
-                    "metrics collector 'gpu' requested but 'nvidia-smi' was not found on this node",
-                    "GPU metrics are best-effort. This is expected on some login nodes; verify that compute nodes providing GPUs also provide nvidia-smi if you want runtime GPU telemetry.",
-                    true,
-                );
+                if let Some((found, resolved)) = ["nvidia-smi", "amd-smi", "rocm-smi"]
+                    .into_iter()
+                    .find_map(|bin| find_binary(bin).map(|path| (bin, path)))
+                {
+                    report.items.push(Item {
+                        level: Level::Ok,
+                        contextual: false,
+                        message: format!(
+                            "metrics collector 'gpu' can query {found}: {}",
+                            resolved.display()
+                        ),
+                        remediation: None,
+                    });
+                } else {
+                    report.items.push(Item {
+                        level: Level::Warn,
+                        contextual: true,
+                        message: "metrics collector 'gpu' requested but none of 'nvidia-smi', 'amd-smi', or 'rocm-smi' was found on this node".to_string(),
+                        remediation: Some(
+                            "GPU metrics are best-effort. This is expected on some login nodes; verify that compute nodes providing GPUs also provide nvidia-smi (NVIDIA) or amd-smi/rocm-smi (AMD ROCm) if you want runtime GPU telemetry.".to_string(),
+                        ),
+                    });
+                }
             }
             MetricsCollector::Slurm => {
                 check_optional_binary(

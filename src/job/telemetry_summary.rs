@@ -58,6 +58,18 @@ pub struct RunTelemetrySummary {
     pub idle_gpu_threshold_pct: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_gpu_basis: Option<String>,
+    /// Time-integrated physical-GPU energy across covered sampling intervals (joules).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_energy_joules: Option<f64>,
+    /// Time-integrated physical-GPU energy across covered sampling intervals (watt-hours).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_energy_wh: Option<f64>,
+    /// Time-weighted mean per-device physical GPU power draw across covered intervals (watts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_power_mean_w: Option<f64>,
+    /// Methodology and device/interval basis for `gpu_energy_joules` / `gpu_energy_wh`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_energy_basis: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_wait_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -168,6 +180,8 @@ pub(super) fn build_run_telemetry_summary_bounded(
         &coverage_events,
         DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT,
     );
+    let (gpu_energy_joules, gpu_energy_wh, gpu_power_mean_w, gpu_energy_basis) =
+        compute_gpu_energy(&gpu_rows, &coverage_events);
 
     Some(RunTelemetrySummary {
         observed_seconds: round2(observed_seconds),
@@ -179,6 +193,10 @@ pub(super) fn build_run_telemetry_summary_bounded(
         idle_gpu_seconds,
         idle_gpu_threshold_pct: DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT,
         idle_gpu_basis,
+        gpu_energy_joules,
+        gpu_energy_wh,
+        gpu_power_mean_w,
+        gpu_energy_basis,
         queue_wait_seconds,
         time_to_ready_seconds,
         wall_seconds,
@@ -200,17 +218,75 @@ fn read_jsonl<T: for<'de> Deserialize<'de>>(path: &Path) -> Vec<T> {
         .collect()
 }
 
+fn is_mig_slice_row(row: &GpuDeviceSampleRow) -> bool {
+    row.device_kind.as_deref() == Some("mig")
+}
+
+type MigParentKeySet = std::collections::BTreeSet<(String, String, String)>;
+
+/// Identifies `(timestamp, node, parent_uuid)` physical GPUs whose child MIG
+/// slices supply utilization or memory metrics at the same timestamp, so
+/// aggregate rollups do not double-count parent + MIG slice rows.
+fn mig_covered_parents_with_compute(
+    rows: &[GpuDeviceSampleRow],
+) -> (MigParentKeySet, MigParentKeySet) {
+    let mut util_parents = std::collections::BTreeSet::new();
+    let mut mem_parents = std::collections::BTreeSet::new();
+    for row in rows {
+        if !is_mig_slice_row(row) {
+            continue;
+        }
+        let Some(parent) = row.parent_uuid.as_deref().filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
+        let key = (
+            row.sampled_at.clone(),
+            row.node.clone().unwrap_or_default(),
+            parent.to_string(),
+        );
+        if parse_f64(row.utilization_gpu.as_deref()).is_some_and(f64::is_finite) {
+            util_parents.insert(key.clone());
+        }
+        if parse_u64(row.memory_used_mib.as_deref()).is_some() {
+            mem_parents.insert(key);
+        }
+    }
+    (util_parents, mem_parents)
+}
+
 fn aggregate_gpu_ticks(rows: &[GpuDeviceSampleRow]) -> (Vec<(u64, f64)>, Option<u64>) {
+    let (util_parents, mem_parents) = mig_covered_parents_with_compute(rows);
     let mut by_ts: BTreeMap<u64, Vec<f64>> = BTreeMap::new();
     let mut peak_mem: Option<u64> = None;
     for row in rows {
-        if let Some(mem) = parse_u64(row.memory_used_mib.as_deref()) {
+        let parent_key = (!is_mig_slice_row(row))
+            .then(|| {
+                row.uuid
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|uuid| {
+                        (
+                            row.sampled_at.clone(),
+                            row.node.clone().unwrap_or_default(),
+                            uuid.to_string(),
+                        )
+                    })
+            })
+            .flatten();
+        let skip_mem = parent_key
+            .as_ref()
+            .is_some_and(|key| mem_parents.contains(key));
+        let skip_util = parent_key
+            .as_ref()
+            .is_some_and(|key| util_parents.contains(key));
+        if !skip_mem && let Some(mem) = parse_u64(row.memory_used_mib.as_deref()) {
             peak_mem = Some(peak_mem.map_or(mem, |curr| curr.max(mem)));
         }
         let Some(ts) = parse_rfc3339_utc_unix(&row.sampled_at) else {
             continue;
         };
-        if let Some(util) = parse_f64(row.utilization_gpu.as_deref())
+        if !skip_util
+            && let Some(util) = parse_f64(row.utilization_gpu.as_deref())
             && util.is_finite()
         {
             by_ts.entry(ts).or_default().push(util);
@@ -641,8 +717,19 @@ fn compute_idle_gpu_seconds(
     coverage_events: &[CoverageEvent],
     threshold_pct: f64,
 ) -> (Option<f64>, Option<String>) {
+    let (util_parents, _) = mig_covered_parents_with_compute(gpu_rows);
     let mut by_device: BTreeMap<(String, String), BTreeMap<u64, f64>> = BTreeMap::new();
     for row in gpu_rows {
+        if !is_mig_slice_row(row)
+            && let Some(uuid) = row.uuid.as_deref().filter(|s| !s.trim().is_empty())
+            && util_parents.contains(&(
+                row.sampled_at.clone(),
+                row.node.clone().unwrap_or_default(),
+                uuid.to_string(),
+            ))
+        {
+            continue;
+        }
         let Some(ts) = parse_rfc3339_utc_unix(&row.sampled_at) else {
             continue;
         };
@@ -693,8 +780,99 @@ fn compute_idle_gpu_seconds(
     )
 }
 
+/// Integrates physical-GPU board power (`power_draw_w`) over covered sampling
+/// intervals via the trapezoidal rule (`0.5 * (p0 + p1) * dt_covered`).
+///
+/// MIG slice rows (`device_kind == "mig"`) are explicitly excluded because
+/// board wattage is reported at physical-GPU granularity; skipping slice rows
+/// prevents multiplying board energy by the number of MIG instances.
+fn compute_gpu_energy(
+    gpu_rows: &[GpuDeviceSampleRow],
+    coverage_events: &[CoverageEvent],
+) -> (Option<f64>, Option<f64>, Option<f64>, Option<String>) {
+    let mut by_device: BTreeMap<(String, String), BTreeMap<u64, f64>> = BTreeMap::new();
+    for row in gpu_rows {
+        if is_mig_slice_row(row) {
+            continue;
+        }
+        let Some(ts) = parse_rfc3339_utc_unix(&row.sampled_at) else {
+            continue;
+        };
+        let Some(power_w) =
+            parse_f64(row.power_draw_w.as_deref()).filter(|v| v.is_finite() && *v >= 0.0)
+        else {
+            continue;
+        };
+        let node = row.node.clone().unwrap_or_default();
+        let dev = row
+            .uuid
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| row.index.clone().filter(|s| !s.trim().is_empty()))
+            .unwrap_or_else(|| "0".to_string());
+        by_device
+            .entry((node, dev))
+            .or_default()
+            .insert(ts, power_w);
+    }
+
+    let outages = gpu_outage_intervals(coverage_events);
+    let mut total_joules = 0.0_f64;
+    let mut total_covered_device_seconds = 0.0_f64;
+    let mut interval_count = 0usize;
+    let mut excluded_outage = false;
+    let device_count = by_device.len();
+
+    for samples in by_device.values() {
+        let series: Vec<(u64, f64)> = samples.iter().map(|(&ts, &p)| (ts, p)).collect();
+        for pair in series.windows(2) {
+            let start = pair[0].0;
+            let end = pair[1].0;
+            if end <= start {
+                continue;
+            }
+            let overlap = uncovered_overlap_seconds(start, end, &outages);
+            if overlap > 0 {
+                excluded_outage = true;
+            }
+            let covered = (end - start).saturating_sub(overlap);
+            if covered == 0 {
+                continue;
+            }
+            let covered_f = covered as f64;
+            total_joules += 0.5 * (pair[0].1 + pair[1].1) * covered_f;
+            total_covered_device_seconds += covered_f;
+            interval_count += 1;
+        }
+    }
+
+    if interval_count == 0 || total_covered_device_seconds <= 0.0 {
+        return (None, None, None, None);
+    }
+
+    let wh = total_joules / 3600.0;
+    let mean_w = total_joules / total_covered_device_seconds;
+    let outage_suffix = if excluded_outage {
+        ", outage_excluded"
+    } else {
+        ""
+    };
+    (
+        Some(round2(total_joules)),
+        Some(round4(wh)),
+        Some(round2(mean_w)),
+        Some(format!(
+            "trapezoidal_power_draw_w_covered ({device_count} physical GPU(s), {interval_count} intervals{outage_suffix})"
+        )),
+    )
+}
+
 fn round2(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
+}
+
+fn round4(value: f64) -> f64 {
+    (value * 10_000.0).round() / 10_000.0
 }
 
 #[cfg(test)]
@@ -936,5 +1114,65 @@ mod tests {
         .expect("state");
         let summary = summarize_run_telemetry(&record).expect("summary");
         assert_eq!(summary.queue_wait_seconds, Some(12));
+    }
+
+    #[test]
+    fn telemetry_summary_integrates_trapezoidal_gpu_energy_excludes_outages_and_deduplicates_mig() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let record = sample_record(tmpdir.path(), "9007", 1_765_093_600);
+        let metrics_dir = tmpdir.path().join(".hpc-compose/9007/metrics");
+        fs::create_dir_all(&metrics_dir).expect("metrics dir");
+
+        // Coverage: [0,10] covered, [10,20] outage (observed_nodes=0), [20,30] covered.
+        fs::write(
+            metrics_dir.join("coverage.jsonl"),
+            concat!(
+                "{\"ts\":1765093600,\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}\n",
+                "{\"ts\":1765093610,\"collector\":\"gpu\",\"scope\":\"unknown\",\"expected_nodes\":1,\"observed_nodes\":0,\"degraded\":true,\"reason\":\"sampler_timeout\"}\n",
+                "{\"ts\":1765093620,\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}\n",
+                "{\"ts\":1765093630,\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}\n"
+            ),
+        )
+        .expect("coverage.jsonl");
+
+        // Physical board GPU-0 has power_draw_w 100 -> 200 -> 300 -> 300 W.
+        // Two child MIG slices also emit synthetic power_draw_w that MUST be ignored
+        // so board energy is never multiplied by MIG slice count.
+        // Energy: [0,10] = 0.5*(100+200)*10 = 1500 J; [10,20] excluded (outage);
+        // [20,30] = 0.5*(300+300)*10 = 3000 J => total 4500.0 J (1.25 Wh), mean 225.0 W.
+        fs::write(
+            metrics_dir.join("gpu.jsonl"),
+            concat!(
+                "{\"sampled_at\":\"2025-12-07T07:46:40Z\",\"node\":\"n0\",\"vendor\":\"nvidia\",\"device_kind\":\"physical\",\"uuid\":\"GPU-0\",\"utilization_gpu\":\"99\",\"memory_used_mib\":\"80000\",\"power_draw_w\":\"100.0\"}\n",
+                "{\"sampled_at\":\"2025-12-07T07:46:40Z\",\"node\":\"n0\",\"vendor\":\"nvidia\",\"device_kind\":\"mig\",\"parent_uuid\":\"GPU-0\",\"uuid\":\"MIG-0\",\"utilization_gpu\":\"40\",\"memory_used_mib\":\"10000\",\"power_draw_w\":\"100.0\"}\n",
+                "{\"sampled_at\":\"2025-12-07T07:46:40Z\",\"node\":\"n0\",\"vendor\":\"nvidia\",\"device_kind\":\"mig\",\"parent_uuid\":\"GPU-0\",\"uuid\":\"MIG-1\",\"utilization_gpu\":\"60\",\"memory_used_mib\":\"20000\",\"power_draw_w\":\"100.0\"}\n",
+                "{\"sampled_at\":\"2025-12-07T07:46:50Z\",\"node\":\"n0\",\"vendor\":\"nvidia\",\"device_kind\":\"physical\",\"uuid\":\"GPU-0\",\"utilization_gpu\":\"99\",\"memory_used_mib\":\"80000\",\"power_draw_w\":\"200.0\"}\n",
+                "{\"sampled_at\":\"2025-12-07T07:46:50Z\",\"node\":\"n0\",\"vendor\":\"nvidia\",\"device_kind\":\"mig\",\"parent_uuid\":\"GPU-0\",\"uuid\":\"MIG-0\",\"utilization_gpu\":\"40\",\"memory_used_mib\":\"10000\",\"power_draw_w\":\"200.0\"}\n",
+                "{\"sampled_at\":\"2025-12-07T07:46:50Z\",\"node\":\"n0\",\"vendor\":\"nvidia\",\"device_kind\":\"mig\",\"parent_uuid\":\"GPU-0\",\"uuid\":\"MIG-1\",\"utilization_gpu\":\"60\",\"memory_used_mib\":\"20000\",\"power_draw_w\":\"200.0\"}\n",
+                "{\"sampled_at\":\"2025-12-07T07:47:00Z\",\"node\":\"n0\",\"vendor\":\"nvidia\",\"device_kind\":\"physical\",\"uuid\":\"GPU-0\",\"utilization_gpu\":\"99\",\"memory_used_mib\":\"80000\",\"power_draw_w\":\"300.0\"}\n",
+                "{\"sampled_at\":\"2025-12-07T07:47:00Z\",\"node\":\"n0\",\"vendor\":\"nvidia\",\"device_kind\":\"mig\",\"parent_uuid\":\"GPU-0\",\"uuid\":\"MIG-0\",\"utilization_gpu\":\"40\",\"memory_used_mib\":\"10000\",\"power_draw_w\":\"300.0\"}\n",
+                "{\"sampled_at\":\"2025-12-07T07:47:00Z\",\"node\":\"n0\",\"vendor\":\"nvidia\",\"device_kind\":\"mig\",\"parent_uuid\":\"GPU-0\",\"uuid\":\"MIG-1\",\"utilization_gpu\":\"60\",\"memory_used_mib\":\"20000\",\"power_draw_w\":\"300.0\"}\n",
+                "{\"sampled_at\":\"2025-12-07T07:47:10Z\",\"node\":\"n0\",\"vendor\":\"nvidia\",\"device_kind\":\"physical\",\"uuid\":\"GPU-0\",\"utilization_gpu\":\"99\",\"memory_used_mib\":\"80000\",\"power_draw_w\":\"300.0\"}\n",
+                "{\"sampled_at\":\"2025-12-07T07:47:10Z\",\"node\":\"n0\",\"vendor\":\"nvidia\",\"device_kind\":\"mig\",\"parent_uuid\":\"GPU-0\",\"uuid\":\"MIG-0\",\"utilization_gpu\":\"40\",\"memory_used_mib\":\"10000\",\"power_draw_w\":\"300.0\"}\n",
+                "{\"sampled_at\":\"2025-12-07T07:47:10Z\",\"node\":\"n0\",\"vendor\":\"nvidia\",\"device_kind\":\"mig\",\"parent_uuid\":\"GPU-0\",\"uuid\":\"MIG-1\",\"utilization_gpu\":\"60\",\"memory_used_mib\":\"20000\",\"power_draw_w\":\"300.0\"}\n"
+            ),
+        )
+        .expect("gpu.jsonl");
+
+        let summary = summarize_run_telemetry(&record).expect("summary");
+        assert_eq!(summary.gpu_energy_joules, Some(4500.0));
+        assert_eq!(summary.gpu_energy_wh, Some(1.25));
+        assert_eq!(summary.gpu_power_mean_w, Some(225.0));
+        let basis = summary.gpu_energy_basis.as_deref().unwrap_or_default();
+        assert!(
+            basis.contains("trapezoidal_power_draw_w_covered")
+                && basis.contains("1 physical GPU(s)")
+                && basis.contains("outage_excluded"),
+            "unexpected gpu_energy_basis: {basis}"
+        );
+        // MIG deduplication: parent physical GPU's util/mem are skipped when child MIG slices report them.
+        assert_eq!(summary.peak_gpu_memory_mib, Some(20000));
+        let util = summary.gpu_util_pct.expect("gpu util");
+        assert_eq!(util.mean, Some(50.0));
     }
 }

@@ -490,6 +490,12 @@
             "null"
           ]
         },
+        "device_kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "index": {
           "type": [
             "string",
@@ -514,6 +520,24 @@
             "null"
           ]
         },
+        "mig_ci_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mig_gi_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mig_profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "name": {
           "type": [
             "string",
@@ -521,6 +545,12 @@
           ]
         },
         "node": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent_uuid": {
           "type": [
             "string",
             "null"
@@ -569,6 +599,12 @@
           ]
         },
         "uuid": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vendor": {
           "type": [
             "string",
             "null"
@@ -832,8 +868,26 @@
             "null"
           ]
         },
+        "mig_mode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mig_profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "name": {
           "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vendor": {
           "type": [
             "string",
             "null"
@@ -993,6 +1047,37 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "gpu_energy_basis": {
+          "description": "Methodology and device/interval basis for `gpu_energy_joules` / `gpu_energy_wh`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gpu_energy_joules": {
+          "description": "Time-integrated physical-GPU energy across covered sampling intervals (joules).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_energy_wh": {
+          "description": "Time-integrated physical-GPU energy across covered sampling intervals (watt-hours).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_power_mean_w": {
+          "description": "Time-weighted mean per-device physical GPU power draw across covered intervals (watts).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
           ]
         },
         "gpu_util_pct": {

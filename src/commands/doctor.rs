@@ -1306,6 +1306,10 @@ run_nccl_smoke_check() {{
   echo "hpc-compose NCCL smoke"
   if command -v nvidia-smi >/dev/null 2>&1; then
     nvidia-smi || true
+  elif command -v amd-smi >/dev/null 2>&1; then
+    amd-smi list || true
+  elif command -v rocm-smi >/dev/null 2>&1; then
+    rocm-smi --showid || true
   fi
   if command -v all_reduce_perf >/dev/null 2>&1; then
     all_reduce_perf -b 8 -e 64M -f 2 -g 1
@@ -1998,19 +2002,44 @@ fn pyxis_available(srun_bin: &str) -> bool {
 /// GPU tools are absent on most login nodes by design; their absence is
 /// contextual, never a blocker.
 fn check_gpu(items: &mut Vec<Item>) {
-    match process_probe::capture("nvidia-smi", &["-L"], "nvidia-smi") {
-        Ok(out) if out.status.success() => {
-            let count = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .filter(|l| l.contains("GPU"))
-                .count();
-            items.push(Item::ok(format!("GPU: {count} device(s) detected")));
-        }
-        _ => items.push(Item::contextual(
-            "nvidia-smi not found on this node (none needed on a login node; GPU metrics run on compute nodes)",
-            "To check GPUs, run `nvidia-smi` inside a GPU allocation (for example `srun --gres=gpu:1 nvidia-smi`).",
-        )),
+    if let Ok(out) = process_probe::capture("nvidia-smi", &["-L"], "nvidia-smi")
+        && out.status.success()
+    {
+        let count = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| l.trim_start().starts_with("GPU "))
+            .count();
+        items.push(Item::ok(format!("GPU: {count} NVIDIA device(s) detected")));
+        return;
     }
+    if let Ok(out) = process_probe::capture("amd-smi", &["list"], "amd-smi")
+        && out.status.success()
+    {
+        let count = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| l.trim_start().starts_with("GPU:"))
+            .count();
+        items.push(Item::ok(format!(
+            "GPU: {count} AMD ROCm device(s) detected via amd-smi"
+        )));
+        return;
+    }
+    if let Ok(out) = process_probe::capture("rocm-smi", &["--showid"], "rocm-smi")
+        && out.status.success()
+    {
+        let count = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| l.contains("GPU["))
+            .count();
+        items.push(Item::ok(format!(
+            "GPU: {count} AMD ROCm device(s) detected via rocm-smi"
+        )));
+        return;
+    }
+    items.push(Item::contextual(
+        "no GPU tool (nvidia-smi, amd-smi, rocm-smi) found on this node (none needed on a login node; GPU metrics run on compute nodes)",
+        "To check GPUs, run `nvidia-smi` or `amd-smi`/`rocm-smi` inside a GPU allocation (for example `srun --gres=gpu:1 nvidia-smi`).",
+    ));
 }
 
 /// The cache directory doctor checks: the spec's `x-slurm.cache_dir`, or the

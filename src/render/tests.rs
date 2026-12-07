@@ -3562,7 +3562,10 @@ fn run_metrics_bash(tmpdir: &std::path::Path, driver: &str) -> std::process::Out
         "json_number_or_null() { local v=${1-}; if [[ -z \"$v\" ]]; then printf 'null'; else printf '%s' \"$v\"; fi; }\n",
     );
     script.push_str(
-        "json_string_or_null() { local v=${1-}; if [[ -z \"$v\" ]]; then printf 'null'; else printf '\"%s\"' \"$(json_escape \"$v\")\"; fi; }\n\n",
+        "json_string_or_null() { local v=${1-}; if [[ -z \"$v\" ]]; then printf 'null'; else printf '\"%s\"' \"$(json_escape \"$v\")\"; fi; }\n",
+    );
+    script.push_str(
+        "trim_whitespace() { local v=${1-}; v=${v#\"${v%%[![:space:]]*}\"}; v=${v%\"${v##*[![:space:]]}\"}; printf '%s' \"$v\"; }\n\n",
     );
     render_metrics_helpers(&mut script);
     script.push_str(driver);
@@ -5428,4 +5431,305 @@ fn dependency_wait_polls_control_stop_and_restart_requests() {
     );
     let result = fs::read_to_string(control_dir.join("result")).expect("read result");
     assert_eq!(result.trim(), "code=0 reason=graceful_stop req=stop-wait-1");
+}
+
+#[test]
+fn write_host_facts_emits_allowlisted_amd_rocm_and_nvidia_mig_without_uuids() {
+    // 1. NVIDIA MIG GPU returning [N/A] total memory and Enabled MIG mode is preserved, not dropped.
+    let tmp_mig = tempfile::tempdir().expect("tmp mig");
+    let mig_bin = tmp_mig.path().join("bin");
+    fs::create_dir_all(&mig_bin).expect("mig bin");
+    write_executable(
+        &mig_bin.join("nvidia-smi"),
+        "#!/usr/bin/env bash\necho 'NVIDIA A100-SXM4-80GB, 550.90.07, [N/A], Enabled'\n",
+    );
+    write_executable(
+        &mig_bin.join("srun"),
+        "#!/usr/bin/env bash\nwhile (( $# > 0 )); do case \"$1\" in sh|/bin/sh|bash|/bin/bash) exec \"$@\" ;; *) shift ;; esac; done\nexit 0\n",
+    );
+    let mut svc = runtime_service();
+    svc.execution = ExecutionSpec::Shell("echo ok".into());
+    svc.working_dir = None;
+    let plan = RuntimePlan {
+        name: "mig-host-facts".into(),
+        cache_dir: tmp_mig.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![svc.clone()],
+    };
+    let script = render_script(&plan).expect("render script");
+    assert_bash_syntax(&script);
+    let script_path = tmp_mig.path().join("mig.sbatch");
+    write_executable(&script_path, &script);
+    let out = Command::new(bash_executable())
+        .arg(&script_path)
+        .current_dir(tmp_mig.path())
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                mig_bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .env("SLURM_JOB_ID", "78011")
+        .output()
+        .expect("run mig host facts");
+    assert!(
+        out.status.success(),
+        "mig host facts failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let raw_mig =
+        fs::read_to_string(tmp_mig.path().join(".hpc-compose/78011/host.json")).expect("host.json");
+    let facts_mig: crate::job::HostFacts = serde_json::from_str(&raw_mig).expect("parse mig host");
+    assert_eq!(facts_mig.gpus.len(), 1);
+    assert_eq!(facts_mig.gpus[0].vendor.as_deref(), Some("nvidia"));
+    assert_eq!(facts_mig.gpus[0].memory_total_mib, None);
+    assert_eq!(facts_mig.gpus[0].mig_mode.as_deref(), Some("Enabled"));
+
+    // 2. AMD ROCm fallback (rocm-smi only) emits strictly allowlisted fields with zero serials/UUIDs.
+    let tmp_amd = tempfile::tempdir().expect("tmp amd");
+    let amd_bin = tmp_amd.path().join("bin");
+    fs::create_dir_all(&amd_bin).expect("amd bin");
+    write_executable(
+        &amd_bin.join("rocm-smi"),
+        r#"#!/usr/bin/env bash
+cat <<'JSON'
+{
+  "system": {"Driver version": "6.7.0"},
+  "card0": {
+    "Card Series": "AMD Instinct MI250X",
+    "Unique ID": "0xdeadbeef12345678",
+    "Serial Number": "SN-SECRET-9999",
+    "VRAM Total Memory (B)": "68719476736"
+  }
+}
+JSON
+"#,
+    );
+    write_executable(
+        &amd_bin.join("srun"),
+        "#!/usr/bin/env bash\nwhile (( $# > 0 )); do case \"$1\" in sh|/bin/sh|bash|/bin/bash) exec \"$@\" ;; *) shift ;; esac; done\nexit 0\n",
+    );
+    let amd_script_path = tmp_amd.path().join("amd.sbatch");
+    write_executable(&amd_script_path, &script);
+    let out_amd = Command::new(bash_executable())
+        .arg(&amd_script_path)
+        .current_dir(tmp_amd.path())
+        .env("PATH", format!("{}:/usr/bin:/bin", amd_bin.display()))
+        .env("SLURM_JOB_ID", "78012")
+        .output()
+        .expect("run amd host facts");
+    assert!(
+        out_amd.status.success(),
+        "amd host facts failed: {}",
+        String::from_utf8_lossy(&out_amd.stderr)
+    );
+    let raw_amd =
+        fs::read_to_string(tmp_amd.path().join(".hpc-compose/78012/host.json")).expect("host.json");
+    assert!(
+        !raw_amd.contains("deadbeef") && !raw_amd.contains("SN-SECRET"),
+        "AMD host.json must never leak serial or unique ID: {raw_amd}"
+    );
+    let facts_amd: crate::job::HostFacts = serde_json::from_str(&raw_amd).expect("parse amd host");
+    assert_eq!(facts_amd.gpus.len(), 1);
+    assert_eq!(facts_amd.gpus[0].vendor.as_deref(), Some("amd"));
+    assert_eq!(
+        facts_amd.gpus[0].name.as_deref(),
+        Some("AMD Instinct MI250X")
+    );
+    assert_eq!(facts_amd.gpus[0].driver_version.as_deref(), Some("6.7.0"));
+    assert_eq!(facts_amd.gpus[0].memory_total_mib, Some(65536));
+}
+
+#[test]
+fn gpu_metrics_sampler_supports_nvidia_mig_amd_rocm_and_timeout_degradation() {
+    // 1. NVIDIA MIG enumeration + physical board power row.
+    let tmp = tempfile::tempdir().expect("tmp");
+    let bin = tmp.path().join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    write_executable(
+        &bin.join("nvidia-smi"),
+        r#"#!/usr/bin/env bash
+case "$*" in
+  *"--query-gpu="*)
+    echo "0, GPU-aaaa-0000, NVIDIA A100-SXM4-80GB, [N/A], [N/A], [N/A], [N/A], 42, 185.5, 400.0, Enabled"
+    ;;
+  "-L")
+    echo "GPU 0: NVIDIA A100-SXM4-80GB (UUID: GPU-aaaa-0000)"
+    echo "  MIG 3g.40gb     Device  0: (UUID: MIG-1111-0000)"
+    echo "  MIG 3g.40gb     Device  1: (UUID: MIG-2222-0000)"
+    ;;
+  *"--query-compute-apps="*)
+    echo "MIG-1111-0000, 12345, python, 20480"
+    ;;
+esac
+"#,
+    );
+    let metrics_dir = tmp.path().join("metrics-mig");
+    fs::create_dir_all(&metrics_dir).expect("metrics dir");
+    let driver = format!(
+        r#"
+export PATH="{bin}:$PATH"
+METRICS_DIR="{mdir}"
+METRICS_META_FILE="{mdir}/meta.json"
+GPU_METRICS_FILE="{mdir}/gpu.jsonl"
+GPU_PROCESSES_FILE="{mdir}/gpu_processes.jsonl"
+COVERAGE_METRICS_FILE="{mdir}/coverage.jsonl"
+METRICS_INTERVAL_SECONDS=5
+SAMPLER_PID=100
+GPU_COLLECTOR_ENABLED=1
+GPU_COLLECTOR_AVAILABLE=0
+GPU_COLLECTOR_NOTE=""
+GPU_COLLECTOR_LAST_SAMPLED_AT=""
+GPU_COVERAGE_SCOPE=unknown
+GPU_COVERAGE_EXPECTED_NODES=1
+GPU_COVERAGE_OBSERVED_NODES=0
+GPU_COVERAGE_DEGRADED=0
+GPU_COVERAGE_DEGRADED_TICKS=0
+GPU_COVERAGE_REASON=""
+SLURM_COLLECTOR_ENABLED=0
+SLURM_COLLECTOR_AVAILABLE=0
+SLURM_COLLECTOR_NOTE=""
+SLURM_COLLECTOR_LAST_SAMPLED_AT=""
+CPU_COLLECTOR_ENABLED=0
+CPU_COLLECTOR_AVAILABLE=0
+CPU_COLLECTOR_NOTE=""
+CPU_COLLECTOR_LAST_SAMPLED_AT=""
+CPU_COVERAGE_SCOPE=unknown
+CPU_COVERAGE_EXPECTED_NODES=1
+CPU_COVERAGE_OBSERVED_NODES=0
+CPU_COVERAGE_DEGRADED=0
+CPU_COVERAGE_DEGRADED_TICKS=0
+CPU_COVERAGE_REASON=""
+GPU_WARNING_EMITTED=0
+HPC_COMPOSE_GPU_SAMPLE_NODE=gpu01
+: > "$GPU_METRICS_FILE"
+: > "$GPU_PROCESSES_FILE"
+: > "$COVERAGE_METRICS_FILE"
+sample_gpu_metrics_current_node
+"#,
+        bin = bin.display(),
+        mdir = metrics_dir.display()
+    );
+    let out = run_metrics_bash(tmp.path(), &driver);
+    assert!(
+        out.status.success(),
+        "MIG sampler failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let gpu_lines: Vec<serde_json::Value> = fs::read_to_string(metrics_dir.join("gpu.jsonl"))
+        .expect("gpu.jsonl")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid json row"))
+        .collect();
+    assert_eq!(gpu_lines.len(), 3, "expected 1 physical + 2 MIG rows");
+    assert_eq!(gpu_lines[0]["vendor"], "nvidia");
+    assert_eq!(gpu_lines[0]["device_kind"], "physical");
+    assert_eq!(gpu_lines[0]["power_draw_w"], "185.5");
+    assert_eq!(gpu_lines[0]["utilization_gpu"], serde_json::Value::Null);
+    assert_eq!(gpu_lines[1]["device_kind"], "mig");
+    assert_eq!(gpu_lines[1]["parent_uuid"], "GPU-aaaa-0000");
+    assert_eq!(gpu_lines[1]["mig_profile"], "3g.40gb");
+    assert_eq!(gpu_lines[1]["uuid"], "MIG-1111-0000");
+    assert_eq!(gpu_lines[1]["power_draw_w"], serde_json::Value::Null);
+    assert_eq!(gpu_lines[2]["uuid"], "MIG-2222-0000");
+
+    // 2. AMD ROCm (`rocm-smi`) sampling produces uniform `gpu.jsonl` rows.
+    let tmp_rocm = tempfile::tempdir().expect("tmp rocm");
+    let rocm_bin = tmp_rocm.path().join("bin");
+    fs::create_dir_all(&rocm_bin).expect("rocm bin");
+    write_executable(
+        &rocm_bin.join("rocm-smi"),
+        r#"#!/usr/bin/env bash
+case "$*" in
+  *"--showpids"*)
+    echo '{"card0":{"PID4321":"python3, 1, 4294967296, 0, 0"}}'
+    ;;
+  *)
+    cat <<'JSON'
+{
+  "card0": {
+    "Card Series": "AMD Instinct MI300X",
+    "GPU use (%)": "78",
+    "GPU Memory Allocated (VRAM%)": "50",
+    "VRAM Total Used Memory (B)": "34359738368",
+    "VRAM Total Memory (B)": "68719476736",
+    "Temperature (Sensor edge) (C)": "61.0",
+    "Current Socket Graphics Package Power (W)": "312.5",
+    "Max Graphics Package Power (W)": "750.0"
+  }
+}
+JSON
+    ;;
+esac
+"#,
+    );
+    let mdir_rocm = tmp_rocm.path().join("metrics-rocm");
+    fs::create_dir_all(&mdir_rocm).expect("rocm dir");
+    let driver_rocm = driver
+        .replace(
+            &format!("export PATH=\"{}:$PATH\"", bin.display()),
+            &format!("export PATH=\"{}:/usr/bin:/bin\"", rocm_bin.display()),
+        )
+        .replace(
+            &metrics_dir.display().to_string(),
+            &mdir_rocm.display().to_string(),
+        );
+    let out_rocm = run_metrics_bash(tmp_rocm.path(), &driver_rocm);
+    assert!(
+        out_rocm.status.success(),
+        "rocm-smi sampler failed: {}",
+        String::from_utf8_lossy(&out_rocm.stderr)
+    );
+    let rocm_rows: Vec<serde_json::Value> = fs::read_to_string(mdir_rocm.join("gpu.jsonl"))
+        .expect("rocm gpu.jsonl")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid rocm json"))
+        .collect();
+    assert_eq!(rocm_rows.len(), 1);
+    assert_eq!(rocm_rows[0]["collector"], "rocm-smi");
+    assert_eq!(rocm_rows[0]["vendor"], "amd");
+    assert_eq!(rocm_rows[0]["device_kind"], "physical");
+    assert_eq!(rocm_rows[0]["name"], "AMD Instinct MI300X");
+    assert_eq!(rocm_rows[0]["utilization_gpu"], "78");
+    assert_eq!(rocm_rows[0]["memory_used_mib"], "32768");
+    assert_eq!(rocm_rows[0]["memory_total_mib"], "65536");
+    assert_eq!(rocm_rows[0]["power_draw_w"], "312.5");
+    let rocm_procs = fs::read_to_string(mdir_rocm.join("gpu_processes.jsonl")).expect("rocm procs");
+    assert!(rocm_procs.contains("\"collector\":\"rocm-smi\""));
+    assert!(rocm_procs.contains("\"pid\":\"4321\""));
+
+    // 3. Per-tick timeout (exit 124) records explicit `sampler_timeout` in coverage.jsonl.
+    let tmp_to = tempfile::tempdir().expect("tmp timeout");
+    let to_bin = tmp_to.path().join("bin");
+    fs::create_dir_all(&to_bin).expect("to bin");
+    write_executable(&to_bin.join("timeout"), "#!/usr/bin/env bash\nexit 124\n");
+    write_executable(&to_bin.join("nvidia-smi"), "#!/usr/bin/env bash\nexit 0\n");
+    let mdir_to = tmp_to.path().join("metrics-timeout");
+    fs::create_dir_all(&mdir_to).expect("to dir");
+    let driver_to = driver
+        .replace(
+            &format!("export PATH=\"{}:$PATH\"", bin.display()),
+            &format!("export PATH=\"{}:/usr/bin:/bin\"", to_bin.display()),
+        )
+        .replace(
+            &metrics_dir.display().to_string(),
+            &mdir_to.display().to_string(),
+        );
+    let out_to = run_metrics_bash(tmp_to.path(), &driver_to);
+    assert!(
+        out_to.status.success(),
+        "timeout sampler failed: {}",
+        String::from_utf8_lossy(&out_to.stderr)
+    );
+    let cov = fs::read_to_string(mdir_to.join("coverage.jsonl")).expect("coverage.jsonl");
+    assert!(
+        cov.contains("\"degraded\":true") && cov.contains("\"reason\":\"sampler_timeout\""),
+        "expected sampler_timeout in coverage.jsonl: {cov}"
+    );
 }

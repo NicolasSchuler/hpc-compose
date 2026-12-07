@@ -143,6 +143,18 @@ pub struct GpuDeviceSample {
     pub local_rank: Option<String>,
     pub service: Option<String>,
     pub collector: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_uuid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mig_gi_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mig_ci_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mig_profile: Option<String>,
     pub index: Option<String>,
     pub uuid: Option<String>,
     pub name: Option<String>,
@@ -1140,6 +1152,12 @@ fn gpu_device_from_row(row: GpuDeviceSampleRow) -> GpuDeviceSample {
         local_rank: row.local_rank,
         service: row.service,
         collector: row.collector,
+        vendor: row.vendor,
+        device_kind: row.device_kind,
+        parent_uuid: row.parent_uuid,
+        mig_gi_id: row.mig_gi_id,
+        mig_ci_id: row.mig_ci_id,
+        mig_profile: row.mig_profile,
         index: row.index,
         uuid: row.uuid,
         name: row.name,
@@ -1161,9 +1179,60 @@ fn summarize_gpu_nodes(devices: &[GpuDeviceSample]) -> Vec<GpuNodeSummary> {
     grouped
         .into_iter()
         .map(|(node, devices)| {
-            let gpu_count = devices.len();
+            let mig_parents: BTreeSet<&str> = devices
+                .iter()
+                .filter(|d| d.device_kind.as_deref() == Some("mig"))
+                .filter_map(|d| d.parent_uuid.as_deref().filter(|s| !s.trim().is_empty()))
+                .collect();
+            let mig_parents_with_util: BTreeSet<&str> = devices
+                .iter()
+                .filter(|d| {
+                    d.device_kind.as_deref() == Some("mig")
+                        && parse_u64(d.utilization_gpu.as_deref()).is_some()
+                })
+                .filter_map(|d| d.parent_uuid.as_deref().filter(|s| !s.trim().is_empty()))
+                .collect();
+            let mig_parents_with_mem: BTreeSet<&str> = devices
+                .iter()
+                .filter(|d| {
+                    d.device_kind.as_deref() == Some("mig")
+                        && parse_u64(d.memory_used_mib.as_deref()).is_some()
+                })
+                .filter_map(|d| d.parent_uuid.as_deref().filter(|s| !s.trim().is_empty()))
+                .collect();
+            let mig_parents_with_mem_total: BTreeSet<&str> = devices
+                .iter()
+                .filter(|d| {
+                    d.device_kind.as_deref() == Some("mig")
+                        && parse_u64(d.memory_total_mib.as_deref()).is_some()
+                })
+                .filter_map(|d| d.parent_uuid.as_deref().filter(|s| !s.trim().is_empty()))
+                .collect();
+            let compute_devices: Vec<&GpuDeviceSample> = devices
+                .iter()
+                .copied()
+                .filter(|d| {
+                    !(d.device_kind.as_deref() != Some("mig")
+                        && d.uuid
+                            .as_deref()
+                            .is_some_and(|uuid| mig_parents.contains(uuid)))
+                })
+                .collect();
+            let physical_devices: Vec<&GpuDeviceSample> = devices
+                .iter()
+                .copied()
+                .filter(|d| d.device_kind.as_deref() != Some("mig"))
+                .collect();
+            let gpu_count = compute_devices.len();
             let util_values = devices
                 .iter()
+                .copied()
+                .filter(|d| {
+                    !(d.device_kind.as_deref() != Some("mig")
+                        && d.uuid
+                            .as_deref()
+                            .is_some_and(|uuid| mig_parents_with_util.contains(uuid)))
+                })
                 .filter_map(|device| parse_u64(device.utilization_gpu.as_deref()))
                 .collect::<Vec<_>>();
             let avg_utilization_gpu = (!util_values.is_empty())
@@ -1171,17 +1240,36 @@ fn summarize_gpu_nodes(devices: &[GpuDeviceSample]) -> Vec<GpuNodeSummary> {
             let memory_used_mib = sum_optional_stats(
                 devices
                     .iter()
+                    .copied()
+                    .filter(|d| {
+                        !(d.device_kind.as_deref() != Some("mig")
+                            && d.uuid
+                                .as_deref()
+                                .is_some_and(|uuid| mig_parents_with_mem.contains(uuid)))
+                    })
                     .map(|device| device.memory_used_mib.as_deref()),
             );
             let memory_total_mib = sum_optional_stats(
                 devices
                     .iter()
+                    .copied()
+                    .filter(|d| {
+                        !(d.device_kind.as_deref() != Some("mig")
+                            && d.uuid
+                                .as_deref()
+                                .is_some_and(|uuid| mig_parents_with_mem_total.contains(uuid)))
+                    })
                     .map(|device| device.memory_total_mib.as_deref()),
             );
-            let power_draw_w =
-                sum_optional_f64_stats(devices.iter().map(|device| device.power_draw_w.as_deref()));
+            let power_draw_w = sum_optional_f64_stats(
+                physical_devices
+                    .iter()
+                    .map(|device| device.power_draw_w.as_deref()),
+            );
             let power_limit_w = sum_optional_f64_stats(
-                devices.iter().map(|device| device.power_limit_w.as_deref()),
+                physical_devices
+                    .iter()
+                    .map(|device| device.power_limit_w.as_deref()),
             );
             GpuNodeSummary {
                 node,
@@ -1196,15 +1284,32 @@ fn summarize_gpu_nodes(devices: &[GpuDeviceSample]) -> Vec<GpuNodeSummary> {
         .collect()
 }
 
-/// Counts the distinct GPU devices observed by the nvidia-smi sampler across
-/// every node, summing per-node distinct device identities. Each device is keyed
-/// by its UUID when present, falling back to its index, so repeated sample rows
-/// for the same device are not double-counted. Returns `None` when no devices
-/// were observed. Used to backfill the allocation-derived `StepStats::gpu_count`
-/// on clusters where `sstat` rejects `AllocTRES` (so TRES data is absent).
+/// Counts the distinct GPU compute units observed by the GPU sampler across
+/// every node (counting MIG instances instead of their parent physical GPU when
+/// MIG rows are emitted for that parent). Each device is keyed by its UUID when
+/// present, falling back to its index, so repeated sample rows for the same
+/// device are not double-counted. Returns `None` when no devices were observed.
 fn observed_gpu_device_count(gpu: &GpuSnapshot) -> Option<usize> {
+    let mig_parents: BTreeSet<(Option<String>, String)> = gpu
+        .gpus
+        .iter()
+        .filter(|d| d.device_kind.as_deref() == Some("mig"))
+        .filter_map(|d| {
+            d.parent_uuid
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|parent| (d.node.clone(), parent.trim().to_string()))
+        })
+        .collect();
     let mut per_node: BTreeMap<Option<String>, BTreeSet<String>> = BTreeMap::new();
     for device in &gpu.gpus {
+        if device.device_kind.as_deref() != Some("mig")
+            && device.uuid.as_deref().is_some_and(|uuid| {
+                mig_parents.contains(&(device.node.clone(), uuid.trim().to_string()))
+            })
+        {
+            continue;
+        }
         let identity = device
             .uuid
             .as_deref()
@@ -1593,6 +1698,12 @@ mod tests {
                 local_rank: None,
                 service: None,
                 collector: None,
+                vendor: None,
+                device_kind: None,
+                parent_uuid: None,
+                mig_gi_id: None,
+                mig_ci_id: None,
+                mig_profile: None,
                 index: Some("0".to_string()),
                 uuid: Some(uuid.to_string()),
                 name: None,
@@ -1745,6 +1856,12 @@ mod tests {
                 local_rank: None,
                 service: None,
                 collector: None,
+                vendor: None,
+                device_kind: None,
+                parent_uuid: None,
+                mig_gi_id: None,
+                mig_ci_id: None,
+                mig_profile: None,
                 index: Some(index.to_string()),
                 uuid: uuid.map(str::to_string),
                 name: None,
@@ -1941,5 +2058,73 @@ mod tests {
             .unwrap_or("false");
         let sstat_err = probe_step_stats("123", false_bin).expect_err("sstat failure");
         assert!(sstat_err.to_string().contains("sstat failed for job 123"));
+    }
+
+    #[test]
+    fn summarize_gpu_nodes_deduplicates_mig_slices_and_keeps_power_on_physical_board() {
+        let physical = GpuDeviceSample {
+            node: Some("gpu01".into()),
+            rank: None,
+            local_rank: None,
+            service: None,
+            collector: Some("nvidia-smi".into()),
+            vendor: Some("nvidia".into()),
+            device_kind: Some("physical".into()),
+            parent_uuid: None,
+            mig_gi_id: None,
+            mig_ci_id: None,
+            mig_profile: None,
+            index: Some("0".into()),
+            uuid: Some("GPU-0".into()),
+            name: Some("NVIDIA A100-SXM4-80GB".into()),
+            utilization_gpu: Some("55".into()),
+            utilization_memory: None,
+            memory_used_mib: Some("30000".into()),
+            memory_total_mib: Some("81920".into()),
+            temperature_c: Some("50".into()),
+            power_draw_w: Some("240.0".into()),
+            power_limit_w: Some("400.0".into()),
+        };
+        let mig = |idx: &str, uuid: &str| GpuDeviceSample {
+            node: Some("gpu01".into()),
+            rank: None,
+            local_rank: None,
+            service: None,
+            collector: Some("nvidia-smi".into()),
+            vendor: Some("nvidia".into()),
+            device_kind: Some("mig".into()),
+            parent_uuid: Some("GPU-0".into()),
+            mig_gi_id: None,
+            mig_ci_id: None,
+            mig_profile: Some("3g.40gb".into()),
+            index: Some(idx.into()),
+            uuid: Some(uuid.into()),
+            name: Some("NVIDIA A100-SXM4-80GB (MIG 3g.40gb)".into()),
+            utilization_gpu: None,
+            utilization_memory: None,
+            memory_used_mib: None,
+            memory_total_mib: None,
+            temperature_c: None,
+            power_draw_w: Some("240.0".into()),
+            power_limit_w: Some("400.0".into()),
+        };
+        let devices = vec![physical, mig("0:0", "MIG-0"), mig("0:1", "MIG-1")];
+        let nodes = summarize_gpu_nodes(&devices);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].gpu_count, 2);
+        // Physical power is never multiplied by MIG slices.
+        assert_eq!(nodes[0].power_draw_w, Some(240.0));
+        assert_eq!(nodes[0].power_limit_w, Some(400.0));
+        // When MIG rows carry null compute/memory, physical values are retained rather than dropped.
+        assert_eq!(nodes[0].avg_utilization_gpu, Some(55.0));
+        assert_eq!(nodes[0].memory_used_mib, Some(30000));
+
+        let snap = GpuSnapshot {
+            sampled_at: "2026-04-10T10:00:00Z".into(),
+            nodes,
+            gpus: devices,
+            processes: Vec::new(),
+        };
+        assert_eq!(observed_gpu_device_count(&snap), Some(2));
     }
 }

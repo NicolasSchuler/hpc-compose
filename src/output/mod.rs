@@ -1892,11 +1892,27 @@ fn write_host_facts_summary(
             .iter()
             .map(|gpu| {
                 let name = gpu.name.as_deref().unwrap_or("GPU");
-                match (gpu.memory_total_mib, gpu.driver_version.as_deref()) {
-                    (Some(mib), Some(driver)) => format!("{name} ({mib} MiB, driver {driver})"),
-                    (Some(mib), None) => format!("{name} ({mib} MiB)"),
-                    (None, Some(driver)) => format!("{name} (driver {driver})"),
-                    (None, None) => name.to_string(),
+                let mut meta = Vec::new();
+                if let Some(vendor) = gpu.vendor.as_deref() {
+                    meta.push(vendor.to_string());
+                }
+                if let Some(mib) = gpu.memory_total_mib {
+                    meta.push(format!("{mib} MiB"));
+                }
+                if let Some(driver) = gpu.driver_version.as_deref() {
+                    meta.push(format!("driver {driver}"));
+                }
+                if let Some(mig) = gpu
+                    .mig_mode
+                    .as_deref()
+                    .filter(|m| m.eq_ignore_ascii_case("enabled"))
+                {
+                    meta.push(format!("MIG {mig}"));
+                }
+                if meta.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{name} ({})", meta.join(", "))
                 }
             })
             .collect::<Vec<_>>()
@@ -1971,6 +1987,18 @@ fn write_telemetry_rollup_summary(
                 summary.idle_gpu_threshold_pct
             ),
         ));
+    }
+    if let Some(energy_j) = summary.gpu_energy_joules {
+        let wh = summary
+            .gpu_energy_wh
+            .map(|v| format!(" ({v:.4} Wh"))
+            .unwrap_or_default();
+        let mean_w = summary
+            .gpu_power_mean_w
+            .map(|w| format!(", mean {w:.1} W"))
+            .unwrap_or_default();
+        let close = if wh.is_empty() { "" } else { ")" };
+        pairs.push(("gpu energy", format!("{energy_j:.2} J{wh}{mean_w}{close}")));
     }
     write_kv_block(writer, style, 2, &pairs)
 }

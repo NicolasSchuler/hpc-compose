@@ -672,6 +672,30 @@ fn matrix_metrics_rows(
             })
             .collect(),
     );
+    push_matrix_row_if_any_present(
+        rows,
+        "metrics",
+        "gpu_energy_j",
+        summaries
+            .iter()
+            .map(|s| {
+                s.as_ref()
+                    .and_then(|m| m.gpu_energy_joules.map(|v| format!("{v:.2}")))
+            })
+            .collect(),
+    );
+    push_matrix_row_if_any_present(
+        rows,
+        "metrics",
+        "gpu_energy_wh",
+        summaries
+            .iter()
+            .map(|s| {
+                s.as_ref()
+                    .and_then(|m| m.gpu_energy_wh.map(|v| format!("{v:.4}")))
+            })
+            .collect(),
+    );
 }
 
 /// Outcome rows mirror [`outcome_changes`]: scheduler.state/failed,

@@ -1005,12 +1005,12 @@ fn metrics_collectors_are_reported_as_contextual_warnings() {
     assert_eq!(report.items[0].level, Level::Warn);
     assert_eq!(
         report.items[0].message,
-        "metrics collector 'gpu' requested but 'nvidia-smi' was not found on this node"
+        "metrics collector 'gpu' requested but none of 'nvidia-smi', 'amd-smi', or 'rocm-smi' was found on this node"
     );
     assert_eq!(
         report.items[0].remediation.as_deref(),
         Some(
-            "GPU metrics are best-effort. This is expected on some login nodes; verify that compute nodes providing GPUs also provide nvidia-smi if you want runtime GPU telemetry."
+            "GPU metrics are best-effort. This is expected on some login nodes; verify that compute nodes providing GPUs also provide nvidia-smi (NVIDIA) or amd-smi/rocm-smi (AMD ROCm) if you want runtime GPU telemetry."
         )
     );
     assert_eq!(report.items[1].level, Level::Warn);

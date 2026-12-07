@@ -31,6 +31,18 @@ pub(super) struct GpuDeviceSampleRow {
     pub(super) service: Option<String>,
     #[serde(default)]
     pub(super) collector: Option<String>,
+    #[serde(default)]
+    pub(super) vendor: Option<String>,
+    #[serde(default)]
+    pub(super) device_kind: Option<String>,
+    #[serde(default)]
+    pub(super) parent_uuid: Option<String>,
+    #[serde(default)]
+    pub(super) mig_gi_id: Option<String>,
+    #[serde(default)]
+    pub(super) mig_ci_id: Option<String>,
+    #[serde(default)]
+    pub(super) mig_profile: Option<String>,
     pub(super) index: Option<String>,
     pub(super) uuid: Option<String>,
     pub(super) name: Option<String>,

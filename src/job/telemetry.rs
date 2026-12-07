@@ -181,12 +181,18 @@ pub struct CoverageEvent {
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct HostGpuFact {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub driver_version: Option<String>,
     #[serde(default)]
     pub memory_total_mib: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mig_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mig_profile: Option<String>,
 }
 
 /// Always-on redaction-safe hardware and runtime facts written to `<job>/host.json`.

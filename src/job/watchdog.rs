@@ -329,8 +329,21 @@ fn load_watchdog_history(metrics_dir: &Path) -> WatchdogHistory {
 
     let meta_path = metrics_dir.join("meta.json");
     match read_json::<SamplerMetaFile>(&meta_path) {
-        Ok(meta) => {
+        Ok(mut meta) => {
             history.interval_seconds = Some(meta.interval_seconds);
+            let coverage_path = crate::tracked_paths::coverage_metrics_path(metrics_dir);
+            if let Ok(raw_cov) = fs::read_to_string(&coverage_path) {
+                let events: Vec<super::telemetry::CoverageEvent> = raw_cov
+                    .lines()
+                    .filter_map(|line| {
+                        let trimmed = line.trim();
+                        (!trimmed.is_empty())
+                            .then(|| serde_json::from_str(trimmed).ok())
+                            .flatten()
+                    })
+                    .collect();
+                super::telemetry::reconcile_coverage_with_events(&mut meta.collectors, &events);
+            }
             history.collectors = meta.collectors;
         }
         Err(err) => history.notes.push(format!(
@@ -368,6 +381,7 @@ fn load_gpu_sample_history(metrics_dir: &Path) -> Result<BTreeMap<String, Resour
     }
 
     let raw = fs::read_to_string(&path).context(format!("failed to read {}", path.display()))?;
+    let mut rows = Vec::new();
     for (index, raw_line) in raw.lines().enumerate() {
         let line = raw_line.trim();
         if line.is_empty() {
@@ -378,14 +392,78 @@ fn load_gpu_sample_history(metrics_dir: &Path) -> Result<BTreeMap<String, Resour
             path.display(),
             index + 1
         ))?;
+        rows.push(row);
+    }
+
+    let mig_util_parents: std::collections::BTreeSet<(String, String, String)> = rows
+        .iter()
+        .filter(|row| row.device_kind.as_deref() == Some("mig"))
+        .filter(|row| parse_f64(row.utilization_gpu.as_deref()).is_some())
+        .filter_map(|row| {
+            row.parent_uuid
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|parent| {
+                    (
+                        row.sampled_at.clone(),
+                        row.node.clone().unwrap_or_default(),
+                        parent.to_string(),
+                    )
+                })
+        })
+        .collect();
+    let mig_mem_parents: std::collections::BTreeSet<(String, String, String)> = rows
+        .iter()
+        .filter(|row| row.device_kind.as_deref() == Some("mig"))
+        .filter(|row| {
+            parse_u64(row.memory_used_mib.as_deref()).is_some()
+                && parse_u64(row.memory_total_mib.as_deref()).is_some()
+        })
+        .filter_map(|row| {
+            row.parent_uuid
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|parent| {
+                    (
+                        row.sampled_at.clone(),
+                        row.node.clone().unwrap_or_default(),
+                        parent.to_string(),
+                    )
+                })
+        })
+        .collect();
+
+    for row in rows {
+        let parent_key = (row.device_kind.as_deref() != Some("mig"))
+            .then(|| {
+                row.uuid
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|uuid| {
+                        (
+                            row.sampled_at.clone(),
+                            row.node.clone().unwrap_or_default(),
+                            uuid.to_string(),
+                        )
+                    })
+            })
+            .flatten();
+        let skip_util = parent_key
+            .as_ref()
+            .is_some_and(|key| mig_util_parents.contains(key));
+        let skip_mem = parent_key
+            .as_ref()
+            .is_some_and(|key| mig_mem_parents.contains(key));
         let sample = samples.entry(row.sampled_at).or_default();
-        if let Some(value) = parse_f64(row.utilization_gpu.as_deref()) {
+        if !skip_util && let Some(value) = parse_f64(row.utilization_gpu.as_deref()) {
             sample.compute_values_pct.push(value);
         }
-        if let (Some(used), Some(total)) = (
-            parse_u64(row.memory_used_mib.as_deref()),
-            parse_u64(row.memory_total_mib.as_deref()),
-        ) {
+        if !skip_mem
+            && let (Some(used), Some(total)) = (
+                parse_u64(row.memory_used_mib.as_deref()),
+                parse_u64(row.memory_total_mib.as_deref()),
+            )
+        {
             sample.saw_memory = true;
             sample.memory_used_mib = sample.memory_used_mib.saturating_add(used);
             sample.memory_total_mib = sample.memory_total_mib.saturating_add(total);
