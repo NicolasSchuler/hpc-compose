@@ -224,7 +224,18 @@ pub(crate) fn command_context_args(
     context: &hpc_compose::context::ResolvedContext,
     compose_file: &Path,
 ) -> String {
-    let mut args = file_arg(Some(compose_file));
+    let mut args = if context.compose_files.value.len() > 1
+        && context.compose_files.value.first().map(PathBuf::as_path) == Some(compose_file)
+    {
+        context
+            .compose_files
+            .value
+            .iter()
+            .map(|path| file_arg(Some(path.as_path())))
+            .collect::<String>()
+    } else {
+        file_arg(Some(compose_file))
+    };
     if let Some(settings_file) = context.settings_path.as_deref() {
         args.push_str(&format!(" --settings-file {}", shell_arg(settings_file)));
     }

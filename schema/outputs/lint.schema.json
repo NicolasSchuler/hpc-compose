@@ -215,6 +215,12 @@
     "compose_file": {
       "type": "string"
     },
+    "compose_files": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "error_count": {
       "format": "uint",
       "minimum": 0,

@@ -193,6 +193,11 @@ pub fn build_submission_record_with_backend_and_options(
     options: &SubmissionRecordBuildOptions,
 ) -> Result<SubmissionRecord> {
     let compose_file = absolute_path_cwd(spec_path)?;
+    let overlay_files = options
+        .overlay_files
+        .iter()
+        .map(|path| absolute_path_cwd(path))
+        .collect::<Result<Vec<_>>>()?;
     let submit_dir = absolute_path_cwd(submit_dir)?;
     let script_path = absolute_path_cwd(script_path)?;
     // Persist only an explicit `x-slurm.runtime_root` override (resolved
@@ -236,6 +241,7 @@ pub fn build_submission_record_with_backend_and_options(
         job_id: job_id.to_string(),
         submitted_at: unix_timestamp_now(),
         compose_file,
+        overlay_files,
         submit_dir: submit_dir.clone(),
         script_path,
         cache_dir: plan.cache_dir.clone(),

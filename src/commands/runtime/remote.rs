@@ -366,14 +366,69 @@ pub(crate) fn forwarded_up_flags(options: RemoteUpOptions) -> Result<Vec<String>
     Ok(flags)
 }
 
+/// Computes stage-relative paths for every compose file in `compose_files`
+/// (primary + overlays). Any file outside `project_dir` is rejected with a
+/// usage error because `rsync` only mirrors `project_dir`.
+fn stage_relative_compose_files(
+    compose_files: &[PathBuf],
+    project_dir: &Path,
+) -> Result<Vec<String>> {
+    let mut rels = Vec::with_capacity(compose_files.len());
+    for path in compose_files {
+        let rel = path
+            .strip_prefix(project_dir)
+            .map(|rel| rel.to_string_lossy().to_string())
+            .map_err(|_| {
+                crate::exit::UsageError::new(format!(
+                    "--remote: compose file '{}' is outside staged project '{}'; move overlay files under the project root (or add a repo-root .hpc-compose/settings.toml) so rsync can stage them",
+                    path.display(),
+                    project_dir.display()
+                ))
+            })?;
+        if rel.is_empty() {
+            return Err(crate::exit::UsageError::new(
+                "--remote: compose file path has no file name",
+            )
+            .into());
+        }
+        rels.push(rel);
+    }
+    if rels.is_empty() {
+        return Err(crate::exit::UsageError::new(
+            "--remote: at least one compose file is required",
+        )
+        .into());
+    }
+    Ok(rels)
+}
+
 /// The remote shell command: cd into the staged project, then run `up`. The
-/// user-controlled values (stage, spec path, forwarded settings/profile values)
+/// user-controlled values (stage, spec path(s), forwarded settings/profile values)
 /// are passed through the canonical shell quoter; `cd`, `&&`, and flag names are
 /// fixed safe tokens.
+#[cfg(test)]
 pub(crate) fn build_remote_command(
     remote_bin: &str,
     stage: &str,
     spec_rel: &str,
+    global_flags: &[String],
+    up_flags: &[String],
+) -> String {
+    build_remote_command_many(
+        remote_bin,
+        stage,
+        &[spec_rel.to_string()],
+        global_flags,
+        up_flags,
+    )
+}
+
+/// Multi-file variant of [`build_remote_command`] that forwards every staged
+/// `-f <rel>` compose file in overlay order.
+pub(crate) fn build_remote_command_many(
+    remote_bin: &str,
+    stage: &str,
+    spec_rels: &[String],
     global_flags: &[String],
     up_flags: &[String],
 ) -> String {
@@ -384,11 +439,11 @@ pub(crate) fn build_remote_command(
         shell_quote::quote(remote_bin),
     ];
     parts.extend(global_flags.iter().cloned());
-    parts.extend([
-        "up".to_string(),
-        "-f".to_string(),
-        shell_quote::quote(spec_rel),
-    ]);
+    parts.push("up".to_string());
+    for spec_rel in spec_rels {
+        parts.push("-f".to_string());
+        parts.push(shell_quote::quote(spec_rel));
+    }
     parts.extend(up_flags.iter().cloned());
     parts.join(" ")
 }
@@ -547,9 +602,26 @@ fn is_short_flag_cluster_with(arg: &str, short: char) -> bool {
 /// applies `adjust`, and forwards every other argument — the subcommand name,
 /// `--job-id`, `--format`, `--follow`, … — verbatim, so new flags work without
 /// touching this code.
+#[cfg(test)]
 fn rewrite_followup_args(
     raw: &[String],
     spec_rel: &str,
+    staged_settings_rel: Option<&str>,
+    env_defaults: FollowupEnvDefaults<'_>,
+    adjust: FollowupAdjustments,
+) -> Vec<String> {
+    rewrite_followup_args_many(
+        raw,
+        &[spec_rel.to_string()],
+        staged_settings_rel,
+        env_defaults,
+        adjust,
+    )
+}
+
+fn rewrite_followup_args_many(
+    raw: &[String],
+    spec_rels: &[String],
     staged_settings_rel: Option<&str>,
     env_defaults: FollowupEnvDefaults<'_>,
     adjust: FollowupAdjustments,
@@ -560,8 +632,8 @@ fn rewrite_followup_args(
         Some(index) => (&raw[..index], Some(&raw[index..])),
         None => (raw, None),
     };
-    let mut out: Vec<String> = Vec::with_capacity(raw.len() + 4);
-    let mut saw_file = false;
+    let mut out: Vec<String> = Vec::with_capacity(raw.len() + spec_rels.len() * 2 + 4);
+    let mut emitted_files = false;
     let mut saw_settings = false;
     let mut saw_profile = false;
     let mut saw_yes = false;
@@ -575,16 +647,24 @@ fn rewrite_followup_args(
         }
         if arg == "-f" || arg == "--file" {
             iter.next(); // drop the local path
-            out.push("-f".to_string());
-            out.push(spec_rel.to_string());
-            saw_file = true;
+            if !emitted_files {
+                for spec_rel in spec_rels {
+                    out.push("-f".to_string());
+                    out.push(spec_rel.clone());
+                }
+                emitted_files = true;
+            }
             continue;
         }
         // `--file=PATH`, `-f=PATH`, and the attached short form `-fPATH`.
         if arg.starts_with("--file=") || (arg.starts_with("-f") && !arg.starts_with("--")) {
-            out.push("-f".to_string());
-            out.push(spec_rel.to_string());
-            saw_file = true;
+            if !emitted_files {
+                for spec_rel in spec_rels {
+                    out.push("-f".to_string());
+                    out.push(spec_rel.clone());
+                }
+                emitted_files = true;
+            }
             continue;
         }
         if arg == "--settings-file" || arg.starts_with("--settings-file=") {
@@ -611,10 +691,12 @@ fn rewrite_followup_args(
         saw_yes |= arg == "--yes" || is_short_flag_cluster_with(arg, 'y');
         out.push(arg.clone());
     }
-    if !saw_file {
-        // The user relied on default compose discovery; pin the staged path.
-        out.push("-f".to_string());
-        out.push(spec_rel.to_string());
+    if !emitted_files {
+        // The user relied on default compose discovery or settings compose_files; pin staged paths.
+        for spec_rel in spec_rels {
+            out.push("-f".to_string());
+            out.push(spec_rel.clone());
+        }
     }
     if !saw_profile && let Some(profile) = env_defaults.profile {
         out.push("--profile".to_string());
@@ -672,7 +754,7 @@ pub(crate) fn maybe_remote_followup(
 pub(crate) struct RemoteFollowupTarget {
     bare_host: String,
     host: String,
-    spec_rel: String,
+    spec_rels: Vec<String>,
     staged_settings_rel: Option<String>,
     stage: String,
 }
@@ -689,21 +771,10 @@ impl RemoteFollowupTarget {
             env_user.as_deref(),
         );
         validate_remote_destination(&host)?;
-        let compose_file = context.compose_file.value.clone();
+        let compose_files = context.effective_compose_files();
+        let compose_file = compose_files[0].clone();
         let project_dir = remote_stage_root(context, &compose_file)?;
-        let spec_rel = compose_file
-            .strip_prefix(&project_dir)
-            .map(|rel| rel.to_string_lossy().to_string())
-            .map_err(|_| {
-                anyhow!(
-                    "--remote: compose file '{}' is outside staged project '{}'",
-                    compose_file.display(),
-                    project_dir.display()
-                )
-            })?;
-        if spec_rel.is_empty() {
-            bail!("--remote: compose file path has no file name");
-        }
+        let spec_rels = stage_relative_compose_files(&compose_files, &project_dir)?;
         let staged_settings_rel = context
             .settings_path
             .as_ref()
@@ -724,7 +795,7 @@ impl RemoteFollowupTarget {
         Ok(Self {
             bare_host,
             host,
-            spec_rel,
+            spec_rels,
             staged_settings_rel,
             stage,
         })
@@ -743,7 +814,7 @@ impl RemoteFollowupTarget {
     }
 
     pub(crate) fn spec_rel(&self) -> &str {
-        &self.spec_rel
+        &self.spec_rels[0]
     }
 
     pub(crate) fn stage(&self) -> &str {
@@ -1049,7 +1120,7 @@ pub(crate) fn remote_followup_to(
     let RemoteFollowupTarget {
         bare_host,
         host,
-        spec_rel,
+        spec_rels,
         staged_settings_rel,
         stage,
     } = target;
@@ -1086,9 +1157,9 @@ pub(crate) fn remote_followup_to(
         shell_quote::quote(&remote_bin),
     ];
     parts.extend(
-        rewrite_followup_args(
+        rewrite_followup_args_many(
             &raw,
-            spec_rel,
+            spec_rels,
             staged_settings_rel.as_deref(),
             env_defaults,
             adjust,
@@ -1337,11 +1408,12 @@ fn remote_deletion_details(host: &str, stage: &str, deletions: &[String]) -> Vec
 /// sync without knowing which remote results to protect.
 fn remote_protect_filters(
     context: &ResolvedContext,
-    compose_file: &Path,
+    compose_files: &[PathBuf],
     project_dir: &Path,
 ) -> Result<Vec<String>> {
-    let spec = hpc_compose::spec::ComposeSpec::load_with_interpolation_vars(
-        compose_file,
+    let compose_file = &compose_files[0];
+    let spec = hpc_compose::spec::ComposeSpec::load_many_with_interpolation_vars(
+        compose_files,
         &context.interpolation_vars,
     )
     .with_context(|| {
@@ -1919,8 +1991,18 @@ fn volume_source_escapes_stage(source: &str, base: &Path, project_dir: &Path) ->
 /// Warns when any service bind-mount uses a relative source that escapes the
 /// staged project dir. Advisory only: a spec-load failure is ignored here because
 /// the login-node delegation performs the authoritative validation.
-fn warn_volumes_outside_stage(compose_file: &Path, project_dir: &Path) {
-    let Ok(spec) = hpc_compose::spec::ComposeSpec::load(compose_file) else {
+fn warn_volumes_outside_stage(
+    compose_files: &[PathBuf],
+    interpolation_vars: &std::collections::BTreeMap<String, String>,
+    project_dir: &Path,
+) {
+    let Some(compose_file) = compose_files.first() else {
+        return;
+    };
+    let Ok(spec) = hpc_compose::spec::ComposeSpec::load_many_with_interpolation_vars(
+        compose_files,
+        interpolation_vars,
+    ) else {
         return;
     };
     let base = compose_file.parent().unwrap_or(project_dir);
@@ -2005,7 +2087,8 @@ pub(crate) fn remote_up(
         env_user.as_deref(),
     );
     validate_remote_destination(&host)?;
-    let compose_file = context.compose_file.value.clone();
+    let compose_files = context.effective_compose_files();
+    let compose_file = compose_files[0].clone();
     let project_dir = remote_stage_root(context, &compose_file)?;
     // Warn when only a compose subdir is staged: without a repo-root
     // .hpc-compose/settings.toml the source tree above the compose file is hidden
@@ -2024,21 +2107,8 @@ pub(crate) fn remote_up(
             );
         }
     }
-    warn_volumes_outside_stage(&compose_file, &project_dir);
-    let spec_rel = compose_file
-        .strip_prefix(&project_dir)
-        .with_context(|| {
-            format!(
-                "--remote: compose file '{}' is outside staged project '{}'",
-                compose_file.display(),
-                project_dir.display()
-            )
-        })?
-        .to_string_lossy()
-        .to_string();
-    if spec_rel.is_empty() {
-        bail!("--remote: compose file path has no file name");
-    }
+    warn_volumes_outside_stage(&compose_files, &context.interpolation_vars, &project_dir);
+    let spec_rels = stage_relative_compose_files(&compose_files, &project_dir)?;
     let global_flags = forwarded_global_flags(context, &project_dir, options.quiet)?;
     let install_env = env::var(REMOTE_INSTALL_ENV).ok();
     let install_mode = resolve_install_mode(options.install_mode, install_env.as_deref());
@@ -2065,7 +2135,7 @@ pub(crate) fn remote_up(
     // rendered script; a sync that would then delete anything is refused
     // below rather than run without export-dir protection.
     let (protect_filters, protect_error) =
-        match remote_protect_filters(context, &compose_file, &project_dir) {
+        match remote_protect_filters(context, &compose_files, &project_dir) {
             Ok(filters) => (filters, None),
             Err(err) => (
                 rendered_script_protect_filter(&compose_file, &project_dir)
@@ -2201,7 +2271,7 @@ pub(crate) fn remote_up(
 
     // 3. Delegate to the login node's hpc-compose, streaming output back.
     let remote_command =
-        build_remote_command(&remote_bin, &stage, &spec_rel, &global_flags, &up_flags);
+        build_remote_command_many(&remote_bin, &stage, &spec_rels, &global_flags, &up_flags);
     remote_step(4, &format!("Running up on {host}"));
     if show_progress {
         eprintln!(
@@ -2515,7 +2585,8 @@ cd+++++++++ src/
             ..ResolveRequest::default()
         })
         .expect("resolve context");
-        let filters = remote_protect_filters(&context, &compose, project).expect("filters");
+        let filters = remote_protect_filters(&context, std::slice::from_ref(&compose), project)
+            .expect("filters");
         assert!(
             filters.contains(&"--filter=P /results/".to_string()),
             "{filters:?}"
@@ -2589,7 +2660,8 @@ cd+++++++++ src/
         context
             .interpolation_vars
             .insert("OUT_ROOT".to_string(), "out/run[1]".to_string());
-        let filters = remote_protect_filters(&context, &compose, project).expect("filters");
+        let filters = remote_protect_filters(&context, std::slice::from_ref(&compose), project)
+            .expect("filters");
         // Each ancestor is protected so rsync never offers `*deleting out/`;
         // wildcard rules escape the literal `[`/`]` in the directory name.
         assert_eq!(
@@ -2613,7 +2685,7 @@ cd+++++++++ src/
 
         // A spec that cannot be loaded is an error, never silently unprotected.
         fs::write(&compose, "services: [\n").expect("broken compose");
-        assert!(remote_protect_filters(&context, &compose, project).is_err());
+        assert!(remote_protect_filters(&context, std::slice::from_ref(&compose), project).is_err());
         assert_eq!(
             rendered_script_protect_filter(&compose, project).as_deref(),
             Some("--filter=P /hpc-compose.sbatch")

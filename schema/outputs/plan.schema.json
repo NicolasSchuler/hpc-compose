@@ -2500,6 +2500,12 @@
     "compose_file": {
       "type": "string"
     },
+    "compose_files": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "explanations": {
       "items": {
         "$ref": "#/$defs/PlanHint"

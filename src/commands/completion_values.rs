@@ -18,36 +18,37 @@ use super::{GlobalCommandOptions, resolve_command_context};
 pub(super) fn complete_values(
     options: &GlobalCommandOptions,
     kind: CompletionValueKind,
-    file: Option<PathBuf>,
+    files: Vec<PathBuf>,
     job_id: Option<String>,
     prefix: String,
 ) -> Result<()> {
-    let candidates = collect_completion_values(options, kind, file, job_id.as_deref());
+    let candidates = collect_completion_values(options, kind, &files, job_id.as_deref());
     write_candidates(&mut io::stdout(), &candidates, &prefix)
 }
 
 fn collect_completion_values(
     options: &GlobalCommandOptions,
     kind: CompletionValueKind,
-    file: Option<PathBuf>,
+    files: &[PathBuf],
     job_id: Option<&str>,
 ) -> BTreeSet<String> {
-    let context = resolve_context_quiet(options, file.clone());
+    let context = resolve_context_quiet(options, files.to_vec());
+    let primary_file = files.first();
     match kind {
-        CompletionValueKind::Partition => partition_candidates(context.as_ref(), file.as_ref()),
+        CompletionValueKind::Partition => partition_candidates(context.as_ref(), primary_file),
         CompletionValueKind::Profile => settings_profile_candidates(options),
         CompletionValueKind::Resources => resource_profile_candidates(context.as_ref()),
-        CompletionValueKind::Service => service_candidates(context.as_ref(), file.as_ref()),
-        CompletionValueKind::JobId => job_id_candidates(context.as_ref(), file.as_ref()),
-        CompletionValueKind::Bundle => bundle_candidates(context.as_ref(), file.as_ref(), job_id),
+        CompletionValueKind::Service => service_candidates(context.as_ref(), files),
+        CompletionValueKind::JobId => job_id_candidates(context.as_ref(), primary_file),
+        CompletionValueKind::Bundle => bundle_candidates(context.as_ref(), primary_file, job_id),
     }
 }
 
 fn resolve_context_quiet(
     options: &GlobalCommandOptions,
-    file: Option<PathBuf>,
+    files: Vec<PathBuf>,
 ) -> Option<ResolvedContext> {
-    resolve_command_context(options, file, BinaryOverrides::default(), None).ok()
+    resolve_command_context(options, files, BinaryOverrides::default(), None).ok()
 }
 
 fn partition_candidates(
@@ -103,14 +104,24 @@ fn resource_profile_candidates(context: Option<&ResolvedContext>) -> BTreeSet<St
         .unwrap_or_default()
 }
 
-fn service_candidates(
-    context: Option<&ResolvedContext>,
-    file: Option<&PathBuf>,
-) -> BTreeSet<String> {
-    let Some(compose_file) = compose_path_for_completion(context, file) else {
+fn service_candidates(context: Option<&ResolvedContext>, files: &[PathBuf]) -> BTreeSet<String> {
+    let paths = compose_paths_for_completion(context, files);
+    if paths.is_empty() {
         return BTreeSet::new();
-    };
-    service_names_from_yaml(&compose_file).unwrap_or_default()
+    }
+    let mut names = BTreeSet::new();
+    for path in paths {
+        if let Ok(found) = service_names_from_yaml(&path) {
+            for (name, reset) in found {
+                if reset {
+                    names.remove(&name);
+                } else {
+                    names.insert(name);
+                }
+            }
+        }
+    }
+    names
 }
 
 fn job_id_candidates(
@@ -171,6 +182,24 @@ fn load_cluster_profile_quiet(
     load_cluster_profile(&path).ok()
 }
 
+fn compose_paths_for_completion(
+    context: Option<&ResolvedContext>,
+    files: &[PathBuf],
+) -> Vec<PathBuf> {
+    if let Some(context) = context {
+        return context.effective_compose_files();
+    }
+    if !files.is_empty() {
+        return files
+            .iter()
+            .filter_map(|path| absolute_path_quiet(path))
+            .collect();
+    }
+    compose_path_for_completion(None, None)
+        .into_iter()
+        .collect()
+}
+
 fn compose_path_for_completion(
     context: Option<&ResolvedContext>,
     file: Option<&PathBuf>,
@@ -185,21 +214,29 @@ fn compose_path_for_completion(
     candidate.is_file().then_some(candidate)
 }
 
-fn service_names_from_yaml(path: &Path) -> Result<BTreeSet<String>> {
+fn service_names_from_yaml(path: &Path) -> Result<Vec<(String, bool)>> {
     let raw = fs::read_to_string(path)
         .with_context(|| format!("failed to read compose file {}", path.display()))?;
     let value: serde_norway::Value = serde_norway::from_str(&raw)
         .with_context(|| format!("failed to parse compose file {}", path.display()))?;
     let Some(services) = value
         .get("services")
+        .or_else(|| value.get("steps"))
         .and_then(serde_norway::Value::as_mapping)
     else {
-        return Ok(BTreeSet::new());
+        return Ok(Vec::new());
     };
-    let mut names = BTreeSet::new();
-    for key in services.keys() {
-        if let Some(name) = key.as_str() {
-            insert_candidate(&mut names, name);
+    let mut names = Vec::new();
+    for (key, svc_val) in services {
+        if let Some(name) = key.as_str()
+            && valid_candidate(name)
+        {
+            let is_reset = matches!(
+                svc_val,
+                serde_norway::Value::Tagged(tagged)
+                    if tagged.tag == "!reset" && tagged.value.is_null()
+            );
+            names.push((name.to_string(), is_reset));
         }
     }
     Ok(names)
@@ -350,7 +387,7 @@ mod tests {
         };
 
         let candidates =
-            collect_completion_values(&options, CompletionValueKind::Profile, None, None);
+            collect_completion_values(&options, CompletionValueKind::Profile, &[], None);
 
         assert_eq!(
             candidates,
@@ -375,8 +412,12 @@ services:
         .expect("write compose");
         let options = GlobalCommandOptions::default();
 
-        let candidates =
-            collect_completion_values(&options, CompletionValueKind::Service, Some(compose), None);
+        let candidates = collect_completion_values(
+            &options,
+            CompletionValueKind::Service,
+            std::slice::from_ref(&compose),
+            None,
+        );
 
         assert_eq!(
             candidates,
@@ -407,7 +448,7 @@ services:
         env::set_current_dir(&cwd_root).expect("set current directory");
         let _cwd_reset = CurrentDirReset(original_cwd);
         let context =
-            resolve_context_quiet(&GlobalCommandOptions::default(), Some(context_file.clone()))
+            resolve_context_quiet(&GlobalCommandOptions::default(), vec![context_file.clone()])
                 .expect("resolve context");
 
         let from_context = load_cluster_profile_quiet(Some(&context), Some(&explicit_file))

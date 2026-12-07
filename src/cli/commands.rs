@@ -30,11 +30,12 @@ pub struct Cli {
         global = true,
         env = "HPC_COMPOSE_FILE",
         value_name = "FILE",
+        action = clap::ArgAction::Append,
         help_heading = GLOBAL_OPTIONS_HEADING,
         help = FILE_ARG_HELP,
         long_help = FILE_ARG_LONG_HELP
     )]
-    pub file: Option<PathBuf>,
+    pub file: Vec<PathBuf>,
     #[arg(
         long,
         global = true,

@@ -147,7 +147,29 @@ pub fn parse_cli_from(raw_args: &[OsString]) -> Cli {
     let mut cli =
         Cli::from_arg_matches(&matches).expect("Clap matches must construct the derived CLI");
     cli.file_from_env = matches.value_source("file") == Some(ValueSource::EnvVariable);
+    if cli.file_from_env && cli.file.len() == 1 {
+        cli.file = split_compose_file_env(cli.file[0].as_os_str());
+    }
     cli
+}
+
+/// Splits an `HPC_COMPOSE_FILE` value using the platform path-list separator
+/// (`:` on Unix, `;` on Windows) unless the raw value itself points to an
+/// existing file on disk.
+#[must_use]
+pub fn split_compose_file_env(raw: &OsStr) -> Vec<PathBuf> {
+    let literal = PathBuf::from(raw);
+    if literal.exists() {
+        return vec![literal];
+    }
+    let split = std::env::split_paths(raw)
+        .filter(|path| !path.as_os_str().is_empty())
+        .collect::<Vec<_>>();
+    if split.is_empty() {
+        vec![literal]
+    } else {
+        split
+    }
 }
 
 /// Global options whose environment default is ignored while the variable is
@@ -236,6 +258,7 @@ pub fn build_cli_command() -> clap::Command {
                     .short('f')
                     .long("file")
                     .value_name("FILE")
+                    .action(clap::ArgAction::Append)
                     .value_parser(clap::value_parser!(PathBuf))
                     .hide(true),
             )

@@ -3175,6 +3175,10 @@ x-slurm:
             settings_base_dir: None,
             selected_profile: None,
             compose_file: resolved_path(&compose),
+            compose_files: ResolvedValue {
+                value: vec![compose.clone()],
+                source: ValueSource::Cli,
+            },
             cache_dir: ResolvedValue {
                 value: tmpdir.path().join(".cache/hpc-compose"),
                 source: ValueSource::Builtin,

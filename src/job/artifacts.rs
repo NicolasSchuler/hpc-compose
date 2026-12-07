@@ -1372,6 +1372,7 @@ mod tests {
             job_id: job_id.to_string(),
             submitted_at: 1,
             compose_file: compose,
+            overlay_files: Vec::new(),
             submit_dir: tmpdir.to_path_buf(),
             script_path: tmpdir.join("job.sbatch"),
             cache_dir: tmpdir.join("cache"),

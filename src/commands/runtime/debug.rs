@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::{BinaryOverrides, ResolveRequest, ResolvedContext, resolve};
+use hpc_compose::context::{
+    BinaryOverrides, ResolveRequest, ResolvedContext, resolve_with_compose_files,
+};
 use hpc_compose::job::{SchedulerOptions, build_ps_snapshot, build_status_snapshot};
 use hpc_compose::preflight::Options as PreflightOptions;
 
@@ -35,8 +37,8 @@ pub(crate) fn debug(
     };
     let preflight_context = if run_preflight_again {
         match record.as_ref() {
-            Some(record) if record.compose_file != context.compose_file.value => Some(
-                resolve_context_for_tracked_compose(&context, record.compose_file.clone())?,
+            Some(record) if record.compose_files() != context.effective_compose_files() => Some(
+                resolve_context_for_tracked_compose(&context, record.compose_files())?,
             ),
             Some(_) => Some(context.clone()),
             None => None,
@@ -217,16 +219,19 @@ pub(crate) fn debug(
 
 fn resolve_context_for_tracked_compose(
     context: &ResolvedContext,
-    compose_file: PathBuf,
+    compose_files: Vec<PathBuf>,
 ) -> Result<ResolvedContext> {
-    resolve(&ResolveRequest {
-        cwd: context.cwd.clone(),
-        profile: context.selected_profile.clone(),
-        settings_file: context.settings_path.clone(),
-        compose_file_override: Some(compose_file),
-        binary_overrides: resolved_binary_overrides(context),
-        huggingface_cli_bin: Some(context.huggingface_cli_bin.clone()),
-    })
+    resolve_with_compose_files(
+        &ResolveRequest {
+            cwd: context.cwd.clone(),
+            profile: context.selected_profile.clone(),
+            settings_file: context.settings_path.clone(),
+            compose_file_override: None,
+            binary_overrides: resolved_binary_overrides(context),
+            huggingface_cli_bin: Some(context.huggingface_cli_bin.clone()),
+        },
+        &compose_files,
+    )
 }
 
 fn resolved_binary_overrides(context: &ResolvedContext) -> BinaryOverrides {

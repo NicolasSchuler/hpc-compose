@@ -25,12 +25,16 @@ pub use effective::{
 };
 pub use env::{EnvFileSpec, EnvironmentSpec, ModuleEnvSpec, SoftwareEnvConfig, SpackEnvSpec};
 pub use healthcheck::{HealthcheckDuration, HealthcheckSpec, HealthcheckTest, ReadinessSpec};
-pub use load::{missing_defaulted_variables, referenced_variables};
+pub use load::{
+    missing_defaulted_variables, missing_defaulted_variables_many, referenced_variables,
+    referenced_variables_many,
+};
 pub use mpi::{HostMpiConfig, MpiConfig, MpiImplementation, MpiLauncher, MpiProfile, MpiType};
 pub use observability::{
     EmailNotifyConfig, MetricsCollector, MetricsConfig, NotifyConfig, NotifyEvent, WatchdogAction,
     WatchdogConfig, WatchdogResourceConfig,
 };
+pub use parse::OverlayProvenance;
 pub(crate) use raw_options::{raw_options, raw_options_are_opaque};
 pub use service::{
     CommandSpec, DependencyCondition, DependsOnConditionSpec, DependsOnSpec, PrepareSpec,

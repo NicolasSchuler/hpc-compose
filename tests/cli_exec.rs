@@ -496,3 +496,131 @@ fn shell_service_mounts_active_attempt_dir_and_guards_config_drift() {
     assert_success(&allowed);
     assert!(stderr_text(&allowed).contains("--allow-drift"));
 }
+
+#[test]
+fn multi_file_overlays_persist_on_submission_record_and_reload_in_shell_and_diff() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let local_image = root.join("base.sqsh");
+    let site_image = root.join("site.sqsh");
+    fs::write(&local_image, b"base").expect("base image");
+    fs::write(&site_image, b"site").expect("site image");
+    fs::create_dir_all(root.join("overlays")).expect("overlays");
+
+    let base = write_compose(
+        root,
+        "base.yaml",
+        &format!(
+            "services:\n  app:\n    image: {}\n    command: sleep 1\n",
+            local_image.display()
+        ),
+    );
+    let site = write_compose(
+        root,
+        "overlays/site.yaml",
+        &format!(
+            "services:\n  app:\n    image: {}\n    environment:\n      SITE: gpu\n",
+            site_image.display()
+        ),
+    );
+
+    let fake_sbatch = root.join("sbatch");
+    write_script(
+        &fake_sbatch,
+        "#!/usr/bin/env bash\necho 'Submitted batch job 66101'\n",
+    );
+    let fake_squeue = root.join("squeue");
+    write_script(
+        &fake_squeue,
+        "#!/usr/bin/env bash\necho '66101|RUNNING|None'\n",
+    );
+    let fake_sacct = root.join("sacct");
+    write_script(&fake_sacct, "#!/usr/bin/env bash\nexit 0\n");
+    let srun_log = root.join("srun.log");
+    let fake_srun = root.join("srun");
+    write_script(
+        &fake_srun,
+        &format!(
+            "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> '{}'\nexit 0\n",
+            srun_log.display()
+        ),
+    );
+
+    let up = run_cli(
+        root,
+        &[
+            "up",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            site.to_str().expect("site"),
+            "--skip-prepare",
+            "--no-preflight",
+            "--detach",
+            "--sbatch-bin",
+            fake_sbatch.to_str().expect("sbatch"),
+        ],
+    );
+    assert_success(&up);
+
+    // Confirm overlay_files persisted in .hpc-compose/jobs/66101.json.
+    let record_raw =
+        fs::read_to_string(root.join(".hpc-compose/jobs/66101.json")).expect("record json");
+    let record_json: serde_json::Value = serde_json::from_str(&record_raw).expect("parse record");
+    let overlays = record_json["overlay_files"]
+        .as_array()
+        .expect("overlay_files array");
+    assert_eq!(overlays.len(), 1);
+    assert!(
+        overlays[0]
+            .as_str()
+            .unwrap_or_default()
+            .ends_with("overlays/site.yaml")
+    );
+
+    // `shell --service app` (given only `-f base.yaml` or `--job-id 66101`) reloads
+    // `[compose_file] + overlay_files` without falsely reporting drift against `site.sqsh`.
+    let shell_out = run_cli(
+        root,
+        &[
+            "shell",
+            "-f",
+            base.to_str().expect("base"),
+            "--service",
+            "app",
+            "--job-id",
+            "66101",
+            "--srun-bin",
+            fake_srun.to_str().expect("srun"),
+            "--squeue-bin",
+            fake_squeue.to_str().expect("squeue"),
+            "--sacct-bin",
+            fake_sacct.to_str().expect("sacct"),
+        ],
+    );
+    assert_success(&shell_out);
+    let srun_args = fs::read_to_string(&srun_log).expect("srun log");
+    assert!(
+        srun_args.contains(&site_image.display().to_string()),
+        "expected shell --service to use overlaid site.sqsh:\n{srun_args}"
+    );
+
+    // `diff --against-spec -f base.yaml -f overlays/site.yaml` reports zero drift.
+    let diff_ok = run_cli(
+        root,
+        &[
+            "diff",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            site.to_str().expect("site"),
+            "--against-spec",
+            "--job-id",
+            "66101",
+            "--fail-on-change",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&diff_ok);
+}

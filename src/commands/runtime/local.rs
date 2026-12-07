@@ -511,10 +511,11 @@ where
         no_preflight,
     } = flags;
     let file = context.compose_file.value.clone();
+    let overlay_files = context.effective_compose_files()[1..].to_vec();
     let load::LoadedSubmission {
         effective_config,
         runtime_plan,
-    } = load::load_submission_inputs(load::LoadRequest::from_context(context).with_path(&file))?;
+    } = load::load_submission_inputs(load::LoadRequest::from_context(context))?;
     let effective_config_yaml =
         crate::job::effective_config_snapshot_yaml(&effective_config, &context.secret_values())?;
     precheck(&runtime_plan)?;
@@ -539,6 +540,7 @@ where
             None,
         )?,
         cluster_profile: context.selected_profile.clone(),
+        overlay_files,
     };
 
     if !no_preflight {

@@ -206,6 +206,12 @@
     "compose_file": {
       "$ref": "#/$defs/ResolvedValue"
     },
+    "compose_files": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "compose_load_error": {
       "type": [
         "string",

@@ -95,7 +95,7 @@ pub(crate) fn reach(
         .with_context(|| tracked_job_hint(job_id.as_deref()))?;
 
     let plan = load::load_runtime_plan(
-        load::LoadRequest::from_context(&context).with_path(&record.compose_file),
+        load::LoadRequest::from_context(&context).with_paths(record.compose_files()),
     )?;
     if !plan.ordered_services.iter().any(|s| s.name == service) {
         let available: Vec<&str> = plan

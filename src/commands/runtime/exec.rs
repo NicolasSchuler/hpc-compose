@@ -353,6 +353,8 @@ pub(crate) fn run_service(
                 config_snapshot_yaml: None,
                 cached_artifacts: tracked_cached_artifacts(&runtime_plan),
                 provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
+                cluster_profile: context.selected_profile.clone(),
+                overlay_files: context.effective_compose_files()[1..].to_vec(),
                 ..SubmissionRecordBuildOptions::default()
             },
         )?;
@@ -420,6 +422,8 @@ pub(crate) fn run_service(
             config_snapshot_yaml: None,
             cached_artifacts: tracked_cached_artifacts(&runtime_plan),
             provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
+            cluster_profile: context.selected_profile.clone(),
+            overlay_files: context.effective_compose_files()[1..].to_vec(),
             ..SubmissionRecordBuildOptions::default()
         },
     )?;
@@ -826,7 +830,7 @@ pub(crate) fn shell_service(
     }
 
     let loaded = load::load_submission_inputs(
-        load::LoadRequest::from_context(&context).with_path(&record.compose_file),
+        load::LoadRequest::from_context(&context).with_paths(record.compose_files()),
     )?;
     let plan = loaded.runtime_plan;
     let Some(service) = plan

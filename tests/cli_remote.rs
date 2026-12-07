@@ -1569,3 +1569,58 @@ login_host = "bob@offline-cluster"
         "profile remote_dir missing:\n{log}"
     );
 }
+
+#[test]
+fn remote_forwards_in_repo_overlays_and_rejects_out_of_tree_overlays() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root_buf = fs::canonicalize(tmpdir.path()).expect("canonicalize");
+    let project = root_buf.join("project");
+    let outside = root_buf.join("outside");
+    fs::create_dir_all(project.join("overlays")).expect("project overlays");
+    fs::create_dir_all(&outside).expect("outside dir");
+
+    let (base, ssh_log) = followup_fixture(&project);
+    let site = write_compose(
+        &project,
+        "overlays/site.yaml",
+        "x-slurm:\n  partition: gpu\n",
+    );
+    let outside_overlay = write_compose(&outside, "external.yaml", "x-slurm:\n  partition: gpu\n");
+
+    // 1. In-repo multi-file overlay forwards both `-f` files in order.
+    let ok = run_cli_with_env(
+        &project,
+        &[
+            "status",
+            "--remote=fakehost",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            site.to_str().expect("site"),
+        ],
+        &[("HOME", project.to_str().expect("home"))],
+    );
+    assert_success(&ok);
+    let log = fs::read_to_string(&ssh_log).expect("ssh log");
+    let exec_line = log.lines().last().expect("exec line");
+    assert!(
+        exec_line.contains("'-f' 'compose.yaml' '-f' 'overlays/site.yaml'"),
+        "expected both staged -f paths forwarded in order:\n{exec_line}"
+    );
+
+    // 2. Out-of-tree overlay fails fast with UsageError (exit 2).
+    let bad = run_cli_with_env(
+        &project,
+        &[
+            "status",
+            "--remote=fakehost",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            outside_overlay.to_str().expect("outside"),
+        ],
+        &[("HOME", project.to_str().expect("home"))],
+    );
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(stderr_text(&bad).contains("outside staged project"));
+}

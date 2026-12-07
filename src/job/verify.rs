@@ -481,6 +481,7 @@ mod tests {
             job_id: job_id.to_string(),
             submitted_at: 1,
             compose_file: root.join("compose.yaml"),
+            overlay_files: Vec::new(),
             submit_dir: root.to_path_buf(),
             script_path: root.join("job.sbatch"),
             cache_dir: root.join("cache"),

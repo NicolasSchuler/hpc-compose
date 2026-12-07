@@ -651,6 +651,13 @@
           ],
           "description": "Optional parent-child lineage linking a resumed, rerun, or derived job\nto its predecessor (`RW-05`)."
         },
+        "overlay_files": {
+          "description": "Ordered overlay Compose files merged on top of `compose_file` (`DX-05`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "provenance": {
           "anyOf": [
             {

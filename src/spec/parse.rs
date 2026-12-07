@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -10,8 +11,112 @@ use super::validation::{explain_authoring_type_error, validate_root};
 use crate::domain::{MountParts, split_mount_parts};
 use crate::spec_error::SpecError;
 
+/// Tracks which compose file (base or overlay) supplied the winning value for
+/// each canonical dotted spec field path (e.g. `x-slurm.partition`,
+/// `services.app.image`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OverlayProvenance {
+    /// Winning source compose file per canonical dotted field path.
+    pub field_sources: BTreeMap<String, PathBuf>,
+}
+
+impl OverlayProvenance {
+    /// Returns the winning compose file for `field_path`, falling back to the
+    /// nearest recorded ancestor path when `field_path` names a finer sub-key
+    /// (for example `services.app.readiness.tcp` -> `services.app.readiness`).
+    #[must_use]
+    pub fn source_file_for(&self, field_path: &str) -> Option<&Path> {
+        if let Some(path) = self.field_sources.get(field_path) {
+            return Some(path.as_path());
+        }
+        let mut prefix = field_path;
+        while let Some((parent, _)) = prefix.rsplit_once('.') {
+            if let Some(path) = self.field_sources.get(parent) {
+                return Some(path.as_path());
+            }
+            prefix = parent;
+        }
+        None
+    }
+
+    fn record_tree(&mut self, prefix: &str, value: &Value, source_file: &Path) {
+        if !prefix.is_empty() {
+            self.field_sources
+                .insert(prefix.to_string(), source_file.to_path_buf());
+            if let Some(mirrored) = mirror_modules_provenance_path(prefix) {
+                self.field_sources
+                    .insert(mirrored, source_file.to_path_buf());
+            }
+        }
+        if let Value::Mapping(map) = value {
+            for (k, v) in map {
+                if let Some(key) = k.as_str() {
+                    let child = join_field_path(prefix, key);
+                    self.record_tree(&child, v, source_file);
+                }
+            }
+        }
+    }
+
+    fn erase_subtree(&mut self, prefix: &str) {
+        if prefix.is_empty() {
+            self.field_sources.clear();
+            return;
+        }
+        let dotted = format!("{prefix}.");
+        let mirrored = mirror_modules_provenance_path(prefix);
+        let mirrored_dotted = mirrored.as_deref().map(|m| format!("{m}."));
+        self.field_sources.retain(|k, _| {
+            if k == prefix || k.starts_with(&dotted) {
+                return false;
+            }
+            if let (Some(m), Some(md)) = (mirrored.as_deref(), mirrored_dotted.as_deref())
+                && (k == m || k.starts_with(md))
+            {
+                return false;
+            }
+            true
+        });
+    }
+}
+
+fn mirror_modules_provenance_path(path: &str) -> Option<String> {
+    if path == "modules" {
+        return Some("x-env.modules".to_string());
+    }
+    if let Some(prefix) = path.strip_suffix(".modules")
+        && !prefix.ends_with(".x-env")
+    {
+        return Some(format!("{prefix}.x-env.modules"));
+    }
+    None
+}
+
+fn join_field_path(prefix: &str, key: &str) -> String {
+    if prefix.is_empty() {
+        key.to_string()
+    } else {
+        format!("{prefix}.{key}")
+    }
+}
+
 pub(super) fn load_raw_spec(path: &Path) -> Result<ComposeSpec> {
     load_raw_spec_with_root_text(path, None)
+}
+
+pub(super) fn load_raw_specs_with_provenance(
+    paths: &[PathBuf],
+) -> Result<(ComposeSpec, OverlayProvenance)> {
+    ensure!(
+        !paths.is_empty(),
+        "at least one compose file path is required"
+    );
+    let mut provenance = OverlayProvenance::default();
+    let mut merged = load_merged_authoring_value(paths, Some(&mut provenance))?;
+    validate_root(&merged)?;
+    normalize_raw_spec(&mut merged)?;
+    let spec = deserialize_spec(&paths[0], merged)?;
+    Ok((spec, provenance))
 }
 
 pub(super) fn load_raw_spec_from_str(path: &Path, raw: &str) -> Result<ComposeSpec> {
@@ -21,7 +126,34 @@ pub(super) fn load_raw_spec_from_str(path: &Path, raw: &str) -> Result<ComposeSp
 /// Resolves authoring inheritance before callers inspect referenced variables.
 /// Values remain uninterpolated so callers can report their selected sources.
 pub(super) fn load_resolved_authoring_value(path: &Path) -> Result<Value> {
-    load_resolved_value(path, &mut Vec::new(), None)
+    load_resolved_authoring_values(std::slice::from_ref(&path.to_path_buf()))
+}
+
+/// Resolves authoring inheritance and left-to-right multi-file overlays without
+/// interpolating variables.
+pub(super) fn load_resolved_authoring_values(paths: &[PathBuf]) -> Result<Value> {
+    ensure!(
+        !paths.is_empty(),
+        "at least one compose file path is required"
+    );
+    load_merged_authoring_value(paths, None)
+}
+
+fn load_merged_authoring_value(
+    paths: &[PathBuf],
+    mut provenance: Option<&mut OverlayProvenance>,
+) -> Result<Value> {
+    let base_path = &paths[0];
+    let raw_base = load_resolved_value(base_path, &mut Vec::new(), None)?;
+    let mut merged = strip_and_validate_tags(raw_base, "", base_path)?;
+    if let Some(prov) = provenance.as_deref_mut() {
+        prov.record_tree("", &merged, base_path);
+    }
+    for overlay_path in &paths[1..] {
+        let overlay = load_resolved_value(overlay_path, &mut Vec::new(), None)?;
+        merged = merge_overlay_root(merged, overlay, overlay_path, provenance.as_deref_mut())?;
+    }
+    Ok(merged)
 }
 
 #[cfg(feature = "fuzzing")]
@@ -61,7 +193,8 @@ pub(super) fn load_fuzz_raw_spec_from_str(raw: &str) -> Result<ComposeSpec> {
 
 fn load_raw_spec_with_root_text(path: &Path, root_text: Option<&str>) -> Result<ComposeSpec> {
     let mut stack = Vec::new();
-    let mut value = load_resolved_value(path, &mut stack, root_text)?;
+    let raw = load_resolved_value(path, &mut stack, root_text)?;
+    let mut value = strip_and_validate_tags(raw, "", path)?;
     validate_root(&value)?;
     normalize_raw_spec(&mut value)?;
     deserialize_spec(path, value)
@@ -388,7 +521,498 @@ enum MergeScope {
     Root,
     Services,
     Service,
+    ServiceChild,
     Generic,
+}
+
+fn overlay_child_scope(parent: MergeScope, key: Option<&str>) -> MergeScope {
+    match (parent, key) {
+        (MergeScope::Root, Some("services" | "steps")) => MergeScope::Services,
+        (MergeScope::Services, _) => MergeScope::Service,
+        (MergeScope::Service, _) => MergeScope::ServiceChild,
+        _ => MergeScope::Generic,
+    }
+}
+
+enum OverlayTagDirective {
+    None(Value),
+    ResetNull,
+    Replace(Value),
+}
+
+fn classify_yaml_tag(
+    value: Value,
+    field_path: &str,
+    source_file: &Path,
+) -> Result<OverlayTagDirective> {
+    match value {
+        Value::Tagged(tagged) => {
+            let tag_str = tagged.tag.to_string();
+            let location = if field_path.is_empty() {
+                "<root>"
+            } else {
+                field_path
+            };
+            match tag_str.as_str() {
+                "!reset" => {
+                    if tagged.value.is_null() {
+                        Ok(OverlayTagDirective::ResetNull)
+                    } else {
+                        let inner = strip_and_validate_tags(tagged.value, field_path, source_file)?;
+                        Ok(OverlayTagDirective::Replace(inner))
+                    }
+                }
+                "!override" => {
+                    let inner = strip_and_validate_tags(tagged.value, field_path, source_file)?;
+                    Ok(OverlayTagDirective::Replace(inner))
+                }
+                other => bail!(
+                    "unsupported YAML tag '{other}' at '{location}' in {}; only !reset and !override are supported",
+                    source_file.display()
+                ),
+            }
+        }
+        other => Ok(OverlayTagDirective::None(other)),
+    }
+}
+
+fn strip_and_validate_tags(value: Value, field_path: &str, source_file: &Path) -> Result<Value> {
+    match classify_yaml_tag(value, field_path, source_file)? {
+        OverlayTagDirective::ResetNull => Ok(Value::Null),
+        OverlayTagDirective::Replace(inner) => Ok(inner),
+        OverlayTagDirective::None(Value::Mapping(mapping)) => {
+            let mut out = Mapping::with_capacity(mapping.len());
+            for (k, v) in mapping {
+                let child_path = match k.as_str() {
+                    Some(name) => join_field_path(field_path, name),
+                    None => field_path.to_string(),
+                };
+                match classify_yaml_tag(v, &child_path, source_file)? {
+                    OverlayTagDirective::ResetNull => {
+                        // `!reset` with no value omits the key from its parent mapping.
+                    }
+                    OverlayTagDirective::Replace(inner) => {
+                        out.insert(k, inner);
+                    }
+                    OverlayTagDirective::None(plain) => {
+                        let cleaned = strip_and_validate_tags(plain, &child_path, source_file)?;
+                        out.insert(k, cleaned);
+                    }
+                }
+            }
+            Ok(Value::Mapping(out))
+        }
+        OverlayTagDirective::None(Value::Sequence(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for (index, item) in items.into_iter().enumerate() {
+                let item_path = if field_path.is_empty() {
+                    format!("[{index}]")
+                } else {
+                    format!("{field_path}[{index}]")
+                };
+                match classify_yaml_tag(item, &item_path, source_file)? {
+                    OverlayTagDirective::ResetNull => {}
+                    OverlayTagDirective::Replace(inner) => out.push(inner),
+                    OverlayTagDirective::None(plain) => {
+                        out.push(strip_and_validate_tags(plain, &item_path, source_file)?);
+                    }
+                }
+            }
+            Ok(Value::Sequence(out))
+        }
+        OverlayTagDirective::None(scalar) => Ok(scalar),
+    }
+}
+
+fn merge_overlay_root(
+    base: Value,
+    child: Value,
+    source_file: &Path,
+    provenance: Option<&mut OverlayProvenance>,
+) -> Result<Value> {
+    let mut provenance = provenance;
+    match classify_yaml_tag(child, "", source_file)? {
+        OverlayTagDirective::ResetNull => {
+            if let Some(prov) = provenance.as_deref_mut() {
+                prov.field_sources.clear();
+            }
+            Ok(Value::Mapping(Mapping::new()))
+        }
+        OverlayTagDirective::Replace(inner) => {
+            if let Some(prov) = provenance.as_deref_mut() {
+                prov.field_sources.clear();
+                prov.record_tree("", &inner, source_file);
+            }
+            Ok(inner)
+        }
+        OverlayTagDirective::None(Value::Mapping(child_map)) => match base {
+            Value::Mapping(mut base_map) => {
+                merge_overlay_mappings(
+                    &mut base_map,
+                    child_map,
+                    MergeScope::Root,
+                    "",
+                    source_file,
+                    provenance,
+                )?;
+                Ok(Value::Mapping(base_map))
+            }
+            _ => {
+                let cleaned = strip_and_validate_tags(Value::Mapping(child_map), "", source_file)?;
+                if let Some(prov) = provenance.as_deref_mut() {
+                    prov.field_sources.clear();
+                    prov.record_tree("", &cleaned, source_file);
+                }
+                Ok(cleaned)
+            }
+        },
+        OverlayTagDirective::None(other) => {
+            let cleaned = strip_and_validate_tags(other, "", source_file)?;
+            if let Some(prov) = provenance {
+                prov.field_sources.clear();
+                prov.record_tree("", &cleaned, source_file);
+            }
+            Ok(cleaned)
+        }
+    }
+}
+
+fn merge_overlay_mappings(
+    base: &mut Mapping,
+    child: Mapping,
+    scope: MergeScope,
+    prefix: &str,
+    source_file: &Path,
+    mut provenance: Option<&mut OverlayProvenance>,
+) -> Result<()> {
+    for (key, child_value) in child {
+        let key_name = key.as_str().map(ToString::to_string);
+        let field_path = match key_name.as_deref() {
+            Some(name) => join_field_path(prefix, name),
+            None => prefix.to_string(),
+        };
+        match classify_yaml_tag(child_value, &field_path, source_file)? {
+            OverlayTagDirective::ResetNull => {
+                base.remove(&key);
+                if let Some(prov) = provenance.as_deref_mut() {
+                    prov.erase_subtree(&field_path);
+                }
+            }
+            OverlayTagDirective::Replace(inner) => {
+                if let Some(prov) = provenance.as_deref_mut() {
+                    prov.erase_subtree(&field_path);
+                    prov.record_tree(&field_path, &inner, source_file);
+                }
+                base.insert(key, inner);
+            }
+            OverlayTagDirective::None(plain_child) => match base.remove(&key) {
+                Some(base_value) => {
+                    let merged = merge_overlay_value(
+                        base_value,
+                        plain_child,
+                        scope,
+                        key_name.as_deref(),
+                        &field_path,
+                        source_file,
+                        provenance.as_deref_mut(),
+                    )?;
+                    base.insert(key, merged);
+                }
+                None => {
+                    let cleaned = strip_and_validate_tags(plain_child, &field_path, source_file)?;
+                    if let Some(prov) = provenance.as_deref_mut() {
+                        prov.record_tree(&field_path, &cleaned, source_file);
+                    }
+                    base.insert(key, cleaned);
+                }
+            },
+        }
+    }
+    Ok(())
+}
+
+fn merge_overlay_value(
+    base: Value,
+    child: Value,
+    parent_scope: MergeScope,
+    key: Option<&str>,
+    field_path: &str,
+    source_file: &Path,
+    mut provenance: Option<&mut OverlayProvenance>,
+) -> Result<Value> {
+    let is_env_field = (parent_scope == MergeScope::Service && key == Some("environment"))
+        || field_path.ends_with(".prepare.env");
+    if is_env_field
+        && matches!(base, Value::Mapping(_) | Value::Sequence(_))
+        && matches!(child, Value::Mapping(_) | Value::Sequence(_))
+    {
+        let mut base_map = env_value_to_mapping(base, field_path, source_file)?;
+        let child_map = env_value_to_mapping(child, field_path, source_file)?;
+        merge_overlay_mappings(
+            &mut base_map,
+            child_map,
+            MergeScope::Generic,
+            field_path,
+            source_file,
+            provenance.as_deref_mut(),
+        )?;
+        if let Some(prov) = provenance.as_deref_mut() {
+            prov.field_sources
+                .insert(field_path.to_string(), source_file.to_path_buf());
+        }
+        return Ok(Value::Mapping(base_map));
+    }
+
+    let is_depends_on = parent_scope == MergeScope::Service && key == Some("depends_on");
+    if is_depends_on
+        && matches!(base, Value::Mapping(_) | Value::Sequence(_))
+        && matches!(child, Value::Mapping(_) | Value::Sequence(_))
+        && let (Some(mut base_map), Some(child_map)) = (
+            depends_on_value_to_mapping(&base, field_path, source_file)?,
+            depends_on_value_to_mapping(&child, field_path, source_file)?,
+        )
+    {
+        merge_overlay_mappings(
+            &mut base_map,
+            child_map,
+            MergeScope::Generic,
+            field_path,
+            source_file,
+            provenance.as_deref_mut(),
+        )?;
+        if let Some(prov) = provenance.as_deref_mut() {
+            prov.field_sources
+                .insert(field_path.to_string(), source_file.to_path_buf());
+        }
+        return Ok(Value::Mapping(base_map));
+    }
+
+    let is_env_file = parent_scope == MergeScope::Service && key == Some("env_file");
+    if is_env_file
+        && matches!(base, Value::String(_) | Value::Sequence(_))
+        && matches!(child, Value::String(_) | Value::Sequence(_))
+    {
+        let mut out = env_file_to_sequence(base);
+        let cleaned_child = strip_and_validate_tags(child, field_path, source_file)?;
+        out.extend(env_file_to_sequence(cleaned_child));
+        if let Some(prov) = provenance.as_deref_mut() {
+            prov.field_sources
+                .insert(field_path.to_string(), source_file.to_path_buf());
+        }
+        return Ok(Value::Sequence(out));
+    }
+
+    let is_x_env_modules = key == Some("modules")
+        && (field_path == "x-env.modules" || field_path.ends_with(".x-env.modules"));
+    if is_x_env_modules {
+        match (base, child) {
+            (Value::Sequence(base_seq), Value::Mapping(child_map)) => {
+                let mut base_map = Mapping::new();
+                base_map.insert(string_key("load"), Value::Sequence(base_seq));
+                merge_overlay_mappings(
+                    &mut base_map,
+                    child_map,
+                    MergeScope::Generic,
+                    field_path,
+                    source_file,
+                    provenance.as_deref_mut(),
+                )?;
+                if let Some(prov) = provenance.as_deref_mut() {
+                    prov.field_sources
+                        .insert(field_path.to_string(), source_file.to_path_buf());
+                }
+                return Ok(Value::Mapping(base_map));
+            }
+            (Value::Mapping(mut base_map), Value::Sequence(child_seq)) => {
+                let cleaned_seq =
+                    strip_and_validate_tags(Value::Sequence(child_seq), field_path, source_file)?;
+                let mut child_map = Mapping::new();
+                child_map.insert(string_key("load"), cleaned_seq);
+                merge_overlay_mappings(
+                    &mut base_map,
+                    child_map,
+                    MergeScope::Generic,
+                    field_path,
+                    source_file,
+                    provenance.as_deref_mut(),
+                )?;
+                if let Some(prov) = provenance.as_deref_mut() {
+                    prov.field_sources
+                        .insert(field_path.to_string(), source_file.to_path_buf());
+                }
+                return Ok(Value::Mapping(base_map));
+            }
+            (base, child) => {
+                return merge_overlay_general(
+                    base,
+                    child,
+                    parent_scope,
+                    key,
+                    field_path,
+                    source_file,
+                    provenance,
+                );
+            }
+        }
+    }
+
+    merge_overlay_general(
+        base,
+        child,
+        parent_scope,
+        key,
+        field_path,
+        source_file,
+        provenance,
+    )
+}
+
+fn merge_overlay_general(
+    base: Value,
+    child: Value,
+    parent_scope: MergeScope,
+    key: Option<&str>,
+    field_path: &str,
+    source_file: &Path,
+    mut provenance: Option<&mut OverlayProvenance>,
+) -> Result<Value> {
+    match (base, child) {
+        (Value::Mapping(mut base_map), Value::Mapping(child_map)) => {
+            let next_scope = overlay_child_scope(parent_scope, key);
+            merge_overlay_mappings(
+                &mut base_map,
+                child_map,
+                next_scope,
+                field_path,
+                source_file,
+                provenance.as_deref_mut(),
+            )?;
+            if let Some(prov) = provenance.as_deref_mut() {
+                prov.field_sources
+                    .insert(field_path.to_string(), source_file.to_path_buf());
+            }
+            Ok(Value::Mapping(base_map))
+        }
+        (Value::Sequence(base_seq), Value::Sequence(child_seq))
+            if parent_scope == MergeScope::Service && key == Some("volumes") =>
+        {
+            let Value::Sequence(cleaned_child) =
+                strip_and_validate_tags(Value::Sequence(child_seq), field_path, source_file)?
+            else {
+                unreachable!("sequence remains sequence after tag stripping");
+            };
+            if let Some(prov) = provenance.as_deref_mut() {
+                prov.field_sources
+                    .insert(field_path.to_string(), source_file.to_path_buf());
+            }
+            Ok(Value::Sequence(merge_volume_sequences(
+                base_seq,
+                cleaned_child,
+            )))
+        }
+        (Value::Sequence(_), Value::Sequence(child_seq))
+            if is_replace_list_field(parent_scope, key, field_path) =>
+        {
+            let cleaned =
+                strip_and_validate_tags(Value::Sequence(child_seq), field_path, source_file)?;
+            if let Some(prov) = provenance.as_deref_mut() {
+                prov.erase_subtree(field_path);
+                prov.record_tree(field_path, &cleaned, source_file);
+            }
+            Ok(cleaned)
+        }
+        (Value::Sequence(mut base_seq), Value::Sequence(child_seq)) => {
+            let Value::Sequence(cleaned_child) =
+                strip_and_validate_tags(Value::Sequence(child_seq), field_path, source_file)?
+            else {
+                unreachable!("sequence remains sequence after tag stripping");
+            };
+            base_seq.extend(cleaned_child);
+            if let Some(prov) = provenance.as_deref_mut() {
+                prov.field_sources
+                    .insert(field_path.to_string(), source_file.to_path_buf());
+                if let Some(mirrored) = mirror_modules_provenance_path(field_path) {
+                    prov.field_sources
+                        .insert(mirrored, source_file.to_path_buf());
+                }
+            }
+            Ok(Value::Sequence(base_seq))
+        }
+        (_, child) => {
+            let cleaned = strip_and_validate_tags(child, field_path, source_file)?;
+            if let Some(prov) = provenance {
+                prov.erase_subtree(field_path);
+                prov.record_tree(field_path, &cleaned, source_file);
+            }
+            Ok(cleaned)
+        }
+    }
+}
+
+fn is_replace_list_field(parent_scope: MergeScope, key: Option<&str>, field_path: &str) -> bool {
+    (parent_scope == MergeScope::Service && matches!(key, Some("command" | "entrypoint")))
+        || field_path == "x-slurm.complete_on"
+        || field_path == "x-slurm.metrics.collectors"
+        || field_path.ends_with(".healthcheck.test")
+}
+
+fn env_value_to_mapping(value: Value, field_path: &str, source_file: &Path) -> Result<Mapping> {
+    match value {
+        Value::Mapping(map) => Ok(map),
+        Value::Sequence(items) => {
+            let Value::Sequence(cleaned) =
+                strip_and_validate_tags(Value::Sequence(items), field_path, source_file)?
+            else {
+                unreachable!("sequence remains sequence after tag stripping");
+            };
+            let mut out = Mapping::with_capacity(cleaned.len());
+            for item in cleaned {
+                let Some(raw) = item.as_str() else {
+                    bail!("{field_path} list entries must be KEY=VALUE strings");
+                };
+                let Some((k, v)) = raw.split_once('=') else {
+                    return Err(SpecError::InvalidEnvironmentEntry.into());
+                };
+                out.insert(string_key(k), Value::String(v.to_string()));
+            }
+            Ok(out)
+        }
+        _ => unreachable!("caller checks Mapping or Sequence"),
+    }
+}
+
+fn depends_on_value_to_mapping(
+    value: &Value,
+    field_path: &str,
+    source_file: &Path,
+) -> Result<Option<Mapping>> {
+    match value {
+        Value::Mapping(map) => Ok(Some(map.clone())),
+        Value::Sequence(items) => {
+            let Value::Sequence(cleaned) =
+                strip_and_validate_tags(Value::Sequence(items.clone()), field_path, source_file)?
+            else {
+                unreachable!("sequence remains sequence after tag stripping");
+            };
+            let mut out = Mapping::with_capacity(cleaned.len());
+            for item in cleaned {
+                let Some(name) = item.as_str() else {
+                    return Ok(None);
+                };
+                out.insert(string_key(name), Value::Mapping(Mapping::new()));
+            }
+            Ok(Some(out))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn env_file_to_sequence(value: Value) -> Vec<Value> {
+    match value {
+        Value::Sequence(items) => items,
+        Value::String(item) => vec![Value::String(item)],
+        other => vec![other],
+    }
 }
 
 fn merge_values(base: Value, child: Value, scope: MergeScope, key: Option<&str>) -> Result<Value> {

@@ -7,7 +7,7 @@
 //! layer rather than the output module.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use hpc_compose::cluster::ClusterProfile;
@@ -15,11 +15,11 @@ use hpc_compose::context::{ResolvedContext, ResourceProfile};
 use hpc_compose::planner::{Plan, PlanOptions, build_plan_with_options};
 use hpc_compose::prepare::PrepareOptions;
 use hpc_compose::runtime_plan::{RuntimePlan, build_runtime_plan};
-use hpc_compose::spec::{ComposeSpec, EffectiveComposeConfig};
+use hpc_compose::spec::{ComposeSpec, EffectiveComposeConfig, OverlayProvenance};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct LoadRequest<'a> {
-    pub(crate) path: &'a Path,
+    pub(crate) paths: Vec<PathBuf>,
     pub(crate) vars: &'a BTreeMap<String, String>,
     pub(crate) cache_dir_default: Option<&'a Path>,
     pub(crate) resource_profiles: &'a BTreeMap<String, ResourceProfile>,
@@ -28,16 +28,23 @@ pub(crate) struct LoadRequest<'a> {
 impl<'a> LoadRequest<'a> {
     pub(crate) fn from_context(context: &'a ResolvedContext) -> Self {
         Self {
-            path: &context.compose_file.value,
+            paths: context.effective_compose_files(),
             vars: &context.interpolation_vars,
             cache_dir_default: Some(&context.cache_dir.value),
             resource_profiles: &context.resource_profiles,
         }
     }
 
-    pub(crate) fn with_path(mut self, path: &'a Path) -> Self {
-        self.path = path;
+    pub(crate) fn with_paths(mut self, paths: Vec<PathBuf>) -> Self {
+        self.paths = paths;
         self
+    }
+
+    pub(crate) fn primary_path(&self) -> &Path {
+        self.paths
+            .first()
+            .map(PathBuf::as_path)
+            .unwrap_or_else(|| Path::new("compose.yaml"))
     }
 }
 
@@ -90,10 +97,12 @@ pub(crate) fn load_runtime_plan_from_path(path: &Path) -> Result<RuntimePlan> {
     Ok(build_runtime_plan(&plan))
 }
 
-fn load_spec_and_plan(request: LoadRequest<'_>) -> Result<(ComposeSpec, Plan)> {
-    let spec = ComposeSpec::load_with_interpolation_vars(request.path, request.vars)?;
+fn load_spec_and_plan_with_provenance(
+    request: &LoadRequest<'_>,
+) -> Result<(ComposeSpec, Plan, OverlayProvenance)> {
+    let (spec, provenance) = ComposeSpec::load_many_with_provenance(&request.paths, request.vars)?;
     let plan = build_plan_with_options(
-        request.path,
+        request.primary_path(),
         spec.clone(),
         PlanOptions {
             cache_dir_default: request.cache_dir_default.map(Path::to_path_buf),
@@ -101,7 +110,19 @@ fn load_spec_and_plan(request: LoadRequest<'_>) -> Result<(ComposeSpec, Plan)> {
             ..PlanOptions::default()
         },
     )?;
+    Ok((spec, plan, provenance))
+}
+
+fn load_spec_and_plan(request: LoadRequest<'_>) -> Result<(ComposeSpec, Plan)> {
+    let (spec, plan, _) = load_spec_and_plan_with_provenance(&request)?;
     Ok((spec, plan))
+}
+
+pub(crate) fn load_plan_with_provenance(
+    request: LoadRequest<'_>,
+) -> Result<(Plan, OverlayProvenance)> {
+    let (_, plan, provenance) = load_spec_and_plan_with_provenance(&request)?;
+    Ok((plan, provenance))
 }
 
 fn effective_config_from_spec_and_plan(

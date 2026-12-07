@@ -1,14 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 
 use super::compose::{ComposeSpec, SecretSpec};
 use super::interpolate::{
     collect_referenced_variables_from_value, interpolate_optional_string, interpolation_vars,
     track_missing_default_usage,
 };
-use super::parse::{load_raw_spec, load_raw_spec_from_str, load_resolved_authoring_value};
+use super::parse::{
+    OverlayProvenance, load_raw_spec, load_raw_spec_from_str, load_raw_specs_with_provenance,
+    load_resolved_authoring_value, load_resolved_authoring_values,
+};
 use crate::spec_error::mark_spec_validation_error;
 
 /// Returns variables that consumed `${VAR:-default}` or `${VAR-default}`
@@ -22,6 +25,25 @@ pub fn missing_defaulted_variables(
     vars: &BTreeMap<String, String>,
 ) -> Result<BTreeSet<String>> {
     let mut spec = load_raw_spec(path)?;
+    track_missing_default_usage(|| spec.interpolate_with_vars(vars))
+}
+
+/// Returns variables that consumed `${VAR:-default}` or `${VAR-default}`
+/// defaults across a merged multi-file Compose overlay stack.
+///
+/// # Errors
+///
+/// Returns an error when any spec cannot be read/merged or interpolation syntax
+/// is malformed.
+pub fn missing_defaulted_variables_many(
+    paths: &[PathBuf],
+    vars: &BTreeMap<String, String>,
+) -> Result<BTreeSet<String>> {
+    ensure!(
+        !paths.is_empty(),
+        "at least one compose file path is required"
+    );
+    let (mut spec, _) = load_raw_specs_with_provenance(paths)?;
     track_missing_default_usage(|| spec.interpolate_with_vars(vars))
 }
 
@@ -42,6 +64,23 @@ pub fn referenced_variables(
     Ok(referenced)
 }
 
+/// Returns interpolation variable names referenced across a merged multi-file
+/// Compose overlay stack.
+///
+/// # Errors
+///
+/// Returns an error when any spec cannot be read/merged or contains malformed
+/// interpolation syntax.
+pub fn referenced_variables_many(
+    paths: &[PathBuf],
+    vars: &BTreeMap<String, String>,
+) -> Result<BTreeSet<String>> {
+    let value = load_resolved_authoring_values(paths)?;
+    let mut referenced = BTreeSet::new();
+    collect_referenced_variables_from_value(&value, vars, &mut referenced, &mut Vec::new())?;
+    Ok(referenced)
+}
+
 impl ComposeSpec {
     /// Loads only the top-level `secrets:` block from a compose file, without
     /// applying interpolation (secrets feed the interpolation map themselves).
@@ -52,8 +91,23 @@ impl ComposeSpec {
     /// Returns an error when the file cannot be parsed or a secret declares
     /// both or neither of `file`/`env`.
     pub fn load_secrets(path: &Path) -> Result<BTreeMap<String, SecretSpec>> {
+        Self::load_secrets_many(std::slice::from_ref(&path.to_path_buf()))
+    }
+
+    /// Loads the merged top-level `secrets:` block across a multi-file Compose
+    /// overlay stack without applying interpolation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when any file cannot be parsed or a secret declares
+    /// both or neither of `file`/`env`.
+    pub fn load_secrets_many(paths: &[PathBuf]) -> Result<BTreeMap<String, SecretSpec>> {
         (|| {
-            let spec = load_raw_spec(path)?;
+            ensure!(
+                !paths.is_empty(),
+                "at least one compose file path is required"
+            );
+            let (spec, _) = load_raw_specs_with_provenance(paths)?;
             for (name, secret) in &spec.secrets {
                 secret.validate(name)?;
             }
@@ -90,6 +144,45 @@ impl ComposeSpec {
         (|| {
             let spec = load_raw_spec(path)?;
             Self::finish_load_with_interpolation_vars(path, spec, vars)
+        })()
+        .map_err(mark_spec_validation_error)
+    }
+
+    /// Loads, merges left-to-right, interpolates, and validates a multi-file
+    /// Compose overlay stack using explicit interpolation variables. Relative
+    /// paths (`env_file`, `secrets.file`, project directory) remain anchored to
+    /// `paths[0]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when any file cannot be read or merged, interpolation
+    /// fails, or semantic validation rejects the merged spec.
+    pub fn load_many_with_interpolation_vars(
+        paths: &[PathBuf],
+        vars: &BTreeMap<String, String>,
+    ) -> Result<Self> {
+        Self::load_many_with_provenance(paths, vars).map(|(spec, _)| spec)
+    }
+
+    /// Loads, merges left-to-right, interpolates, and validates a multi-file
+    /// Compose overlay stack, also returning field-level source-file provenance.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when any file cannot be read or merged, interpolation
+    /// fails, or semantic validation rejects the merged spec.
+    pub fn load_many_with_provenance(
+        paths: &[PathBuf],
+        vars: &BTreeMap<String, String>,
+    ) -> Result<(Self, OverlayProvenance)> {
+        (|| {
+            ensure!(
+                !paths.is_empty(),
+                "at least one compose file path is required"
+            );
+            let (spec, provenance) = load_raw_specs_with_provenance(paths)?;
+            let loaded = Self::finish_load_with_interpolation_vars(&paths[0], spec, vars)?;
+            Ok((loaded, provenance))
         })()
         .map_err(mark_spec_validation_error)
     }

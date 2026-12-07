@@ -46,7 +46,7 @@ Path to the apptainer executable. Default: apptainer.
 Path to the singularity executable. Default: singularity.
 .TP
 \fB-f\fR, \fB--file\fR \fIFILE\fR
-Compose specification file to read. When omitted, hpc\-compose uses the active context compose file, then ./compose.yaml, then ./compose.yml. Accepted before or after the subcommand; HPC_COMPOSE_FILE sets a default that an explicit \-f/\-\-file overrides. Environment: HPC_COMPOSE_FILE.
+Compose specification file(s) to read; repeat \-f/\-\-file to merge overlays left\-to\-right (Docker Compose semantics, including !reset and !override tags). The first file anchors relative paths, .env, and .hpc\-compose/. When omitted, hpc\-compose uses the active context compose_files/compose_file, then ./compose.yaml, then ./compose.yml. Accepted before or after the subcommand; HPC_COMPOSE_FILE sets a default (splitting multiple files on ':' / ';') that an explicit \-f/\-\-file overrides. Environment: HPC_COMPOSE_FILE.
 .TP
 \fB--color\fR \fIWHEN\fR
 Controls colored output. Default: auto. Possible values: auto, always, never.

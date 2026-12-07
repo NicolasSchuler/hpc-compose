@@ -75,6 +75,13 @@
           "type": "string",
           "description": "Default compose file path for this profile."
         },
+        "compose_files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Ordered compose file overlay stack for this profile (mutually exclusive with compose_file in the same block)."
+        },
         "env_files": {
           "type": "array",
           "items": {

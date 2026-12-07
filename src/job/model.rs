@@ -19,6 +19,9 @@ pub struct SubmissionRecord {
     pub job_id: String,
     pub submitted_at: u64,
     pub compose_file: PathBuf,
+    /// Ordered overlay Compose files merged on top of `compose_file` (`DX-05`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlay_files: Vec<PathBuf>,
     pub submit_dir: PathBuf,
     pub script_path: PathBuf,
     pub cache_dir: PathBuf,
@@ -71,6 +74,18 @@ pub struct SubmissionRecord {
     /// Selected settings/cluster profile name when the job was submitted (`OP-07`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster_profile: Option<String>,
+}
+
+impl SubmissionRecord {
+    /// Returns the full ordered Compose file stack (`compose_file` followed by
+    /// any persisted `overlay_files`).
+    #[must_use]
+    pub fn compose_files(&self) -> Vec<PathBuf> {
+        let mut files = Vec::with_capacity(1 + self.overlay_files.len());
+        files.push(self.compose_file.clone());
+        files.extend(self.overlay_files.iter().cloned());
+        files
+    }
 }
 
 /// Relationship between a tracked job and its recorded parent job (`RW-05`).
@@ -161,6 +176,8 @@ pub struct SubmissionRecordBuildOptions {
     pub lineage: Option<JobLineage>,
     /// Selected settings/cluster profile name when the job was submitted.
     pub cluster_profile: Option<String>,
+    /// Ordered overlay Compose files merged on top of `spec_path` (`DX-05`).
+    pub overlay_files: Vec<PathBuf>,
 }
 
 /// Source used to determine scheduler state.

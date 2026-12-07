@@ -189,6 +189,10 @@ pub struct SettingsDefaults {
     /// Default Compose spec file path when `-f` / `--file` is omitted.
     #[serde(default)]
     pub compose_file: Option<String>,
+    /// Ordered Compose spec overlay stack when `-f` / `--file` is omitted.
+    /// Mutually exclusive with `compose_file` in the same settings block.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compose_files: Vec<String>,
     /// Default `.env` files loaded before variable interpolation.
     #[serde(default)]
     pub env_files: Vec<String>,
@@ -236,6 +240,10 @@ pub struct SettingsProfile {
     /// Profile-specific Compose spec file path override.
     #[serde(default)]
     pub compose_file: Option<String>,
+    /// Profile-specific ordered Compose spec overlay stack override.
+    /// Mutually exclusive with `compose_file` in the same profile block.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compose_files: Vec<String>,
     /// Profile-specific `.env` files appended after shared defaults.
     #[serde(default)]
     pub env_files: Vec<String>,
@@ -340,6 +348,29 @@ fn default_settings_schema_version() -> u32 {
     SETTINGS_SCHEMA_VERSION
 }
 
+fn validate_settings_compose_files(settings: &Settings) -> Result<()> {
+    if settings.defaults.compose_file.is_some() && !settings.defaults.compose_files.is_empty() {
+        bail!("[defaults] sets both 'compose_file' and 'compose_files'; use only one");
+    }
+    for (name, profile) in &settings.profiles {
+        if profile.compose_file.is_some() && !profile.compose_files.is_empty() {
+            bail!("[profiles.{name}] sets both 'compose_file' and 'compose_files'; use only one");
+        }
+    }
+    Ok(())
+}
+
+fn default_resolved_compose_files() -> ResolvedValue<Vec<PathBuf>> {
+    ResolvedValue {
+        value: Vec::new(),
+        source: ValueSource::Builtin,
+    }
+}
+
+fn is_empty_resolved_compose_files(resolved: &ResolvedValue<Vec<PathBuf>>) -> bool {
+    resolved.value.is_empty()
+}
+
 fn validate_watch_settings(settings: &WatchSettings) -> Result<()> {
     if let Some(sort) = settings.sort.as_deref()
         && !matches!(sort, "spec" | "triage")
@@ -424,6 +455,12 @@ pub struct ResolvedContext {
     pub selected_profile: Option<String>,
     /// Resolved Compose file path and provenance.
     pub compose_file: ResolvedValue<PathBuf>,
+    /// Full ordered Compose file stack (primary file followed by any overlays).
+    #[serde(
+        default = "default_resolved_compose_files",
+        skip_serializing_if = "is_empty_resolved_compose_files"
+    )]
+    pub compose_files: ResolvedValue<Vec<PathBuf>>,
     /// Resolved default cache root path and provenance.
     pub cache_dir: ResolvedValue<PathBuf>,
     /// SSH login host used as the `up --remote` delegation destination and shown
@@ -480,6 +517,17 @@ impl ResolvedContext {
     #[must_use]
     pub fn secret_values(&self) -> BTreeSet<String> {
         secret_value_set(&self.interpolation_vars, &self.interpolation_var_sources)
+    }
+
+    /// Returns the full ordered Compose file stack (always non-empty; falls
+    /// back to `[self.compose_file.value]` when `compose_files` is empty).
+    #[must_use]
+    pub fn effective_compose_files(&self) -> Vec<PathBuf> {
+        if self.compose_files.value.is_empty() {
+            vec![self.compose_file.value.clone()]
+        } else {
+            self.compose_files.value.clone()
+        }
     }
 }
 
@@ -565,6 +613,7 @@ pub fn load_settings(path: &Path) -> Result<Settings> {
         );
     }
     validate_watch_settings(&settings.watch)?;
+    validate_settings_compose_files(&settings)?;
     Ok(settings)
 }
 
@@ -594,6 +643,7 @@ pub fn write_settings(path: &Path, settings: &Settings) -> Result<()> {
         );
     }
     validate_watch_settings(&settings.watch)?;
+    validate_settings_compose_files(settings)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("failed to create {}", parent.display()))?;
@@ -611,7 +661,22 @@ pub fn write_settings(path: &Path, settings: &Settings) -> Result<()> {
 /// Returns an error when settings parsing fails, a requested profile is
 /// missing, or a referenced env file cannot be read.
 pub fn resolve(request: &ResolveRequest) -> Result<ResolvedContext> {
-    resolve_inner(request)
+    resolve_inner(request, &[])
+}
+
+/// Resolves command-level context from settings, profile, and an explicit
+/// ordered list of Compose overlay files (when non-empty, supersedes
+/// `request.compose_file_override` and settings `compose_file`/`compose_files`).
+///
+/// # Errors
+///
+/// Returns an error when settings parsing fails, a requested profile is
+/// missing, or a referenced env file cannot be read.
+pub fn resolve_with_compose_files(
+    request: &ResolveRequest,
+    compose_files_override: &[PathBuf],
+) -> Result<ResolvedContext> {
+    resolve_inner(request, compose_files_override)
 }
 
 struct SelectedSettings {
@@ -696,7 +761,10 @@ fn select_settings(request: &ResolveRequest) -> Result<SelectedSettings> {
     })
 }
 
-fn resolve_inner(request: &ResolveRequest) -> Result<ResolvedContext> {
+fn resolve_inner(
+    request: &ResolveRequest,
+    compose_files_override: &[PathBuf],
+) -> Result<ResolvedContext> {
     let selected = select_settings(request)?;
     let profile_cfg = selected.profile();
     let defaults_cfg = selected.defaults();
@@ -707,13 +775,18 @@ fn resolve_inner(request: &ResolveRequest) -> Result<ResolvedContext> {
         .map(settings_base_dir)
         .unwrap_or_else(|| request.cwd.clone());
 
-    let compose_file = resolve_compose_file(
+    let compose_files = resolve_compose_files(
+        compose_files_override,
         request.compose_file_override.as_deref(),
-        profile_cfg.and_then(|profile| profile.compose_file.as_deref()),
-        defaults_cfg.and_then(|defaults| defaults.compose_file.as_deref()),
+        profile_cfg,
+        defaults_cfg,
         &request.cwd,
         &settings_base,
     );
+    let compose_file = ResolvedValue {
+        value: compose_files.value[0].clone(),
+        source: compose_files.source,
+    };
 
     let binaries = resolve_binaries(
         &request.binary_overrides,
@@ -797,7 +870,7 @@ fn resolve_inner(request: &ResolveRequest) -> Result<ResolvedContext> {
         interpolation_var_sources.insert(key.clone(), ValueSource::ProcessEnv);
         interpolation_vars.insert(key, value);
     }
-    let resolved_secrets = resolve_compose_secrets(&compose_file.value, &interpolation_vars)?;
+    let resolved_secrets = resolve_compose_secrets(&compose_files.value, &interpolation_vars)?;
     for (name, value) in resolved_secrets {
         interpolation_var_sources.insert(name.clone(), ValueSource::Secret);
         interpolation_vars.insert(name, value);
@@ -811,6 +884,7 @@ fn resolve_inner(request: &ResolveRequest) -> Result<ResolvedContext> {
         settings_base_dir: resolved_settings_base_dir,
         selected_profile: selected.profile_name.clone(),
         compose_file,
+        compose_files,
         cache_dir,
         login_host,
         login_user,
@@ -857,30 +931,64 @@ pub fn resolve_binaries_only(request: &ResolveRequest) -> Result<ResolvedBinarie
     ))
 }
 
-fn resolve_compose_file(
-    cli_override: Option<&Path>,
-    profile_value: Option<&str>,
-    defaults_value: Option<&str>,
+fn resolve_compose_files(
+    cli_files_override: &[PathBuf],
+    cli_file_override: Option<&Path>,
+    profile_cfg: Option<&SettingsProfile>,
+    defaults_cfg: Option<&SettingsDefaults>,
     cwd: &Path,
     settings_base: &Path,
-) -> ResolvedValue<PathBuf> {
-    if let Some(path) = cli_override {
+) -> ResolvedValue<Vec<PathBuf>> {
+    if !cli_files_override.is_empty() {
         return ResolvedValue {
-            value: crate::path_util::absolute_path(path, cwd),
+            value: cli_files_override
+                .iter()
+                .map(|path| crate::path_util::absolute_path(path, cwd))
+                .collect(),
             source: ValueSource::Cli,
         };
     }
-    if let Some(path) = profile_value {
+    if let Some(path) = cli_file_override {
         return ResolvedValue {
-            value: resolve_string_path(path, settings_base),
-            source: ValueSource::Profile,
+            value: vec![crate::path_util::absolute_path(path, cwd)],
+            source: ValueSource::Cli,
         };
     }
-    if let Some(path) = defaults_value {
-        return ResolvedValue {
-            value: resolve_string_path(path, settings_base),
-            source: ValueSource::Defaults,
-        };
+    if let Some(profile) = profile_cfg {
+        if !profile.compose_files.is_empty() {
+            return ResolvedValue {
+                value: profile
+                    .compose_files
+                    .iter()
+                    .map(|raw| resolve_string_path(raw, settings_base))
+                    .collect(),
+                source: ValueSource::Profile,
+            };
+        }
+        if let Some(path) = profile.compose_file.as_deref() {
+            return ResolvedValue {
+                value: vec![resolve_string_path(path, settings_base)],
+                source: ValueSource::Profile,
+            };
+        }
+    }
+    if let Some(defaults) = defaults_cfg {
+        if !defaults.compose_files.is_empty() {
+            return ResolvedValue {
+                value: defaults
+                    .compose_files
+                    .iter()
+                    .map(|raw| resolve_string_path(raw, settings_base))
+                    .collect(),
+                source: ValueSource::Defaults,
+            };
+        }
+        if let Some(path) = defaults.compose_file.as_deref() {
+            return ResolvedValue {
+                value: vec![resolve_string_path(path, settings_base)],
+                source: ValueSource::Defaults,
+            };
+        }
     }
     let default = crate::path_util::absolute_path(Path::new(DEFAULT_COMPOSE_FILE), cwd);
     let fallback = crate::path_util::absolute_path(Path::new(FALLBACK_COMPOSE_FILE), cwd);
@@ -892,7 +1000,7 @@ fn resolve_compose_file(
         default
     };
     ResolvedValue {
-        value,
+        value: vec![value],
         source: ValueSource::Builtin,
     }
 }
@@ -1141,16 +1249,19 @@ fn apply_env_map(
 /// sources read the named variable from `lookup_vars` (the interpolation map
 /// built so far, which already includes process env).
 fn resolve_compose_secrets(
-    compose_file: &Path,
+    compose_files: &[PathBuf],
     lookup_vars: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>> {
+    let Some(primary) = compose_files.first() else {
+        return Ok(BTreeMap::new());
+    };
     // Tolerate spec parse failures here: a broken spec is reported by the
     // normal load path, and secrets cannot be resolved without a parseable
     // file. Only secret-specific errors (missing file/env) propagate.
-    let Ok(secrets) = crate::spec::ComposeSpec::load_secrets(compose_file) else {
+    let Ok(secrets) = crate::spec::ComposeSpec::load_secrets_many(compose_files) else {
         return Ok(BTreeMap::new());
     };
-    resolve_secret_specs(compose_file, &secrets, lookup_vars)
+    resolve_secret_specs(primary, &secrets, lookup_vars)
 }
 
 fn resolve_secret_specs(

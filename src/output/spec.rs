@@ -209,6 +209,8 @@ pub(crate) struct LintOutput {
     pub(crate) schema_version: u32,
     pub(crate) passed: bool,
     pub(crate) compose_file: PathBuf,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) compose_files: Vec<PathBuf>,
     pub(crate) warning_count: usize,
     pub(crate) error_count: usize,
     pub(crate) fixable_count: usize,
@@ -225,6 +227,8 @@ pub(crate) struct PlanOutput {
     pub(crate) schema_version: u32,
     pub(crate) valid: bool,
     pub(crate) compose_file: PathBuf,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) compose_files: Vec<PathBuf>,
     pub(crate) runtime_plan: hpc_compose::runtime_plan::RuntimePlan,
     pub(crate) cluster_warnings: Vec<String>,
     pub(crate) explanations: Vec<PlanHint>,
@@ -243,6 +247,8 @@ pub(crate) struct PlanHint {
 pub(crate) struct ExplainOutput {
     pub(crate) schema_version: u32,
     pub(crate) compose_file: PathBuf,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) compose_files: Vec<PathBuf>,
     pub(crate) entries: Vec<ExplainEntry>,
 }
 
@@ -253,6 +259,10 @@ pub(crate) struct ExplainEntry {
     /// Spec path that produced the lines, e.g. `x-slurm.mem` or
     /// `services.app.readiness.tcp`.
     pub(crate) source: String,
+    /// Winning compose file that defined or overrode `source` when multi-file
+    /// overlays (`-f base.yaml -f site.yaml`) are active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source_file: Option<PathBuf>,
     /// Feature-block section name for banner-level entries, e.g.
     /// `artifact helpers`.
     pub(crate) section: Option<String>,
@@ -297,6 +307,8 @@ pub(crate) struct ContextOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) cluster_profile: Option<PathBuf>,
     pub(crate) compose_file: ResolvedValue<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) compose_files: Vec<PathBuf>,
     pub(crate) binaries: hpc_compose::context::ResolvedBinaries,
     pub(crate) interpolation_vars: std::collections::BTreeMap<String, String>,
     pub(crate) interpolation_var_sources: std::collections::BTreeMap<String, ValueSource>,

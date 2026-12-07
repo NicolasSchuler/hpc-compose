@@ -4108,6 +4108,7 @@ fn settings_schema_definition_keys_match_exhaustive_catalog() {
             "profileDefaults",
             &[
                 "compose_file",
+                "compose_files",
                 "env_files",
                 "env",
                 "binaries",
@@ -4695,4 +4696,333 @@ fn rendered_script_unchanged_by_staged_input_cache() {
         !after_script.contains("hf://"),
         "no staged-input URI may leak into the rendered script"
     );
+}
+
+#[test]
+fn multi_file_overlays_merge_semantics_tags_anchoring_and_provenance() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    fs::create_dir_all(root.join("overlays")).expect("overlays dir");
+    fs::write(root.join(".env"), "MODEL_TAG=base-v1\n").expect("write .env");
+    fs::write(root.join("base.env"), "FROM_BASE_ENV=1\nSHARED=base\n").expect("base.env");
+    fs::write(root.join("site.env"), "FROM_SITE_ENV=2\nSHARED=site\n").expect("site.env");
+    fs::write(root.join("token.txt"), "top-secret-token\n").expect("secret");
+
+    let base = write_compose(
+        root,
+        "base.yaml",
+        r#"
+name: demo
+secrets:
+  api_token:
+    file: token.txt
+x-slurm:
+  partition: cpu
+  mem: 8G
+  submit_args:
+    - "--exclusive"
+  complete_on:
+    - worker
+  metrics:
+    collectors: [cpu, mem]
+  artifacts:
+    export_dir: ./results/${SLURM_JOB_ID}
+    paths:
+      - /hpc-compose/job/base.json
+services:
+  db:
+    image: redis:7
+  worker:
+    image: python:${MODEL_TAG}
+    entrypoint: ["python3"]
+    command: ["-m", "old_worker"]
+    env_file: base.env
+    environment:
+      - KEEP=base
+      - OVERRIDE=base
+      - DROP_ME=yes
+    depends_on:
+      - db
+    volumes:
+      - ./data:/data
+      - ./keep:/keep:ro
+    x-slurm:
+      extra_srun_args: ["--label"]
+    x-runtime:
+      prepare:
+        commands:
+          - echo base-prep
+  legacy:
+    image: alpine:3.20
+"#,
+    );
+
+    let site = write_compose(
+        root,
+        "overlays/site.yaml",
+        r#"
+x-slurm:
+  partition: gpu
+  submit_args:
+    - "--comment=site"
+  complete_on:
+    - worker
+  metrics:
+    collectors: [gpu]
+  artifacts:
+    paths:
+      - /hpc-compose/job/site.json
+services:
+  cache:
+    image: redis:7
+  worker:
+    command: ["-m", "new_worker", "--fast"]
+    env_file: [site.env]
+    environment:
+      OVERRIDE: site
+      EXTRA: "${api_token}"
+      DROP_ME: !reset
+    depends_on:
+      db:
+        condition: service_started
+      cache:
+        condition: service_started
+    volumes:
+      - ./site-data:/data
+      - ./extra:/extra
+    x-slurm:
+      extra_srun_args: ["--unbuffered"]
+    x-runtime:
+      prepare:
+        commands:
+          - echo site-prep
+  legacy: !reset
+"#,
+    );
+
+    // 1. Merged config validates all field-aware merge rules, !reset, and first-file anchoring.
+    let cfg = run_cli(
+        root,
+        &[
+            "config",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            site.to_str().expect("site"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&cfg);
+    let parsed: Value = serde_json::from_str(&stdout_text(&cfg)).expect("config json");
+    assert_eq!(parsed["x-slurm"]["partition"], "gpu");
+    assert_eq!(parsed["x-slurm"]["mem"], "8G");
+    assert_eq!(
+        parsed["x-slurm"]["submit_args"],
+        serde_json::json!(["--exclusive", "--comment=site"])
+    );
+    assert_eq!(
+        parsed["x-slurm"]["metrics"]["collectors"],
+        serde_json::json!(["gpu"])
+    );
+    assert_eq!(
+        parsed["x-slurm"]["artifacts"]["paths"],
+        serde_json::json!(["/hpc-compose/job/base.json", "/hpc-compose/job/site.json"])
+    );
+    assert!(
+        parsed["services"].get("legacy").is_none(),
+        "!reset must remove services.legacy"
+    );
+    assert!(parsed["services"].get("cache").is_some());
+    let worker = &parsed["services"]["worker"];
+    assert_eq!(worker["image"], "python:base-v1");
+    assert_eq!(
+        worker["command"],
+        serde_json::json!(["-m", "new_worker", "--fast"])
+    );
+    assert_eq!(worker["environment"]["KEEP"], "base");
+    assert_eq!(worker["environment"]["OVERRIDE"], "site");
+    assert_eq!(worker["environment"]["FROM_BASE_ENV"], "1");
+    assert_eq!(worker["environment"]["FROM_SITE_ENV"], "2");
+    assert_eq!(worker["environment"]["SHARED"], "site");
+    assert!(worker["environment"].get("DROP_ME").is_none());
+    assert_eq!(
+        worker["environment"]["EXTRA"], "<redacted>",
+        "secret declared in base.yaml must be resolved and redacted"
+    );
+    assert_eq!(
+        worker["volumes"],
+        serde_json::json!(["./site-data:/data", "./keep:/keep:ro", "./extra:/extra"])
+    );
+    assert_eq!(
+        worker["x-slurm"]["extra_srun_args"],
+        serde_json::json!(["--label", "--unbuffered"])
+    );
+    assert_eq!(
+        worker["x-runtime"]["prepare"]["commands"],
+        serde_json::json!(["echo base-prep", "echo site-prep"])
+    );
+
+    // 2. !override replaces a mapping or list unconditionally.
+    let override_file = write_compose(
+        root,
+        "overlays/override.yaml",
+        r#"
+services:
+  worker:
+    environment: !override
+      ONLY_THIS: "1"
+    volumes: !reset []
+"#,
+    );
+    let overridden = run_cli(
+        root,
+        &[
+            "config",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            site.to_str().expect("site"),
+            "-f",
+            override_file.to_str().expect("override"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&overridden);
+    let over_json: Value = serde_json::from_str(&stdout_text(&overridden)).expect("over json");
+    let over_worker = &over_json["services"]["worker"];
+    assert_eq!(over_worker["environment"]["ONLY_THIS"], "1");
+    assert!(over_worker["environment"].get("KEEP").is_none());
+    assert!(
+        over_worker.get("volumes").is_none(),
+        "!reset [] must clear volumes (omitted when empty): {over_worker}"
+    );
+
+    // 3. Unknown custom YAML tag is explicitly rejected with tag, field, and file.
+    let bad_tag = write_compose(
+        root,
+        "overlays/bad-tag.yaml",
+        "services:\n  worker:\n    volumes: !mystery [a:b]\n",
+    );
+    let bad_out = run_cli(
+        root,
+        &[
+            "validate",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            bad_tag.to_str().expect("bad"),
+        ],
+    );
+    assert_failure(&bad_out);
+    let bad_err = stderr_text(&bad_out);
+    assert!(bad_err.contains("!mystery"), "{bad_err}");
+    assert!(bad_err.contains("services.worker.volumes"), "{bad_err}");
+
+    // 4. `explain --format json` & text report per-field winning source_file.
+    let explain_json_out = run_cli(
+        root,
+        &[
+            "explain",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            site.to_str().expect("site"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&explain_json_out);
+    let explain_json: Value =
+        serde_json::from_str(&stdout_text(&explain_json_out)).expect("explain json");
+    assert_eq!(explain_json["compose_files"].as_array().unwrap().len(), 2);
+    let entries = explain_json["entries"].as_array().expect("entries");
+    let mem_entry = entries
+        .iter()
+        .find(|e| e["source"] == "x-slurm.mem")
+        .expect("mem entry");
+    assert!(
+        mem_entry["source_file"]
+            .as_str()
+            .unwrap_or_default()
+            .ends_with("base.yaml"),
+        "expected mem from base.yaml: {mem_entry}"
+    );
+    let part_entry = entries
+        .iter()
+        .find(|e| e["source"] == "x-slurm.partition")
+        .expect("partition entry");
+    assert!(
+        part_entry["source_file"]
+            .as_str()
+            .unwrap_or_default()
+            .ends_with("overlays/site.yaml"),
+        "expected partition from overlays/site.yaml: {part_entry}"
+    );
+    let explain_text = run_cli(
+        root,
+        &[
+            "explain",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            site.to_str().expect("site"),
+            "--field",
+            "x-slurm.partition",
+        ],
+    );
+    assert_success(&explain_text);
+    assert!(
+        stdout_text(&explain_text).contains("[from overlays/site.yaml]"),
+        "{}",
+        stdout_text(&explain_text)
+    );
+
+    // 5. `HPC_COMPOSE_FILE` path-list splitting works and explicit `-f` overrides it.
+    let joined_env = std::env::join_paths([&base, &site]).expect("join paths");
+    let env_cfg = run_cli_with_env(
+        root,
+        &["config", "--format", "json"],
+        &[("HPC_COMPOSE_FILE", joined_env.to_str().expect("utf8"))],
+    );
+    assert_success(&env_cfg);
+    let env_json: Value = serde_json::from_str(&stdout_text(&env_cfg)).expect("env cfg json");
+    assert_eq!(env_json["x-slurm"]["partition"], "gpu");
+
+    // 6. `lint --fix` refuses multi-file overlays cleanly with UsageError (exit 2).
+    let fix_out = run_cli(
+        root,
+        &[
+            "lint",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            site.to_str().expect("site"),
+            "--fix",
+        ],
+    );
+    assert_eq!(fix_out.status.code(), Some(2));
+    assert!(stderr_text(&fix_out).contains("multiple compose files"));
+
+    // 7. settings.toml `compose_files` works and rejects combining `compose_file` + `compose_files`.
+    fs::create_dir_all(root.join(".hpc-compose")).expect("settings dir");
+    fs::write(
+        root.join(".hpc-compose/settings.toml"),
+        "version = 1\n[profiles.gpu]\ncompose_files = [\"base.yaml\", \"overlays/site.yaml\"]\n",
+    )
+    .expect("settings");
+    let ctx_out = run_cli(root, &["--profile", "gpu", "context", "--format", "json"]);
+    assert_success(&ctx_out);
+    let ctx_json: Value = serde_json::from_str(&stdout_text(&ctx_out)).expect("ctx json");
+    assert_eq!(ctx_json["compose_files"].as_array().unwrap().len(), 2);
+
+    fs::write(
+        root.join(".hpc-compose/settings.toml"),
+        "version = 1\n[defaults]\ncompose_file = \"base.yaml\"\ncompose_files = [\"base.yaml\", \"overlays/site.yaml\"]\n",
+    )
+    .expect("bad settings");
+    let bad_settings = run_cli(root, &["context"]);
+    assert_failure(&bad_settings);
+    assert!(stderr_text(&bad_settings).contains("both 'compose_file' and 'compose_files'"));
 }

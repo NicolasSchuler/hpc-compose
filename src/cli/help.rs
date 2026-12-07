@@ -3,10 +3,9 @@ use std::fmt::Write as _;
 use clap::builder::StyledStr;
 use clap::builder::styling::Styles;
 
-pub(super) const FILE_ARG_HELP: &str =
-    "Compose spec file (default: active context, then ./compose.yaml or ./compose.yml)";
+pub(super) const FILE_ARG_HELP: &str = "Compose spec file(s); repeat -f for overlays (default: active context, then ./compose.yaml or ./compose.yml)";
 
-pub(super) const FILE_ARG_LONG_HELP: &str = "Compose specification file to read. When omitted, hpc-compose uses the active context compose file, then ./compose.yaml, then ./compose.yml. Accepted before or after the subcommand; HPC_COMPOSE_FILE sets a default that an explicit -f/--file overrides.";
+pub(super) const FILE_ARG_LONG_HELP: &str = "Compose specification file(s) to read; repeat -f/--file to merge overlays left-to-right (Docker Compose semantics, including !reset and !override tags). The first file anchors relative paths, .env, and .hpc-compose/. When omitted, hpc-compose uses the active context compose_files/compose_file, then ./compose.yaml, then ./compose.yml. Accepted before or after the subcommand; HPC_COMPOSE_FILE sets a default (splitting multiple files on ':' / ';') that an explicit -f/--file overrides.";
 
 /// Workflow groups shown under `hpc-compose --help`, in display order. This is
 /// the single source of truth for that listing: [`top_level_help`] renders the

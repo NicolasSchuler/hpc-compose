@@ -27,6 +27,13 @@
           "description": "Spec path that produced the lines, e.g. `x-slurm.mem` or\n`services.app.readiness.tcp`.",
           "type": "string"
         },
+        "source_file": {
+          "description": "Winning compose file that defined or overrode `source` when multi-file\noverlays (`-f base.yaml -f site.yaml`) are active.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "start_line": {
           "description": "First script line of the span (1-based, inclusive).",
           "format": "uint",
@@ -49,6 +56,12 @@
   "properties": {
     "compose_file": {
       "type": "string"
+    },
+    "compose_files": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "entries": {
       "items": {

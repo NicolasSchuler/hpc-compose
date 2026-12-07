@@ -1296,10 +1296,11 @@ where
         no_preflight,
     } = flags;
     let file = context.compose_file.value.clone();
+    let overlay_files = context.effective_compose_files()[1..].to_vec();
     let load::LoadedSubmission {
         effective_config,
         mut runtime_plan,
-    } = load::load_submission_inputs(load::LoadRequest::from_context(context).with_path(&file))?;
+    } = load::load_submission_inputs(load::LoadRequest::from_context(context))?;
     let effective_config_yaml =
         crate::job::effective_config_snapshot_yaml(&effective_config, &context.secret_values())?;
     if let Some(time) = time_override {
@@ -1325,6 +1326,7 @@ where
             None,
         )?,
         cluster_profile: context.selected_profile.clone(),
+        overlay_files,
     };
 
     if maybe_check_resume_diff(
@@ -1468,10 +1470,11 @@ pub(crate) fn launch(
         relation,
     } = options;
     let file = context.compose_file.value.clone();
+    let overlay_files = context.effective_compose_files()[1..].to_vec();
     let load::LoadedSubmission {
         effective_config,
         mut runtime_plan,
-    } = load::load_submission_inputs(load::LoadRequest::from_context(&context).with_path(&file))?;
+    } = load::load_submission_inputs(load::LoadRequest::from_context(&context))?;
     let effective_config_yaml =
         crate::job::effective_config_snapshot_yaml(&effective_config, &context.secret_values())?;
     // Apply per-run metrics overrides (`up --metrics-interval` / `--no-metrics`)
@@ -1718,6 +1721,7 @@ pub(crate) fn launch(
         script_sha256: None,
         lineage,
         cluster_profile: context.selected_profile.clone(),
+        overlay_files,
     };
     ensure_not_interrupted("render")?;
 

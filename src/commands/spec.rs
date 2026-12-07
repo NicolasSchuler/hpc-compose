@@ -15,7 +15,7 @@ use hpc_compose::render::{
     ProvenanceSpan, RenderOptions, render_script_annotated, render_script_with_options,
 };
 use hpc_compose::runtime_plan::{RuntimePlan, build_runtime_plan};
-use hpc_compose::spec::{missing_defaulted_variables, referenced_variables};
+use hpc_compose::spec::{missing_defaulted_variables_many, referenced_variables_many};
 use hpc_compose::term;
 
 use crate::commands::load::{self, load_discovered_cluster_profile};
@@ -80,8 +80,10 @@ pub(crate) fn validate(
         })
         .unwrap_or_default();
     if strict_env {
-        let missing =
-            missing_defaulted_variables(&context.compose_file.value, &context.interpolation_vars)?;
+        let missing = missing_defaulted_variables_many(
+            &context.effective_compose_files(),
+            &context.interpolation_vars,
+        )?;
         if !missing.is_empty() {
             return Err(hpc_compose::exit::UsageError::new(format!(
                 "strict env validation failed; missing variables consumed default fallbacks: {}",
@@ -137,11 +139,18 @@ pub(crate) fn lint(
         fix,
         dry_run,
     } = options;
+    let effective_files = context.effective_compose_files();
+    if fix && effective_files.len() > 1 {
+        return Err(hpc_compose::exit::UsageError::new(
+            "lint --fix cannot rewrite specs when multiple compose files (-f) are layered; edit the owning base or overlay file directly",
+        )
+        .into());
+    }
     let (plan, runtime_plan) =
         load::load_plan_and_runtime(load::LoadRequest::from_context(&context))?;
     if strict_env {
         let missing =
-            missing_defaulted_variables(&context.compose_file.value, &context.interpolation_vars)?;
+            missing_defaulted_variables_many(&effective_files, &context.interpolation_vars)?;
         if !missing.is_empty() {
             return Err(hpc_compose::exit::UsageError::new(format!(
                 "strict env validation failed; missing variables consumed default fallbacks: {}",
@@ -292,12 +301,18 @@ pub(crate) fn lint(
             );
         }
         OutputFormat::Json => {
+            let compose_files = if effective_files.len() > 1 {
+                effective_files
+            } else {
+                Vec::new()
+            };
             println!(
                 "{}",
                 crate::output::to_pretty_json(&LintOutput {
                     schema_version: crate::output::spec::LINT_SCHEMA_VERSION,
                     passed,
                     compose_file: plan.spec_path,
+                    compose_files,
                     warning_count,
                     error_count,
                     fixable_count,
@@ -556,8 +571,10 @@ pub(crate) fn plan(
     let (plan, runtime_plan) =
         load::load_plan_and_runtime(load::LoadRequest::from_context(&context))?;
     if strict_env {
-        let missing =
-            missing_defaulted_variables(&context.compose_file.value, &context.interpolation_vars)?;
+        let missing = missing_defaulted_variables_many(
+            &context.effective_compose_files(),
+            &context.interpolation_vars,
+        )?;
         if !missing.is_empty() {
             return Err(hpc_compose::exit::UsageError::new(format!(
                 "strict env validation failed; missing variables consumed default fallbacks: {}",
@@ -636,12 +653,19 @@ pub(crate) fn plan(
             }
         }
         OutputFormat::Json => {
+            let effective_files = context.effective_compose_files();
+            let compose_files = if effective_files.len() > 1 {
+                effective_files
+            } else {
+                Vec::new()
+            };
             println!(
                 "{}",
                 crate::output::to_pretty_json(&PlanOutput {
                     schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
                     valid: true,
                     compose_file: plan.spec_path,
+                    compose_files,
                     runtime_plan: redacted_runtime_plan,
                     cluster_warnings,
                     explanations,
@@ -774,7 +798,10 @@ pub(crate) fn explain(
     line: Option<usize>,
     format: Option<OutputFormat>,
 ) -> Result<()> {
-    let plan = load::load_plan(load::LoadRequest::from_context(&context))?;
+    let effective_files = context.effective_compose_files();
+    let multi_file = effective_files.len() > 1;
+    let (plan, overlay_provenance) =
+        load::load_plan_with_provenance(load::LoadRequest::from_context(&context))?;
     let runtime_plan = build_runtime_plan(&plan);
     let cluster_profile = load_discovered_cluster_profile(&context)?;
     // Render exactly the preview script that `render` and `plan --show-script`
@@ -828,6 +855,13 @@ pub(crate) fn explain(
         .into_iter()
         .map(|span| ExplainEntry {
             source: span.source.clone(),
+            source_file: multi_file
+                .then(|| {
+                    overlay_provenance
+                        .source_file_for(&span.source)
+                        .map(Path::to_path_buf)
+                })
+                .flatten(),
             section: span.section.clone(),
             start_line: span.start_line,
             end_line: span.end_line,
@@ -845,15 +879,19 @@ pub(crate) fn explain(
         .collect();
 
     match output_common::resolve_output_format(format) {
-        OutputFormat::Text => {
-            print_explain_entries(&entries, echo_lines).context("failed to write explain output")?
-        }
+        OutputFormat::Text => print_explain_entries(&entries, echo_lines, &context.cwd)
+            .context("failed to write explain output")?,
         OutputFormat::Json => {
             println!(
                 "{}",
                 crate::output::to_pretty_json(&ExplainOutput {
                     schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
                     compose_file: plan.spec_path,
+                    compose_files: if multi_file {
+                        effective_files
+                    } else {
+                        Vec::new()
+                    },
                     entries,
                 })
                 .context("failed to serialize explain output")?
@@ -896,7 +934,12 @@ fn select_spans_for_field<'a>(
     bail!("{message}");
 }
 
-fn print_explain_entries(entries: &[ExplainEntry], echo_lines: bool) -> std::io::Result<()> {
+fn print_explain_entries(
+    entries: &[ExplainEntry],
+    echo_lines: bool,
+    cwd: &Path,
+) -> std::io::Result<()> {
+    let show_file = entries.iter().any(|entry| entry.source_file.is_some());
     if echo_lines {
         for (index, entry) in entries.iter().enumerate() {
             if index > 0 {
@@ -907,13 +950,18 @@ fn print_explain_entries(entries: &[ExplainEntry], echo_lines: bool) -> std::io:
                 .as_deref()
                 .map(|section| format!(" [{section}]"))
                 .unwrap_or_default();
+            let from_file = entry
+                .source_file
+                .as_deref()
+                .map(|path| format!(" [from {}]", diff_file_label(path, cwd)))
+                .unwrap_or_default();
             let noun = if entry.start_line == entry.end_line {
                 "line"
             } else {
                 "lines"
             };
             println!(
-                "{} ({noun} {}){section}",
+                "{} ({noun} {}){section}{from_file}",
                 entry.source,
                 format_line_range(entry.start_line, entry.end_line)
             );
@@ -923,17 +971,30 @@ fn print_explain_entries(entries: &[ExplainEntry], echo_lines: bool) -> std::io:
         }
         return Ok(());
     }
-    let mut table = Table::new(vec![
+    let mut columns = vec![
         Column::new("lines"),
         Column::new("source").shrink(Shrink::Middle),
         Column::new("section"),
-    ]);
+    ];
+    if show_file {
+        columns.push(Column::new("file").shrink(Shrink::Middle));
+    }
+    let mut table = Table::new(columns);
     for entry in entries {
-        table.push_row(vec![
+        let mut row = vec![
             Cell::plain(format_line_range(entry.start_line, entry.end_line)),
             Cell::plain(entry.source.clone()),
             Cell::optional(entry.section.clone()),
-        ]);
+        ];
+        if show_file {
+            row.push(Cell::optional(
+                entry
+                    .source_file
+                    .as_deref()
+                    .map(|path| diff_file_label(path, cwd)),
+            ));
+        }
+        table.push_row(row);
     }
     table.write(&mut std::io::stdout(), &term::StyleContext::stdout())
 }
@@ -1165,8 +1226,10 @@ pub(crate) fn config(
     }
     let output_format = output_common::resolve_output_format(format);
     if variables {
-        let referenced =
-            referenced_variables(&context.compose_file.value, &context.interpolation_vars)?;
+        let referenced = referenced_variables_many(
+            &context.effective_compose_files(),
+            &context.interpolation_vars,
+        )?;
         let (vars, sources) = scoped_interpolation_vars(
             &context.interpolation_vars,
             &context.interpolation_var_sources,
@@ -1324,7 +1387,8 @@ pub(crate) fn context(
             source: ValueSource::Builtin,
         },
     };
-    let referenced = referenced_variables(&context.compose_file.value, &context.interpolation_vars)
+    let effective_files = context.effective_compose_files();
+    let referenced = referenced_variables_many(&effective_files, &context.interpolation_vars)
         .unwrap_or_default();
     let (interpolation_vars, interpolation_var_sources) = scoped_interpolation_vars(
         &context.interpolation_vars,
@@ -1343,6 +1407,11 @@ pub(crate) fn context(
         ssh_opts: context.ssh_opts,
         cluster_profile: context.cluster_profile,
         compose_file: context.compose_file,
+        compose_files: if effective_files.len() > 1 {
+            effective_files
+        } else {
+            Vec::new()
+        },
         binaries: context.binaries,
         interpolation_vars,
         interpolation_var_sources,
@@ -1406,6 +1475,15 @@ pub(crate) fn context(
                     )
                 )
             );
+            if output.compose_files.len() > 1 {
+                let joined = output
+                    .compose_files
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                println!("{}", term::styled_label("compose files", &joined));
+            }
             if let Some(error) = output.compose_load_error.as_deref() {
                 println!(
                     "{}",
@@ -1663,6 +1741,7 @@ mod tests {
             schema_version: 1,
             passed: true,
             compose_file: PathBuf::from("compose.yaml"),
+            compose_files: Vec::new(),
             warning_count: 0,
             error_count: 0,
             fixable_count: 0,
@@ -1698,6 +1777,7 @@ mod tests {
             schema_version: 1,
             valid: true,
             compose_file: PathBuf::from("compose.yaml"),
+            compose_files: Vec::new(),
             runtime_plan,
             cluster_warnings: Vec::new(),
             explanations: vec![PlanHint {
@@ -1733,8 +1813,10 @@ mod tests {
         let explain = ExplainOutput {
             schema_version: 1,
             compose_file: PathBuf::from("compose.yaml"),
+            compose_files: Vec::new(),
             entries: vec![ExplainEntry {
                 source: "x-slurm.mem".to_string(),
+                source_file: None,
                 section: None,
                 start_line: 3,
                 end_line: 4,
@@ -1775,6 +1857,7 @@ mod tests {
                 value: PathBuf::from("compose.yaml"),
                 source: ValueSource::Cli,
             },
+            compose_files: Vec::new(),
             binaries,
             interpolation_vars: BTreeMap::new(),
             interpolation_var_sources: BTreeMap::new(),
@@ -2028,6 +2111,10 @@ services:
             selected_profile: None,
             compose_file: ResolvedValue {
                 value: compose.to_path_buf(),
+                source: ValueSource::Cli,
+            },
+            compose_files: ResolvedValue {
+                value: vec![compose.to_path_buf()],
                 source: ValueSource::Cli,
             },
             cache_dir: ResolvedValue {

@@ -9,7 +9,8 @@ use hpc_compose::cli::{
     JobsCommands, NotebookCommands, OutputFormat, WatchMode,
 };
 use hpc_compose::context::{
-    BinaryOverrides, ResolveRequest, ResolvedContext, ValueSource, resolve, resolve_binaries_only,
+    BinaryOverrides, ResolveRequest, ResolvedContext, ValueSource, resolve_binaries_only,
+    resolve_with_compose_files,
 };
 use hpc_compose::diagnostics::{self, NoticeFormat};
 use hpc_compose::job::parse_queue_warn_after_duration;
@@ -27,9 +28,9 @@ pub(crate) mod workspace;
 
 #[derive(Debug, Clone, Default)]
 struct GlobalCommandOptions {
-    /// Global `-f/--file` (or `HPC_COMPOSE_FILE`) compose file.
-    file: Option<PathBuf>,
-    /// True when `file` came from `HPC_COMPOSE_FILE` rather than the flag.
+    /// Global `-f/--file` (or `HPC_COMPOSE_FILE`) compose file(s) in overlay order.
+    files: Vec<PathBuf>,
+    /// True when `files` came from `HPC_COMPOSE_FILE` rather than `-f/--file`.
     file_from_env: bool,
     quiet: bool,
     verbose: u8,
@@ -53,7 +54,7 @@ pub fn run_cli(cli: Cli, raw_args: &[OsString]) -> Result<()> {
     run_command_with_options(
         cli.command,
         &GlobalCommandOptions {
-            file: cli.file,
+            files: cli.file,
             file_from_env: cli.file_from_env,
             quiet: cli.quiet,
             verbose: cli.verbose,
@@ -119,7 +120,10 @@ pub fn run_completion_values_from_raw_args(raw_args: &[OsString]) -> Result<bool
         ..GlobalCommandOptions::default()
     };
     let mut kind = None;
-    let mut file = env_value("HPC_COMPOSE_FILE").map(PathBuf::from);
+    let env_files = env_value("HPC_COMPOSE_FILE")
+        .map(|value| hpc_compose::cli::split_compose_file_env(&value))
+        .unwrap_or_default();
+    let mut cli_files = Vec::new();
     let mut job_id = None;
     let mut prefix = String::new();
     let mut index = 1;
@@ -153,7 +157,7 @@ pub fn run_completion_values_from_raw_args(raw_args: &[OsString]) -> Result<bool
             }
             "--file" | "-f" => {
                 if let Some(value) = raw_args.get(index + 1) {
-                    file = Some(PathBuf::from(value.as_os_str()));
+                    cli_files.push(PathBuf::from(value.as_os_str()));
                     index += 2;
                     continue;
                 }
@@ -186,10 +190,10 @@ pub fn run_completion_values_from_raw_args(raw_args: &[OsString]) -> Result<bool
                 } else if let Some(value) = arg.strip_prefix("--kind=") {
                     kind = Some(parse_completion_value_kind(value)?);
                 } else if let Some(value) = arg.strip_prefix("--file=") {
-                    file = Some(PathBuf::from(value));
+                    cli_files.push(PathBuf::from(value));
                 } else if let Some(value) = arg.strip_prefix("-f") {
                     if !value.is_empty() {
-                        file = Some(PathBuf::from(value));
+                        cli_files.push(PathBuf::from(value));
                     }
                 } else if let Some(value) = arg.strip_prefix("--job-id=") {
                     job_id = Some(value.to_string());
@@ -200,8 +204,15 @@ pub fn run_completion_values_from_raw_args(raw_args: &[OsString]) -> Result<bool
         }
         index += 1;
     }
+    let files = if !cli_files.is_empty() {
+        cli_files
+    } else {
+        options.file_from_env = !env_files.is_empty();
+        env_files
+    };
+    options.files = files.clone();
     let kind = kind.context("__complete-values requires --kind <kind>")?;
-    completion_values::complete_values(&options, kind, file, job_id, prefix)?;
+    completion_values::complete_values(&options, kind, files, job_id, prefix)?;
     Ok(true)
 }
 
@@ -379,7 +390,7 @@ pub(crate) fn run_command_with_file(command: Commands, file: Option<PathBuf>) ->
     run_command_with_options(
         command,
         &GlobalCommandOptions {
-            file,
+            files: file.into_iter().collect(),
             assume_explicit_values: true,
             ..GlobalCommandOptions::default()
         },
@@ -388,7 +399,7 @@ pub(crate) fn run_command_with_file(command: Commands, file: Option<PathBuf>) ->
 
 fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -> Result<()> {
     ensure_offline_allowed(&command, options)?;
-    let file = options.file.clone();
+    let file = options.files.clone();
     match command {
         Commands::Validate { strict_env, format } => {
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
@@ -629,9 +640,8 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     quiet: options.quiet,
                     verbose: options.verbose > 0,
                 };
-                if let Some(file) = file.filter(|_| !cluster_report) {
-                    let context =
-                        resolve_command_context(options, Some(file), binary_overrides, None)?;
+                if !cluster_report && !file.is_empty() {
+                    let context = resolve_command_context(options, file, binary_overrides, None)?;
                     let runtime_plan =
                         load::load_runtime_plan(load::LoadRequest::from_context(&context))?;
                     let command_context =
@@ -1490,7 +1500,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 ensure_run_image_mode_uses_separator(options)?;
                 let context = resolve_command_context(
                     options,
-                    None,
+                    Vec::new(),
                     binary_overrides,
                     huggingface_cli_bin.clone(),
                 )?;
@@ -1628,7 +1638,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     "shell requires either --image <IMAGE> or --service <SERVICE>",
                 )
             })?;
-            let context = resolve_ctx(options, None, &[("--srun-bin", &srun_bin)])?;
+            let context = resolve_ctx(options, Vec::new(), &[("--srun-bin", &srun_bin)])?;
             runtime::shell(
                 context,
                 image,
@@ -1684,17 +1694,14 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 // deleted (cache dir, count, size, sample paths).
                 // Execution later deletes only this previewed candidate set.
                 let preview = if all_unused {
-                    let file = file.ok_or_else(|| {
-                        hpc_compose::exit::UsageError::new(
+                    if file.is_empty() {
+                        return Err(hpc_compose::exit::UsageError::new(
                             "--all-unused requires -f/--file so the current plan can define which artifacts are still referenced",
                         )
-                    })?;
-                    let context = resolve_command_context(
-                        options,
-                        Some(file),
-                        BinaryOverrides::default(),
-                        None,
-                    )?;
+                        .into());
+                    }
+                    let context =
+                        resolve_command_context(options, file, BinaryOverrides::default(), None)?;
                     cache::plan_all_unused(&context, cache_dir)?
                 } else {
                     let days = age.context("cache prune --age requires a day value")?;
@@ -1939,7 +1946,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             }
             let context = resolve_ctx(
                 options,
-                None,
+                Vec::new(),
                 &[
                     ("--enroot-bin", &launch.enroot_bin),
                     ("--apptainer-bin", &launch.apptainer_bin),
@@ -2037,7 +2044,7 @@ fn detail_enabled(options: &GlobalCommandOptions) -> bool {
 /// (`notebook`, `run --image`) reject the flag but ignore the environment
 /// default, so exporting `HPC_COMPOSE_FILE` in a shell does not break them.
 fn explicit_file_flag(options: &GlobalCommandOptions) -> bool {
-    options.file.is_some() && !options.file_from_env
+    !options.files.is_empty() && !options.file_from_env
 }
 
 /// Pairwise and `--against-spec` comparisons render text or JSON only; CSV is
@@ -2078,13 +2085,14 @@ fn merge_logs_service(positional: Option<String>, flag: Option<String>) -> Resul
 /// such as a service's output folder) gets a hint pointing at `--follow`.
 fn resolve_logs_context(
     options: &GlobalCommandOptions,
-    file: Option<PathBuf>,
+    files: Vec<PathBuf>,
 ) -> Result<ResolvedContext> {
-    let missing_flag_value = file
-        .as_ref()
-        .filter(|path| !options.file_from_env && !path.is_file())
-        .cloned();
-    let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
+    let missing_flag_value = if files.len() == 1 && !options.file_from_env && !files[0].is_file() {
+        Some(files[0].clone())
+    } else {
+        None
+    };
+    let context = resolve_command_context(options, files, BinaryOverrides::default(), None)?;
     if let Some(path) = missing_flag_value
         && !context.compose_file.value.is_file()
     {
@@ -2237,7 +2245,7 @@ fn run_doctor_subcommand(
                 );
             }
             let context =
-                resolve_command_context(options, options.file.clone(), binary_overrides, None)?;
+                resolve_command_context(options, options.files.clone(), binary_overrides, None)?;
             doctor::doctor_cluster_report_with_options(
                 Some(format.or(parent_format).unwrap_or(OutputFormat::Text)),
                 &context.binaries,
@@ -2265,7 +2273,7 @@ fn run_doctor_subcommand(
         } => {
             let timeout_seconds = parse_doctor_timeout(&timeout)?;
             let context =
-                resolve_command_context(options, options.file.clone(), binary_overrides, None)?;
+                resolve_command_context(options, options.files.clone(), binary_overrides, None)?;
             doctor::doctor_mpi_smoke(
                 context,
                 format.or(parent_format),
@@ -2286,7 +2294,7 @@ fn run_doctor_subcommand(
         } => {
             let timeout_seconds = parse_doctor_timeout(&timeout)?;
             let context =
-                resolve_command_context(options, options.file.clone(), binary_overrides, None)?;
+                resolve_command_context(options, options.files.clone(), binary_overrides, None)?;
             doctor::doctor_fabric_smoke(
                 context,
                 doctor::FabricSmokeOptions {
@@ -2309,7 +2317,7 @@ fn run_doctor_subcommand(
         } => {
             let timeout_seconds = timeout.as_deref().map(parse_doctor_timeout).transpose()?;
             let context =
-                resolve_command_context(options, options.file.clone(), binary_overrides, None)?;
+                resolve_command_context(options, options.files.clone(), binary_overrides, None)?;
             doctor::doctor_readiness(
                 context,
                 format.or(parent_format),
@@ -2342,35 +2350,36 @@ fn parse_timeout_flag(raw: &str, flag: &str, examples: &str) -> Result<u64> {
 
 fn resolve_command_context(
     options: &GlobalCommandOptions,
-    compose_file: Option<PathBuf>,
+    compose_files: Vec<PathBuf>,
     binary_overrides: BinaryOverrides,
     huggingface_cli_bin: Option<String>,
 ) -> Result<ResolvedContext> {
     let cwd = env::current_dir().context("failed to determine current working directory")?;
-    let compose_file_from_env = compose_file_came_from_env(options, compose_file.as_deref());
-    let mut context = resolve(&ResolveRequest {
-        cwd,
-        profile: options.profile.clone(),
-        settings_file: options.settings_file.clone(),
-        compose_file_override: compose_file,
-        binary_overrides,
-        huggingface_cli_bin,
-    })?;
+    let compose_file_from_env = compose_file_came_from_env(options, &compose_files);
+    let mut context = resolve_with_compose_files(
+        &ResolveRequest {
+            cwd,
+            profile: options.profile.clone(),
+            settings_file: options.settings_file.clone(),
+            compose_file_override: None,
+            binary_overrides,
+            huggingface_cli_bin,
+        },
+        &compose_files,
+    )?;
     if compose_file_from_env {
-        // The override field carries both `-f/--file` and `HPC_COMPOSE_FILE`,
+        // The override slice carries both `-f/--file` and `HPC_COMPOSE_FILE`,
         // so `resolve` labels it a CLI flag; restore the environment source.
         context.compose_file.source = ValueSource::ProcessEnv;
+        context.compose_files.source = ValueSource::ProcessEnv;
     }
     Ok(context)
 }
 
-/// True when the compose file handed to context resolution is the global
+/// True when the compose file(s) handed to context resolution are the global
 /// option's value and that value came from `HPC_COMPOSE_FILE`.
-fn compose_file_came_from_env(
-    options: &GlobalCommandOptions,
-    compose_file: Option<&std::path::Path>,
-) -> bool {
-    options.file_from_env && compose_file.is_some() && compose_file == options.file.as_deref()
+fn compose_file_came_from_env(options: &GlobalCommandOptions, compose_files: &[PathBuf]) -> bool {
+    options.file_from_env && !compose_files.is_empty() && compose_files == options.files.as_slice()
 }
 
 /// Convenience wrapper that resolves per-command binary overrides and then
@@ -2380,12 +2389,12 @@ fn compose_file_came_from_env(
 /// of repeating the resolve-then-resolve pair.
 fn resolve_ctx(
     options: &GlobalCommandOptions,
-    compose_file: Option<PathBuf>,
+    compose_files: Vec<PathBuf>,
     explicit_binaries: &[(&str, &str)],
 ) -> Result<ResolvedContext> {
     let overrides = resolve_binary_overrides(options, explicit_binaries);
     let huggingface_cli_bin = explicit_huggingface_cli_bin(options, explicit_binaries);
-    resolve_command_context(options, compose_file, overrides, huggingface_cli_bin)
+    resolve_command_context(options, compose_files, overrides, huggingface_cli_bin)
 }
 
 /// Extracts an explicit `--huggingface-cli-bin` value when the flag was set on
@@ -2599,27 +2608,27 @@ mod tests {
     #[test]
     fn compose_file_source_is_the_environment_only_for_the_inherited_default() {
         let from_env = GlobalCommandOptions {
-            file: Some(PathBuf::from("env.yaml")),
+            files: vec![PathBuf::from("env.yaml")],
             file_from_env: true,
             ..GlobalCommandOptions::default()
         };
         assert!(compose_file_came_from_env(
             &from_env,
-            Some(std::path::Path::new("env.yaml"))
+            &[PathBuf::from("env.yaml")]
         ));
         // A command that passes no file or a different file is not env-sourced.
-        assert!(!compose_file_came_from_env(&from_env, None));
+        assert!(!compose_file_came_from_env(&from_env, &[]));
         assert!(!compose_file_came_from_env(
             &from_env,
-            Some(std::path::Path::new("other.yaml"))
+            &[PathBuf::from("other.yaml")]
         ));
         let from_flag = GlobalCommandOptions {
-            file: Some(PathBuf::from("flag.yaml")),
+            files: vec![PathBuf::from("flag.yaml")],
             ..GlobalCommandOptions::default()
         };
         assert!(!compose_file_came_from_env(
             &from_flag,
-            Some(std::path::Path::new("flag.yaml"))
+            &[PathBuf::from("flag.yaml")]
         ));
     }
 
@@ -2815,7 +2824,7 @@ mod tests {
         hpc_compose::term::with_test_color_policy(hpc_compose::cli::ColorPolicy::Auto, || {
             run_cli(
                 Cli {
-                    file: None,
+                    file: Vec::new(),
                     file_from_env: false,
                     color: hpc_compose::cli::ColorPolicy::Auto,
                     quiet: false,
@@ -2930,12 +2939,12 @@ mod tests {
     #[test]
     fn environment_file_default_is_not_an_explicit_file_flag() {
         let from_flag = GlobalCommandOptions {
-            file: Some(PathBuf::from("compose.yaml")),
+            files: vec![PathBuf::from("compose.yaml")],
             ..GlobalCommandOptions::default()
         };
         assert!(explicit_file_flag(&from_flag));
         let from_env = GlobalCommandOptions {
-            file: Some(PathBuf::from("compose.yaml")),
+            files: vec![PathBuf::from("compose.yaml")],
             file_from_env: true,
             ..GlobalCommandOptions::default()
         };

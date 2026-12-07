@@ -250,6 +250,10 @@ services:
                 value: compose.to_path_buf(),
                 source: ValueSource::Cli,
             },
+            compose_files: ResolvedValue {
+                value: vec![compose.to_path_buf()],
+                source: ValueSource::Cli,
+            },
             cache_dir: ResolvedValue {
                 value: compose
                     .parent()

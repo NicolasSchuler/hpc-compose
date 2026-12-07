@@ -74,6 +74,10 @@ fn context_for(compose: &Path, cwd: &Path) -> ResolvedContext {
             value: compose.to_path_buf(),
             source: ValueSource::Cli,
         },
+        compose_files: ResolvedValue {
+            value: vec![compose.to_path_buf()],
+            source: ValueSource::Cli,
+        },
         cache_dir: ResolvedValue {
             value: cwd.join(".cache/hpc-compose"),
             source: ValueSource::Builtin,
@@ -243,6 +247,7 @@ fn smoke_evaluation_rejects_missing_readiness_and_completion() {
             job_id: "123".into(),
             submitted_at: 1,
             compose_file: PathBuf::from("compose.yaml"),
+            overlay_files: Vec::new(),
             submit_dir: PathBuf::from("/tmp"),
             script_path: PathBuf::from("job.sbatch"),
             cache_dir: PathBuf::from("/tmp/cache"),
@@ -379,6 +384,7 @@ fn completed_preemption_snapshot(
             job_id: "123".into(),
             submitted_at: 1,
             compose_file: PathBuf::from("compose.yaml"),
+            overlay_files: Vec::new(),
             submit_dir: PathBuf::from("/tmp"),
             script_path: PathBuf::from("job.sbatch"),
             cache_dir: PathBuf::from("/tmp/cache"),

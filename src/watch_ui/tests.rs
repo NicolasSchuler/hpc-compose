@@ -175,6 +175,7 @@ fn sample_snapshot() -> PsSnapshot {
             job_id: "12345".into(),
             submitted_at: 0,
             compose_file: PathBuf::from("/tmp/compose.yaml"),
+            overlay_files: Vec::new(),
             submit_dir: PathBuf::from("/tmp"),
             script_path: PathBuf::from("/tmp/job.sbatch"),
             cache_dir: PathBuf::from("/tmp/cache"),

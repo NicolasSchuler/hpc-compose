@@ -1037,6 +1037,19 @@ fn build_redacted_record(
     out.compose_file = PathBuf::from(
         redactor.scrub_path_value(&record.compose_file.to_string_lossy(), compose_name),
     );
+    out.overlay_files = record
+        .overlay_files
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let fallback = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("overlay-{index}.yaml"));
+            PathBuf::from(redactor.scrub_path_value(&path.to_string_lossy(), &fallback))
+        })
+        .collect();
     out.submit_dir =
         PathBuf::from(redactor.scrub_path_value(&record.submit_dir.to_string_lossy(), "."));
     let script_rel = format!(

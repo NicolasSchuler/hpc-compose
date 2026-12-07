@@ -272,6 +272,7 @@ fn defaults_and_path_helpers_cover_remaining_helpers() {
         job_id: "999".into(),
         submitted_at: 0,
         compose_file: tmpdir.path().join("compose.yaml"),
+        overlay_files: Vec::new(),
         submit_dir: tmpdir.path().to_path_buf(),
         script_path: tmpdir.path().join("job.sbatch"),
         cache_dir: tmpdir.path().join("cache"),
