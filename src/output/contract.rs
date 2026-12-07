@@ -28,9 +28,9 @@ use serde::Serialize;
 use hpc_compose::cache::CacheEntryManifest;
 use hpc_compose::diagnostics::{GroupedReport, Notice};
 use hpc_compose::job::{
-    ArtifactExportReport, CleanupReport, JobDiffReport, JobInventoryScan, JobMatrixReport,
-    MetricsProbeReport, PsSnapshot, RunBundleExportReport, RunBundleVerifyReport, SpecDiffReport,
-    StatsSnapshot, StatusSnapshot,
+    ArtifactExportReport, CleanupReport, JobDiffReport, JobInventoryEntry, JobInventoryScan,
+    JobMatrixReport, MetricsProbeReport, PsSnapshot, RunBundleExportReport, RunBundleVerifyReport,
+    SpecDiffReport, StatsSnapshot, StatusSnapshot,
 };
 use hpc_compose::prepare::PrepareSummary;
 use hpc_compose::runtime_plan::RuntimePlan;
@@ -71,11 +71,70 @@ macro_rules! flatten_envelope {
     };
 }
 
-flatten_envelope!(
-    /// `jobs list` / `ls` tracked-job inventory (`--format json`).
-    JobListOutput,
-    JobInventoryScan
-);
+/// Per-profile remote query outcome included in `jobs list --all-profiles`.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub(crate) struct RemoteProfileJobsEntry {
+    pub(crate) profile: String,
+    pub(crate) login_host: String,
+    pub(crate) status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) jobs: Vec<JobInventoryEntry>,
+}
+
+/// `jobs list` / `ls` tracked-job inventory (`--format json`).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct JobListOutput {
+    pub(crate) schema_version: u32,
+    #[serde(flatten)]
+    pub(crate) inner: JobInventoryScan,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) profile_results: Vec<RemoteProfileJobsEntry>,
+}
+
+impl JobListOutput {
+    pub(crate) const SCHEMA_VERSION: u32 = 1;
+
+    pub(crate) fn new(inner: JobInventoryScan) -> Self {
+        Self {
+            schema_version: Self::SCHEMA_VERSION,
+            inner,
+            profile_results: Vec::new(),
+        }
+    }
+
+    pub(crate) fn with_profiles(
+        inner: JobInventoryScan,
+        profile_results: Vec<RemoteProfileJobsEntry>,
+    ) -> Self {
+        Self {
+            schema_version: Self::SCHEMA_VERSION,
+            inner,
+            profile_results,
+        }
+    }
+}
+
+/// `restart` service restart output (`--format json`).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct RestartOutput {
+    pub(crate) schema_version: u32,
+    pub(crate) job_id: String,
+    pub(crate) request_id: String,
+    pub(crate) services: Vec<String>,
+    pub(crate) request_path: std::path::PathBuf,
+    pub(crate) waited: bool,
+    pub(crate) acknowledged: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ack_path: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) restarted_at: Option<u64>,
+}
+
+impl RestartOutput {
+    pub(crate) const SCHEMA_VERSION: u32 = 1;
+}
 
 /// `jobs export` / `jobs export --verify` JSON output (`--format json`).
 #[derive(Debug, Serialize, JsonSchema)]
@@ -210,6 +269,7 @@ output_schemas! {
     "cache-prune" => CachePruneReport,
     "up" => SubmitOutput,
     "cancel" => CancelOutput,
+    "restart" => RestartOutput,
     "dependencies" => DependencyGraphOutput,
     // Bare-payload commands: output stays byte-unchanged; schema still published.
     "metrics-probe" => MetricsProbeReport,
@@ -549,6 +609,7 @@ mod tests {
             "plan",
             "pull",
             "reach",
+            "restart",
             "test",
             "vars",
             "workspace-allocate",

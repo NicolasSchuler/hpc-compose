@@ -606,6 +606,13 @@
           },
           "type": "array"
         },
+        "cluster_profile": {
+          "description": "Selected settings/cluster profile name when the job was submitted (`OP-07`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "command_override": {
           "default": null,
           "items": {

@@ -1324,6 +1324,7 @@ where
             runtime_plan.slurm.resume_dir().map(Path::new),
             None,
         )?,
+        cluster_profile: context.selected_profile.clone(),
     };
 
     if maybe_check_resume_diff(
@@ -1716,6 +1717,7 @@ pub(crate) fn launch(
         provenance,
         script_sha256: None,
         lineage,
+        cluster_profile: context.selected_profile.clone(),
     };
     ensure_not_interrupted("render")?;
 

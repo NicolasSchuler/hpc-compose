@@ -35,6 +35,8 @@ pub(crate) struct ClusterReportJsonOutput<'a> {
     pub(crate) wrote: bool,
     pub(crate) profile: &'a ClusterProfile,
     pub(crate) diagnostics: GroupedReport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) drift: Option<crate::cluster::ClusterProfileDrift>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]

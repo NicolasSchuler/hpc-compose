@@ -11,8 +11,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use hpc_compose::cli::OutputFormat;
 use hpc_compose::cluster::{
-    ClusterProfile, MpiInstallationProfile, default_cluster_profile_path, generate_cluster_profile,
-    mpi_type_compatible_with_profile, write_cluster_profile,
+    ClusterProfile, ClusterProfileDrift, MpiInstallationProfile, default_cluster_profile_path,
+    diff_cluster_profiles, discover_cluster_profile_path, generate_cluster_profile,
+    load_cluster_profile, merge_probed_preserving_policy, mpi_type_compatible_with_profile,
+    write_cluster_profile,
 };
 use hpc_compose::context::{ResolvedBinaries, ResolvedContext};
 use hpc_compose::diagnostics::{Item, Level, Report};
@@ -65,6 +67,22 @@ impl<'a> DoctorTarget<'a> {
     }
 }
 
+/// Options for `doctor cluster-report` (`OP-03`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ClusterReportOptions {
+    pub out: Option<PathBuf>,
+    pub diff: bool,
+    pub check: bool,
+    pub against: Option<PathBuf>,
+    pub include_volatile: bool,
+    pub replace_policy: bool,
+    pub remote: Option<String>,
+    pub configured_cluster_profile: Option<PathBuf>,
+    pub login_host: Option<String>,
+    pub login_user: Option<String>,
+    pub ssh_opts: Vec<String>,
+}
+
 /// How `doctor` runs and reports.
 pub(crate) struct DoctorOptions {
     pub cluster_report: bool,
@@ -72,6 +90,174 @@ pub(crate) struct DoctorOptions {
     pub quiet: bool,
     /// List passed checks (`-v`) instead of only counting them.
     pub verbose: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct RemoteClusterReportEnvelope {
+    profile: ClusterProfile,
+}
+
+pub(crate) fn doctor_cluster_report_with_options(
+    format: Option<OutputFormat>,
+    binaries: &ResolvedBinaries,
+    opts: ClusterReportOptions,
+) -> Result<()> {
+    let output_format = output::resolve_output_format(format);
+    let cwd = std::env::current_dir()?;
+
+    let (probed_profile, diagnostics) = if let Some(remote_flag) = opts.remote.as_deref() {
+        let bare_host =
+            crate::commands::runtime::resolve_remote_host(remote_flag, opts.login_host.as_deref())?;
+        let env_user = env::var("HPC_COMPOSE_REMOTE_USER").ok();
+        let host = crate::commands::runtime::apply_login_user(
+            &bare_host,
+            opts.login_user.as_deref(),
+            env_user.as_deref(),
+        );
+        let remote_args = vec![
+            "doctor".to_string(),
+            "cluster-report".to_string(),
+            "--out".to_string(),
+            "-".to_string(),
+            "--format".to_string(),
+            "json".to_string(),
+        ];
+        let stdout = match crate::commands::runtime::run_remote_host_command_capture(
+            &binaries.ssh.value,
+            &host,
+            None,
+            &opts.ssh_opts,
+            &remote_args,
+        ) {
+            crate::commands::runtime::RemoteHostCaptureOutcome::Ok(out) => out,
+            crate::commands::runtime::RemoteHostCaptureOutcome::VersionSkew(msg)
+            | crate::commands::runtime::RemoteHostCaptureOutcome::Unreachable(msg) => {
+                bail!("remote cluster-report probe on {host} failed: {msg}");
+            }
+        };
+        let parsed: RemoteClusterReportEnvelope =
+            serde_json::from_str(&stdout).with_context(|| {
+                format!(
+                    "failed to parse remote `doctor cluster-report --format json` output from {host}"
+                )
+            })?;
+        (parsed.profile, Report::default())
+    } else {
+        let generated = generate_cluster_profile(binaries);
+        (generated.profile, generated.diagnostics)
+    };
+
+    if opts.diff || opts.check {
+        let baseline_path = opts
+            .against
+            .or(opts.configured_cluster_profile)
+            .or_else(|| discover_cluster_profile_path(&cwd))
+            .unwrap_or_else(|| default_cluster_profile_path(&cwd));
+        if !baseline_path.is_file() {
+            bail!(
+                "cluster profile baseline {} does not exist; generate one first with `hpc-compose doctor cluster-report` or pass --against <PATH>",
+                baseline_path.display()
+            );
+        }
+        let baseline = load_cluster_profile(&baseline_path)?;
+        let mut drift = diff_cluster_profiles(&baseline, &probed_profile, opts.include_volatile);
+        drift.baseline_path = Some(baseline_path.clone());
+        let has_drift = drift.has_drift;
+        let change_count = drift.changes.len();
+        match output_format {
+            OutputFormat::Text => {
+                print_cluster_profile_drift(&baseline_path, &drift);
+            }
+            OutputFormat::Json => {
+                println!(
+                    "{}",
+                    crate::output::to_pretty_json(&ClusterReportJsonOutput {
+                        schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
+                        path: Some(baseline_path.as_path()),
+                        wrote: false,
+                        profile: &probed_profile,
+                        diagnostics: diagnostics.grouped(),
+                        drift: Some(drift),
+                    })?
+                );
+            }
+        }
+        if opts.check && has_drift {
+            bail!(
+                "cluster profile drift detected against {} ({change_count} change(s))",
+                baseline_path.display()
+            );
+        }
+        return Ok(());
+    }
+
+    let out_path = opts
+        .out
+        .or(opts.configured_cluster_profile)
+        .unwrap_or_else(|| default_cluster_profile_path(&cwd));
+    let print_toml = out_path.as_os_str() == "-";
+    let final_profile = if !print_toml && !opts.replace_policy && out_path.is_file() {
+        let existing = load_cluster_profile(&out_path)?;
+        merge_probed_preserving_policy(&existing, &probed_profile)
+    } else {
+        probed_profile
+    };
+    if !print_toml {
+        write_cluster_profile(&out_path, &final_profile)?;
+    }
+    match output_format {
+        OutputFormat::Text => {
+            if print_toml {
+                println!("{}", toml::to_string_pretty(&final_profile)?);
+            } else {
+                println!("cluster profile: {}", out_path.display());
+                print_cluster_profile_summary(&final_profile);
+                if diagnostics.has_warnings() {
+                    output::print_report("Cluster report", &diagnostics, false);
+                }
+            }
+        }
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                crate::output::to_pretty_json(&ClusterReportJsonOutput {
+                    schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
+                    path: (!print_toml).then_some(out_path.as_path()),
+                    wrote: !print_toml,
+                    profile: &final_profile,
+                    diagnostics: diagnostics.grouped(),
+                    drift: None,
+                })?
+            );
+        }
+    }
+    Ok(())
+}
+
+fn print_cluster_profile_drift(baseline_path: &Path, drift: &ClusterProfileDrift) {
+    println!("cluster profile baseline: {}", baseline_path.display());
+    if !drift.has_drift {
+        println!(
+            "drift: none ({} volatile difference(s) ignored)",
+            drift.volatile_ignored_count
+        );
+        return;
+    }
+    println!(
+        "drift: {} change(s) detected ({} volatile difference(s) ignored)",
+        drift.changes.len(),
+        drift.volatile_ignored_count
+    );
+    for change in &drift.changes {
+        let tag = match change.kind {
+            hpc_compose::cluster::ClusterDriftKind::Added => "+",
+            hpc_compose::cluster::ClusterDriftKind::Removed => "-",
+            hpc_compose::cluster::ClusterDriftKind::Changed => "~",
+        };
+        let before = change.baseline.as_deref().unwrap_or("<none>");
+        let after = change.probed.as_deref().unwrap_or("<none>");
+        println!("  {tag} {}: {before} -> {after}", change.field);
+    }
 }
 
 pub(crate) fn doctor(
@@ -744,6 +930,7 @@ fn doctor_cluster_report(
                     wrote: !print_toml,
                     profile: &generated.profile,
                     diagnostics: generated.diagnostics.grouped(),
+                    drift: None,
                 })?
             );
         }
@@ -2330,6 +2517,7 @@ mod tests {
             wrote: false,
             profile: &profile,
             diagnostics,
+            drift: None,
         };
         let actual = crate::output::to_pretty_json(&cluster)
             .expect("serialize cluster report output fixture");
@@ -2993,6 +3181,9 @@ x-slurm:
             },
             login_host: None,
             login_user: None,
+            remote_dir: None,
+            ssh_opts: Vec::new(),
+            cluster_profile: None,
             enroot_temp_dir: None,
             workspace: None,
             resource_profiles: BTreeMap::new(),

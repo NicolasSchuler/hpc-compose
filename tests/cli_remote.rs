@@ -1231,3 +1231,341 @@ fn remote_reach_two_phase_resolves_remotely_and_tunnels_locally() {
         "reach --remote --open must execute foreground ssh -L on the laptop; log:\n{recorded}"
     );
 }
+
+#[test]
+fn shell_service_remote_uses_interactive_pty_over_control_master_and_rejects_image() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root_buf = fs::canonicalize(tmpdir.path()).expect("canonicalize");
+    let root = root_buf.as_path();
+    let compose = write_compose(
+        root,
+        "compose.yaml",
+        "services:\n  app:\n    image: alpine:3.20\n    command: [\"sleep\", \"30\"]\n",
+    );
+    let ssh_log = root.join("ssh.log");
+    let fake_ssh = root.join("fake-ssh");
+    write_script(
+        &fake_ssh,
+        &format!(
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> '{log}'
+cmd="${{@: -1}}"
+case "$cmd" in
+  *"--version"*)
+    printf '/usr/local/bin/hpc-compose\thpc-compose {ver}\n'
+    ;;
+  *)
+    printf 'interactive-shell-ok\n'
+    ;;
+esac
+"#,
+            log = ssh_log.display(),
+            ver = env!("CARGO_PKG_VERSION")
+        ),
+    );
+    fs::create_dir_all(root.join(".hpc-compose")).expect("settings dir");
+    fs::write(
+        root.join(".hpc-compose/settings.toml"),
+        format!(
+            "version = 1\n[defaults]\nlogin_host = \"alice@fakehost\"\n[defaults.binaries]\nssh = \"{}\"\n",
+            fake_ssh.display()
+        ),
+    )
+    .expect("settings");
+
+    // 1. `shell --remote --service app -- echo hi` uses `-t` + ControlMaster + RemoteCommand=none.
+    let out = run_cli_with_env(
+        root,
+        &[
+            "shell",
+            "--remote",
+            "-f",
+            compose.to_str().expect("path"),
+            "--service",
+            "app",
+            "--",
+            "echo",
+            "hi",
+        ],
+        &[("HOME", root.to_str().expect("home"))],
+    );
+    assert_success(&out);
+    assert!(stdout_text(&out).contains("interactive-shell-ok"));
+    let log = fs::read_to_string(&ssh_log).expect("ssh log");
+    let lines: Vec<&str> = log.lines().collect();
+    assert!(
+        lines.len() >= 2,
+        "expected probe + interactive call:\n{log}"
+    );
+    assert!(
+        lines[0].contains("RequestTTY=no"),
+        "probe call must stay non-interactive: {}",
+        lines[0]
+    );
+    let exec_line = lines.last().expect("exec line");
+    assert!(
+        exec_line.contains("-o RemoteCommand=none -t -o ControlMaster=auto"),
+        "interactive shell --remote must allocate -t over ControlMaster: {exec_line}"
+    );
+    assert!(
+        exec_line.contains("'--service' 'app' '--' 'echo' 'hi'"),
+        "trailing command must be forwarded verbatim: {exec_line}"
+    );
+
+    // 2. `shell --remote --image ...` is rejected with UsageError (exit 2).
+    let bad = run_cli_with_env(
+        root,
+        &["shell", "--remote", "--image", "alpine:3.20"],
+        &[("HOME", root.to_str().expect("home"))],
+    );
+    assert_eq!(bad.status.code(), Some(2));
+}
+
+#[test]
+fn restart_queues_control_request_waits_for_ack_and_supports_remote_delegation() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let compose = write_compose(
+        root,
+        "compose.yaml",
+        "services:\n  api:\n    image: alpine:3.20\n  worker:\n    image: alpine:3.20\n",
+    );
+    let jobs_dir = root.join(".hpc-compose/jobs");
+    let job_dir = root.join(".hpc-compose/9201");
+    fs::create_dir_all(&jobs_dir).expect("jobs dir");
+    fs::create_dir_all(job_dir.join("logs")).expect("logs dir");
+    let record_json = serde_json::json!({
+        "schema_version": 3,
+        "backend": "slurm",
+        "kind": "main",
+        "job_id": "9201",
+        "submitted_at": 1_796_637_600u64,
+        "compose_file": compose,
+        "submit_dir": root,
+        "script_path": root.join("job.sbatch"),
+        "cache_dir": root.join("cache"),
+        "batch_log": root.join("hpc-compose-9201.out"),
+        "service_logs": {
+            "api": job_dir.join("logs/api.log"),
+            "worker": job_dir.join("logs/worker.log")
+        }
+    });
+    fs::write(
+        jobs_dir.join("9201.json"),
+        serde_json::to_string_pretty(&record_json).expect("json"),
+    )
+    .expect("write record");
+    fs::write(
+        root.join(".hpc-compose/latest.json"),
+        serde_json::to_string_pretty(&record_json).expect("json"),
+    )
+    .expect("write latest");
+
+    let fake_squeue = root.join("squeue");
+    write_script(
+        &fake_squeue,
+        "#!/usr/bin/env bash\necho '9201|RUNNING|None'\n",
+    );
+    let fake_sacct = root.join("sacct");
+    write_script(&fake_sacct, "#!/usr/bin/env bash\nexit 0\n");
+
+    // Unknown service name fails with UsageError (exit 2) and helpful suggestion.
+    let typo = run_cli(
+        root,
+        &[
+            "restart",
+            "-f",
+            compose.to_str().expect("path"),
+            "workr",
+            "--squeue-bin",
+            fake_squeue.to_str().expect("squeue"),
+            "--sacct-bin",
+            fake_sacct.to_str().expect("sacct"),
+        ],
+    );
+    assert_eq!(typo.status.code(), Some(2));
+
+    // Spawn a lightweight watcher simulating the in-allocation supervisor writing ack-<id>.
+    let restart_dir = job_dir.join("control/restart");
+    let ack_handle = std::thread::spawn(move || {
+        for _ in 0..400 {
+            if let Ok(entries) = fs::read_dir(&restart_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) == Some("request")
+                        && let Some(req_id) = path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .map(str::to_string)
+                    {
+                        let ack = restart_dir.join(format!("ack-{req_id}"));
+                        let _ = fs::write(
+                            &ack,
+                            format!(
+                                "request_id={req_id}\nrestarted_at=1796637655\nservices=worker\n"
+                            ),
+                        );
+                        return;
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    });
+
+    let out = run_cli(
+        root,
+        &[
+            "restart",
+            "-f",
+            compose.to_str().expect("path"),
+            "worker",
+            "--wait",
+            "--timeout",
+            "10s",
+            "--format",
+            "json",
+            "--squeue-bin",
+            fake_squeue.to_str().expect("squeue"),
+            "--sacct-bin",
+            fake_sacct.to_str().expect("sacct"),
+        ],
+    );
+    ack_handle.join().expect("ack thread");
+    assert_success(&out);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout_text(&out)).expect("restart json");
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["job_id"], "9201");
+    assert_eq!(parsed["services"], serde_json::json!(["worker"]));
+    assert_eq!(parsed["waited"], true);
+    assert_eq!(parsed["acknowledged"], true);
+    assert_eq!(parsed["restarted_at"], 1_796_637_655u64);
+}
+
+#[test]
+fn multi_cluster_profiles_apply_remote_dir_ssh_opts_and_jobs_list_all_profiles() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root_buf = fs::canonicalize(tmpdir.path()).expect("canonicalize");
+    let root = root_buf.as_path();
+    let compose = write_compose(
+        root,
+        "compose.yaml",
+        "services:\n  app:\n    image: alpine:3.20\n",
+    );
+    let ssh_log = root.join("ssh.log");
+    let fake_ssh = root.join("fake-ssh");
+    write_script(
+        &fake_ssh,
+        &format!(
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> '{log}'
+if [[ "$*" == *"offline-cluster"* ]]; then
+  echo "ssh: Could not resolve hostname offline-cluster" >&2
+  exit 255
+fi
+cmd="${{@: -1}}"
+case "$cmd" in
+  *"--version"*)
+    printf '/usr/local/bin/hpc-compose\thpc-compose {ver}\n'
+    ;;
+  *"jobs"*"list"*)
+    printf '{{"schema_version":1,"scan_root":"/remote","jobs":[{{"compose_file":"/remote/compose.yaml","compose_metadata_root":"/remote/.hpc-compose","job_id":"77701","kind":"main","is_latest":true,"submitted_at":1796637600,"age_seconds":10,"submit_dir":"/remote","record_path":"/remote/.hpc-compose/jobs/77701.json","runtime_job_root":"/remote/.hpc-compose/77701","runtime_job_root_present":true,"legacy_runtime_job_root":"/remote/.hpc-compose/77701","legacy_runtime_job_root_present":false}}]}}\n'
+    ;;
+esac
+"#,
+            log = ssh_log.display(),
+            ver = env!("CARGO_PKG_VERSION")
+        ),
+    );
+    fs::create_dir_all(root.join(".hpc-compose")).expect("settings dir");
+    fs::write(
+        root.join(".hpc-compose/haicore.toml"),
+        "schema_version = 1\nslurm_version = \"slurm 24.05.3\"\n",
+    )
+    .expect("cluster profile");
+    fs::write(
+        root.join(".hpc-compose/settings.toml"),
+        format!(
+            r#"version = 1
+[defaults.binaries]
+ssh = "{ssh}"
+
+[profiles.haicore]
+login_host = "alice@haicore-login"
+remote_dir = "/scratch/stage"
+ssh_opts = ["-p", "2222"]
+cluster_profile = ".hpc-compose/haicore.toml"
+
+[profiles.offline]
+login_host = "bob@offline-cluster"
+"#,
+            ssh = fake_ssh.display()
+        ),
+    )
+    .expect("settings");
+
+    // 1. `context --profile haicore --format json` exposes remote_dir, ssh_opts, cluster_profile.
+    let ctx_out = run_cli(
+        root,
+        &[
+            "--profile",
+            "haicore",
+            "context",
+            "-f",
+            compose.to_str().expect("path"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&ctx_out);
+    let ctx: serde_json::Value = serde_json::from_str(&stdout_text(&ctx_out)).expect("ctx json");
+    assert_eq!(ctx["remote_dir"], "/scratch/stage");
+    assert_eq!(ctx["ssh_opts"], serde_json::json!(["-p", "2222"]));
+    assert!(
+        ctx["cluster_profile"]
+            .as_str()
+            .unwrap_or_default()
+            .ends_with(".hpc-compose/haicore.toml")
+    );
+
+    // 2. `jobs list --all-profiles --format json` queries every profile, reporting ok + unreachable cleanly.
+    let list_out = run_cli_with_env(
+        root,
+        &["jobs", "list", "--all-profiles", "--format", "json"],
+        &[("HOME", root.to_str().expect("home"))],
+    );
+    assert_success(&list_out);
+    let list_json: serde_json::Value =
+        serde_json::from_str(&stdout_text(&list_out)).expect("jobs list json");
+    let profiles = list_json["profile_results"]
+        .as_array()
+        .expect("profile_results array");
+    assert_eq!(profiles.len(), 2);
+    let haicore = profiles
+        .iter()
+        .find(|p| p["profile"] == "haicore")
+        .expect("haicore entry");
+    assert_eq!(haicore["status"], "ok");
+    assert_eq!(haicore["jobs"][0]["job_id"], "77701");
+    let offline = profiles
+        .iter()
+        .find(|p| p["profile"] == "offline")
+        .expect("offline entry");
+    assert_eq!(offline["status"], "unreachable");
+    assert!(
+        offline["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("offline-cluster")
+    );
+
+    // Confirm profile ssh_opts & remote_dir were honored in the SSH invocation.
+    let log = fs::read_to_string(&ssh_log).expect("ssh log");
+    assert!(log.contains("-p 2222"), "profile ssh_opts missing:\n{log}");
+    assert!(
+        log.contains("/scratch/stage/"),
+        "profile remote_dir missing:\n{log}"
+    );
+}

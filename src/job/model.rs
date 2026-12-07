@@ -68,6 +68,9 @@ pub struct SubmissionRecord {
     /// to its predecessor (`RW-05`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage: Option<JobLineage>,
+    /// Selected settings/cluster profile name when the job was submitted (`OP-07`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_profile: Option<String>,
 }
 
 /// Relationship between a tracked job and its recorded parent job (`RW-05`).
@@ -156,6 +159,8 @@ pub struct SubmissionRecordBuildOptions {
     pub script_sha256: Option<String>,
     /// Optional parent-child lineage linking this job to a predecessor.
     pub lineage: Option<JobLineage>,
+    /// Selected settings/cluster profile name when the job was submitted.
+    pub cluster_profile: Option<String>,
 }
 
 /// Source used to determine scheduler state.

@@ -321,7 +321,7 @@ pub(crate) fn remote_reach(
         )
     })?;
 
-    let extra_ssh_opts = super::remote::effective_remote_ssh_opts()?;
+    let extra_ssh_opts = super::remote::effective_remote_ssh_opts_for_context(context)?;
     let login = target.host();
     resolved.login_host = Some(login.to_string());
     resolved.ssh_command = ssh_forward_command_with_opts(

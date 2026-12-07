@@ -180,7 +180,7 @@ const TOOL_OVERRIDES_HEADING: &str = "Tool overrides";
 /// `cancel`, `down`). Runs the command on the login node's staged checkout
 /// from a prior `up --remote`. (`up`'s own `--remote` has different help and
 /// delegation semantics, so it keeps its own field rather than flattening this.)
-#[derive(Debug, clap::Args)]
+#[derive(Debug, Default, clap::Args)]
 pub struct RemoteArgs {
     #[arg(
         long,
@@ -1675,6 +1675,61 @@ pub enum Commands {
         singularity_bin: String,
     },
     #[command(
+        display_order = 335,
+        about = "Restart one or more running services inside an active allocation",
+        long_about = "Publish a file-based restart request under the active job's <job>/control/restart/ directory (zero login-node daemon, zero sockets) so the in-allocation supervisor gracefully stops and relaunches the requested service(s). Pass --wait to wait for supervisor acknowledgement, or --remote[=<HOST>] to delegate over ControlMaster SSH.",
+        after_help = RESTART_HELP
+    )]
+    Restart {
+        #[arg(
+            value_name = "SERVICE",
+            help = "One or more service names to restart (omit when using --all)"
+        )]
+        services: Vec<String>,
+        #[arg(long, help = "Restart all services belonging to the tracked job")]
+        all: bool,
+        #[arg(
+            long,
+            value_name = "JOB_ID",
+            help_heading = TARGET_HEADING,
+            help = "Tracked job id to target instead of the latest recorded submission"
+        )]
+        job_id: Option<String>,
+        #[arg(
+            long,
+            help = "Wait until the in-allocation supervisor acknowledges that the service(s) were relaunched"
+        )]
+        wait: bool,
+        #[arg(
+            long,
+            value_name = "DURATION",
+            default_value = "30s",
+            requires = "wait",
+            help = "Maximum time to wait for supervisor restart acknowledgement (requires --wait)"
+        )]
+        timeout: String,
+        #[command(flatten)]
+        remote: RemoteArgs,
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
+        format: Option<OutputFormat>,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "squeue",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the squeue executable"
+        )]
+        squeue_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "sacct",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the sacct executable"
+        )]
+        sacct_bin: String,
+    },
+    #[command(
         display_order = 340,
         about = "Stop a tracked job but keep its metadata and logs",
         long_about = "Stop a tracked Slurm job (scancel) or local supervisor by explicit job id or by the latest submission recorded for the compose file. Tracked metadata, logs, and runtime state are preserved so `logs`, `status`, `debug`, and `artifacts` keep working afterwards; use `down` to also export artifacts and remove tracked state.",
@@ -1932,6 +1987,8 @@ pub enum Commands {
             help = "Proceed with shell --service even if the local spec drifted from the submitted job's config snapshot"
         )]
         allow_drift: bool,
+        #[command(flatten)]
+        remote: RemoteArgs,
         #[arg(
             value_name = "COMMAND",
             num_args = 0..,
@@ -2312,8 +2369,8 @@ pub enum CompletionValueKind {
 #[derive(Debug, Subcommand)]
 pub enum DoctorCommands {
     #[command(
-        about = "Generate a best-effort cluster capability profile",
-        long_about = "Generate a best-effort cluster capability profile. Writes .hpc-compose/cluster.toml by default; use --out - to print TOML without writing the profile.",
+        about = "Generate or diff a best-effort cluster capability profile",
+        long_about = "Generate a best-effort cluster capability profile (.hpc-compose/cluster.toml by default; preserves site-maintained policy sections when updating an existing profile unless --replace-policy is passed). Use --out - to print TOML without writing, --diff to compare against the checked-in profile without writing, --check to exit non-zero on capability drift, or --remote[=<HOST>] to probe a login node over ControlMaster SSH.",
         after_help = DOCTOR_HELP
     )]
     ClusterReport {
@@ -2325,6 +2382,34 @@ pub enum DoctorCommands {
             help = "Write the cluster profile to this path (default: .hpc-compose/cluster.toml); use '-' to print TOML"
         )]
         out: Option<PathBuf>,
+        #[arg(
+            long,
+            help = "Probe live cluster capabilities and diff against the baseline profile without writing"
+        )]
+        diff: bool,
+        #[arg(
+            long,
+            help = "Like --diff, but exit non-zero when non-volatile capability drift is detected"
+        )]
+        check: bool,
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "Baseline cluster profile TOML to compare against for --diff/--check (defaults to active profile's cluster_profile or .hpc-compose/cluster.toml)"
+        )]
+        against: Option<PathBuf>,
+        #[arg(
+            long,
+            help = "Include volatile fields (generated_at_unix, partitions[].state, shared_cache_paths) in --diff/--check"
+        )]
+        include_volatile: bool,
+        #[arg(
+            long,
+            help = "Overwrite human-maintained policy sections instead of preserving them when updating an existing cluster profile"
+        )]
+        replace_policy: bool,
+        #[command(flatten)]
+        remote: RemoteArgs,
     },
     #[command(
         about = "Render or run an MPI smoke probe for one service",
@@ -2625,6 +2710,13 @@ pub enum JobsCommands {
             help = "Show parent-child lineage edges between resumed, rerun, and derived jobs"
         )]
         lineage: bool,
+        #[arg(
+            long,
+            help = "Query tracked jobs across the local repo and every settings.toml profile that defines login_host"
+        )]
+        all_profiles: bool,
+        #[command(flatten)]
+        remote: RemoteArgs,
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },

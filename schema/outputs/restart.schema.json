@@ -1,0 +1,58 @@
+{
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/restart.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`restart` service restart output (`--format json`).",
+  "properties": {
+    "ack_path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "acknowledged": {
+      "type": "boolean"
+    },
+    "job_id": {
+      "type": "string"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "request_path": {
+      "type": "string"
+    },
+    "restarted_at": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "services": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "waited": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema_version",
+    "job_id",
+    "request_id",
+    "services",
+    "request_path",
+    "waited",
+    "acknowledged"
+  ],
+  "title": "RestartOutput",
+  "type": "object"
+}

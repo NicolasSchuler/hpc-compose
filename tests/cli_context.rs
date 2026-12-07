@@ -1261,3 +1261,159 @@ fn plan_prints_next_steps_unless_quiet() {
         stdout_text(&quiet)
     );
 }
+
+#[test]
+fn doctor_cluster_report_diff_check_and_policy_preservation() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).expect("bin dir");
+
+    let sbatch_ver = root.join("sbatch.version");
+    fs::write(&sbatch_ver, "slurm 23.11.4\n").expect("ver");
+    let fake_sbatch = bin.join("sbatch");
+    write_script(
+        &fake_sbatch,
+        &format!("#!/usr/bin/env bash\ncat '{}'\n", sbatch_ver.display()),
+    );
+    let fake_sinfo = bin.join("sinfo");
+    write_script(
+        &fake_sinfo,
+        "#!/usr/bin/env bash\necho 'gpu|up|1-00:00:00|16|64|gpu:a100:4|(null)|01:00:00|normal'\n",
+    );
+    let fake_srun = bin.join("srun");
+    write_script(&fake_srun, "#!/usr/bin/env bash\necho 'pmix'\n");
+
+    // Configure fake sbatch, sinfo & srun via settings.toml so doctor picks them up cleanly.
+    fs::create_dir_all(root.join(".hpc-compose")).expect("dot dir");
+    fs::write(
+        root.join(".hpc-compose/settings.toml"),
+        format!(
+            "version = 1\n[defaults.binaries]\nsbatch = \"{}\"\nsinfo = \"{}\"\nsrun = \"{}\"\n",
+            fake_sbatch.display(),
+            fake_sinfo.display(),
+            fake_srun.display()
+        ),
+    )
+    .expect("settings");
+
+    // 1. Seed a baseline cluster profile with human-maintained [site] and [containers] policy sections.
+    let profile_path = root.join(".hpc-compose/cluster.toml");
+    let generated = run_cli(
+        root,
+        &[
+            "doctor",
+            "cluster-report",
+            "--out",
+            profile_path.to_str().expect("out"),
+        ],
+    );
+    assert_success(&generated);
+    let base_toml = fs::read_to_string(&profile_path).expect("read baseline");
+    let mut doc: toml::Value = toml::from_str(&base_toml).expect("parse baseline toml");
+    doc["site"] = toml::toml! {
+        name = "HAICORE-Test"
+        contact = "hpc-support@example.edu"
+    }
+    .into();
+    doc["containers"] = toml::toml! {
+        approved_backends = ["pyxis"]
+    }
+    .into();
+    fs::write(
+        &profile_path,
+        toml::to_string_pretty(&doc).expect("serialize baseline"),
+    )
+    .expect("write baseline with policy");
+
+    // 2. --check passes cleanly when only volatile fields (generated_at_unix) changed.
+    let check_ok = run_cli(
+        root,
+        &[
+            "doctor",
+            "cluster-report",
+            "--check",
+            "--against",
+            profile_path.to_str().expect("against"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&check_ok);
+    let check_ok_json: Value = serde_json::from_str(&stdout_text(&check_ok)).expect("json");
+    assert_eq!(check_ok_json["drift"]["has_drift"], false);
+
+    // 3. Upgrade Slurm version -> --diff detects drift, --check exits non-zero.
+    fs::write(&sbatch_ver, "slurm 24.05.3\n").expect("upgrade ver");
+    let diff_out = run_cli(
+        root,
+        &[
+            "doctor",
+            "cluster-report",
+            "--diff",
+            "--against",
+            profile_path.to_str().expect("against"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&diff_out);
+    let diff_json: Value = serde_json::from_str(&stdout_text(&diff_out)).expect("diff json");
+    assert_eq!(diff_json["wrote"], false);
+    assert_eq!(diff_json["drift"]["has_drift"], true);
+    assert!(
+        diff_json["drift"]["changes"]
+            .as_array()
+            .expect("changes")
+            .iter()
+            .any(|c| c["field"] == "slurm_version")
+    );
+
+    let check_fail = run_cli(
+        root,
+        &[
+            "doctor",
+            "cluster-report",
+            "--check",
+            "--against",
+            profile_path.to_str().expect("against"),
+        ],
+    );
+    assert_failure(&check_fail);
+
+    // 4. Updating the profile preserves [site] and [containers] policy by default!
+    let refresh = run_cli(
+        root,
+        &[
+            "doctor",
+            "cluster-report",
+            "--out",
+            profile_path.to_str().expect("out"),
+        ],
+    );
+    assert_success(&refresh);
+    let refreshed = fs::read_to_string(&profile_path).expect("refreshed");
+    assert!(refreshed.contains("slurm 24.05.3"), "{refreshed}");
+    assert!(
+        refreshed.contains("HAICORE-Test") && refreshed.contains("approved_backends"),
+        "default cluster-report refresh must preserve site policy sections:\n{refreshed}"
+    );
+
+    // 5. --replace-policy explicitly resets site policy sections.
+    let replace = run_cli(
+        root,
+        &[
+            "doctor",
+            "cluster-report",
+            "--replace-policy",
+            "--out",
+            profile_path.to_str().expect("out"),
+        ],
+    );
+    assert_success(&replace);
+    let replaced = fs::read_to_string(&profile_path).expect("replaced");
+    assert!(
+        !replaced.contains("HAICORE-Test"),
+        "--replace-policy should drop old policy sections:\n{replaced}"
+    );
+}

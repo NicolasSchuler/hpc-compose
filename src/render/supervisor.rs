@@ -29,7 +29,7 @@ pub(super) fn render_state_file_writer(out: &mut String, features: &ScriptFeatur
     out.push_str("      if (( first == 0 )); then\n");
     out.push_str("        printf ','\n");
     out.push_str("      fi\n");
-    out.push_str("      printf '\\n    {\"service_name\":\"%s\",\"step_name\":\"%s\",\"log_path\":\"%s\",\"launch_index\":%s,\"launcher_pid\":%s,\"healthy\":%s,\"completed_successfully\":%s,\"readiness_configured\":%s,\"failure_policy_mode\":\"%s\",\"restart_count\":%s,\"max_restarts\":%s,\"window_seconds\":%s,\"max_restarts_in_window\":%s,\"restart_failures_in_window\":%s,\"restart_failure_timestamps\":%s,\"last_exit_code\":%s,\"started_at\":%s,\"ready_at\":%s,\"finished_at\":%s,\"stop_reason\":%s,\"first_failure_at\":%s,\"first_failure_exit_code\":%s,\"first_failure_node\":%s,\"first_failure_rank\":%s,\"placement_mode\":%s,\"nodes\":%s,\"ntasks\":%s,\"ntasks_per_node\":%s,\"nodelist\":%s' \\\n");
+    out.push_str("      printf '\\n    {\"service_name\":\"%s\",\"step_name\":\"%s\",\"log_path\":\"%s\",\"launch_index\":%s,\"launcher_pid\":%s,\"healthy\":%s,\"completed_successfully\":%s,\"readiness_configured\":%s,\"failure_policy_mode\":\"%s\",\"restart_count\":%s,\"last_restarted_at\":%s,\"max_restarts\":%s,\"window_seconds\":%s,\"max_restarts_in_window\":%s,\"restart_failures_in_window\":%s,\"restart_failure_timestamps\":%s,\"last_exit_code\":%s,\"started_at\":%s,\"ready_at\":%s,\"finished_at\":%s,\"stop_reason\":%s,\"first_failure_at\":%s,\"first_failure_exit_code\":%s,\"first_failure_node\":%s,\"first_failure_rank\":%s,\"placement_mode\":%s,\"nodes\":%s,\"ntasks\":%s,\"ntasks_per_node\":%s,\"nodelist\":%s' \\\n");
     out.push_str("        \"$(json_escape \"${SERVICE_NAMES[i]}\")\" \\\n");
     out.push_str("        \"$(json_escape \"${SERVICE_STEP_NAMES[i]:-}\")\" \\\n");
     out.push_str("        \"$(json_escape \"${SERVICE_LOG_PATHS[i]:-}\")\" \\\n");
@@ -40,6 +40,7 @@ pub(super) fn render_state_file_writer(out: &mut String, features: &ScriptFeatur
     out.push_str("        \"$(if [[ -n \"${SERVICE_READINESS_CONFIGURED[i]:-}\" ]] && [[ \"${SERVICE_READINESS_CONFIGURED[i]}\" == \"1\" ]]; then printf true; else printf false; fi)\" \\\n");
     out.push_str("        \"$(json_escape \"${SERVICE_FAILURE_POLICY_MODE[i]:-fail_job}\")\" \\\n");
     out.push_str("        \"${SERVICE_RESTART_COUNT[i]:-0}\" \\\n");
+    out.push_str("        \"$(json_number_or_null \"${SERVICE_LAST_RESTARTED_AT[i]:-}\")\" \\\n");
     out.push_str("        \"${SERVICE_MAX_RESTARTS[i]:-0}\" \\\n");
     out.push_str("        \"${SERVICE_WINDOW_SECONDS[i]:-0}\" \\\n");
     out.push_str("        \"${SERVICE_MAX_RESTARTS_IN_WINDOW[i]:-0}\" \\\n");
@@ -368,6 +369,7 @@ pub(super) fn render_service_registry(out: &mut String, features: &ScriptFeature
     out.push_str("    SERVICE_WINDOW_SECONDS+=(\"$window_seconds\")\n");
     out.push_str("    SERVICE_MAX_RESTARTS_IN_WINDOW+=(\"$max_restarts_in_window\")\n");
     out.push_str("    SERVICE_RESTART_COUNT+=(\"0\")\n");
+    out.push_str("    SERVICE_LAST_RESTARTED_AT+=(\"\")\n");
     out.push_str("    SERVICE_RESTART_FAILURES_IN_WINDOW+=(\"0\")\n");
     out.push_str("    SERVICE_RESTART_FAILURE_TIMESTAMPS+=(\"\")\n");
     out.push_str("    SERVICE_LAST_EXIT_CODE+=(\"\")\n");
@@ -768,6 +770,8 @@ pub(super) fn render_exit_handler_and_monitor(out: &mut String, features: &Scrip
     out.push_str("  SERVICE_READY_AT[index]=''\n");
     out.push_str("  SERVICE_FINISHED_AT[index]=''\n");
     out.push_str("  SERVICE_STOP_REASON[index]=''\n");
+    out.push_str("  SERVICE_RESTART_COUNT[index]=$(( ${SERVICE_RESTART_COUNT[index]:-0} + 1 ))\n");
+    out.push_str("  SERVICE_LAST_RESTARTED_AT[index]=$(date +%s)\n");
     out.push_str("  write_state_file\n");
     out.push_str("  local launch_fn=${SERVICE_LAUNCH_FNS[index]:-}\n");
     out.push_str("  if [[ -z \"$launch_fn\" ]]; then\n");
@@ -804,15 +808,32 @@ pub(super) fn render_exit_handler_and_monitor(out: &mut String, features: &Scrip
     out.push_str("  for request_file in \"${request_files[@]}\"; do\n");
     out.push_str("    [[ -f \"$request_file\" ]] || continue\n");
     out.push_str("    local -a requested_services=()\n");
+    out.push_str("    local request_id=\"\"\n");
+    out.push_str("    local request_stem=${request_file##*/}\n");
+    out.push_str("    request_stem=${request_stem%.request}\n");
     out.push_str("    local service_name\n");
     out.push_str("    while IFS= read -r service_name; do\n");
     out.push_str("      [[ -z \"$service_name\" ]] && continue\n");
+    out.push_str("      if [[ \"$service_name\" == request_id=* ]]; then\n");
+    out.push_str("        request_id=\"${service_name#request_id=}\"\n");
+    out.push_str("        continue\n");
+    out.push_str("      fi\n");
     out.push_str("      requested_services+=(\"$service_name\")\n");
     out.push_str("    done < \"$request_file\"\n");
+    out.push_str("    if [[ -z \"$request_id\" ]]; then\n");
+    out.push_str("      request_id=$request_stem\n");
+    out.push_str("    fi\n");
     out.push_str("    rm -f \"$request_file\" || true\n");
     out.push_str("    for service_name in \"${requested_services[@]}\"; do\n");
     out.push_str("      restart_service_for_dev \"$service_name\"\n");
     out.push_str("    done\n");
+    out.push_str("    if [[ -n \"$request_id\" ]]; then\n");
+    out.push_str("      local ack_file=\"$request_dir/ack-$request_id\"\n");
+    out.push_str("      local ack_tmp=\"$ack_file.tmp\"\n");
+    out.push_str("      local ack_services\n");
+    out.push_str("      ack_services=$(IFS=,; printf '%s' \"${requested_services[*]}\")\n");
+    out.push_str("      printf 'request_id=%s\\nrestarted_at=%s\\nservices=%s\\n' \"$request_id\" \"$(date +%s)\" \"$ack_services\" > \"$ack_tmp\" && mv \"$ack_tmp\" \"$ack_file\" || true\n");
+    out.push_str("    fi\n");
     out.push_str("  done\n");
     out.push_str("}\n\n");
 

@@ -1671,6 +1671,7 @@ mod tests {
             readiness_configured: Some(false),
             failure_policy_mode: None,
             restart_count: Some(0),
+            last_restarted_at: None,
             max_restarts: None,
             window_seconds: None,
             max_restarts_in_window: None,
@@ -1722,6 +1723,7 @@ mod tests {
             script_sha256: None,
             archived_script_path: None,
             lineage: None,
+            cluster_profile: None,
         }
     }
 

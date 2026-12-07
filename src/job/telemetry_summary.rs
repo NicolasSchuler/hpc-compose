@@ -910,6 +910,7 @@ mod tests {
             script_sha256: None,
             archived_script_path: None,
             lineage: None,
+            cluster_profile: None,
         };
         write_submission_record(&record).expect("write record");
         record

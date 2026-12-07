@@ -65,6 +65,11 @@ pub(crate) fn prepare_options(
 pub(crate) fn load_discovered_cluster_profile(
     context: &ResolvedContext,
 ) -> Result<Option<ClusterProfile>> {
+    if let Some(configured) = context.cluster_profile.as_deref() {
+        return Ok(Some(hpc_compose::cluster::load_cluster_profile(
+            configured,
+        )?));
+    }
     let start = context
         .compose_file
         .value

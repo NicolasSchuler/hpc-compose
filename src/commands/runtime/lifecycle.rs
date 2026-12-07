@@ -8,10 +8,11 @@ use anyhow::{Context, Result, bail};
 use hpc_compose::cli::OutputFormat;
 use hpc_compose::context::{ResolvedContext, ValueSource};
 use hpc_compose::job::{
-    ArtifactExportOptions, CleanupMode, CleanupReport, JobState, RunBundleExportOptions,
-    SubmissionBackend, SubmissionRecord, build_cleanup_report, build_deep_cleanup_report,
+    ArtifactExportOptions, CleanupMode, CleanupReport, JobInventoryEntry, JobState,
+    RunBundleExportOptions, SchedulerOptions, SubmissionBackend, SubmissionRecord,
+    active_job_runtime_dir_for_record, build_cleanup_report, build_deep_cleanup_report,
     export_run_bundle, jobs_dir_for, load_submission_record_from_archive_root,
-    remove_submission_record, run_cleanup_report, run_deep_cleanup_report,
+    probe_scheduler_status, remove_submission_record, run_cleanup_report, run_deep_cleanup_report,
     runtime_job_root_for_record, scan_job_inventory, state_path_for_record, verify_run_bundle,
 };
 
@@ -660,6 +661,350 @@ pub(crate) fn jobs_export(
                     report
                 ))
                 .context("failed to serialize jobs export output")?
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) struct RestartCliOptions {
+    pub(crate) services: Vec<String>,
+    pub(crate) all: bool,
+    pub(crate) job_id: Option<String>,
+    pub(crate) wait: bool,
+    pub(crate) timeout: String,
+    pub(crate) format: Option<OutputFormat>,
+}
+
+pub(crate) fn restart(context: ResolvedContext, options: RestartCliOptions) -> Result<()> {
+    if options.all && !options.services.is_empty() {
+        return crate::commands::usage_error(
+            "restart cannot combine --all with explicit service names",
+        );
+    }
+    if !options.all && options.services.is_empty() {
+        return crate::commands::usage_error("restart requires one or more SERVICE names or --all");
+    }
+    let timeout = if options.wait {
+        Duration::from_secs(crate::job::parse_compact_duration_for_flag(
+            &options.timeout,
+            "--timeout",
+        )?)
+    } else {
+        Duration::from_secs(30)
+    };
+
+    let record = resolve_tracked_record(&context, options.job_id.as_deref())?.ok_or_else(|| {
+        anyhow::anyhow!(
+            "no tracked submission found for compose file {}",
+            context.compose_file.value.display()
+        )
+    })?;
+
+    // Verify job is still live before writing a control request.
+    let scheduler_options = SchedulerOptions {
+        squeue_bin: context.binaries.squeue.value.clone(),
+        sacct_bin: context.binaries.sacct.value.clone(),
+    };
+    if let Some(terminal_state) = restart_job_terminal_state(&record, &scheduler_options) {
+        bail!(
+            "cannot restart services for job {}: job is already in terminal state {}",
+            record.job_id,
+            terminal_state
+        );
+    }
+
+    let known_services: Vec<String> = record.service_logs.keys().cloned().collect();
+    let target_services: Vec<String> = if options.all {
+        if known_services.is_empty() {
+            bail!(
+                "tracked job {} has no recorded services to restart",
+                record.job_id
+            );
+        }
+        known_services.clone()
+    } else {
+        let mut selected = Vec::with_capacity(options.services.len());
+        let candidates: Vec<&str> = known_services.iter().map(String::as_str).collect();
+        for svc in &options.services {
+            if !known_services.is_empty() && !known_services.iter().any(|k| k == svc) {
+                return crate::commands::usage_error(crate::suggest::unknown_name_in(
+                    "service",
+                    svc,
+                    &format!("tracked job {}", record.job_id),
+                    &candidates,
+                ));
+            }
+            if !selected.iter().any(|existing| existing == svc) {
+                selected.push(svc.clone());
+            }
+        }
+        selected
+    };
+
+    let is_local = record.backend == SubmissionBackend::Local;
+    let runtime_dir = active_job_runtime_dir_for_record(&record);
+    let control_dir = crate::runtime_control::control_dir_for_job_root(&runtime_dir, is_local);
+    let (request_id, request_path) =
+        crate::runtime_control::write_restart_request_with_id(&control_dir, &target_services)?;
+    let ack_path = crate::runtime_control::restart_ack_path(&control_dir, &request_id);
+
+    let mut acknowledged = false;
+    let mut restarted_at = None;
+    if options.wait {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if ack_path.is_file() {
+                acknowledged = true;
+                if let Ok(raw) = fs::read_to_string(&ack_path) {
+                    for line in raw.lines() {
+                        if let Some(val) = line.strip_prefix("restarted_at=") {
+                            restarted_at = val.trim().parse::<u64>().ok();
+                        }
+                    }
+                }
+                break;
+            }
+            if Instant::now() >= deadline {
+                bail!(
+                    "timed out after {} waiting for supervisor restart acknowledgement for job {} (request_id={}); check `hpc-compose status --job-id {}`",
+                    options.timeout,
+                    record.job_id,
+                    request_id,
+                    record.job_id
+                );
+            }
+            if let Some(terminal_state) = restart_job_terminal_state(&record, &scheduler_options) {
+                bail!(
+                    "job {} entered terminal state {} before acknowledging restart request {}",
+                    record.job_id,
+                    terminal_state,
+                    request_id
+                );
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    match output::resolve_output_format(options.format) {
+        OutputFormat::Text => {
+            if options.wait {
+                println!(
+                    "Restarted service(s) {} in job {} (request_id={}, acknowledged)",
+                    target_services.join(", "),
+                    record.job_id,
+                    request_id
+                );
+            } else {
+                println!(
+                    "Queued restart for service(s) {} in job {} (request_id={})",
+                    target_services.join(", "),
+                    record.job_id,
+                    request_id
+                );
+            }
+        }
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                crate::output::to_pretty_json(&output::contract::RestartOutput {
+                    schema_version: output::contract::RestartOutput::SCHEMA_VERSION,
+                    job_id: record.job_id,
+                    request_id,
+                    services: target_services,
+                    request_path,
+                    waited: options.wait,
+                    acknowledged,
+                    ack_path: acknowledged.then_some(ack_path),
+                    restarted_at,
+                })
+                .context("failed to serialize restart output")?
+            );
+        }
+    }
+    Ok(())
+}
+
+fn restart_job_terminal_state(
+    record: &SubmissionRecord,
+    scheduler_options: &SchedulerOptions,
+) -> Option<String> {
+    if record.backend == SubmissionBackend::Local {
+        let state_path = state_path_for_record(record);
+        if let Ok(raw) = fs::read_to_string(&state_path)
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+        {
+            if let Some(st) = val.get("job_status").and_then(serde_json::Value::as_str)
+                && JobState::parse(st).is_terminal()
+            {
+                return Some(st.to_string());
+            }
+            if let Some(pid) = val
+                .get("supervisor_pid")
+                .and_then(serde_json::Value::as_u64)
+                && !crate::job::pid_is_running(pid as u32)
+            {
+                return Some("STOPPED".to_string());
+            }
+        }
+        return None;
+    }
+    let status = probe_scheduler_status(&record.job_id, scheduler_options);
+    if status.terminal || JobState::parse(&status.state).is_terminal() {
+        Some(status.state)
+    } else {
+        None
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct RemoteJobsListEnvelope {
+    #[serde(default)]
+    jobs: Vec<JobInventoryEntry>,
+}
+
+pub(crate) fn jobs_list_all_profiles(
+    settings_file_override: Option<PathBuf>,
+    disk_usage: bool,
+    lineage: bool,
+    format: Option<OutputFormat>,
+) -> Result<()> {
+    let cwd = env::current_dir().context("failed to determine current working directory")?;
+    let local_report = scan_job_inventory(&cwd, disk_usage)?;
+
+    let settings_path =
+        settings_file_override.or_else(|| hpc_compose::context::discover_settings_path(&cwd));
+    let mut profile_results = Vec::new();
+    if let Some(settings_path) = settings_path
+        && let Some(settings) = hpc_compose::context::load_settings_if_exists(&settings_path)?
+    {
+        let settings_base = settings_path
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or(&cwd)
+            .to_path_buf();
+        let env_user = env::var("HPC_COMPOSE_REMOTE_USER").ok();
+        let ssh_bin = settings.defaults.binaries.ssh.as_deref().unwrap_or("ssh");
+        for (profile_name, profile) in &settings.profiles {
+            let Some(raw_host) = profile
+                .login_host
+                .as_deref()
+                .filter(|h| !h.trim().is_empty())
+            else {
+                continue;
+            };
+            let login_user = profile
+                .login_user
+                .as_deref()
+                .or(settings.defaults.login_user.as_deref());
+            let host = super::remote::apply_login_user(raw_host, login_user, env_user.as_deref());
+            let profile_ssh_bin = profile.binaries.ssh.as_deref().unwrap_or(ssh_bin);
+            let ssh_opts = if !profile.ssh_opts.is_empty() {
+                profile.ssh_opts.as_slice()
+            } else {
+                settings.defaults.ssh_opts.as_slice()
+            };
+            let remote_dir = profile
+                .remote_dir
+                .as_deref()
+                .or(settings.defaults.remote_dir.as_deref());
+            let stage = super::remote::remote_stage_path_with_base(&settings_base, remote_dir);
+            let mut remote_args = vec![
+                "jobs".to_string(),
+                "list".to_string(),
+                "--format".to_string(),
+                "json".to_string(),
+            ];
+            if disk_usage {
+                remote_args.push("--disk-usage".to_string());
+            }
+            match super::remote::run_remote_host_command_capture(
+                profile_ssh_bin,
+                &host,
+                Some(&stage),
+                ssh_opts,
+                &remote_args,
+            ) {
+                super::remote::RemoteHostCaptureOutcome::Ok(stdout) => {
+                    match serde_json::from_str::<RemoteJobsListEnvelope>(&stdout) {
+                        Ok(parsed) => {
+                            profile_results.push(output::contract::RemoteProfileJobsEntry {
+                                profile: profile_name.clone(),
+                                login_host: host,
+                                status: "ok".to_string(),
+                                error: None,
+                                jobs: parsed.jobs,
+                            });
+                        }
+                        Err(err) => {
+                            profile_results.push(output::contract::RemoteProfileJobsEntry {
+                                profile: profile_name.clone(),
+                                login_host: host,
+                                status: "unreachable".to_string(),
+                                error: Some(format!(
+                                    "failed to parse remote jobs list JSON: {err}"
+                                )),
+                                jobs: Vec::new(),
+                            });
+                        }
+                    }
+                }
+                super::remote::RemoteHostCaptureOutcome::VersionSkew(msg) => {
+                    profile_results.push(output::contract::RemoteProfileJobsEntry {
+                        profile: profile_name.clone(),
+                        login_host: host,
+                        status: "version_skew".to_string(),
+                        error: Some(msg),
+                        jobs: Vec::new(),
+                    });
+                }
+                super::remote::RemoteHostCaptureOutcome::Unreachable(msg) => {
+                    profile_results.push(output::contract::RemoteProfileJobsEntry {
+                        profile: profile_name.clone(),
+                        login_host: host,
+                        status: "unreachable".to_string(),
+                        error: Some(msg),
+                        jobs: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+
+    match output::resolve_output_format(format) {
+        OutputFormat::Text => {
+            output::print_job_inventory_scan(&local_report, disk_usage, lineage)
+                .context("failed to write local jobs list output")?;
+            for entry in &profile_results {
+                println!();
+                println!(
+                    "Profile '{}' ({}) [{}]:",
+                    entry.profile, entry.login_host, entry.status
+                );
+                if let Some(err) = entry.error.as_deref() {
+                    println!("  warning: {err}");
+                } else if entry.jobs.is_empty() {
+                    println!("  (no tracked jobs)");
+                } else {
+                    for job in &entry.jobs {
+                        println!(
+                            "  {}  {}  {}",
+                            job.job_id,
+                            job.compose_file.display(),
+                            job.submitted_at
+                        );
+                    }
+                }
+            }
+        }
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                crate::output::to_pretty_json(&output::contract::JobListOutput::with_profiles(
+                    local_report,
+                    profile_results
+                ))
+                .context("failed to serialize multi-profile jobs list output")?
             );
         }
     }

@@ -538,6 +538,7 @@ where
             runtime_plan.slurm.resume_dir().map(Path::new),
             None,
         )?,
+        cluster_profile: context.selected_profile.clone(),
     };
 
     if !no_preflight {

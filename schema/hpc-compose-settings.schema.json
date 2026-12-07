@@ -105,6 +105,21 @@
         "login_user": {
           "type": "string",
           "description": "SSH username applied to a bare login host for `up --remote` (destination becomes user@host). Overridden by an explicit user@ and by HPC_COMPOSE_REMOTE_USER."
+        },
+        "remote_dir": {
+          "type": "string",
+          "description": "Base directory on the login node where `up --remote` stages the project (replaces `.hpc-compose-remote`)."
+        },
+        "ssh_opts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Profile-scoped SSH options passed ahead of ControlMaster defaults (HPC_COMPOSE_REMOTE_SSH_OPTS takes highest precedence)."
+        },
+        "cluster_profile": {
+          "type": "string",
+          "description": "Path to the cluster capability profile TOML for this profile, resolved relative to the settings base directory."
         }
       }
     },

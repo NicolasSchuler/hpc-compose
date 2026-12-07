@@ -197,6 +197,12 @@
     "binaries": {
       "$ref": "#/$defs/ResolvedBinaries"
     },
+    "cluster_profile": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "compose_file": {
       "$ref": "#/$defs/ResolvedValue"
     },
@@ -220,6 +226,18 @@
         "type": "string"
       },
       "type": "object"
+    },
+    "login_host": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "remote_dir": {
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "runtime_paths": {
       "$ref": "#/$defs/ContextRuntimePaths"
@@ -246,6 +264,12 @@
         "string",
         "null"
       ]
+    },
+    "ssh_opts": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [

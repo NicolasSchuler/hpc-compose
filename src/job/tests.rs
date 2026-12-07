@@ -291,6 +291,7 @@ fn defaults_and_path_helpers_cover_remaining_helpers() {
         script_sha256: None,
         archived_script_path: None,
         lineage: None,
+        cluster_profile: None,
     };
     assert_eq!(
         log_dir_for_record(&fallback_record),

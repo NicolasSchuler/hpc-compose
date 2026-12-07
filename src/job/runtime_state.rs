@@ -60,6 +60,9 @@ pub(super) struct ServiceRuntimeStateEntry {
     pub(super) failure_policy_mode: Option<String>,
     #[serde(default)]
     pub(super) restart_count: Option<u32>,
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub(super) last_restarted_at: Option<u64>,
     #[serde(default)]
     pub(super) max_restarts: Option<u32>,
     #[serde(default)]

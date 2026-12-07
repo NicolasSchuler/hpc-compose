@@ -20,7 +20,7 @@ Requires authorization for the named local write scope.
 
 Requires explicit authorization before executing workload code or changing an external non-scheduler resource.
 
-`dev`, `prepare`, `test`, `workspace allocate`, `workspace extend`.
+`dev`, `prepare`, `restart`, `test`, `workspace allocate`, `workspace extend`.
 
 ## 4. `explicit-quota`
 
@@ -52,6 +52,8 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `context` | `--show-values` | unchanged | adds `sensitive-output` | Disables redaction of sensitive-looking interpolation values. Agents must not use or ingest this output. |
 | `debug` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the diagnosis over SSH. |
 | `diff` | `--remote` | unchanged | adds `network-or-ssh` | Delegates pairwise/matrix diff over SSH, or fetches the remote snapshot read-only for laptop-side --against-spec comparison. |
+| `doctor cluster-report` | `--diff` + `--check` | `automatic-read-only` | removes `local-write` | Compares live probed capabilities against a checked-in cluster profile without writing. |
+| `doctor cluster-report` | `--remote` | `explicit-runtime-or-external-mutation` | adds `network-or-ssh` | Probes cluster capabilities from the configured login node over SSH. |
 | `doctor fabric-smoke` | `--script-out` | `scoped-local-mutation` | adds `local-write` | Writes the rendered probe script to the requested path. |
 | `doctor fabric-smoke` | `--submit` | `explicit-quota` | adds `local-write`, `executes-user-code`, `scheduler-read`, `scheduler-submit`, `polls` | Submits and waits for the fabric probe. |
 | `doctor mpi-smoke` | `--script-out` | `scoped-local-mutation` | adds `local-write` | Writes the rendered probe script to the requested path. |
@@ -61,6 +63,7 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `down` | `--remote` | unchanged | adds `network-or-ssh` | Confirms locally, then delegates the teardown to the login node over SSH with --yes. |
 | `jobs export` | `--verify` | `automatic-read-only` | removes `local-write` | Verifies checksums, receipt bindings, and archive replay of an existing bundle without writing. |
 | `jobs export` | `--remote` | `explicit-runtime-or-external-mutation` | adds `network-or-ssh` | Delegates publish-safe bundle export to the login node over SSH. |
+| `jobs list` | `--remote` + `--all-profiles` | unchanged | adds `network-or-ssh` | Queries tracked jobs on remote cluster profile(s) over SSH. |
 | `lint` | `--fix` | `scoped-local-mutation` | adds `local-write` | Applies auto-fixable findings to the spec. |
 | `lint` | `--dry-run` | `automatic-read-only` | adds `sensitive-output`; removes `local-write` | With --fix, prints a proposed diff without writing. |
 | `logs` | `--follow` | unchanged | adds `polls` | Continues reading appended log data until interrupted. |
@@ -76,8 +79,10 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `reach` | `--open` | `explicit-runtime-or-external-mutation` | adds `network-or-ssh`, `polls` | Opens the SSH tunnel in the foreground. |
 | `reach` | `--remote` | unchanged | adds `network-or-ssh` | Resolves compute node and port on the login node over SSH, then prints or opens the tunnel locally. |
 | `render` | `--output` | `scoped-local-mutation` | adds `local-write` | Writes the generated script to the requested path. The caller must request an owner-only destination and must not read it back into the conversation. |
+| `restart` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the live service restart to the login node over SSH. |
 | `run` | `--local` | `explicit-runtime-or-external-mutation` | removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel` | Runs workload code through the local launcher instead of Slurm. |
 | `run` | `--script-out` | `scoped-local-mutation` | adds `local-write` | Writes the rendered script to the requested path. |
+| `shell` | `--remote` | unchanged | adds `network-or-ssh` | Opens an interactive PTY session for `shell --service` on the login node over the active ControlMaster SSH connection. |
 | `stats` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the read over SSH. |
 | `status` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the read over SSH. |
 | `test` | `--submit` | `explicit-quota` | adds `scheduler-read`, `scheduler-submit` | Submits the finite smoke test to Slurm. |

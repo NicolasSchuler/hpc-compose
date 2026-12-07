@@ -145,6 +145,38 @@
         }
       ]
     },
+    "RemoteProfileJobsEntry": {
+      "description": "Per-profile remote query outcome included in `jobs list --all-profiles`.",
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "jobs": {
+          "items": {
+            "$ref": "#/$defs/JobInventoryEntry"
+          },
+          "type": "array"
+        },
+        "login_host": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "profile",
+        "login_host",
+        "status"
+      ],
+      "type": "object"
+    },
     "SubmissionKind": {
       "description": "High-level submission flow used to create a tracked job.",
       "oneOf": [
@@ -173,6 +205,12 @@
     "jobs": {
       "items": {
         "$ref": "#/$defs/JobInventoryEntry"
+      },
+      "type": "array"
+    },
+    "profile_results": {
+      "items": {
+        "$ref": "#/$defs/RemoteProfileJobsEntry"
       },
       "type": "array"
     },

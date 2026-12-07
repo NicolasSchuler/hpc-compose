@@ -1007,7 +1007,7 @@ fn cluster_submodules_form_strict_acyclic_dag() {
         "layer-0 cluster leaf `model` must have zero sibling dependencies, found {model_deps:?}"
     );
 
-    for layer1 in ["compat", "io", "probe"] {
+    for layer1 in ["compat", "diff", "io", "probe"] {
         let deps = &graph[layer1];
         assert!(
             deps.iter().all(|dep| dep == "model"),

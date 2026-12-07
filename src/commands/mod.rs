@@ -310,13 +310,19 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
             Some("remote follow-up over SSH")
         }
         Commands::Debug { .. } => Some("debug scheduler/preflight probes"),
-        Commands::Cancel { remote, .. } | Commands::Down { remote, .. }
+        Commands::Cancel { remote, .. }
+        | Commands::Down { remote, .. }
+        | Commands::Restart { remote, .. }
             if remote.remote.is_some() =>
         {
             Some("remote follow-up over SSH")
         }
+        Commands::Restart { .. } => Some("live service restart control"),
         Commands::Cancel { .. } | Commands::Down { .. } => Some("Slurm cancellation"),
         Commands::Run { .. } => Some("one-off launches or submissions"),
+        Commands::Shell { remote, .. } if remote.remote.is_some() => {
+            Some("remote follow-up over SSH")
+        }
         Commands::Shell { .. } => Some("interactive Slurm shell allocation"),
         Commands::Workspace { .. } => Some("workspace tool calls"),
         Commands::Notebook {
@@ -331,6 +337,20 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
             .remote
             .is_some()
             .then_some("remote follow-up over SSH"),
+        Commands::Jobs {
+            command:
+                Some(JobsCommands::List {
+                    remote,
+                    all_profiles,
+                    ..
+                }),
+        } => {
+            if remote.remote.is_some() || *all_profiles {
+                Some("remote follow-up over SSH")
+            } else {
+                None
+            }
+        }
         Commands::Jobs { .. }
         | Commands::Validate { .. }
         | Commands::Lint { .. }
@@ -1093,8 +1113,9 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             if let Some(remote_flag) = remote.remote.as_deref() {
                 let target = runtime::RemoteFollowupTarget::resolve(&context, remote_flag)?;
-                let ssh_opts =
-                    runtime::ssh_opts_string_with_extra(&runtime::effective_remote_ssh_opts()?);
+                let ssh_opts = runtime::ssh_opts_string_with_extra(
+                    &runtime::effective_remote_ssh_opts_for_context(&context)?,
+                );
                 runtime::remote_followup_to(
                     &context,
                     &target,
@@ -1274,6 +1295,43 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 format,
                 options.quiet,
             )
+        }
+        Commands::Restart {
+            services,
+            all,
+            job_id,
+            wait,
+            timeout,
+            remote,
+            format,
+            squeue_bin,
+            sacct_bin,
+        } => {
+            let context = resolve_ctx(
+                options,
+                file,
+                &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
+            )?;
+            if let Some(result) = runtime::maybe_remote_followup(
+                &context,
+                remote.remote.as_deref(),
+                runtime::FollowupAdjustments::default(),
+                options.quiet,
+            ) {
+                result
+            } else {
+                runtime::restart(
+                    context,
+                    runtime::RestartCliOptions {
+                        services,
+                        all,
+                        job_id,
+                        wait,
+                        timeout,
+                        format,
+                    },
+                )
+            }
         }
         command @ (Commands::Cancel { .. } | Commands::Down { .. }) => {
             let (mode, job_id, scancel_bin, remote, teardown, yes, format) = match command {
@@ -1502,6 +1560,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             service,
             job_id,
             allow_drift,
+            remote,
             command,
             resources,
             time,
@@ -1539,6 +1598,17 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                         ("--singularity-bin", &singularity_bin),
                     ],
                 )?;
+                if let Some(result) = runtime::maybe_remote_followup(
+                    &context,
+                    remote.remote.as_deref(),
+                    runtime::FollowupAdjustments {
+                        tty: true,
+                        ..runtime::FollowupAdjustments::default()
+                    },
+                    options.quiet,
+                ) {
+                    return result;
+                }
                 return runtime::shell_service(
                     context,
                     service_name,
@@ -1546,6 +1616,11 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     allow_drift,
                     command,
                     env,
+                );
+            }
+            if remote.remote.is_some() {
+                return usage_error(
+                    "shell --remote is only supported with --service <SERVICE> (joining a tracked running allocation over ControlMaster SSH), not standalone --image",
                 );
             }
             let image = image.ok_or_else(|| {
@@ -1660,13 +1735,41 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
         Commands::Jobs { command } => match command.unwrap_or(JobsCommands::List {
             disk_usage: false,
             lineage: false,
+            all_profiles: false,
+            remote: hpc_compose::cli::RemoteArgs::default(),
             format: None,
         }) {
             JobsCommands::List {
                 disk_usage,
                 lineage,
+                all_profiles,
+                remote,
                 format,
-            } => runtime::jobs_list(disk_usage, lineage, format),
+            } => {
+                if all_profiles && remote.remote.is_some() {
+                    return usage_error("jobs list cannot combine --all-profiles with --remote");
+                }
+                if all_profiles {
+                    runtime::jobs_list_all_profiles(
+                        options.settings_file.clone(),
+                        disk_usage,
+                        lineage,
+                        format,
+                    )
+                } else if remote.remote.is_some() {
+                    let context =
+                        resolve_command_context(options, file, BinaryOverrides::default(), None)?;
+                    runtime::maybe_remote_followup(
+                        &context,
+                        remote.remote.as_deref(),
+                        runtime::FollowupAdjustments::default(),
+                        options.quiet,
+                    )
+                    .expect("remote is Some")
+                } else {
+                    runtime::jobs_list(disk_usage, lineage, format)
+                }
+            }
             JobsCommands::Export {
                 job_id,
                 jobs,
@@ -2113,16 +2216,43 @@ fn run_doctor_subcommand(
     parent_format: Option<OutputFormat>,
 ) -> Result<()> {
     match command {
-        DoctorCommands::ClusterReport { format, out } => {
-            let binaries = resolve_command_binaries(options, binary_overrides)?;
-            doctor::doctor(
+        DoctorCommands::ClusterReport {
+            format,
+            out,
+            diff,
+            check,
+            against,
+            include_volatile,
+            replace_policy,
+            remote,
+        } => {
+            if (diff || check) && out.is_some() {
+                return usage_error(
+                    "doctor cluster-report --diff/--check is read-only and cannot be combined with --out",
+                );
+            }
+            if (diff || check) && replace_policy {
+                return usage_error(
+                    "doctor cluster-report --replace-policy only applies when writing a profile, not with --diff/--check",
+                );
+            }
+            let context =
+                resolve_command_context(options, options.file.clone(), binary_overrides, None)?;
+            doctor::doctor_cluster_report_with_options(
                 Some(format.or(parent_format).unwrap_or(OutputFormat::Text)),
-                doctor::DoctorTarget::binaries_only(&binaries),
-                doctor::DoctorOptions {
-                    cluster_report: true,
-                    cluster_report_out: out,
-                    quiet: options.quiet,
-                    verbose: options.verbose > 0,
+                &context.binaries,
+                doctor::ClusterReportOptions {
+                    out,
+                    diff,
+                    check,
+                    against,
+                    include_volatile,
+                    replace_policy,
+                    remote: remote.remote,
+                    configured_cluster_profile: context.cluster_profile,
+                    login_host: context.login_host,
+                    login_user: context.login_user,
+                    ssh_opts: context.ssh_opts,
                 },
             )
         }
@@ -2698,6 +2828,8 @@ mod tests {
                         command: Some(JobsCommands::List {
                             disk_usage: false,
                             lineage: false,
+                            all_profiles: false,
+                            remote: hpc_compose::cli::RemoteArgs::default(),
                             format: Some(hpc_compose::cli::OutputFormat::Json),
                         }),
                     },

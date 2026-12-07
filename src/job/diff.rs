@@ -1486,6 +1486,7 @@ mod tests {
             script_sha256: None,
             archived_script_path: None,
             lineage: None,
+            cluster_profile: None,
         }
     }
 

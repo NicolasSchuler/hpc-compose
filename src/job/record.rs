@@ -262,6 +262,7 @@ pub fn build_submission_record_with_backend_and_options(
         script_sha256,
         archived_script_path,
         lineage: options.lineage.clone(),
+        cluster_profile: options.cluster_profile.clone(),
     })
 }
 

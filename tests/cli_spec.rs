@@ -3474,7 +3474,7 @@ fn schema_unknown_output_preserves_exact_registry_order_diagnostic() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         stderr_text(&output),
-        "error: unknown output schema 'definitely-not-a-command'; known commands: jobs-list, jobs-export, status, ps, stats, artifacts, diff, diff-matrix, diff-spec, clean, prepare, preflight, doctor, validate, render, cache-inspect, cache-prune, up, cancel, dependencies, metrics-probe, cache-list, spec-config, spec-inspect, doctor-mpi-smoke, doctor-fabric-smoke, doctor-readiness, doctor-cluster-report, diagnostic-notice, test, pull, reach, notebook-dry-run, notebook, debug, explain, lint, plan, context, workspace-status, workspace-allocate, workspace-extend, workspace-release, vars\n"
+        "error: unknown output schema 'definitely-not-a-command'; known commands: jobs-list, jobs-export, status, ps, stats, artifacts, diff, diff-matrix, diff-spec, clean, prepare, preflight, doctor, validate, render, cache-inspect, cache-prune, up, cancel, restart, dependencies, metrics-probe, cache-list, spec-config, spec-inspect, doctor-mpi-smoke, doctor-fabric-smoke, doctor-readiness, doctor-cluster-report, diagnostic-notice, test, pull, reach, notebook-dry-run, notebook, debug, explain, lint, plan, context, workspace-status, workspace-allocate, workspace-extend, workspace-release, vars\n"
     );
 }
 
@@ -4115,6 +4115,9 @@ fn settings_schema_definition_keys_match_exhaustive_catalog() {
                 "workspace",
                 "login_host",
                 "login_user",
+                "remote_dir",
+                "ssh_opts",
+                "cluster_profile",
             ],
         ),
         (

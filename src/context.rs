@@ -215,6 +215,18 @@ pub struct SettingsDefaults {
     /// an explicit `user@` and by `HPC_COMPOSE_REMOTE_USER`.
     #[serde(default)]
     pub login_user: Option<String>,
+    /// Optional base directory on the login node under which `up --remote`
+    /// stages the project (replaces `.hpc-compose-remote`).
+    #[serde(default)]
+    pub remote_dir: Option<String>,
+    /// Profile-scoped SSH options passed ahead of ControlMaster defaults
+    /// (`HPC_COMPOSE_REMOTE_SSH_OPTS` still takes highest precedence).
+    #[serde(default)]
+    pub ssh_opts: Vec<String>,
+    /// Path to the cluster capability profile TOML for this context (resolved
+    /// relative to the settings base directory).
+    #[serde(default)]
+    pub cluster_profile: Option<String>,
 }
 
 /// One named profile in settings.
@@ -249,6 +261,17 @@ pub struct SettingsProfile {
     /// becomes `user@host`). Overrides the shared default.
     #[serde(default)]
     pub login_user: Option<String>,
+    /// Profile-specific base directory on the login node for `up --remote`
+    /// staging (overrides `defaults.remote_dir`).
+    #[serde(default)]
+    pub remote_dir: Option<String>,
+    /// Profile-specific SSH options (overrides `defaults.ssh_opts` when non-empty).
+    #[serde(default)]
+    pub ssh_opts: Vec<String>,
+    /// Path to a per-cluster capability profile TOML (resolved relative to the
+    /// settings base directory, overriding `.hpc-compose/cluster.toml` discovery).
+    #[serde(default)]
+    pub cluster_profile: Option<String>,
 }
 
 /// Watch TUI display preferences in settings.
@@ -412,6 +435,15 @@ pub struct ResolvedContext {
     /// `HPC_COMPOSE_REMOTE_USER`. `None` when unset.
     #[serde(default)]
     pub login_user: Option<String>,
+    /// Base remote staging directory on the login node (`None` uses `.hpc-compose-remote`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_dir: Option<String>,
+    /// Profile-resolved SSH options applied ahead of ControlMaster defaults.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ssh_opts: Vec<String>,
+    /// Explicit cluster capability profile path configured by the active profile or defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_profile: Option<PathBuf>,
     /// Override for enroot's temporary extraction scratch directory used during
     /// prepare-time image import. `None` falls back to `<cache_dir>/enroot/tmp`
     /// on the shared cache.
@@ -701,6 +733,20 @@ fn resolve_inner(request: &ResolveRequest) -> Result<ResolvedContext> {
         profile_cfg.and_then(|profile| profile.login_user.as_deref()),
         defaults_cfg.and_then(|defaults| defaults.login_user.as_deref()),
     );
+    let remote_dir = resolve_optional_setting(
+        profile_cfg.and_then(|profile| profile.remote_dir.as_deref()),
+        defaults_cfg.and_then(|defaults| defaults.remote_dir.as_deref()),
+    );
+    let ssh_opts = profile_cfg
+        .filter(|profile| !profile.ssh_opts.is_empty())
+        .map(|profile| profile.ssh_opts.clone())
+        .or_else(|| defaults_cfg.map(|defaults| defaults.ssh_opts.clone()))
+        .unwrap_or_default();
+    let cluster_profile = resolve_optional_setting(
+        profile_cfg.and_then(|profile| profile.cluster_profile.as_deref()),
+        defaults_cfg.and_then(|defaults| defaults.cluster_profile.as_deref()),
+    )
+    .map(|raw| resolve_string_path(&raw, &settings_base));
     let enroot_temp_dir = resolve_optional_setting(
         profile_cfg.and_then(|profile| profile.cache.enroot_temp_dir.as_deref()),
         defaults_cfg.and_then(|defaults| defaults.cache.enroot_temp_dir.as_deref()),
@@ -768,6 +814,9 @@ fn resolve_inner(request: &ResolveRequest) -> Result<ResolvedContext> {
         cache_dir,
         login_host,
         login_user,
+        remote_dir,
+        ssh_opts,
+        cluster_profile,
         enroot_temp_dir,
         workspace,
         resource_profiles: selected

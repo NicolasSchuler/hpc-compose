@@ -288,6 +288,14 @@ pub(crate) struct ContextOutput {
     pub(crate) settings_path: Option<PathBuf>,
     pub(crate) settings_base_dir: Option<PathBuf>,
     pub(crate) selected_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) login_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) remote_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) ssh_opts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cluster_profile: Option<PathBuf>,
     pub(crate) compose_file: ResolvedValue<PathBuf>,
     pub(crate) binaries: hpc_compose::context::ResolvedBinaries,
     pub(crate) interpolation_vars: std::collections::BTreeMap<String, String>,

@@ -324,7 +324,30 @@
         "local-write",
         "scheduler-read"
       ],
-      "summary": "Read cluster capabilities and write an advisory profile to .hpc-compose/cluster.toml or --out; --out - is stdout-only."
+      "summary": "Read cluster capabilities and write an advisory profile to .hpc-compose/cluster.toml or --out (preserving human-maintained policy sections by default); --out -, --diff, and --check do not write.",
+      "overrides": [
+        {
+          "flags": [
+            "--diff",
+            "--check"
+          ],
+          "authorization_tier": "automatic-read-only",
+          "remove_effects": [
+            "local-write"
+          ],
+          "description": "Compares live probed capabilities against a checked-in cluster profile without writing."
+        },
+        {
+          "flags": [
+            "--remote"
+          ],
+          "authorization_tier": "explicit-runtime-or-external-mutation",
+          "add_effects": [
+            "network-or-ssh"
+          ],
+          "description": "Probes cluster capabilities from the configured login node over SSH."
+        }
+      ]
     },
     {
       "path": "doctor fabric-smoke",
@@ -509,7 +532,19 @@
       "effects": [
         "local-read"
       ],
-      "summary": "Scan for and list tracked jobs."
+      "summary": "Scan for and list tracked jobs.",
+      "overrides": [
+        {
+          "flags": [
+            "--remote",
+            "--all-profiles"
+          ],
+          "add_effects": [
+            "network-or-ssh"
+          ],
+          "description": "Queries tracked jobs on remote cluster profile(s) over SSH."
+        }
+      ]
     },
     {
       "path": "lint",
@@ -797,6 +832,28 @@
       ]
     },
     {
+      "path": "restart",
+      "authorization_tier": "explicit-runtime-or-external-mutation",
+      "effects": [
+        "local-read",
+        "local-write",
+        "scheduler-read",
+        "polls"
+      ],
+      "summary": "Restart one or more running services inside an active allocation via the file-based <job>/control/restart/ protocol.",
+      "overrides": [
+        {
+          "flags": [
+            "--remote"
+          ],
+          "add_effects": [
+            "network-or-ssh"
+          ],
+          "description": "Delegates the live service restart to the login node over SSH."
+        }
+      ]
+    },
+    {
       "path": "run",
       "authorization_tier": "explicit-quota",
       "effects": [
@@ -854,7 +911,18 @@
         "polls",
         "sensitive-output"
       ],
-      "summary": "Open an interactive container through srun, either standalone (--image) or as a sibling step alongside a running service (--service)."
+      "summary": "Open an interactive container through srun, either standalone (--image) or as a sibling step alongside a running service (--service).",
+      "overrides": [
+        {
+          "flags": [
+            "--remote"
+          ],
+          "add_effects": [
+            "network-or-ssh"
+          ],
+          "description": "Opens an interactive PTY session for `shell --service` on the login node over the active ControlMaster SSH connection."
+        }
+      ]
     },
     {
       "path": "stats",

@@ -45,7 +45,15 @@ pub(super) const WORKFLOW_GROUPS: &[(&str, &str, &[&str])] = &[
     (
         "Maintain",
         "clean up tracked state and resources",
-        &["cache", "workspace", "jobs", "clean", "down", "cancel"],
+        &[
+            "cache",
+            "workspace",
+            "jobs",
+            "clean",
+            "restart",
+            "down",
+            "cancel",
+        ],
     ),
     (
         "Advanced",
@@ -414,6 +422,17 @@ A prompt appears when targeting the latest tracked job or a --job-id with no
 tracked metadata; pass --yes in scripts or other non-interactive shells.
 With --remote, the confirmation happens locally before the cancel is forwarded.";
 
+pub(super) const RESTART_HELP: &str = "\
+Examples:
+  hpc-compose restart -f compose.yaml worker
+  hpc-compose restart -f compose.yaml api worker --wait --timeout 60s
+  hpc-compose restart -f compose.yaml --all --job-id 12345 --wait
+  hpc-compose restart --remote -f compose.yaml worker --wait
+
+Publishes a file-based restart request under <job>/control/restart/ so the
+in-allocation supervisor stops and relaunches the requested service(s) without
+ending the Slurm allocation or running any login-node daemon.";
+
 pub(super) const DOWN_HELP: &str = "\
 Examples:
   hpc-compose down -f compose.yaml
@@ -441,7 +460,9 @@ pub(super) const SHELL_HELP: &str = "\
 Examples:
   hpc-compose shell --image docker://ubuntu:24.04
   hpc-compose shell --image docker://nvidia/cuda:12.4.1-base-ubuntu22.04 --gpus 1
-  hpc-compose shell --image docker://python:3.12 --resources cpu-small";
+  hpc-compose shell --image docker://python:3.12 --resources cpu-small
+  hpc-compose shell -f compose.yaml --service app
+  hpc-compose shell --remote -f compose.yaml --service app -- bash -lc 'nvidia-smi'";
 
 pub(super) const NOTEBOOK_HELP: &str = "\
 Examples:
@@ -663,7 +684,7 @@ mod tests {
     /// bump the budget intentionally in the same change that adds a command.
     #[test]
     fn top_level_command_count_stays_within_budget() {
-        const MAX_TOP_LEVEL_COMMANDS: usize = 36;
+        const MAX_TOP_LEVEL_COMMANDS: usize = 37;
         let count = real_top_level_commands().len();
         assert!(
             count <= MAX_TOP_LEVEL_COMMANDS,

@@ -17,6 +17,12 @@ Include recursive disk\-usage totals for tracked job paths.
 \fB--lineage\fR
 Show parent\-child lineage edges between resumed, rerun, and derived jobs.
 .TP
+\fB--all\-profiles\fR
+Query tracked jobs across the local repo and every settings.toml profile that defines login_host.
+.TP
+\fB--remote\fR \fIHOST\fR
+Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
+.TP
 \fB--format\fR \fIFORMAT\fR
 Output format. Possible values: text, json.
 .TP

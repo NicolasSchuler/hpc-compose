@@ -80,6 +80,9 @@ fn context_for(compose: &Path, cwd: &Path) -> ResolvedContext {
         },
         login_host: None,
         login_user: None,
+        remote_dir: None,
+        ssh_opts: Vec::new(),
+        cluster_profile: None,
         enroot_temp_dir: None,
         workspace: None,
         resource_profiles: BTreeMap::new(),
@@ -259,6 +262,7 @@ fn smoke_evaluation_rejects_missing_readiness_and_completion() {
             script_sha256: None,
             archived_script_path: None,
             lineage: None,
+            cluster_profile: None,
         },
         scheduler: hpc_compose::job::SchedulerStatus {
             state: "COMPLETED".into(),
@@ -394,6 +398,7 @@ fn completed_preemption_snapshot(
             script_sha256: None,
             archived_script_path: None,
             lineage: None,
+            cluster_profile: None,
         },
         scheduler: hpc_compose::job::SchedulerStatus {
             state: "COMPLETED".into(),

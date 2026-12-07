@@ -141,7 +141,14 @@ fn validate_remote_destination(destination: &str) -> Result<()> {
 /// hash of the full local project path, so two different projects that share a
 /// basename (`/a/app` and `/b/app`) never sync into — and `--delete` — the same
 /// remote stage.
+#[cfg(test)]
 pub(crate) fn remote_stage_path(project_dir: &Path) -> String {
+    remote_stage_path_with_base(project_dir, None)
+}
+
+/// Derives the remote staging path under `remote_dir` (when configured by a
+/// profile/default) or `.hpc-compose-remote` otherwise.
+pub(crate) fn remote_stage_path_with_base(project_dir: &Path, remote_dir: Option<&str>) -> String {
     let name = project_dir
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -162,7 +169,13 @@ pub(crate) fn remote_stage_path(project_dir: &Path) -> String {
     // that share a basename negligible; a collision would let one project's
     // `--delete` sync wipe another's stage.
     let hash12 = &hex::encode(digest)[..12];
-    format!(".hpc-compose-remote/{safe}-{hash12}")
+    let base = remote_dir
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .map(|b| b.trim_end_matches('/'))
+        .filter(|b| !b.is_empty())
+        .unwrap_or(".hpc-compose-remote");
+    format!("{base}/{safe}-{hash12}")
 }
 
 /// Options that preserve the local `up` CLI contract when delegating the actual
@@ -504,6 +517,9 @@ pub(crate) struct FollowupAdjustments {
     /// Pin `--watch-mode line`: the alternate-screen watch TUI cannot be relayed
     /// over a non-interactive SSH session.
     pub(crate) force_line_watch: bool,
+    /// Allocate an interactive remote PTY (`ssh -t`, `RemoteCommand=none`) over
+    /// the active ControlMaster socket (used by `shell --service --remote`).
+    pub(crate) tty: bool,
     /// Extra internal flags appended before any trailing `--` payload
     /// (for example `pull --remote` forwarding the laptop's SSH destination and
     /// effective ControlMaster/extra options).
@@ -704,7 +720,7 @@ impl RemoteFollowupTarget {
                     })
             })
             .transpose()?;
-        let stage = remote_stage_path(&project_dir);
+        let stage = remote_stage_path_with_base(&project_dir, context.remote_dir.as_deref());
         Ok(Self {
             bare_host,
             host,
@@ -741,6 +757,97 @@ pub(crate) fn effective_remote_ssh_opts() -> Result<Vec<String>> {
     parse_extra_ssh_opts(env::var(REMOTE_SSH_OPTS_ENV).ok().as_deref())
 }
 
+/// Combines `HPC_COMPOSE_REMOTE_SSH_OPTS` (highest SSH first-value-wins
+/// precedence) with profile/default `ssh_opts` from settings.
+pub(crate) fn effective_remote_ssh_opts_for_context(
+    context: &ResolvedContext,
+) -> Result<Vec<String>> {
+    let mut opts = effective_remote_ssh_opts()?;
+    opts.extend(context.ssh_opts.iter().cloned());
+    Ok(opts)
+}
+
+/// Outcome of probing a remote cluster profile over ControlMaster SSH.
+#[derive(Debug)]
+pub(crate) enum RemoteHostCaptureOutcome {
+    Ok(String),
+    VersionSkew(String),
+    Unreachable(String),
+}
+
+/// Runs a read-only `hpc-compose` command on a remote host (inside `stage` when
+/// given, otherwise in the login node's default directory) over ControlMaster
+/// SSH, classifying reachability vs version-skew failures honestly.
+pub(crate) fn run_remote_host_command_capture(
+    ssh_bin: &str,
+    host: &str,
+    stage: Option<&str>,
+    profile_ssh_opts: &[String],
+    subcommand_args: &[String],
+) -> RemoteHostCaptureOutcome {
+    if let Err(err) = validate_remote_destination(host) {
+        return RemoteHostCaptureOutcome::Unreachable(err.to_string());
+    }
+    if let Err(err) = ensure_control_master_dir() {
+        return RemoteHostCaptureOutcome::Unreachable(err.to_string());
+    }
+    let mut extra_opts = match effective_remote_ssh_opts() {
+        Ok(opts) => opts,
+        Err(err) => return RemoteHostCaptureOutcome::Unreachable(err.to_string()),
+    };
+    extra_opts.extend(profile_ssh_opts.iter().cloned());
+    let base_ssh_args = build_base_ssh_args(&extra_opts);
+    let required = parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0));
+    let remote_bin = match probe_remote_binary(ssh_bin, &base_ssh_args, host, required) {
+        Ok(Some(binary)) => binary.path,
+        Ok(None) => {
+            return RemoteHostCaptureOutcome::Unreachable(format!(
+                "remote hpc-compose was not found on {host}"
+            ));
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            if msg.contains("older than") || msg.contains("version") {
+                return RemoteHostCaptureOutcome::VersionSkew(msg);
+            }
+            return RemoteHostCaptureOutcome::Unreachable(msg);
+        }
+    };
+
+    let mut parts = Vec::new();
+    if let Some(stage_dir) = stage {
+        parts.push("cd".to_string());
+        parts.push(shell_quote::quote(stage_dir));
+        parts.push("&&".to_string());
+    }
+    parts.push(shell_quote::quote(&remote_bin));
+    parts.extend(subcommand_args.iter().map(|arg| shell_quote::quote(arg)));
+    let remote_cmd = parts.join(" ");
+
+    let mut args = base_ssh_args;
+    args.push("--".to_string());
+    args.push(host.to_string());
+    args.push(remote_cmd);
+    let output = match Command::new(ssh_bin).args(&args).output() {
+        Ok(output) => output,
+        Err(err) => {
+            return RemoteHostCaptureOutcome::Unreachable(format!(
+                "failed to execute ssh ({ssh_bin}) for {host}: {err}"
+            ));
+        }
+    };
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let detail = if stderr.is_empty() {
+            format!("remote command exited with status {}", output.status)
+        } else {
+            stderr
+        };
+        return RemoteHostCaptureOutcome::Unreachable(detail);
+    }
+    RemoteHostCaptureOutcome::Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
 /// Runs a read-only command inside the login node's staged checkout over the
 /// active ControlMaster SSH connection and returns its captured stdout.
 pub(crate) fn run_remote_followup_capture(
@@ -759,7 +866,7 @@ pub(crate) fn run_remote_followup_capture(
     let show_banner = !quiet
         && crate::diagnostics::current_notice_format() != crate::diagnostics::NoticeFormat::Json;
     ensure_control_master_dir()?;
-    let extra_opts = effective_remote_ssh_opts()?;
+    let extra_opts = effective_remote_ssh_opts_for_context(context)?;
     let base_ssh_args = build_base_ssh_args(&extra_opts);
     let ssh_bin = context.binaries.ssh.value.as_str();
     let required = parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0));
@@ -949,7 +1056,7 @@ pub(crate) fn remote_followup_to(
     let show_banner = !quiet
         && crate::diagnostics::current_notice_format() != crate::diagnostics::NoticeFormat::Json;
     ensure_control_master_dir()?;
-    let extra_opts = effective_remote_ssh_opts()?;
+    let extra_opts = effective_remote_ssh_opts_for_context(context)?;
     let base_ssh_args = build_base_ssh_args(&extra_opts);
     let ssh_bin = context.binaries.ssh.value.as_str();
     let required = parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0));
@@ -971,6 +1078,7 @@ pub(crate) fn remote_followup_to(
         profile: env_profile.as_deref(),
         settings_file: env::var_os("HPC_COMPOSE_SETTINGS_FILE").is_some_and(|v| !v.is_empty()),
     };
+    let interactive_tty = adjust.tty;
     let mut parts = vec![
         "cd".to_string(),
         shell_quote::quote(stage),
@@ -998,7 +1106,11 @@ pub(crate) fn remote_followup_to(
         eprintln!("{}", style.muted(OTP_MULTIPLEX_NOTE));
     }
 
-    let mut args = base_ssh_args;
+    let mut args = if interactive_tty {
+        build_interactive_ssh_args(&extra_opts, false)
+    } else {
+        base_ssh_args
+    };
     args.push("--".to_string());
     args.push(host.clone());
     args.push(remote_cmd);
@@ -1339,6 +1451,19 @@ pub(crate) fn build_base_ssh_args(extra_opts: &[String]) -> Vec<String> {
         .chain(NONINTERACTIVE_SSH_OPTS.iter().map(|s| (*s).to_string()))
         .chain(CONTROL_MASTER_SSH_OPTS.iter().map(|s| (*s).to_string()))
         .collect()
+}
+
+/// Interactive ssh options for `shell --service --remote`: puts caller/profile
+/// options first, neutralizes any ~/.ssh/config `RemoteCommand`, allocates a
+/// remote PTY (`-t` or forced `-tt`), and reuses the shared ControlMaster socket
+/// for zero second OTP.
+pub(crate) fn build_interactive_ssh_args(extra_opts: &[String], force_tty: bool) -> Vec<String> {
+    let mut args = extra_opts.to_vec();
+    args.push("-o".to_string());
+    args.push("RemoteCommand=none".to_string());
+    args.push(if force_tty { "-tt" } else { "-t" }.to_string());
+    args.extend(CONTROL_MASTER_SSH_OPTS.iter().map(|s| (*s).to_string()));
+    args
 }
 
 /// Whether this binary is an *unreleased* local build (tracked working tree had
@@ -1920,10 +2045,10 @@ pub(crate) fn remote_up(
     let dry_run = options.dry_run;
     let assume_yes = options.yes;
     let up_flags = forwarded_up_flags(options.clone())?;
-    let stage = remote_stage_path(&project_dir);
+    let stage = remote_stage_path_with_base(&project_dir, context.remote_dir.as_deref());
     ensure_control_master_dir()?;
 
-    let extra_opts = effective_remote_ssh_opts()?;
+    let extra_opts = effective_remote_ssh_opts_for_context(context)?;
     // One option set for every connection this run makes (mkdir, probe, rsync,
     // delegate): multiplexing so an OTP login node authenticates once, plus
     // RemoteCommand=none/RequestTTY=no so an interactive Host alias does not
@@ -3071,6 +3196,7 @@ cd+++++++++ src/
                 FollowupAdjustments {
                     assume_yes: true,
                     force_line_watch: true,
+                    tty: false,
                     extra_args: Vec::new(),
                 },
             ),
@@ -3244,6 +3370,7 @@ cd+++++++++ src/
         let confirmed = FollowupAdjustments {
             assume_yes: true,
             force_line_watch: false,
+            tty: false,
             extra_args: Vec::new(),
         };
         assert_eq!(
@@ -3272,6 +3399,7 @@ cd+++++++++ src/
         let line_only = FollowupAdjustments {
             assume_yes: false,
             force_line_watch: true,
+            tty: false,
             extra_args: Vec::new(),
         };
         let raw = vec![

@@ -197,6 +197,7 @@ fn sample_snapshot() -> PsSnapshot {
             script_sha256: None,
             archived_script_path: None,
             lineage: None,
+            cluster_profile: None,
         },
         scheduler: SchedulerStatus {
             state: "RUNNING".into(),

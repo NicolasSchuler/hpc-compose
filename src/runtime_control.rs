@@ -28,6 +28,46 @@ pub(crate) fn control_dir_for_job_root(job_root: &Path, is_local_backend: bool) 
     }
 }
 
+/// Returns the supervisor acknowledgement file path for a restart request id.
+#[must_use]
+pub(crate) fn restart_ack_path(control_dir: &Path, request_id: &str) -> PathBuf {
+    control_dir
+        .join("restart")
+        .join(format!("ack-{request_id}"))
+}
+
+/// Publishes a restart request beneath `control_dir`, returning
+/// `(request_id, request_path)` so callers (such as `hpc-compose restart --wait`)
+/// can observe the supervisor's acknowledgement file (`restart/ack-<id>`).
+///
+/// Service names are sorted so callers with different collection types emit
+/// the same newline-delimited protocol body.
+pub(crate) fn write_restart_request_with_id<I, S>(
+    control_dir: &Path,
+    services: I,
+) -> Result<(String, PathBuf)>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let request_dir = control_dir.join("restart");
+    fs::create_dir_all(&request_dir)
+        .with_context(|| format!("failed to create {}", request_dir.display()))?;
+    let millis = crate::time_util::unix_timestamp_millis();
+    let request_id = format!("restart-{}-{millis}", std::process::id());
+    let path = request_dir.join(format!("{request_id}.request"));
+    let mut services = services
+        .into_iter()
+        .map(|service| service.as_ref().to_owned())
+        .collect::<Vec<_>>();
+    services.sort();
+    services.dedup();
+    let body = services.join("\n");
+    crate::secure_io::write_atomic(&path, format!("{body}\n").as_bytes(), false)
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    Ok((request_id, path))
+}
+
 /// Publishes a restart request beneath `control_dir`.
 ///
 /// Service names are sorted so callers with different collection types emit
@@ -37,20 +77,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let request_dir = control_dir.join("restart");
-    fs::create_dir_all(&request_dir)
-        .with_context(|| format!("failed to create {}", request_dir.display()))?;
-    let millis = crate::time_util::unix_timestamp_millis();
-    let path = request_dir.join(format!("restart-{}-{millis}.request", std::process::id()));
-    let mut services = services
-        .into_iter()
-        .map(|service| service.as_ref().to_owned())
-        .collect::<Vec<_>>();
-    services.sort();
-    let body = services.join("\n");
-    crate::secure_io::write_atomic(&path, format!("{body}\n").as_bytes(), false)
-        .with_context(|| format!("failed to write {}", path.display()))?;
-    Ok(path)
+    write_restart_request_with_id(control_dir, services).map(|(_, path)| path)
 }
 
 /// Publishes a graceful-stop request beneath `control_dir`, returning `(path, request_id)`.

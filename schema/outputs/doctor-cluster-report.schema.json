@@ -45,6 +45,68 @@
       ],
       "type": "object"
     },
+    "ClusterDriftChange": {
+      "description": "One detected difference between a baseline and probed cluster profile.",
+      "properties": {
+        "baseline": {
+          "description": "Formatted baseline value, if present.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "field": {
+          "description": "Dot/bracket path identifying the changed field (e.g. `partitions[gpu].max_time`).",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ClusterDriftKind",
+          "description": "Added, removed, or changed."
+        },
+        "probed": {
+          "description": "Formatted live probed value, if present.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "section": {
+          "description": "Logical profile section (e.g. `slurm`, `runtimes`, `partitions`, `mpi`, `qos`, `gpu_models`).",
+          "type": "string"
+        },
+        "volatile": {
+          "default": false,
+          "description": "`true` when this field is classified as volatile (`generated_at_unix`,\n`partitions[].state`, `shared_cache_paths`).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "section",
+        "field",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ClusterDriftKind": {
+      "description": "Direction of a capability drift change between a checked-in baseline profile\nand a freshly probed cluster profile.",
+      "oneOf": [
+        {
+          "const": "added",
+          "description": "Capability or partition was added on the live cluster.",
+          "type": "string"
+        },
+        {
+          "const": "removed",
+          "description": "Capability or partition disappeared from the live cluster.",
+          "type": "string"
+        },
+        {
+          "const": "changed",
+          "description": "Capability field value changed on the live cluster.",
+          "type": "string"
+        }
+      ]
+    },
     "ClusterProfile": {
       "additionalProperties": false,
       "description": "Complete generated cluster profile.",
@@ -192,6 +254,46 @@
           }
         }
       },
+      "type": "object"
+    },
+    "ClusterProfileDrift": {
+      "description": "Structured drift report comparing a checked-in cluster profile against a\nlive cluster probe (`doctor cluster-report --diff` / `--check`).",
+      "properties": {
+        "baseline_path": {
+          "description": "Path to the checked-in baseline profile that was compared, if loaded from disk.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "changes": {
+          "description": "Ordered list of detected drift changes.",
+          "items": {
+            "$ref": "#/$defs/ClusterDriftChange"
+          },
+          "type": "array"
+        },
+        "has_drift": {
+          "description": "`true` when any included (non-ignored) drift change was found.",
+          "type": "boolean"
+        },
+        "volatile_ignored_count": {
+          "description": "Number of volatile differences suppressed because `include_volatile` was `false`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "volatile_included": {
+          "description": "Whether volatile fields were included in `changes` and `has_drift`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "has_drift",
+        "volatile_included",
+        "changes",
+        "volatile_ignored_count"
+      ],
       "type": "object"
     },
     "ContainerPolicyProfile": {
@@ -980,6 +1082,16 @@
   "properties": {
     "diagnostics": {
       "$ref": "#/$defs/GroupedReport"
+    },
+    "drift": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ClusterProfileDrift"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "path": {
       "type": [

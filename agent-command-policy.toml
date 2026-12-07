@@ -193,7 +193,19 @@ summary = "Run non-submitting environment and scheduler diagnostics."
 path = "doctor cluster-report"
 authorization_tier = "scoped-local-mutation"
 effects = ["local-read", "local-write", "scheduler-read"]
-summary = "Read cluster capabilities and write an advisory profile to .hpc-compose/cluster.toml or --out; --out - is stdout-only."
+summary = "Read cluster capabilities and write an advisory profile to .hpc-compose/cluster.toml or --out (preserving human-maintained policy sections by default); --out -, --diff, and --check do not write."
+
+[[commands.overrides]]
+flags = ["--diff", "--check"]
+authorization_tier = "automatic-read-only"
+remove_effects = ["local-write"]
+description = "Compares live probed capabilities against a checked-in cluster profile without writing."
+
+[[commands.overrides]]
+flags = ["--remote"]
+authorization_tier = "explicit-runtime-or-external-mutation"
+add_effects = ["network-or-ssh"]
+description = "Probes cluster capabilities from the configured login node over SSH."
 
 [[commands]]
 path = "doctor fabric-smoke"
@@ -300,6 +312,11 @@ path = "jobs list"
 authorization_tier = "automatic-read-only"
 effects = ["local-read"]
 summary = "Scan for and list tracked jobs."
+
+[[commands.overrides]]
+flags = ["--remote", "--all-profiles"]
+add_effects = ["network-or-ssh"]
+description = "Queries tracked jobs on remote cluster profile(s) over SSH."
 
 [[commands]]
 path = "lint"
@@ -453,6 +470,17 @@ add_effects = ["local-write"]
 description = "Writes the generated script to the requested path. The caller must request an owner-only destination and must not read it back into the conversation."
 
 [[commands]]
+path = "restart"
+authorization_tier = "explicit-runtime-or-external-mutation"
+effects = ["local-read", "local-write", "scheduler-read", "polls"]
+summary = "Restart one or more running services inside an active allocation via the file-based <job>/control/restart/ protocol."
+
+[[commands.overrides]]
+flags = ["--remote"]
+add_effects = ["network-or-ssh"]
+description = "Delegates the live service restart to the login node over SSH."
+
+[[commands]]
 path = "run"
 authorization_tier = "explicit-quota"
 effects = ["local-read", "local-write", "executes-user-code", "network-or-ssh", "scheduler-read", "scheduler-submit", "polls", "sensitive-output"]
@@ -481,6 +509,11 @@ path = "shell"
 authorization_tier = "explicit-quota"
 effects = ["local-read", "executes-user-code", "scheduler-read", "scheduler-submit", "polls", "sensitive-output"]
 summary = "Open an interactive container through srun, either standalone (--image) or as a sibling step alongside a running service (--service)."
+
+[[commands.overrides]]
+flags = ["--remote"]
+add_effects = ["network-or-ssh"]
+description = "Opens an interactive PTY session for `shell --service` on the login node over the active ControlMaster SSH connection."
 
 [[commands]]
 path = "stats"
