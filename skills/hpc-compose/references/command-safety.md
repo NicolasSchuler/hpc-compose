@@ -14,7 +14,7 @@ May run automatically when its independent sensitive-output guard is also satisf
 
 Requires authorization for the named local write scope.
 
-`artifacts`, `doctor cluster-report`, `notebook promote`, `workspace status`.
+`artifacts`, `doctor cluster-report`, `jobs export`, `notebook promote`, `workspace status`.
 
 ## 3. `explicit-runtime-or-external-mutation`
 
@@ -59,6 +59,8 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `doctor readiness` | `--run` | `explicit-runtime-or-external-mutation` | adds `executes-user-code`, `network-or-ssh` | Runs the spec-defined readiness probe from the current host. |
 | `down` | `--graceful` | unchanged | removes `scheduler-cancel` | Writes a shared-storage stop.request control file, waits for supervisor teardown and artifact collection, exports artifacts, and reaps tracked metadata without calling scancel. |
 | `down` | `--remote` | unchanged | adds `network-or-ssh` | Confirms locally, then delegates the teardown to the login node over SSH with --yes. |
+| `jobs export` | `--verify` | `automatic-read-only` | removes `local-write` | Verifies checksums, receipt bindings, and archive replay of an existing bundle without writing. |
+| `jobs export` | `--remote` | `explicit-runtime-or-external-mutation` | adds `network-or-ssh` | Delegates publish-safe bundle export to the login node over SSH. |
 | `lint` | `--fix` | `scoped-local-mutation` | adds `local-write` | Applies auto-fixable findings to the spec. |
 | `lint` | `--dry-run` | `automatic-read-only` | adds `sensitive-output`; removes `local-write` | With --fix, prints a proposed diff without writing. |
 | `logs` | `--follow` | unchanged | adds `polls` | Continues reading appended log data until interrupted. |

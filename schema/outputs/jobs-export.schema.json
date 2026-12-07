@@ -1,0 +1,386 @@
+{
+  "$defs": {
+    "BundleOmission": {
+      "description": "Explicit omission recorded in `bundle-receipt.json` and `redaction-report.json`.",
+      "properties": {
+        "category": {
+          "description": "Omitted artifact/telemetry category (e.g. `diagnostics`, `gpu_processes`, `logs`, `artifacts`).",
+          "type": "string"
+        },
+        "job_id": {
+          "description": "Job ID the omission applies to, or `None` for bundle-wide policy exclusions.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Human-readable reason the category was omitted.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "category",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "JobBundleReceiptEntry": {
+      "description": "Cryptographic binding for one job inside `bundle-receipt.json` (`OP-11`).",
+      "properties": {
+        "artifact_manifest_sha256": {
+          "description": "SHA-256 of the exported `artifacts/manifest.json`, when artifacts were included.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effective_config_sha256": {
+          "description": "SHA-256 of the redacted `config_snapshot_yaml` inside the exported record, when present.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host_facts_sha256": {
+          "description": "SHA-256 of the exported `host.json`, when present.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "included_logs": {
+          "description": "Basenames of scrubbed log files included under `logs/` when `--include-logs` was set.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "job_id": {
+          "description": "Tracked job identifier.",
+          "type": "string"
+        },
+        "metrics_file_sha256": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "SHA-256 of each exported file under `metrics/` keyed by filename.",
+          "type": "object"
+        },
+        "record_sha256": {
+          "description": "SHA-256 of the exported redacted `.hpc-compose/jobs/<job_id>.json`.",
+          "type": "string"
+        },
+        "state_sha256": {
+          "description": "SHA-256 of the exported `state.json`, when present.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "submitted_at": {
+          "description": "Original submission Unix timestamp.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "submitted_script_exported_sha256": {
+          "description": "SHA-256 of the exported `.hpc-compose/jobs/<job_id>.sbatch` in the bundle, when included.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "submitted_script_redacted": {
+          "description": "`true` when the exported `.sbatch` bytes differ from the original bytes due to redaction.",
+          "type": "boolean"
+        },
+        "submitted_script_source_sha256": {
+          "description": "SHA-256 of the original unredacted submitted `.sbatch` script bytes, when recorded or present.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "job_id",
+        "submitted_at",
+        "record_sha256",
+        "submitted_script_redacted"
+      ],
+      "type": "object"
+    },
+    "RedactionSummary": {
+      "description": "Aggregate redaction counts recorded in `redaction-report.json`. Never stores\noriginal hostnames, secrets, accounts, or a reverse lookup map.",
+      "properties": {
+        "credential_patterns_scrubbed": {
+          "description": "Number of credential/token pattern hits replaced.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gpu_uuids_pseudonymized": {
+          "description": "Number of distinct GPU / MIG UUIDs mapped to `gpu-NN` / `mig-NN` pseudonyms.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hostnames_pseudonymized": {
+          "description": "Number of distinct hostnames mapped to `node-NN` pseudonyms.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "identifiers_pseudonymized": {
+          "additionalProperties": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Distinct pseudonymized identifier counts keyed by category (`user`, `account`, `partition`, `qos`).",
+          "type": "object"
+        },
+        "paths_scrubbed": {
+          "description": "Number of host paths rewritten or scrubbed.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rules_applied": {
+          "description": "Sorted list of redaction rule identifiers applied during export.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "secret_values_scrubbed": {
+          "description": "Number of known secret values replaced.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "hostnames_pseudonymized",
+        "gpu_uuids_pseudonymized",
+        "paths_scrubbed",
+        "secret_values_scrubbed",
+        "credential_patterns_scrubbed"
+      ],
+      "type": "object"
+    },
+    "RunBundleExportReport": {
+      "description": "Result returned by [`export_run_bundle`].",
+      "properties": {
+        "checksums_path": {
+          "description": "Path to `SHA256SUMS`.",
+          "type": "string"
+        },
+        "file_count": {
+          "description": "Total number of hashed files listed in `SHA256SUMS`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "out_dir": {
+          "description": "Committed destination directory of the publish-safe bundle.",
+          "type": "string"
+        },
+        "receipt": {
+          "$ref": "#/$defs/RunBundleReceipt",
+          "description": "Sealed bundle receipt."
+        },
+        "receipt_path": {
+          "description": "Path to `bundle-receipt.json`.",
+          "type": "string"
+        },
+        "redaction": {
+          "$ref": "#/$defs/RedactionSummary",
+          "description": "Aggregate redaction counts."
+        },
+        "redaction_report_path": {
+          "description": "Path to `redaction-report.json`.",
+          "type": "string"
+        },
+        "ro_crate_path": {
+          "description": "Path to `ro-crate-metadata.json` when `--ro-crate` was enabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tarball_path": {
+          "description": "Path to `<out_dir>.tar.gz` when `--tarball` was enabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tarball_sha256": {
+          "description": "Hex SHA-256 of `<out_dir>.tar.gz` when `--tarball` was enabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "out_dir",
+        "receipt_path",
+        "redaction_report_path",
+        "checksums_path",
+        "file_count",
+        "receipt",
+        "redaction"
+      ],
+      "type": "object"
+    },
+    "RunBundleReceipt": {
+      "description": "Top-level `bundle-receipt.json` sealing a publish-safe run bundle (`OP-11`).",
+      "properties": {
+        "export_policy_version": {
+          "description": "Allowlist and redaction policy version (`1`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exported_at_unix": {
+          "description": "Unix timestamp when the bundle was sealed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "jobs": {
+          "description": "Cryptographic bindings for every exported job.",
+          "items": {
+            "$ref": "#/$defs/JobBundleReceiptEntry"
+          },
+          "type": "array"
+        },
+        "omissions": {
+          "description": "Explicit exclusions and omissions recorded during export.",
+          "items": {
+            "$ref": "#/$defs/BundleOmission"
+          },
+          "type": "array"
+        },
+        "primary_job_id": {
+          "description": "Primary (first/latest) job ID pointed to by `.hpc-compose/latest.json`.",
+          "type": "string"
+        },
+        "replay_verified": {
+          "description": "`true` once `--archive-root` offline replay verification succeeded on the bundle.",
+          "type": "boolean"
+        },
+        "ro_crate_included": {
+          "description": "`true` when `ro-crate-metadata.json` was generated inside the bundle.",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "description": "Receipt format version (`1`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tool_version": {
+          "description": "`hpc-compose` version that produced the bundle.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "export_policy_version",
+        "tool_version",
+        "exported_at_unix",
+        "primary_job_id",
+        "jobs",
+        "replay_verified",
+        "ro_crate_included"
+      ],
+      "type": "object"
+    },
+    "RunBundleVerifyReport": {
+      "description": "Result returned by [`verify_run_bundle`].",
+      "properties": {
+        "bundle_dir": {
+          "description": "Verified bundle root directory.",
+          "type": "string"
+        },
+        "files_verified": {
+          "description": "Number of files verified against `SHA256SUMS`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "jobs_replayed": {
+          "description": "Job IDs verified through read-only `--archive-root` replay.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "receipt": {
+          "$ref": "#/$defs/RunBundleReceipt",
+          "description": "Parsed `bundle-receipt.json`."
+        },
+        "redaction": {
+          "$ref": "#/$defs/RedactionSummary",
+          "description": "Aggregate redaction summary from `redaction-report.json`."
+        },
+        "verified": {
+          "description": "`true` when checksums, receipt digests, and `--archive-root` replay all passed.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "bundle_dir",
+        "verified",
+        "files_verified",
+        "jobs_replayed",
+        "receipt",
+        "redaction"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/jobs-export.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`jobs export` / `jobs export --verify` JSON output (`--format json`).",
+  "properties": {
+    "export": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RunBundleExportReport"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "mode": {
+      "type": "string"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "verify": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RunBundleVerifyReport"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "mode"
+  ],
+  "title": "JobsExportOutput",
+  "type": "object"
+}

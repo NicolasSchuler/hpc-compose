@@ -2628,6 +2628,66 @@ pub enum JobsCommands {
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
+    #[command(
+        about = "Export one or more tracked jobs into a publish-safe, --archive-root-replayable bundle",
+        long_about = "Export allowlisted job metadata, redacted effective config snapshots, sealed #SBATCH scripts, hardware facts, runtime state, and metrics into a self-contained directory replayable offline via --archive-root. Strictly excludes raw cluster diagnostics, gpu_processes.jsonl, control directories, and .env files, sealing bundle-receipt.json, redaction-report.json, and SHA256SUMS. Pass --verify <DIR> to verify an existing bundle offline.",
+        after_help = JOBS_HELP
+    )]
+    Export {
+        #[arg(
+            long,
+            value_name = "JOB_ID",
+            conflicts_with = "jobs",
+            help = "Export one tracked job by ID (defaults to the latest tracked run)"
+        )]
+        job_id: Option<String>,
+        #[arg(
+            long,
+            value_delimiter = ',',
+            value_name = "JOB_IDS",
+            help = "Export multiple tracked jobs together with consistent node/GPU pseudonyms (comma-separated)"
+        )]
+        jobs: Vec<String>,
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Destination directory for the exported publish-safe bundle"
+        )]
+        out: Option<PathBuf>,
+        #[arg(long, help = "Also write <OUT>.tar.gz and <OUT>.tar.gz.sha256")]
+        tarball: bool,
+        #[arg(
+            long,
+            help = "Include secret-scrubbed batch and service logs (omitted by default)"
+        )]
+        include_logs: bool,
+        #[arg(
+            long,
+            help = "Include collected job artifacts when present (omitted by default)"
+        )]
+        include_artifacts: bool,
+        #[arg(
+            long,
+            help = "Also write Workflow Run RO-Crate metadata (ro-crate-metadata.json)"
+        )]
+        ro_crate: bool,
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Verify an existing exported bundle offline (checksums, receipt digests, and --archive-root replay)"
+        )]
+        verify: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Read source job records from an existing --archive-root directory"
+        )]
+        archive_root: Option<PathBuf>,
+        #[command(flatten)]
+        remote: RemoteArgs,
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
+        format: Option<OutputFormat>,
+    },
 }
 
 /// CLI value enum for `up --relation` when recording explicit parent-child lineage.

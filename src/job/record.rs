@@ -835,6 +835,23 @@ fn rebase_archive_record(
     record.runtime_root = Some(rebased_runtime_root);
     record.service_logs = rebased_service_logs;
     record.batch_log = rebased_batch_log;
+    if !record.cache_dir.starts_with(canonical_root) {
+        record.cache_dir = canonical_root.join(".cache");
+    }
+    if let Some(resume_dir) = record.resume_dir.as_deref()
+        && !resume_dir.starts_with(canonical_root)
+    {
+        record.resume_dir = None;
+    }
+    let rebased_artifacts_payload = rebased_job_root
+        .join(tracked_paths::ARTIFACTS_DIR_NAME)
+        .join(tracked_paths::ARTIFACT_PAYLOAD_DIR_NAME);
+    if rebased_artifacts_payload.is_dir() {
+        ensure_within_archive_root(canonical_root, &rebased_artifacts_payload)?;
+        record.artifact_export_dir = Some(rebased_artifacts_payload.to_string_lossy().into_owned());
+    } else if record.artifact_export_dir.is_some() {
+        record.artifact_export_dir = None;
+    }
     let archived_candidates = [
         canonical_root
             .join(tracked_paths::METADATA_DIR_NAME)

@@ -278,6 +278,24 @@ effects = ["local-read"]
 summary = "Scan for and list tracked jobs; bare `jobs` is the same as `jobs list`."
 
 [[commands]]
+path = "jobs export"
+authorization_tier = "scoped-local-mutation"
+effects = ["local-read", "local-write"]
+summary = "Export tracked jobs into a publish-safe, --archive-root-replayable bundle with redaction and SHA256SUMS (or verify one with --verify)."
+
+[[commands.overrides]]
+flags = ["--verify"]
+authorization_tier = "automatic-read-only"
+remove_effects = ["local-write"]
+description = "Verifies checksums, receipt bindings, and archive replay of an existing bundle without writing."
+
+[[commands.overrides]]
+flags = ["--remote"]
+authorization_tier = "explicit-runtime-or-external-mutation"
+add_effects = ["network-or-ssh"]
+description = "Delegates publish-safe bundle export to the login node over SSH."
+
+[[commands]]
 path = "jobs list"
 authorization_tier = "automatic-read-only"
 effects = ["local-read"]

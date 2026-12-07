@@ -29,7 +29,8 @@ use hpc_compose::cache::CacheEntryManifest;
 use hpc_compose::diagnostics::{GroupedReport, Notice};
 use hpc_compose::job::{
     ArtifactExportReport, CleanupReport, JobDiffReport, JobInventoryScan, JobMatrixReport,
-    MetricsProbeReport, PsSnapshot, SpecDiffReport, StatsSnapshot, StatusSnapshot,
+    MetricsProbeReport, PsSnapshot, RunBundleExportReport, RunBundleVerifyReport, SpecDiffReport,
+    StatsSnapshot, StatusSnapshot,
 };
 use hpc_compose::prepare::PrepareSummary;
 use hpc_compose::runtime_plan::RuntimePlan;
@@ -75,6 +76,39 @@ flatten_envelope!(
     JobListOutput,
     JobInventoryScan
 );
+
+/// `jobs export` / `jobs export --verify` JSON output (`--format json`).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct JobsExportOutput {
+    pub(crate) schema_version: u32,
+    pub(crate) mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) export: Option<RunBundleExportReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) verify: Option<RunBundleVerifyReport>,
+}
+
+impl JobsExportOutput {
+    pub(crate) const SCHEMA_VERSION: u32 = 1;
+
+    pub(crate) fn exported(report: RunBundleExportReport) -> Self {
+        Self {
+            schema_version: Self::SCHEMA_VERSION,
+            mode: "export".to_string(),
+            export: Some(report),
+            verify: None,
+        }
+    }
+
+    pub(crate) fn verified(report: RunBundleVerifyReport) -> Self {
+        Self {
+            schema_version: Self::SCHEMA_VERSION,
+            mode: "verify".to_string(),
+            export: None,
+            verify: Some(report),
+        }
+    }
+}
 flatten_envelope!(
     /// `status` combined tracked-job status (`--format json`).
     StatusOutput,
@@ -157,6 +191,7 @@ macro_rules! output_schemas {
 
 output_schemas! {
     "jobs-list" => JobListOutput,
+    "jobs-export" => JobsExportOutput,
     "status" => StatusOutput,
     "ps" => PsOutput,
     "stats" => StatsOutput,
@@ -488,6 +523,7 @@ mod tests {
             "diff-matrix",
             "diff-spec",
             "doctor",
+            "jobs-export",
             "jobs-list",
             "metrics-probe",
             "prepare",

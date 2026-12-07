@@ -325,7 +325,14 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         } => None,
         Commands::Notebook { dry_run, .. } => (!*dry_run).then_some("notebook submission"),
         Commands::Reach { .. } => Some("scheduler-backed reachability lookup"),
-        Commands::Validate { .. }
+        Commands::Jobs {
+            command: Some(JobsCommands::Export { remote, .. }),
+        } => remote
+            .remote
+            .is_some()
+            .then_some("remote follow-up over SSH"),
+        Commands::Jobs { .. }
+        | Commands::Validate { .. }
         | Commands::Lint { .. }
         | Commands::Inspect { .. }
         | Commands::Render { .. }
@@ -335,7 +342,6 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         | Commands::Plan { .. }
         | Commands::MetricsProbe { .. }
         | Commands::Cache { .. }
-        | Commands::Jobs { .. }
         | Commands::Clean { .. }
         | Commands::Context { .. }
         | Commands::Completions { .. } => None,
@@ -1661,6 +1667,83 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 lineage,
                 format,
             } => runtime::jobs_list(disk_usage, lineage, format),
+            JobsCommands::Export {
+                job_id,
+                jobs,
+                out,
+                tarball,
+                include_logs,
+                include_artifacts,
+                ro_crate,
+                verify,
+                archive_root,
+                remote,
+                format,
+            } => {
+                if verify.is_some() {
+                    if remote.remote.is_some() {
+                        return usage_error(
+                            "jobs export --verify cannot be combined with --remote",
+                        );
+                    }
+                    return runtime::jobs_export(
+                        None,
+                        runtime::JobsExportCliOptions {
+                            job_id,
+                            jobs,
+                            out,
+                            tarball,
+                            include_logs,
+                            include_artifacts,
+                            ro_crate,
+                            verify,
+                            archive_root,
+                            format,
+                        },
+                    );
+                }
+                if archive_root.is_some() && remote.remote.is_some() {
+                    return usage_error(
+                        "jobs export --archive-root cannot be combined with --remote",
+                    );
+                }
+                let context = if archive_root.is_some() {
+                    None
+                } else {
+                    Some(resolve_command_context(
+                        options,
+                        file,
+                        BinaryOverrides::default(),
+                        None,
+                    )?)
+                };
+                if let Some(ctx) = context.as_ref()
+                    && let Some(result) = runtime::maybe_remote_followup(
+                        ctx,
+                        remote.remote.as_deref(),
+                        runtime::FollowupAdjustments::default(),
+                        options.quiet,
+                    )
+                {
+                    result
+                } else {
+                    runtime::jobs_export(
+                        context,
+                        runtime::JobsExportCliOptions {
+                            job_id,
+                            jobs,
+                            out,
+                            tarball,
+                            include_logs,
+                            include_artifacts,
+                            ro_crate,
+                            verify,
+                            archive_root,
+                            format,
+                        },
+                    )
+                }
+            }
         },
         Commands::Clean {
             age,

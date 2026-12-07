@@ -159,7 +159,10 @@ fn help_and_template_discovery_surface_guided_workflows() {
     assert_success(&jobs_help);
     let jobs_help_stdout = stdout_text(&jobs_help);
     assert!(jobs_help_stdout.contains("jobs list --format json"));
-    assert!(jobs_help_stdout.contains("list  List tracked jobs discovered under the repo tree"));
+    assert!(jobs_help_stdout.contains("list    List tracked jobs discovered under the repo tree"));
+    assert!(
+        jobs_help_stdout.contains("export  Export one or more tracked jobs into a publish-safe")
+    );
 
     let submit_help = run_cli(tmpdir.path(), &["submit", "--help"]);
     assert_failure(&submit_help);

@@ -7,11 +7,14 @@
 //! all agree on what is hidden.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use hpc_compose::context::ValueSource;
 use hpc_compose::planner::ExecutionSpec;
 use hpc_compose::runtime_plan::RuntimePlan;
-use serde::Serialize;
+use regex::Regex;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 /// Placeholder substituted for every redacted secret value. Shared so code
 /// that *detects* redacted output (e.g. the spec-diff redaction note) cannot
@@ -355,6 +358,455 @@ fn redact_secret_substrings(value: &str, secret_values: &BTreeSet<String>) -> St
     redacted
 }
 
+/// Identifier category for deterministic pseudonymization inside publish-safe
+/// run bundles (`RW-11`).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RedactKind {
+    User,
+    Account,
+    Partition,
+    Qos,
+}
+
+impl RedactKind {
+    fn key(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Account => "account",
+            Self::Partition => "partition",
+            Self::Qos => "qos",
+        }
+    }
+}
+
+/// Aggregate redaction counts recorded in `redaction-report.json`. Never stores
+/// original hostnames, secrets, accounts, or a reverse lookup map.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RedactionSummary {
+    /// Number of distinct hostnames mapped to `node-NN` pseudonyms.
+    pub hostnames_pseudonymized: usize,
+    /// Number of distinct GPU / MIG UUIDs mapped to `gpu-NN` / `mig-NN` pseudonyms.
+    pub gpu_uuids_pseudonymized: usize,
+    /// Distinct pseudonymized identifier counts keyed by category (`user`, `account`, `partition`, `qos`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub identifiers_pseudonymized: BTreeMap<String, usize>,
+    /// Number of host paths rewritten or scrubbed.
+    pub paths_scrubbed: usize,
+    /// Number of known secret values replaced.
+    pub secret_values_scrubbed: usize,
+    /// Number of credential/token pattern hits replaced.
+    pub credential_patterns_scrubbed: usize,
+    /// Sorted list of redaction rule identifiers applied during export.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules_applied: Vec<String>,
+}
+
+/// Pure, deterministic redactor and pseudonymizer shared across all jobs in a
+/// single `jobs export` invocation so multi-run comparisons (`diff --jobs`)
+/// preserve node and GPU identity without leaking cluster-identifying values.
+#[derive(Debug, Default)]
+pub(crate) struct PublishRedactor {
+    hostnames: BTreeMap<String, String>,
+    gpu_uuids: BTreeMap<String, String>,
+    mig_counter: usize,
+    gpu_counter: usize,
+    identifiers: BTreeMap<(RedactKind, String), String>,
+    identifier_counters: BTreeMap<RedactKind, usize>,
+    paths_scrubbed: usize,
+    secret_values_scrubbed: usize,
+    credential_patterns_scrubbed: usize,
+    rules_applied: BTreeSet<&'static str>,
+}
+
+impl PublishRedactor {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Deterministically maps a hostname to `node-01`, `node-02`, ...
+    pub(crate) fn pseudonymize_hostname(&mut self, raw: &str) -> String {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        if let Some(existing) = self.hostnames.get(trimmed) {
+            return existing.clone();
+        }
+        if self.hostnames.values().any(|v| v == trimmed) {
+            return trimmed.to_string();
+        }
+        let next = self.hostnames.len() + 1;
+        let pseudonym = format!("node-{next:02}");
+        self.hostnames
+            .insert(trimmed.to_string(), pseudonym.clone());
+        self.rules_applied.insert("hostname_pseudonymization");
+        pseudonym
+    }
+
+    /// Expands a Slurm hostlist expression (e.g. `hkn[0101-0102,0105]` or
+    /// `gpu01,gpu02`) and maps each host through [`Self::pseudonymize_hostname`].
+    pub(crate) fn pseudonymize_nodelist(&mut self, raw: &str) -> String {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let hosts = expand_slurm_hostlist(trimmed);
+        if hosts.is_empty() {
+            return self.pseudonymize_hostname(trimmed);
+        }
+        hosts
+            .into_iter()
+            .map(|h| self.pseudonymize_hostname(&h))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// Deterministically maps a GPU or MIG UUID to `gpu-01` or `mig-01`,
+    /// preserving joins between `gpu.jsonl` and parent/child MIG rows.
+    pub(crate) fn pseudonymize_gpu_uuid(&mut self, raw: &str) -> String {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        if let Some(existing) = self.gpu_uuids.get(trimmed) {
+            return existing.clone();
+        }
+        if self.gpu_uuids.values().any(|v| v == trimmed) {
+            return trimmed.to_string();
+        }
+        let is_mig = trimmed.to_ascii_lowercase().starts_with("mig-");
+        let pseudonym = if is_mig {
+            self.mig_counter += 1;
+            format!("mig-{:02}", self.mig_counter)
+        } else {
+            self.gpu_counter += 1;
+            format!("gpu-{:02}", self.gpu_counter)
+        };
+        self.gpu_uuids
+            .insert(trimmed.to_string(), pseudonym.clone());
+        self.rules_applied.insert("gpu_uuid_pseudonymization");
+        pseudonym
+    }
+
+    /// Deterministically maps a site identifier (`user`, `account`, `partition`, `qos`).
+    pub(crate) fn pseudonymize_identifier(&mut self, kind: RedactKind, raw: &str) -> String {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let key = (kind, trimmed.to_string());
+        if let Some(existing) = self.identifiers.get(&key) {
+            return existing.clone();
+        }
+        let counter = self.identifier_counters.entry(kind).or_insert(0);
+        *counter += 1;
+        let pseudonym = format!("{}-{:02}", kind.key(), *counter);
+        self.identifiers.insert(key, pseudonym.clone());
+        self.rules_applied
+            .insert("site_identifier_pseudonymization");
+        pseudonym
+    }
+
+    /// Records a host path scrub whenever `raw` differs from `replacement`.
+    pub(crate) fn scrub_path_value(&mut self, raw: &str, replacement: &str) -> String {
+        if raw.trim() != replacement {
+            self.paths_scrubbed += 1;
+            self.rules_applied.insert("host_path_scrubbing");
+        }
+        replacement.to_string()
+    }
+
+    /// Scrubs known secret values, credential patterns, `#SBATCH` site
+    /// directives, absolute user/cluster path prefixes, and already-registered
+    /// raw hostnames / GPU UUIDs / accounts from free-form text.
+    pub(crate) fn scrub_text(
+        &mut self,
+        text: &str,
+        known_secrets: &BTreeSet<String>,
+    ) -> (String, usize) {
+        let mut out = text.to_string();
+        let mut changes = 0usize;
+
+        // 1. Known secret values (longest-first).
+        let mut secrets: Vec<&String> = known_secrets
+            .iter()
+            .filter(|s| s.len() >= MIN_SUBSTRING_REDACTION_LEN)
+            .collect();
+        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        for secret in secrets {
+            let count = out.matches(secret.as_str()).count();
+            if count > 0 {
+                out = out.replace(secret.as_str(), REDACTED_PLACEHOLDER);
+                self.secret_values_scrubbed += count;
+                self.rules_applied.insert("known_secret_scrubbing");
+                changes += count;
+            }
+        }
+
+        // 2. #SBATCH site directives (account, partition, qos, mail-user).
+        let sbatch_rules = sbatch_directive_regexes();
+        for (kind_opt, re) in sbatch_rules {
+            let mut local_hits = 0usize;
+            let replaced = re.replace_all(&out, |caps: &regex::Captures<'_>| {
+                local_hits += 1;
+                let prefix = caps.get(1).map_or("", |m| m.as_str());
+                let val = caps.get(2).map_or("", |m| m.as_str());
+                let replacement = match kind_opt {
+                    Some(kind) => self.pseudonymize_identifier(*kind, val),
+                    None => {
+                        self.credential_patterns_scrubbed += 1;
+                        self.rules_applied.insert("sbatch_mail_user_scrubbing");
+                        REDACTED_PLACEHOLDER.to_string()
+                    }
+                };
+                format!("{prefix}{replacement}")
+            });
+            if local_hits > 0 {
+                out = replaced.into_owned();
+                changes += local_hits;
+            }
+        }
+
+        // 3. Credential and token patterns.
+        for (rule_name, re, replacement) in credential_regexes() {
+            let count = re.find_iter(&out).count();
+            if count > 0 {
+                out = re.replace_all(&out, *replacement).into_owned();
+                self.credential_patterns_scrubbed += count;
+                self.rules_applied.insert(rule_name);
+                changes += count;
+            }
+        }
+
+        // 4. Sensitive inline env assignments (KEY=VALUE where key matches sensitive pattern).
+        let env_re = sensitive_env_assignment_regex();
+        let env_hits = env_re.find_iter(&out).count();
+        if env_hits > 0 {
+            out = env_re.replace_all(&out, "$1=<redacted>").into_owned();
+            self.credential_patterns_scrubbed += env_hits;
+            self.rules_applied
+                .insert("sensitive_env_assignment_scrubbing");
+            changes += env_hits;
+        }
+
+        // 5. Absolute user home / cluster scratch path prefixes.
+        let path_re = user_path_prefix_regex();
+        let path_hits = path_re.find_iter(&out).count();
+        if path_hits > 0 {
+            out = path_re.replace_all(&out, "<redacted-path>").into_owned();
+            self.paths_scrubbed += path_hits;
+            self.rules_applied.insert("host_path_scrubbing");
+            changes += path_hits;
+        }
+
+        // 6. Replace already-registered raw GPU UUIDs, hostnames, and accounts (longest-first).
+        let mut exact_replacements: Vec<(String, String, &'static str)> = Vec::new();
+        for (raw, pseudo) in &self.gpu_uuids {
+            if raw.len() >= MIN_SUBSTRING_REDACTION_LEN && raw != pseudo {
+                exact_replacements.push((raw.clone(), pseudo.clone(), "gpu_uuid_pseudonymization"));
+            }
+        }
+        for (raw, pseudo) in &self.hostnames {
+            if raw.len() >= MIN_SUBSTRING_REDACTION_LEN && raw != pseudo {
+                exact_replacements.push((raw.clone(), pseudo.clone(), "hostname_pseudonymization"));
+            }
+        }
+        for ((_, raw), pseudo) in &self.identifiers {
+            if raw.len() >= MIN_SUBSTRING_REDACTION_LEN && raw != pseudo {
+                exact_replacements.push((
+                    raw.clone(),
+                    pseudo.clone(),
+                    "site_identifier_pseudonymization",
+                ));
+            }
+        }
+        exact_replacements.sort_by_key(|(raw, _, _)| std::cmp::Reverse(raw.len()));
+        for (raw, pseudo, rule) in exact_replacements {
+            let count = out.matches(raw.as_str()).count();
+            if count > 0 {
+                out = out.replace(raw.as_str(), pseudo.as_str());
+                self.rules_applied.insert(rule);
+                changes += count;
+            }
+        }
+
+        (out, changes)
+    }
+
+    pub(crate) fn summary(&self) -> RedactionSummary {
+        let mut identifiers_pseudonymized = BTreeMap::new();
+        for (kind, count) in &self.identifier_counters {
+            if *count > 0 {
+                identifiers_pseudonymized.insert(kind.key().to_string(), *count);
+            }
+        }
+        RedactionSummary {
+            hostnames_pseudonymized: self.hostnames.len(),
+            gpu_uuids_pseudonymized: self.gpu_uuids.len(),
+            identifiers_pseudonymized,
+            paths_scrubbed: self.paths_scrubbed,
+            secret_values_scrubbed: self.secret_values_scrubbed,
+            credential_patterns_scrubbed: self.credential_patterns_scrubbed,
+            rules_applied: self
+                .rules_applied
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+        }
+    }
+}
+
+/// Expands basic Slurm hostlist syntax (`prefix[01-03,05]suffix,other`) into
+/// individual hostnames without calling `scontrol` (pure, offline, bounded).
+pub(crate) fn expand_slurm_hostlist(raw: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut bracket_depth = 0usize;
+    for ch in raw.chars() {
+        match ch {
+            '[' => {
+                bracket_depth += 1;
+                current.push(ch);
+            }
+            ']' => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                current.push(ch);
+            }
+            ',' if bracket_depth == 0 => {
+                let item = current.trim();
+                if !item.is_empty() {
+                    parts.push(item.to_string());
+                }
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    let tail = current.trim();
+    if !tail.is_empty() {
+        parts.push(tail.to_string());
+    }
+
+    let mut expanded = Vec::new();
+    for part in parts {
+        if let Some((prefix, rest)) = part.split_once('[')
+            && let Some((inner, suffix)) = rest.split_once(']')
+        {
+            let mut local_count = 0usize;
+            for seg in inner.split(',') {
+                let seg = seg.trim();
+                if seg.is_empty() {
+                    continue;
+                }
+                if let Some((lo_s, hi_s)) = seg.split_once('-')
+                    && let (Ok(lo), Ok(hi)) = (lo_s.parse::<u64>(), hi_s.parse::<u64>())
+                    && lo <= hi
+                    && hi - lo <= 1024
+                {
+                    let width = lo_s.len();
+                    for n in lo..=hi {
+                        expanded.push(format!("{prefix}{n:0width$}{suffix}"));
+                        local_count += 1;
+                    }
+                } else {
+                    expanded.push(format!("{prefix}{seg}{suffix}"));
+                    local_count += 1;
+                }
+            }
+            if local_count == 0 {
+                expanded.push(part);
+            }
+        } else {
+            expanded.push(part);
+        }
+    }
+    expanded
+}
+
+fn sbatch_directive_regexes() -> &'static [(Option<RedactKind>, Regex)] {
+    static RULES: OnceLock<Vec<(Option<RedactKind>, Regex)>> = OnceLock::new();
+    RULES.get_or_init(|| {
+        vec![
+            (
+                Some(RedactKind::Account),
+                Regex::new(r"(?m)^(#SBATCH\s+(?:--account|-A)(?:=|\s+))(\S+)")
+                    .expect("sbatch account regex"),
+            ),
+            (
+                Some(RedactKind::Partition),
+                Regex::new(r"(?m)^(#SBATCH\s+(?:--partition|-p)(?:=|\s+))(\S+)")
+                    .expect("sbatch partition regex"),
+            ),
+            (
+                Some(RedactKind::Qos),
+                Regex::new(r"(?m)^(#SBATCH\s+--qos(?:=|\s+))(\S+)").expect("sbatch qos regex"),
+            ),
+            (
+                None,
+                Regex::new(r"(?m)^(#SBATCH\s+--mail-user(?:=|\s+))(\S+)")
+                    .expect("sbatch mail-user regex"),
+            ),
+        ]
+    })
+}
+
+fn credential_regexes() -> &'static [(&'static str, Regex, &'static str)] {
+    static RULES: OnceLock<Vec<(&'static str, Regex, &'static str)>> = OnceLock::new();
+    RULES.get_or_init(|| {
+        vec![
+            (
+                "huggingface_token_scrubbing",
+                Regex::new(r"\bhf_[A-Za-z0-9]{20,}\b").expect("hf regex"),
+                "<redacted>",
+            ),
+            (
+                "github_token_scrubbing",
+                Regex::new(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")
+                    .expect("gh regex"),
+                "<redacted>",
+            ),
+            (
+                "aws_key_scrubbing",
+                Regex::new(r"\bAKIA[0-9A-Z]{16}\b").expect("aws regex"),
+                "<redacted>",
+            ),
+            (
+                "api_token_scrubbing",
+                Regex::new(r"\bsk-[A-Za-z0-9_-]{20,}\b").expect("sk regex"),
+                "<redacted>",
+            ),
+            (
+                "bearer_header_scrubbing",
+                Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}").expect("bearer regex"),
+                "Bearer <redacted>",
+            ),
+        ]
+    })
+}
+
+fn sensitive_env_assignment_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"(?m)\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|CREDENTIAL)[A-Za-z0-9_]*)=([^\s"'`]+|'[^']*'|"[^"]*")"#,
+        )
+        .expect("sensitive env assignment regex")
+    })
+}
+
+fn user_path_prefix_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?:/home/[^/\s'\x22:,;]+|/Users/[^/\s'\x22:,;]+|/pfs/work\d+/workspace/scratch/[^/\s'\x22:,;]+|/scratch/[^/\s'\x22:,;]+)",
+        )
+        .expect("user path prefix regex")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -492,5 +944,66 @@ mod tests {
         assert!(text.contains("<redacted>"));
         assert!(!text.contains("token-value"));
         assert!(text.contains("llama"));
+    }
+
+    #[test]
+    fn publish_redactor_pseudonymizes_hostlists_gpus_and_scrubs_credentials_deterministically() {
+        let mut r = PublishRedactor::new();
+        assert_eq!(
+            r.pseudonymize_nodelist("hkn[0101-0102,0105]"),
+            "node-01,node-02,node-03"
+        );
+        assert_eq!(r.pseudonymize_hostname("hkn0102"), "node-02");
+        assert_eq!(r.pseudonymize_gpu_uuid("GPU-1111-aaaa"), "gpu-01");
+        assert_eq!(r.pseudonymize_gpu_uuid("MIG-2222-bbbb"), "mig-01");
+        assert_eq!(r.pseudonymize_gpu_uuid("GPU-1111-aaaa"), "gpu-01");
+
+        let raw = concat!(
+            "#SBATCH --account=hk-project-secret\n",
+            "#SBATCH --partition=accelerated-h100\n",
+            "#SBATCH --qos=super-qos\n",
+            "#SBATCH --mail-user=alice@example.edu\n",
+            "export HF_TOKEN=hf_1234567890abcdefghij123456\n",
+            "curl -H 'Authorization: Bearer secret-bearer-token-999' http://hkn0101:8000\n",
+            "cd /pfs/work7/workspace/scratch/ab1234-study/run\n",
+        );
+        let (scrubbed, hits) = r.scrub_text(raw, &BTreeSet::new());
+        assert!(hits > 0);
+        assert!(
+            scrubbed.contains("#SBATCH --account=account-01"),
+            "{scrubbed}"
+        );
+        assert!(
+            scrubbed.contains("#SBATCH --partition=partition-01"),
+            "{scrubbed}"
+        );
+        assert!(scrubbed.contains("#SBATCH --qos=qos-01"), "{scrubbed}");
+        assert!(
+            scrubbed.contains("#SBATCH --mail-user=<redacted>"),
+            "{scrubbed}"
+        );
+        assert!(scrubbed.contains("node-01:8000"), "{scrubbed}");
+        for forbidden in [
+            "hk-project-secret",
+            "accelerated-h100",
+            "super-qos",
+            "alice@example.edu",
+            "hf_1234567890abcdefghij123456",
+            "secret-bearer-token-999",
+            "hkn0101",
+            "ab1234-study",
+        ] {
+            assert!(
+                !scrubbed.contains(forbidden),
+                "scrubbed text leaked '{forbidden}': {scrubbed}"
+            );
+        }
+        let summary = r.summary();
+        assert_eq!(summary.hostnames_pseudonymized, 3);
+        assert_eq!(summary.gpu_uuids_pseudonymized, 2);
+        assert_eq!(summary.identifiers_pseudonymized.get("account"), Some(&1));
+        let summary_json = serde_json::to_string(&summary).expect("serialize summary");
+        assert!(!summary_json.contains("hkn0101"));
+        assert!(!summary_json.contains("hk-project-secret"));
     }
 }

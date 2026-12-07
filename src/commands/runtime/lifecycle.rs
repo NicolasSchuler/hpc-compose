@@ -8,10 +8,11 @@ use anyhow::{Context, Result, bail};
 use hpc_compose::cli::OutputFormat;
 use hpc_compose::context::{ResolvedContext, ValueSource};
 use hpc_compose::job::{
-    ArtifactExportOptions, CleanupMode, CleanupReport, JobState, SubmissionBackend,
-    SubmissionRecord, build_cleanup_report, build_deep_cleanup_report, jobs_dir_for,
+    ArtifactExportOptions, CleanupMode, CleanupReport, JobState, RunBundleExportOptions,
+    SubmissionBackend, SubmissionRecord, build_cleanup_report, build_deep_cleanup_report,
+    export_run_bundle, jobs_dir_for, load_submission_record_from_archive_root,
     remove_submission_record, run_cleanup_report, run_deep_cleanup_report,
-    runtime_job_root_for_record, scan_job_inventory, state_path_for_record,
+    runtime_job_root_for_record, scan_job_inventory, state_path_for_record, verify_run_bundle,
 };
 
 use super::local::stop_local_supervisor;
@@ -503,6 +504,166 @@ pub(crate) fn cancel_confirmation_details(
         }
     }
     Ok(details)
+}
+
+pub(crate) struct JobsExportCliOptions {
+    pub(crate) job_id: Option<String>,
+    pub(crate) jobs: Vec<String>,
+    pub(crate) out: Option<PathBuf>,
+    pub(crate) tarball: bool,
+    pub(crate) include_logs: bool,
+    pub(crate) include_artifacts: bool,
+    pub(crate) ro_crate: bool,
+    pub(crate) verify: Option<PathBuf>,
+    pub(crate) archive_root: Option<PathBuf>,
+    pub(crate) format: Option<OutputFormat>,
+}
+
+pub(crate) fn jobs_export(
+    context: Option<ResolvedContext>,
+    options: JobsExportCliOptions,
+) -> Result<()> {
+    if let Some(verify_dir) = options.verify {
+        if options.out.is_some()
+            || options.job_id.is_some()
+            || !options.jobs.is_empty()
+            || options.tarball
+            || options.include_logs
+            || options.include_artifacts
+            || options.ro_crate
+            || options.archive_root.is_some()
+        {
+            return crate::commands::usage_error(
+                "jobs export --verify cannot be combined with export flags (--out, --job-id, --jobs, --tarball, --include-logs, --include-artifacts, --ro-crate, --archive-root)",
+            );
+        }
+        let report = verify_run_bundle(&verify_dir)?;
+        match output::resolve_output_format(options.format) {
+            OutputFormat::Text => {
+                println!(
+                    "Verified bundle {} ({} files, {} job(s) replayed: {})",
+                    report.bundle_dir.display(),
+                    report.files_verified,
+                    report.jobs_replayed.len(),
+                    report.jobs_replayed.join(", ")
+                );
+            }
+            OutputFormat::Json => {
+                println!(
+                    "{}",
+                    crate::output::to_pretty_json(&output::contract::JobsExportOutput::verified(
+                        report
+                    ))
+                    .context("failed to serialize jobs export verification output")?
+                );
+            }
+        }
+        return Ok(());
+    }
+
+    let Some(out_dir) = options.out else {
+        return crate::commands::usage_error(
+            "jobs export requires --out <DIR> (or pass --verify <DIR> to verify an existing bundle)",
+        );
+    };
+
+    let records: Vec<SubmissionRecord> = if let Some(archive_root) = options.archive_root.as_deref()
+    {
+        if !options.jobs.is_empty() {
+            options
+                .jobs
+                .iter()
+                .map(|id| load_submission_record_from_archive_root(archive_root, Some(id)))
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            vec![load_submission_record_from_archive_root(
+                archive_root,
+                options.job_id.as_deref(),
+            )?]
+        }
+    } else {
+        let context = context
+            .as_ref()
+            .context("internal error: missing context for local jobs export")?;
+        if !options.jobs.is_empty() {
+            let mut resolved = Vec::with_capacity(options.jobs.len());
+            for id in &options.jobs {
+                let rec = resolve_tracked_record(context, Some(id))?.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "tracked job '{id}' was not found for compose file {}",
+                        context.compose_file.value.display()
+                    )
+                })?;
+                resolved.push(rec);
+            }
+            resolved
+        } else {
+            let rec =
+                resolve_tracked_record(context, options.job_id.as_deref())?.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "no tracked submission found for compose file {}",
+                        context.compose_file.value.display()
+                    )
+                })?;
+            vec![rec]
+        }
+    };
+
+    let known_secrets = context
+        .as_ref()
+        .map(ResolvedContext::secret_values)
+        .unwrap_or_default();
+
+    let report = export_run_bundle(
+        &records,
+        &RunBundleExportOptions {
+            out_dir,
+            include_logs: options.include_logs,
+            include_artifacts: options.include_artifacts,
+            tarball: options.tarball,
+            ro_crate: options.ro_crate,
+            known_secrets,
+            archive_boundary: options.archive_root,
+        },
+    )?;
+
+    match output::resolve_output_format(options.format) {
+        OutputFormat::Text => {
+            println!(
+                "Exported publish-safe bundle to {} ({} files, {} job(s), replay verified)",
+                report.out_dir.display(),
+                report.file_count,
+                report.receipt.jobs.len()
+            );
+            println!("  receipt:    {}", report.receipt_path.display());
+            println!("  redaction:  {}", report.redaction_report_path.display());
+            println!("  checksums:  {}", report.checksums_path.display());
+            if let Some(ro_crate) = &report.ro_crate_path {
+                println!("  ro-crate:   {}", ro_crate.display());
+            }
+            if let Some(tarball) = &report.tarball_path {
+                println!(
+                    "  tarball:    {} (sha256: {})",
+                    tarball.display(),
+                    report.tarball_sha256.as_deref().unwrap_or("")
+                );
+            }
+            println!(
+                "  replay:     hpc-compose status --offline --archive-root {}",
+                report.out_dir.display()
+            );
+        }
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                crate::output::to_pretty_json(&output::contract::JobsExportOutput::exported(
+                    report
+                ))
+                .context("failed to serialize jobs export output")?
+            );
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn jobs_list(

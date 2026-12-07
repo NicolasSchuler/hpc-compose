@@ -13,6 +13,7 @@ mod accounting;
 mod analytics;
 mod artifacts;
 mod batch_log;
+mod bundle;
 mod checkpoints;
 mod cleanup;
 mod config_snapshot;
@@ -56,6 +57,12 @@ pub use artifacts::{
     ArtifactManifest, BundleExportReport, artifact_manifest_path_for_record,
     artifact_payload_dir_for_record, artifacts_dir_for_record, export_artifacts,
     resolve_export_dir,
+};
+pub use bundle::{
+    BUNDLE_EXPORT_POLICY_VERSION, BUNDLE_RECEIPT_SCHEMA_VERSION, BundleOmission,
+    JobBundleReceiptEntry, REDACTION_REPORT_SCHEMA_VERSION, RedactionReport, RedactionSummary,
+    RunBundleExportOptions, RunBundleExportReport, RunBundleReceipt, RunBundleVerifyReport,
+    export_run_bundle, verify_run_bundle,
 };
 pub use cleanup::{
     CleanupJobReport, CleanupMode, CleanupReport, DeepCleanupDetails, OrphanRuntimeDirReport,

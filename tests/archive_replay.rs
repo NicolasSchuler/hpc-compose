@@ -619,3 +619,376 @@ fn archive_replay_handles_moved_resumed_transient_coverage_archive_read_only() {
         "--archive-root must never mutate any file inside the archive"
     );
 }
+
+#[test]
+fn jobs_export_produces_publish_safe_replayable_bundle_with_checksums_rocrate_and_zero_leaks() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let project = tmpdir.path().join("project");
+    let dot_dir = project.join(".hpc-compose");
+    let jobs_dir = dot_dir.join("jobs");
+    fs::create_dir_all(&jobs_dir).expect("jobs dir");
+
+    let compose_path = project.join("compose.yaml");
+    fs::write(
+        &compose_path,
+        "services:\n  vllm:\n    image: vllm/vllm-openai:v0.6.3\n",
+    )
+    .expect("compose");
+    // Sensitive .env that must NEVER enter the exported bundle.
+    fs::write(
+        project.join(".env"),
+        "TOP_SECRET_ENV=env-secret-value-999\n",
+    )
+    .expect(".env");
+
+    // External secret target for an escaping symlink inside artifacts/payload.
+    let outside_secret = tmpdir.path().join("outside-secret.txt");
+    fs::write(&outside_secret, "OUTSIDE_SYMLINK_SECRET").expect("outside secret");
+
+    for (idx, job_id) in ["8101", "8102"].iter().enumerate() {
+        let job_root = dot_dir.join(job_id);
+        fs::create_dir_all(job_root.join("metrics/diagnostics/nodes/hkn0101"))
+            .expect("diagnostics dir");
+        fs::create_dir_all(job_root.join("control")).expect("control dir");
+        fs::create_dir_all(job_root.join("logs")).expect("logs dir");
+        fs::create_dir_all(job_root.join("artifacts/payload")).expect("artifacts payload");
+
+        let sbatch_path = jobs_dir.join(format!("{job_id}.sbatch"));
+        let sbatch_body = format!(
+            concat!(
+                "#!/bin/bash\n",
+                "#SBATCH --account=hk-project-secret\n",
+                "#SBATCH --partition=accelerated-h100\n",
+                "#SBATCH --qos=super-qos\n",
+                "#SBATCH --mail-user=researcher@cluster.edu\n",
+                "export HF_TOKEN=hf_1234567890abcdefghij123456\n",
+                "WORKDIR=/pfs/work7/workspace/scratch/ab1234-study/run-{job_id}\n",
+                "echo running on hkn0101\n"
+            ),
+            job_id = job_id
+        );
+        fs::write(&sbatch_path, &sbatch_body).expect("write sbatch");
+
+        fs::write(
+            jobs_dir.join(format!("{job_id}.json")),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": 3,
+                "backend": "slurm",
+                "kind": "main",
+                "job_id": job_id,
+                "submitted_at": 1_796_637_600u64 + (idx as u64) * 100,
+                "compose_file": compose_path,
+                "submit_dir": project,
+                "script_path": sbatch_path,
+                "archived_script_path": sbatch_path,
+                "cache_dir": "/pfs/work7/workspace/scratch/ab1234-study/cache",
+                "batch_log": job_root.join(format!("logs/hpc-compose-{job_id}.out")),
+                "batch_log_managed": false,
+                "service_logs": {
+                    "vllm": job_root.join("logs/vllm.log")
+                },
+                "artifact_export_dir": "/pfs/work7/workspace/scratch/ab1234-study/exports",
+                "config_snapshot_yaml": concat!(
+                    "name: llm-bench\n",
+                    "slurm:\n",
+                    "  account: hk-project-secret\n",
+                    "  partition: accelerated-h100\n",
+                    "  qos: super-qos\n",
+                    "  cache_dir: /pfs/work7/workspace/scratch/ab1234-study/cache\n",
+                    "  gpus: 1\n",
+                    "services:\n",
+                    "  vllm:\n",
+                    "    image: vllm/vllm-openai:v0.6.3\n",
+                    "    volumes:\n",
+                    "      - /pfs/work7/workspace/scratch/ab1234-study/models:/models:ro\n"
+                )
+            }))
+            .expect("serialize record"),
+        )
+        .expect("write record");
+
+        fs::write(
+            job_root.join("host.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "captured_at_unix": 1_796_637_610u64,
+                "nodelist": "hkn[0101-0102]",
+                "node_count": 2,
+                "primary_node": "hkn0101",
+                "kernel": "Linux 6.8.0",
+                "arch": "x86_64",
+                "slurm_version": "slurm 24.05.3",
+                "runtime_backend": "pyxis",
+                "runtime_version": "enroot 3.5.0",
+                "gpus": [{"vendor": "nvidia", "name": "NVIDIA H100 80GB HBM3", "driver_version": "550.90.07", "memory_total_mib": 81559}]
+            }))
+            .expect("host json"),
+        )
+        .expect("write host.json");
+
+        fs::write(
+            job_root.join("state.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "backend": "slurm",
+                "job_status": "COMPLETED",
+                "job_exit_code": 0,
+                "supervisor_pid": 98765,
+                "services": [{
+                    "service_name": "vllm",
+                    "log_path": job_root.join("logs/vllm.log"),
+                    "started_at": 1_796_637_610u64,
+                    "ready_at": 1_796_637_615u64,
+                    "finished_at": 1_796_637_640u64,
+                    "nodelist": "hkn[0101-0102]",
+                    "completed_successfully": true,
+                    "last_exit_code": 0
+                }]
+            }))
+            .expect("state json"),
+        )
+        .expect("write state.json");
+
+        fs::write(
+            job_root.join("metrics/meta.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "sampler_pid": 54321,
+                "interval_seconds": 5,
+                "collectors": [
+                    {"name": "gpu", "enabled": true, "available": true, "coverage": {"scope": "allocation", "expected_nodes": 2, "observed_nodes": 2, "degraded": false, "degraded_ticks": 0}}
+                ]
+            }))
+            .expect("meta json"),
+        )
+        .expect("write meta.json");
+
+        fs::write(
+            job_root.join("metrics/coverage.jsonl"),
+            concat!(
+                "{\"ts\":1796637610,\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":2,\"observed_nodes\":2,\"degraded\":false}\n",
+                "{\"ts\":1796637620,\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":2,\"observed_nodes\":2,\"degraded\":false}\n"
+            ),
+        )
+        .expect("coverage");
+
+        let power = if idx == 0 { "200.0" } else { "300.0" };
+        fs::write(
+            job_root.join("metrics/gpu.jsonl"),
+            format!(
+                concat!(
+                    "{{\"sampled_at\":\"2026-12-07T00:00:10Z\",\"node\":\"hkn0101\",\"vendor\":\"nvidia\",\"device_kind\":\"physical\",\"uuid\":\"GPU-deadbeef-1111\",\"utilization_gpu\":\"80\",\"memory_used_mib\":\"40000\",\"power_draw_w\":\"{power}\"}}\n",
+                    "{{\"sampled_at\":\"2026-12-07T00:00:10Z\",\"node\":\"hkn0101\",\"vendor\":\"nvidia\",\"device_kind\":\"mig\",\"parent_uuid\":\"GPU-deadbeef-1111\",\"uuid\":\"MIG-cafe-2222\",\"utilization_gpu\":\"80\",\"memory_used_mib\":\"20000\"}}\n",
+                    "{{\"sampled_at\":\"2026-12-07T00:00:20Z\",\"node\":\"hkn0101\",\"vendor\":\"nvidia\",\"device_kind\":\"physical\",\"uuid\":\"GPU-deadbeef-1111\",\"utilization_gpu\":\"90\",\"memory_used_mib\":\"42000\",\"power_draw_w\":\"{power}\"}}\n"
+                ),
+                power = power
+            ),
+        )
+        .expect("gpu.jsonl");
+
+        // Excluded sensitive files that MUST NOT appear in exported bundle:
+        fs::write(
+            job_root.join("metrics/diagnostics/nodes/hkn0101/env.txt"),
+            "SECRET_DIAG_LEAK=1\n",
+        )
+        .expect("diag");
+        fs::write(
+            job_root.join("metrics/gpu_processes.jsonl"),
+            "{\"pid\":\"1\",\"cgroup\":\"SECRET_PROC_LEAK\"}\n",
+        )
+        .expect("gpu_processes");
+        fs::write(job_root.join("control/stop.request"), "request_id=1\n").expect("control");
+        fs::write(
+            job_root.join("logs/vllm.log"),
+            "Authorization: Bearer SECRET_LOG_TOKEN_XYZ\n",
+        )
+        .expect("log");
+
+        // Collected artifacts: one regular file + one escaping symlink that must be skipped.
+        fs::write(
+            job_root.join("artifacts/payload/result.json"),
+            "{\"throughput_tok_s\":142.5}\n",
+        )
+        .expect("artifact file");
+        symlink(
+            &outside_secret,
+            job_root.join("artifacts/payload/escape.txt"),
+        )
+        .expect("escape symlink");
+        fs::write(
+            job_root.join("artifacts/manifest.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": 4,
+                "job_id": job_id,
+                "collect_policy": "always",
+                "collected_at": "2026-12-07T00:00:40Z",
+                "job_outcome": "COMPLETED",
+                "copied_relative_paths": ["result.json"]
+            }))
+            .expect("manifest"),
+        )
+        .expect("write manifest");
+    }
+
+    let bundle_dir = tmpdir.path().join("icpe-publish-bundle");
+    let bundle_arg = bundle_dir.to_string_lossy().to_string();
+    let export_out = run_cli(
+        &project,
+        &[
+            "jobs",
+            "export",
+            "--offline",
+            "--jobs",
+            "8101,8102",
+            "--out",
+            &bundle_arg,
+            "--tarball",
+            "--ro-crate",
+            "--include-artifacts",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&export_out);
+    let export_json: Value = serde_json::from_str(&stdout_text(&export_out)).expect("export json");
+    assert_eq!(export_json["schema_version"], 1);
+    assert_eq!(export_json["mode"], "export");
+    assert_eq!(export_json["export"]["receipt"]["replay_verified"], true);
+    assert_eq!(export_json["export"]["receipt"]["ro_crate_included"], true);
+    assert_eq!(
+        export_json["export"]["receipt"]["jobs"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+    assert!(bundle_dir.join("bundle-receipt.json").is_file());
+    assert!(bundle_dir.join("redaction-report.json").is_file());
+    assert!(bundle_dir.join("ro-crate-metadata.json").is_file());
+    assert!(bundle_dir.join("SHA256SUMS").is_file());
+    assert!(tmpdir.path().join("icpe-publish-bundle.tar.gz").is_file());
+    assert!(
+        tmpdir
+            .path()
+            .join("icpe-publish-bundle.tar.gz.sha256")
+            .is_file()
+    );
+
+    // 1. Standalone offline verification passes.
+    let verify_out = run_cli(
+        tmpdir.path(),
+        &[
+            "jobs",
+            "export",
+            "--offline",
+            "--verify",
+            &bundle_arg,
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&verify_out);
+    let verify_json: Value = serde_json::from_str(&stdout_text(&verify_out)).expect("verify json");
+    assert_eq!(verify_json["mode"], "verify");
+    assert_eq!(verify_json["verify"]["verified"], true);
+
+    // 2. Native --archive-root replay works across status, stats --summary (with GPU energy), and diff --jobs CSV!
+    let status_out = run_cli(
+        tmpdir.path(),
+        &[
+            "status",
+            "--offline",
+            "--archive-root",
+            &bundle_arg,
+            "--job-id",
+            "8101",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&status_out);
+
+    let stats_out = run_cli(
+        tmpdir.path(),
+        &[
+            "stats",
+            "--offline",
+            "--archive-root",
+            &bundle_arg,
+            "--job-id",
+            "8101",
+            "--summary",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&stats_out);
+    let stats_json: Value = serde_json::from_str(&stdout_text(&stats_out)).expect("stats json");
+    assert_eq!(stats_json["summary"]["gpu_energy_joules"], 2000.0);
+
+    let diff_out = run_cli(
+        tmpdir.path(),
+        &[
+            "diff",
+            "--offline",
+            "--archive-root",
+            &bundle_arg,
+            "--jobs",
+            "8101,8102",
+            "--format",
+            "csv",
+        ],
+    );
+    assert_success(&diff_out);
+    let diff_csv = stdout_text(&diff_out);
+    assert!(
+        diff_csv.contains("\"metrics\",\"gpu_energy_j\",\"2000.00\",\"3000.00\""),
+        "expected GPU energy comparison in diff CSV: {diff_csv}"
+    );
+
+    // 3. Zero-leak audit over EVERY file in the exported bundle tree.
+    let tree = snapshot_tree(&bundle_dir);
+    let forbidden_tokens = [
+        "hkn0101",
+        "hkn0102",
+        "GPU-deadbeef-1111",
+        "MIG-cafe-2222",
+        "hk-project-secret",
+        "accelerated-h100",
+        "super-qos",
+        "researcher@cluster.edu",
+        "hf_1234567890abcdefghij123456",
+        "ab1234-study",
+        "SECRET_DIAG_LEAK",
+        "SECRET_PROC_LEAK",
+        "SECRET_LOG_TOKEN_XYZ",
+        "TOP_SECRET_ENV",
+        "OUTSIDE_SYMLINK_SECRET",
+    ];
+    for (rel, bytes) in &tree {
+        let rel_str = rel.to_string_lossy();
+        assert!(
+            !rel_str.contains("diagnostics")
+                && !rel_str.contains("gpu_processes")
+                && !rel_str.contains("control")
+                && !rel_str.contains("escape.txt")
+                && !rel_str.ends_with(".env"),
+            "disallowed file entered publish-safe bundle: {rel_str}"
+        );
+        let text = String::from_utf8_lossy(bytes);
+        for token in forbidden_tokens {
+            assert!(
+                !text.contains(token),
+                "bundle file {rel_str} leaked sensitive token '{token}':\n{text}"
+            );
+        }
+    }
+
+    // 4. Tampering detection: modifying one byte causes --verify to fail cleanly.
+    let tampered = bundle_dir.join(".hpc-compose/8101/host.json");
+    let mut host_bytes = fs::read(&tampered).expect("read host");
+    host_bytes.push(b' ');
+    fs::write(&tampered, host_bytes).expect("tamper host");
+    let tampered_verify = run_cli(
+        tmpdir.path(),
+        &["jobs", "export", "--offline", "--verify", &bundle_arg],
+    );
+    assert_failure(&tampered_verify);
+}

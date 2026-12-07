@@ -64,6 +64,7 @@ Global `--offline` removes network/SSH and scheduler effects, but it does not ma
 | `hpc-compose explain` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose inspect` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose jobs` | `automatic-read-only` | `local-read` | — |
+| `hpc-compose jobs export` | `scoped-local-mutation` | `local-read`, `local-write` | `--verify`: tier `automatic-read-only`, removes `local-write`<br>`--remote`: tier `explicit-runtime-or-external-mutation`, adds `network-or-ssh` |
 | `hpc-compose jobs list` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose lint` | `automatic-read-only` | `local-read` | `--fix`: tier `scoped-local-mutation`, adds `local-write`<br>`--dry-run`: tier `automatic-read-only`, adds `sensitive-output`, removes `local-write` |
 | `hpc-compose logs` | `automatic-read-only` | `local-read`, `sensitive-output` | `--follow`: adds `polls`<br>`--remote`: adds `network-or-ssh`<br>`--tmux`: tier `scoped-local-mutation`, adds `local-write`, `polls` |
