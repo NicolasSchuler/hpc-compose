@@ -111,6 +111,7 @@ done
 
 ## Releases
 
+- Before tagging, run what a macOS checkout cannot cover on its own: `just test-linux` (the Rust suite on Linux, including the Linux-only `--local` tests) and the real-Slurm suites `just dev-cluster-e2e`, `just dev-cluster-remote-e2e`, and `just dev-cluster-otp-e2e`. The release workflow reruns the three dev-cluster suites on the tagged commit and builds nothing if one fails.
 - Create an annotated `vX.Y.Z` tag. The tag body becomes the curated summary block in the published release notes.
 - Tagging `vX.Y.Z` publishes GitHub release tarballs plus Linux `.deb` and `.rpm` assets.
 - Published releases now include `SHA256SUMS`, per-asset `.sha256` sidecars, and GitHub artifact attestations for the release assets.

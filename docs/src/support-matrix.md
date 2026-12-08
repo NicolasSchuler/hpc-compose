@@ -35,7 +35,7 @@ signals: a native `linux-arm64-authoring` CI job runs on `ubuntu-24.04-arm`, and
 the release workflow builds a Linux arm64 archive. Runtime behavior is
 principally exercised through the portable fake-tool suites used across the
 project. There is currently **no real arm64 Slurm/backend end-to-end CI lane**;
-the privileged local Slurm dev-cluster lane runs on Linux x86_64. Do not cite
+the local Slurm dev-cluster lane runs on Linux x86_64. Do not cite
 the authoring job or release archive as evidence of real arm64 cluster runtime
 coverage.
 

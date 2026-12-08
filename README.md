@@ -32,6 +32,11 @@ three workload paths for batch jobs, multi-service applications, and
 distributed training. Static authoring does not submit; runtime commands do.
 Check the [Support Matrix](docs/src/support-matrix.md) before a real cluster run.
 
+No cluster at hand? From a source checkout, the
+[Local Slurm Dev Cluster](docs/src/local-slurm-dev-cluster.md) starts a real
+Slurm on your machine: a login node and two compute nodes in unprivileged
+containers, with partitions, an account, QOS limits, and simulated GPUs.
+
 ## Scope
 
 `hpc-compose` is intentionally narrow:

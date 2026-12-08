@@ -136,7 +136,10 @@ Slurm flags.
 > `--script-out` to choose the path) and reports `"dry_run": true` — no
 > preflight, SSH, or Slurm contact. On a Linux machine without Slurm you can go
 > one step further and execute the job with `hpc-compose up --local`. Steps 5-9
-> below need a real submission host.
+> below need a real submission host. From a source checkout, the
+> [Local Slurm Dev Cluster](local-slurm-dev-cluster.md) provides one on your
+> own machine: a real Slurm with a login node and two compute nodes in
+> containers.
 
 ## 5. Configure Shared Cache and Project Context
 

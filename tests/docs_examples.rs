@@ -237,8 +237,14 @@ fn docs_link_checks_exclude_generated_edit_urls() {
         ("local docs-check", justfile.as_str()),
     ] {
         assert!(
-            content.contains("--include-fragments=anchor-only"),
+            content.contains("--include-fragments"),
             "{surface} lychee must validate local and published heading anchors"
+        );
+        // The pinned lychee 0.23.0 takes the flag without a value and exits
+        // with a usage error on `--include-fragments=<mode>`.
+        assert!(
+            !content.contains("--include-fragments="),
+            "{surface} lychee must pass --include-fragments without a value"
         );
     }
 }

@@ -7,6 +7,35 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+### Added
+
+- **Local Slurm dev cluster as a three-node site:** the dev cluster is now a login node and two compute nodes in three unprivileged containers (no `privileged: true`, no added capability) on Ubuntu 26.04 with Slurm 25.11. Commands run as the ordinary account `researcher` (`scripts/devcluster.sh exec [--node NODE] [--root]`). The scheduler enforces a small site policy: partitions `compose`, `short`, `gpu` and `scavenger` with their own nodes and time limits, an account, a `debug` QOS limit, and partition-priority preemption. `dev-cluster/cluster-profile.toml` is the committed cluster profile of that configuration (`just dev-cluster-profile` regenerates it).
+- **Simulated GPUs in the dev cluster:** `node2` offers two GRES devices and a stand-in `nvidia-smi`, so GPU scheduling, the GPU metrics collector, GPU host facts and idle-GPU accounting run end to end without hardware. The reported numbers are constants and claims, not measurements.
+- **New dev-cluster checks:** services placed on two nodes, a telemetry gap while a node stops answering, the simulated GPUs, `jobs export` → `jobs export --verify` → offline `--archive-root` replay without Slurm, cluster-profile warnings and drift, `sbatch` rejections and pending reasons under the site policy, and walltime, deadline and reservation drills. New selectable cases `node-failure` and `partition-preemption`.
+- `scripts/devcluster.sh` accepts a standalone `docker-compose` next to the `docker compose` plugin and `podman compose` (`DEVCLUSTER_ENGINE` selects an engine), and `up` returns only when the compute nodes are ready.
+- `just test-linux` runs the Rust suite on Linux in a container, including the tests a macOS run compiles out.
+- The release workflow runs the three dev-cluster suites and does not publish unless they pass.
+
+### Fixed
+
+- A job whose `x-slurm.complete_on` trigger stopped companion services ended `FAILED` on real Slurm: the generated supervisor compared the signal name inside an arithmetic expression, where bash reads `TERM` and `KILL` as variable names and aborts the teardown.
+- `cancel` and `down` stop a `--local` job again. They compared the supervisor's command line with the rendered script, while the supervisor runs the sealed copy.
+- The failed-service hint after a run and `diff` no longer name a service as failed when hpc-compose stopped it on purpose (a service with a `stop_reason`, for example after a `complete_on` trigger).
+- The effective-config snapshot of a spec without `x-env` loads again; `status` and `stats` printed a "snapshot unavailable" note for such runs.
+- The service log of a host-backend service says "command starting via srun" instead of announcing a container.
+- `doctor cluster-report` keeps all nodes, GRES and features of a partition whose nodes differ. `sinfo` prints one line per node group, and only the first was kept.
+- `doctor cluster-report` no longer records the heading of `srun --mpi=list` as an MPI type (`are...` on Slurm 25.11).
+- `stats` counted every GPU twice when two sampler ticks fell into the same second.
+- `stats` no longer prints `"covers only part of the allocation (2/2)"` when only the sticky degraded flag is set after full node recovery.
+- `doctor cluster-report` no longer stores a CPU-only partition's `TRES` summary (`cpu=...`) in `gres`, normalizes `scontrol` `TRES` GRES entries (`gres/gpu=2`, `gres/gpu:a100=4`) into standard GRES notation, handles heterogeneous `4+` CPU counts, and preserves socket-affinity lists like `(S:0,2)`.
+- `preflight --fs-probes` forwards `x-slurm.partition`, `account`, `qos`, and `reservation` to `sbatch` as distinct CLI arguments so probes work on policy-enforced clusters.
+- `status --archive-root` and `ps --archive-root` retain failure diagnoses while emitting archive-safe follow-up commands instead of suggesting live `logs --follow`, `down`, or `up`.
+- `debug`, `status`, and `ps` substitute the concrete job ID into `<job-id>` fix text (such as `scontrol release <job-id>`), and `watch` now agrees with `status`/`debug` that services stopped with `stop_reason: "cleanup"` are not failed.
+- Resume config-drift checks now compare against prior `Main` submissions matching the target `x-slurm.resume` directory instead of unrelated compose files sharing the same `.hpc-compose/latest.json`.
+- `x-env.modules` detection and rendered `hpc_compose_module` helpers now check `$MODULESHOME/init/bash` and standard Lmod/Environment Modules init paths in addition to `/etc/profile.d/modules.sh`.
+- Local `--local` cancellation now requires a shell interpreter when verifying supervisor PID identity and reaps direct-child zombies cleanly before marking `CANCELLED`.
+- The Windows build compiles again (`doctor` used a Unix-only writability check).
+
 ## [0.4.0] - 2026-12-07
 
 ### Added

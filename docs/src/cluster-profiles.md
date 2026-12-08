@@ -117,9 +117,20 @@ hpc-compose doctor fabric-smoke -f compose.yaml --service trainer --checks auto 
 
 `--checks auto` always includes the MPI rank probe, adds NCCL when the selected service requests GPU resources, and collects UCX, OFI, and InfiniBand diagnostics when the corresponding tools are available. Pass an explicit list such as `--checks mpi,nccl` when a missing tool should fail the probe instead of being reported as skipped; the accepted tokens are `mpi`, `nccl`, `ucx`, and `ofi` (InfiniBand link health is collected as part of `auto` diagnostics, not as a separate token).
 
+## Try It Without a Site
+
+The [Local Slurm Dev Cluster](local-slurm-dev-cluster.md) has partitions with
+different nodes and time limits, an account, and QOS limits. From a source
+checkout, `dev-cluster/cluster-profile.toml` is the profile generated from that
+cluster, and `dev-cluster/specs/_policy/` holds a request that fits it plus
+overlays that each break one rule. Use them to see profile warnings, drift
+checks, and the scheduler's own answer side by side before you onboard a real
+site.
+
 ## Related Docs
 
 - [HAICORE@KIT Guide](haicore-guide.md)
+- [Local Slurm Dev Cluster](local-slurm-dev-cluster.md)
 - [Operate a Real Cluster Run](runbook.md)
 - [Troubleshoot a Failed Run](troubleshooting.md)
 - [Runtime Backends](runtime-backends.md)

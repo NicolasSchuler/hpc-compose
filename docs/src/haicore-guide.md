@@ -58,7 +58,7 @@ ssh <username>@haicore.scc.kit.edu
 
 | Resource | Request | Notes |
 | --- | --- | --- |
-| full A100 | `gpu:full:N` | The current legacy batch page explicitly requires the `full` type; for one GPU use `x-slurm.gres: gpu:full:1`. |
+| full A100 | `gpu:full:N` | The legacy batch page documents `gpu:full:N` (`x-slurm.gres: gpu:full:1`); newer/migrated HAICORE partitions (for example `account=kastel`, `partition=normal`) use `gpu:1` instead. Confirm with `scontrol` or `sinfo` on your target login host. |
 | MIG 1g.5gb | `gpu:1g.5gb:N` | Confirm the profile is still offered before submission. |
 | MIG 2g.10gb | `gpu:2g.10gb:N` | Confirm the profile is still offered before submission. |
 | MIG 4g.20gb | `gpu:4g.20gb:N` | Confirm the profile is still offered before submission. |
@@ -226,7 +226,7 @@ Expected signal: requested MPI/NCCL probes complete on the actual runtime path.
 
 - Legacy `normal` is documented as single-node; do not submit a multi-node spec there. `advanced` needs explicit privilege.
 - The legacy page documents 5000 GPU-hours per user per year and at most 3 concurrently running jobs. These are quota facts, not reservations; re-check them during the migration.
-- A full GPU request is `gpu:full:N` on the current legacy batch page. Do not simplify it to `gpu:N` unless the target system's current page or `scontrol` output confirms that spelling.
+- A full GPU request is `gpu:full:N` on the legacy batch page, while migrated HAICORE partitions (`partition=normal`) use `gpu:N` (e.g. `gpu:1`) where `gpu:full` does not exist. Confirm the exact GRES spelling with `scontrol` or your target system page before submitting.
 - No HAICORE-specific QOS name was confirmed. Omit `x-slurm.qos` rather than guessing.
 - The login pages and batch pages disagree on the number of login nodes behind the service. Use the documented endpoint and treat host count as an implementation detail.
 - The migration page describes x86 and ARM login/compute targets, new partitions, project-based HAICORE access, and data movement. Those future/transition facts are not silently substituted into this legacy guide.

@@ -183,9 +183,9 @@ hpc-compose-icpe27-artifact/
 
 | Stage | Command | What It Verifies | Target Time | Requirements |
 | :--- | :--- | :--- | :--- | :--- |
-| **Quick Check** | `./check.sh quick` | Pre-built multi-arch image starts, `hpc-compose --version` matches `v0.3.0`, Listing 1 compiles deterministically, first claim prints `PASS`. | ~2 min (after image load) | Docker or Podman (`amd64` or `arm64`) |
+| **Quick Check** | `./check.sh quick` | Pre-built multi-arch image starts, `hpc-compose --version` matches `v0.3.0`, Listing 1 compiles deterministically, first claim prints `PASS`. | ~2 min (after image load) | Rootful Docker or rootful Podman (`amd64` or `arm64`) |
 | **Step 1: Static & Pre-Built Tests** | `./check.sh static` | `validate`, `lint`, `plan --show-script`, `render`, `explain --format json`, plus **pre-compiled** `cli_authoring`, `cli_runtime` (fake Slurm/Enroot), and `project_contracts` test binaries (zero cold Cargo compile!). | ~10 min | Same container |
-| **Step 2: Live Slurm in Container** | `./check.sh slurm` | Real `slurmctld`/`slurmd`/`slurmdbd`: multi-service `depends_on`, readiness gates, declarative teardown, `x-slurm.metrics` CPU sampling, degraded coverage, synthetic server+client workload, reduced overhead/baseline trends, `status`/`stats`/`logs`/`down`. | ~15 min | Privileged container (`privileged: true` disclosed up front; ~4 GB RAM) |
+| **Step 2: Live Slurm in Container** | `./check.sh slurm` | Real `slurmctld`/`slurmd`/`slurmdbd` on a login node and two compute nodes: multi-service `depends_on`, readiness gates, declarative teardown, multi-node placement, `x-slurm.metrics` CPU sampling, degraded coverage, site policy (partitions, account, QOS limits), simulated-GPU scheduling and telemetry, synthetic server+client workload, reduced overhead/baseline trends, `status`/`stats`/`logs`/`down`. | ~15 min | Three unprivileged containers (no `privileged: true`, no added capabilities; ~4 GB RAM) |
 | **Step 3: GPU Archive Replay & Plots** | `./check.sh archive` | Replay shims (`sacct`/`squeue`/`sstat`) over redacted GPU cluster archive: `status`, `stats`, `diff` (pairwise & N-way), `logs`, JSON schema validation of every archive file, and automated regeneration of Figure 2, Table 1, and Table 2 matching `expected/`. | ~8 min | Same container |
 | **Step 4 (Optional): Repurpose Guide** | README Sec. 9 | Guided 10-minute exercise: modify a spec, run `plan`/`lint`/`diff --against-spec`, execute on live Slurm container (or reviewer's own cluster). Directly evidences ACM `Reusable`. | ~10 min | Same container |
 
@@ -194,15 +194,15 @@ hpc-compose-icpe27-artifact/
 0. **Header:** Paper title, `v0.3.0`, reserved Zenodo DOI, MIT license, contact, badges requested, measured total time & disk/RAM.
 1. **What This Artifact Demonstrates:** Numbered paper claims mapped to paper sections.
 2. **Artifact Inventory:** Every top-level path with size and SHA-256 checksum.
-3. **Requirements & Tested Platforms:** Exact OS/engine versions tested (Apple Silicon macOS + x86_64 Linux + cloud VM), RAM/disk, `privileged: true` disclosure, explicit statement of zero external network/telemetry after image load, and what is *not* needed (no Slurm account, no GPU).
+3. **Requirements & Tested Platforms:** Exact OS/engine versions tested (Apple Silicon macOS + x86_64 Linux + cloud VM), RAM/disk, a statement that no privileged container is needed, explicit statement of zero external network/telemetry after image load, and what is *not* needed (no Slurm account, no GPU).
 4. **Quick Check (~2 min):** Single command + expected last lines.
 5. **Step-by-Step Evaluation:** Commands, input/output dirs, measured durations, expected terminal lines.
 6. **Claims → Commands → Expected Outputs Matrix:** One row per paper claim, checked automatically by `check.sh`.
 7. **Regenerating Figures & Tables:** Exact script, input dir, output file, and expected comparison file for Figure 2, Table 1, Table 2.
 8. **Tracked Layout, Schemas & Archive Redaction:** `.hpc-compose/` structure, 43 JSON schemas, `redact.py` rules.
 9. **Reusing & Repurposing `hpc-compose`:** 10-minute hands-on extension walkthrough + links to spec reference, JSON stability policy, exit codes, and `ClusterProfile`.
-10. **Scope & Limitations (Non-Claims):** Explicitly list what the container cannot validate (Pyxis/Enroot/Apptainer nesting, physical GPUs, >2 nodes, absolute timing inside virtualized containers).
-11. **Troubleshooting Table:** `Symptom | Cause | Fix` (e.g., port 2222 clash, Podman machine RAM, privileged flag).
+10. **Scope & Limitations (Non-Claims):** Explicitly list what the container cannot validate (Pyxis/Enroot/Apptainer nesting, physical GPUs — the container cluster's two GPUs are simulated and their numbers are not measurements —, cgroup-enforced CPU/memory limits, >2 nodes, absolute timing inside virtualized containers).
+11. **Troubleshooting Table:** `Symptom | Cause | Fix` (e.g., port 2222 clash, Podman machine RAM, project directory not writable by the cluster user).
 12. **ACM Badge Self-Assessment:** Explicit paragraphs arguing *Available*, *Functional* (documented, consistent, complete, exercisable + CI verification evidence), and *Reusable*.
 13. **License, Citation & Review Change Log:** MIT, `CITATION.cff`, exact `v0.3.0` commit, log of any fixes applied during interactive AEC review.
 
@@ -262,12 +262,11 @@ Modeled on the measured page budgets of the two `Reusable` ICPE standalone artif
 
 ### 7.1 Chair Confirmation Email (Send Week 1 — Dec 7–13)
 
-Bundle all five process questions into one short email to **Lishan Yang** and **Gabriele Russo Russo**:
+Bundle all four process questions into one short email to **Lishan Yang** and **Gabriele Russo Russo**:
 1. **Double-anonymous exemption:** Confirm that a standalone Tool Artifact paper includes author names and links to our public GitHub repository per the Double-Anonymous FAQ.
 2. **Inaccessible GPU Slurm hardware:** Confirm that a live Slurm-in-Docker container (functional lifecycle + CPU telemetry + degraded coverage) paired with a redacted real-cluster GPU run archive and figure-regeneration scripts satisfies the *"specialized hardware"* clause.
-3. **Privileged container:** Confirm whether `privileged: true` (required by `slurmd` cgroups) is acceptable for AEC reviewers, or if an OVA VM fallback is advised.
-4. **SPEC RG Fast-Track:** Confirm where to declare Fast-Track intent in HotCRP.
-5. **Poster & Demo coexistence:** Confirm whether submitting a 2-page Poster/Demo (Feb 8) is permitted alongside or as a fallback to the Artifact Track.
+3. **SPEC RG Fast-Track:** Confirm where to declare Fast-Track intent in HotCRP.
+4. **Poster & Demo coexistence:** Confirm whether submitting a 2-page Poster/Demo (Feb 8) is permitted alongside or as a fallback to the Artifact Track.
 
 ### 7.2 Execution Schedule (`M0`–`M8`, Dec 7, 2026 → Mar 12, 2027)
 
@@ -298,7 +297,7 @@ Bundle all five process questions into one short email to **Lishan Yang** and **
 
 ### 7.3 Scope Guardrails (If Schedule Compresses)
 
-- **Order of cuts:** (1) Second cluster / Apptainer cross-backend check → (2) Second `slurmd` node inside container → (3) Client-concurrency sweep → (4) Thin-client `preflight`/`cluster-report --remote` (keep `diff` & `artifacts --remote`) → (5) OVA VM fallback.
+- **Order of cuts:** (1) Second cluster / Apptainer cross-backend check → (2) Separate compute-node containers (fallback: both `slurmd` daemons in the login container, which then share hostname, network, and `/tmp`) → (3) Client-concurrency sweep → (4) Thin-client `preflight`/`cluster-report --remote` (keep `diff` & `artifacts --remote`) → (5) OVA VM fallback.
 - **Never cut:** Sampler overhead & fidelity study, `x-slurm.metrics` live check in Slurm container, archive-replay test, external clean-machine test, pre-submission Zenodo DOI reservation.
 
 ### 7.4 Open Logistics to Resolve Early
