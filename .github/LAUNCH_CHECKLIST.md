@@ -17,6 +17,7 @@ Supporting line:
   - `llm-curl-workflow-workdir.yaml`
   - `training-resume.yaml`
 - confirm the support matrix still reflects what is actually supported
+- run `just test-linux` and the three dev-cluster suites (`just dev-cluster-e2e`, `just dev-cluster-remote-e2e`, `just dev-cluster-otp-e2e`) on the commit to be tagged
 - create an annotated `vX.Y.Z` tag with a short user-facing summary for the release notes
 - choose one primary link to reuse everywhere:
   - docs overview

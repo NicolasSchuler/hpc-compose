@@ -1,0 +1,90 @@
+name: Dev Cluster
+
+# Runs the real up -> sbatch -> slurmd -> sacct path against the local Slurm dev
+# cluster. Reusable so two callers share one definition: CI runs it on every
+# push and pull request, and the release workflow runs it on the tagged commit
+# before anything is built or published.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to test; empty selects the calling workflow's ref
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  suites:
+    name: Slurm suites
+    runs-on: ubuntu-24.04
+    # The suites take a few minutes and the image build up to a quarter of an
+    # hour without a cache. A job that Slurm never starts would otherwise hold
+    # the release for the six-hour default.
+    timeout-minutes: 45
+    # Exercises the code the unit suite mocks out, against a real Slurm cluster
+    # of three unprivileged containers (a login node and two compute nodes).
+    # Covers BOTH operator modes: running hpc-compose on the login node (UC1)
+    # and submitting to it over ssh/rsync from the host (UC2, `up --remote`).
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          # Empty means the ref of the calling workflow's event.
+          ref: ${{ inputs.ref }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5
+
+      - name: Build dev-cluster image (cached cargo build layer)
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf
+        with:
+          context: .
+          file: dev-cluster/Dockerfile
+          # Must match compose.yaml's image: so the harness reuses it via
+          # DEVCLUSTER_SKIP_BUILD instead of recompiling on the default builder.
+          tags: hpc-compose-devcluster:latest
+          load: true
+          # Cache the multi-minute cargo build layer across runs.
+          cache-from: type=gha,scope=dev-cluster
+          cache-to: type=gha,mode=max,scope=dev-cluster
+
+      - name: Run dev-cluster end-to-end suite (UC1, in-container)
+        # Leaves the cluster up so the suites below reuse it (no reboot).
+        run: DEVCLUSTER_SKIP_BUILD=1 scripts/devcluster_e2e.sh
+
+      - name: Run dev-cluster remote-submit end-to-end suite (UC2, over SSH)
+        # Runs even when the in-container suite failed, so each suite reports
+        # its own result instead of being skipped.
+        if: ${{ !cancelled() }}
+        # Drives `up --remote` from the host against the same node as a login-node
+        # stand-in; the harness pulls the image's Linux binary for the host side.
+        run: DEVCLUSTER_SKIP_BUILD=1 scripts/devcluster_remote_e2e.sh
+
+      - name: Run dev-cluster one-OTP ControlMaster suite (UC3, over SSH)
+        if: ${{ !cancelled() }}
+        # Flips the stand-in into an OTP/2FA-requiring sshd and proves a
+        # multi-command laptop session authenticates exactly once via SSH
+        # ControlMaster multiplexing. Runs last (it toggles sshd, restoring it on
+        # exit). Teardown is the always() step below so a failure in any earlier
+        # UC step can't leak the cluster containers.
+        run: DEVCLUSTER_SKIP_BUILD=1 scripts/devcluster_otp_e2e.sh
+
+      - name: Collect redacted dev-cluster failure evidence
+        if: failure()
+        run: scripts/devcluster_collect_evidence.sh .tmp/devcluster-failure-evidence
+
+      - name: Upload dev-cluster failure evidence
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: devcluster-failure-evidence-${{ github.run_attempt }}
+          path: .tmp/devcluster-failure-evidence
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Tear down the dev cluster
+        if: always()
+        run: scripts/devcluster.sh down || true

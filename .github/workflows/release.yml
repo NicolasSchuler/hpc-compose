@@ -72,9 +72,19 @@ jobs:
       - name: Run test suite
         run: cargo test --workspace --locked
 
+  dev-cluster:
+    name: Dev cluster suites
+    # The test suite in `verify` fakes Slurm. These suites run the tagged commit
+    # against a real scheduler, and nothing is built or published unless they
+    # pass. `env` is not available in a reusable-workflow call, so the tag
+    # expression is repeated from RELEASE_TAG above.
+    uses: ./.github/workflows/dev-cluster.yml
+    with:
+      ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
+
   build:
     name: Build ${{ matrix.label }}
-    needs: verify
+    needs: [verify, dev-cluster]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -303,7 +313,7 @@ jobs:
 
   skill:
     name: Package version-matched Agent Skill
-    needs: verify
+    needs: [verify, dev-cluster]
     runs-on: ubuntu-24.04
     permissions:
       contents: read

@@ -131,6 +131,10 @@ fn top_level_integration_test_sources() -> Vec<String> {
 }
 
 fn is_sha_pinned_action_reference(reference: &str) -> bool {
+    // A reusable workflow in this repository runs at the calling commit.
+    if reference.starts_with("./.github/workflows/") {
+        return true;
+    }
     let Some((_, revision)) = reference.rsplit_once('@') else {
         return false;
     };
@@ -1158,10 +1162,58 @@ fn devcluster_e2e_cleanup_preserves_repo_runtime_state() {
     );
 }
 
+/// The unit suite fakes Slurm, so only the dev-cluster suites exercise a real
+/// scheduler. CI must run them, and a release must not build or publish
+/// anything from a commit they fail on.
+#[test]
+fn devcluster_suites_run_in_ci_and_gate_release_builds() {
+    let reusable = "uses: ./.github/workflows/dev-cluster.yml";
+    let ci =
+        fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read CI workflow");
+    assert!(
+        ci.contains(reusable),
+        "CI should run the dev-cluster suites through the reusable workflow"
+    );
+
+    let release = fs::read_to_string(repo_root().join(".github/workflows/release.yml"))
+        .expect("read release workflow");
+    assert!(
+        release.contains(reusable),
+        "the release workflow should run the dev-cluster suites on the tagged commit"
+    );
+    assert_eq!(
+        release.matches("needs: [verify, dev-cluster]").count(),
+        2,
+        "the release build and skill jobs must both wait for the dev-cluster suites"
+    );
+    assert!(
+        !release.contains("needs: verify\n"),
+        "no release job may depend on the faked-Slurm test suite alone"
+    );
+
+    let suites = fs::read_to_string(repo_root().join(".github/workflows/dev-cluster.yml"))
+        .expect("read dev-cluster workflow");
+    for suite in [
+        "scripts/devcluster_e2e.sh",
+        "scripts/devcluster_remote_e2e.sh",
+        "scripts/devcluster_otp_e2e.sh",
+    ] {
+        assert!(
+            suites.contains(suite),
+            "the dev-cluster workflow should run {suite}"
+        );
+    }
+    assert_eq!(
+        suites.matches("if: ${{ !cancelled() }}").count(),
+        2,
+        "the SSH suites should report on their own after an in-container suite failure"
+    );
+}
+
 #[test]
 fn devcluster_ci_collects_redacted_failure_evidence_before_teardown() {
-    let workflow =
-        fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read CI workflow");
+    let workflow = fs::read_to_string(repo_root().join(".github/workflows/dev-cluster.yml"))
+        .expect("read dev-cluster workflow");
     let collector_name = "Collect redacted dev-cluster failure evidence";
     let upload_name = "Upload dev-cluster failure evidence";
     let teardown_name = "Tear down the dev cluster";
@@ -1332,12 +1384,221 @@ exit 1
     );
     let log = fs::read_to_string(log).expect("docker log");
     assert!(
-        log.contains("exec <hpc-compose-devcluster> <hpc-compose> <--version>"),
-        "devcluster exec should call docker exec without tty flags in non-TTY mode:\n{log}"
+        log.contains(
+            "exec <--user> <researcher> <--env> <USER=researcher> <--env> <LOGNAME=researcher> \
+             <hpc-compose-devcluster> <hpc-compose> <--version>"
+        ),
+        "devcluster exec should run the command as the cluster user, without tty flags in non-TTY mode:\n{log}"
     );
     assert!(
         !log.contains("<-it>"),
         "devcluster exec must not force an interactive TTY when stdout/stdin are not TTYs:\n{log}"
+    );
+}
+
+/// Writes a fake container tool that appends each invocation to `log` and
+/// exits 0 only when its arguments start with one of `accepted_prefixes`.
+#[cfg(unix)]
+fn write_fake_container_tool(dir: &Path, name: &str, log: &Path, accepted_prefixes: &[&str]) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let accepted = accepted_prefixes
+        .iter()
+        .map(|prefix| format!("  \"{prefix}\"*) exit 0 ;;\n"))
+        .collect::<String>();
+    let script = format!(
+        "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n{accepted}esac\nexit 1\n",
+        log.display()
+    );
+    let path = dir.join(name);
+    fs::write(&path, script).expect("write fake container tool");
+    let mut perms = fs::metadata(&path)
+        .expect("fake tool metadata")
+        .permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&path, perms).expect("chmod fake tool");
+}
+
+/// A docker CLI without the compose plugin but with a standalone
+/// `docker-compose` next to it (Colima and Homebrew setups) must work.
+#[cfg(unix)]
+#[test]
+fn devcluster_uses_standalone_docker_compose_without_the_compose_plugin() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let docker_log = tmp.path().join("docker.log");
+    let compose_log = tmp.path().join("docker-compose.log");
+    // `docker compose version` fails: this docker has no compose plugin.
+    write_fake_container_tool(tmp.path(), "docker", &docker_log, &[]);
+    write_fake_container_tool(
+        tmp.path(),
+        "docker-compose",
+        &compose_log,
+        &["version", "-f "],
+    );
+    let old_path = std::env::var_os("PATH").unwrap_or_default();
+    let path = format!("{}:{}", tmp.path().display(), old_path.to_string_lossy());
+
+    let output = Command::new("bash")
+        .arg(repo_root().join("scripts/devcluster.sh"))
+        .arg("down")
+        .env("PATH", path)
+        .env_remove("DEVCLUSTER_ENGINE")
+        .output()
+        .expect("run devcluster down");
+
+    assert!(
+        output.status.success(),
+        "devcluster down failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let docker_calls = fs::read_to_string(&docker_log).expect("docker log");
+    assert!(
+        docker_calls.contains("compose version"),
+        "the compose plugin should be probed first:\n{docker_calls}"
+    );
+    let compose_calls = fs::read_to_string(&compose_log).expect("docker-compose log");
+    assert!(
+        compose_calls.lines().any(|call| call.starts_with("-f ")
+            && call.ends_with("dev-cluster/compose.yaml down --volumes --remove-orphans")),
+        "the cluster should be driven through standalone docker-compose, and `down` should remove its volumes:\n{compose_calls}"
+    );
+}
+
+/// `exec` reaches the login node as the cluster user by default, and a compute
+/// node or the root account on request. Run with /bin/bash on purpose: on macOS
+/// that is bash 3.2, which aborts under `set -u` on constructs newer versions
+/// accept, such as expanding an empty array.
+#[cfg(unix)]
+#[test]
+fn devcluster_exec_targets_the_selected_cluster_node() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let docker_log = tmp.path().join("docker.log");
+    write_fake_container_tool(
+        tmp.path(),
+        "docker",
+        &docker_log,
+        &["compose version", "exec "],
+    );
+    let old_path = std::env::var_os("PATH").unwrap_or_default();
+    let path = format!("{}:{}", tmp.path().display(), old_path.to_string_lossy());
+    let run = |args: &[&str]| {
+        Command::new("/bin/bash")
+            .arg(repo_root().join("scripts/devcluster.sh"))
+            .arg("exec")
+            .args(args)
+            .env("PATH", &path)
+            .env_remove("DEVCLUSTER_ENGINE")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run devcluster exec")
+    };
+
+    // Commands run as the cluster user unless --root asks for the administrator.
+    let as_user = "exec --user researcher --env USER=researcher --env LOGNAME=researcher";
+    for (args, expected_call) in [
+        (
+            &["hostname"][..],
+            format!("{as_user} hpc-compose-devcluster hostname"),
+        ),
+        (
+            &["--node", "login", "hostname"][..],
+            format!("{as_user} hpc-compose-devcluster hostname"),
+        ),
+        (
+            &["--node", "node2", "hostname"][..],
+            format!("{as_user} hpc-compose-devcluster-node2 hostname"),
+        ),
+        (
+            &["--root", "--node", "node1", "hostname"][..],
+            "exec --user root hpc-compose-devcluster-node1 hostname".to_string(),
+        ),
+        (
+            &["--node", "node1", "--root", "hostname"][..],
+            "exec --user root hpc-compose-devcluster-node1 hostname".to_string(),
+        ),
+    ] {
+        let output = run(args);
+        assert!(
+            output.status.success(),
+            "devcluster exec {args:?} failed\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let calls = fs::read_to_string(&docker_log).expect("docker log");
+        assert_eq!(
+            calls.lines().last(),
+            Some(expected_call.as_str()),
+            "devcluster exec {args:?} reached the wrong container or user:\n{calls}"
+        );
+    }
+
+    let output = run(&["--node", "node9", "hostname"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("unknown node 'node9'"),
+        "an unknown node should be rejected with a clear message"
+    );
+
+    let output = run(&["--user", "root", "hostname"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("unknown exec option '--user'"),
+        "an unknown option should be rejected, not passed to the engine"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn devcluster_engine_override_selects_podman_and_rejects_unknown_engines() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let docker_log = tmp.path().join("docker.log");
+    let podman_log = tmp.path().join("podman.log");
+    // A working docker is present, so only the override can select podman.
+    write_fake_container_tool(
+        tmp.path(),
+        "docker",
+        &docker_log,
+        &["compose version", "exec "],
+    );
+    write_fake_container_tool(
+        tmp.path(),
+        "podman",
+        &podman_log,
+        &["compose version", "exec "],
+    );
+    let old_path = std::env::var_os("PATH").unwrap_or_default();
+    let path = format!("{}:{}", tmp.path().display(), old_path.to_string_lossy());
+    let run = |engine: &str| {
+        Command::new("bash")
+            .arg(repo_root().join("scripts/devcluster.sh"))
+            .args(["exec", "hpc-compose", "--version"])
+            .env("PATH", &path)
+            .env("DEVCLUSTER_ENGINE", engine)
+            .output()
+            .expect("run devcluster exec")
+    };
+
+    let output = run("podman");
+    assert!(
+        output.status.success(),
+        "devcluster exec through podman failed\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let podman_calls = fs::read_to_string(&podman_log).expect("podman log");
+    assert!(
+        podman_calls.contains("hpc-compose-devcluster hpc-compose --version"),
+        "exec should go through podman:\n{podman_calls}"
+    );
+    assert!(
+        !docker_log.exists(),
+        "docker must not be probed when podman is requested"
+    );
+
+    let output = run("containerd");
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("DEVCLUSTER_ENGINE must be"),
+        "an unknown engine should be rejected with a clear message"
     );
 }
 

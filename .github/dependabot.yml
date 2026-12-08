@@ -9,3 +9,10 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+
+  # The dev-cluster image pins its base images by digest; without this entry
+  # they only move by hand.
+  - package-ecosystem: "docker"
+    directory: "/dev-cluster"
+    schedule:
+      interval: "weekly"

@@ -29,6 +29,10 @@ env:
   CARGO_DENY_VERSION: "0.19.9"
   CARGO_LLVM_COV_VERSION: "0.8.7"
   CARGO_NEXTEST_VERSION: "0.9.152"
+  # The distribution package lags upstream and reports different findings than
+  # a current local install, so CI pins the release it lints with.
+  SHELLCHECK_VERSION: "0.12.0"
+  SHELLCHECK_SHA256: "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754"
 
 jobs:
   workflow-lint:
@@ -120,7 +124,7 @@ jobs:
           set -euo pipefail
           shopt -s globstar nullglob
           lychee --no-progress \
-            --include-fragments=anchor-only \
+            --include-fragments \
             --fallback-extensions md \
             --exclude '^https://github\.com/NicolasSchuler/hpc-compose/edit/main/' \
             --exclude '^https://nicolasschuler\.github\.io/hpc-compose/(raw/|llms-ctx(-full)?\.txt$|agent-command-policy(-v[0-9.]+)?\.json$|schema/)' \
@@ -261,15 +265,19 @@ jobs:
           cache-bin: false
 
       - name: Install shellcheck
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y shellcheck
+          set -euo pipefail
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" -o /tmp/shellcheck.tar.xz
+          echo "${SHELLCHECK_SHA256}  /tmp/shellcheck.tar.xz" | sha256sum --check --strict
+          tar -xJf /tmp/shellcheck.tar.xz -C /tmp
+          echo "/tmp/shellcheck-v${SHELLCHECK_VERSION}" >> "$GITHUB_PATH"
 
       - name: Run shellcheck
         shell: bash
         run: |
           set -euo pipefail
-          shellcheck install.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh dev-cluster/otp-sim.sh
+          shellcheck install.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_engine.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh scripts/test_linux.sh dev-cluster/entrypoint.sh dev-cluster/otp-sim.sh dev-cluster/simgpu/nvidia-smi
 
           cargo build --locked --bin hpc-compose
           tmpdir="$(mktemp -d)"
@@ -661,63 +669,7 @@ jobs:
 
   dev-cluster-e2e:
     name: Dev Cluster E2E
-    runs-on: ubuntu-24.04
     # Independent of the fast lint/unit lanes (no `needs:`), so it runs in
-    # parallel and never gates them. Exercises the real up -> sbatch -> slurmd ->
-    # sacct path against a single-node Slurm cluster in a privileged container —
-    # the ~39% of the code the unit suite mocks out. Covers BOTH operator modes:
-    # running hpc-compose inside the node (UC1) and submitting to it over
-    # ssh/rsync from the host as a login-node stand-in (UC2, `up --remote`).
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5
-
-      - name: Build dev-cluster image (cached cargo build layer)
-        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf
-        with:
-          context: .
-          file: dev-cluster/Dockerfile
-          # Must match compose.yaml's image: so the harness reuses it via
-          # DEVCLUSTER_SKIP_BUILD instead of recompiling on the default builder.
-          tags: hpc-compose-devcluster:latest
-          load: true
-          # Cache the multi-minute cargo build layer across runs.
-          cache-from: type=gha,scope=dev-cluster
-          cache-to: type=gha,mode=max,scope=dev-cluster
-
-      - name: Run dev-cluster end-to-end suite (UC1, in-container)
-        # Leaves the cluster up so the suites below reuse it (no reboot).
-        run: DEVCLUSTER_SKIP_BUILD=1 scripts/devcluster_e2e.sh
-
-      - name: Run dev-cluster remote-submit end-to-end suite (UC2, over SSH)
-        # Drives `up --remote` from the host against the same node as a login-node
-        # stand-in; the harness pulls the image's Linux binary for the host side.
-        run: DEVCLUSTER_SKIP_BUILD=1 scripts/devcluster_remote_e2e.sh
-
-      - name: Run dev-cluster one-OTP ControlMaster suite (UC3, over SSH)
-        # Flips the stand-in into an OTP/2FA-requiring sshd and proves a
-        # multi-command laptop session authenticates exactly once via SSH
-        # ControlMaster multiplexing. Runs last (it toggles sshd, restoring it on
-        # exit). Teardown is the always() step below so a failure in any earlier
-        # UC step can't leak the privileged cluster container.
-        run: DEVCLUSTER_SKIP_BUILD=1 scripts/devcluster_otp_e2e.sh
-
-      - name: Collect redacted dev-cluster failure evidence
-        if: failure()
-        run: scripts/devcluster_collect_evidence.sh .tmp/devcluster-failure-evidence
-
-      - name: Upload dev-cluster failure evidence
-        if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: devcluster-failure-evidence-${{ github.run_attempt }}
-          path: .tmp/devcluster-failure-evidence
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Tear down the dev cluster
-        if: always()
-        run: scripts/devcluster.sh down || true
+    # parallel and never gates them. The steps live in a reusable workflow so
+    # the release workflow runs the same suites on the tagged commit.
+    uses: ./.github/workflows/dev-cluster.yml
