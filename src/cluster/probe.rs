@@ -66,33 +66,13 @@ fn collect_partitions(
     binaries: &ResolvedBinaries,
     diagnostics: &mut Report,
 ) -> Vec<PartitionProfile> {
-    let mut partitions = Vec::new();
-    if let Some(raw) = run_capture(
+    let mut partitions = run_capture(
         &binaries.sinfo.value,
         &["-h", "-o", "%P|%a|%l|%D|%c|%G|%f"],
         diagnostics,
-    ) {
-        for line in raw.lines() {
-            let fields = line.split('|').collect::<Vec<_>>();
-            if fields.len() != 7 {
-                continue;
-            }
-            let name = fields[0].trim_end_matches('*').trim().to_string();
-            if name.is_empty() {
-                continue;
-            }
-            partitions.push(PartitionProfile {
-                name,
-                state: non_empty(fields[1]),
-                max_time: non_empty(fields[2]).filter(|value| value != "infinite"),
-                nodes: fields[3].trim().parse::<u32>().ok(),
-                cpus_per_node: fields[4].trim().parse::<u32>().ok(),
-                gres: non_empty(fields[5]).filter(|value| value != "(null)" && value != "N/A"),
-                features: split_features(fields[6]),
-                ..PartitionProfile::default()
-            });
-        }
-    }
+    )
+    .map(|raw| parse_sinfo_partitions(&raw))
+    .unwrap_or_default();
     if let Some(raw) = run_capture(
         &binaries.scontrol.value,
         &["show", "partition", "-o"],
@@ -101,8 +81,78 @@ fn collect_partitions(
         merge_scontrol_partitions(&mut partitions, &raw);
     }
     partitions.sort_by(|left, right| left.name.cmp(&right.name));
-    partitions.dedup_by(|left, right| left.name == right.name);
     partitions
+}
+
+/// Parses `sinfo -h -o "%P|%a|%l|%D|%c|%G|%f"` into one profile per partition.
+///
+/// sinfo prints one line per group of identical nodes, so a partition whose
+/// nodes differ in CPU count, GRES, or features spans several lines. Those
+/// lines are folded together instead of keeping only the first group.
+pub(super) fn parse_sinfo_partitions(raw: &str) -> Vec<PartitionProfile> {
+    let mut partitions: Vec<PartitionProfile> = Vec::new();
+    for line in raw.lines() {
+        let fields = line.split('|').collect::<Vec<_>>();
+        if fields.len() != 7 {
+            continue;
+        }
+        let name = fields[0].trim_end_matches('*').trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let node_group = PartitionProfile {
+            name,
+            state: non_empty(fields[1]),
+            max_time: non_empty(fields[2]).filter(|value| value != "infinite"),
+            nodes: fields[3].trim().parse::<u32>().ok(),
+            cpus_per_node: fields[4].trim().trim_end_matches('+').parse::<u32>().ok(),
+            gres: non_empty(fields[5]).filter(|value| value != "(null)" && value != "N/A"),
+            features: split_features(fields[6]),
+            ..PartitionProfile::default()
+        };
+        match partitions
+            .iter_mut()
+            .find(|partition| partition.name == node_group.name)
+        {
+            Some(partition) => merge_node_group(partition, node_group),
+            None => partitions.push(node_group),
+        }
+    }
+    partitions
+}
+
+/// Folds a further node group of the same partition into its profile: node
+/// counts add up, GRES entries and features are united, and `cpus_per_node`
+/// becomes that of the smallest node, which every node of the partition offers.
+fn merge_node_group(partition: &mut PartitionProfile, node_group: PartitionProfile) {
+    partition.state = partition.state.take().or(node_group.state);
+    partition.max_time = partition.max_time.take().or(node_group.max_time);
+    partition.nodes = match (partition.nodes, node_group.nodes) {
+        (Some(known), Some(more)) => Some(known + more),
+        (known, more) => known.or(more),
+    };
+    partition.cpus_per_node = match (partition.cpus_per_node, node_group.cpus_per_node) {
+        (Some(known), Some(other)) => Some(known.min(other)),
+        (known, other) => known.or(other),
+    };
+    if let Some(gres) = node_group.gres {
+        let mut entries = partition
+            .gres
+            .as_deref()
+            .map(split_gres_csv)
+            .unwrap_or_default();
+        for entry in split_gres_csv(&gres) {
+            if !entries.contains(&entry) {
+                entries.push(entry);
+            }
+        }
+        partition.gres = Some(entries.join(","));
+    }
+    for feature in node_group.features {
+        if !partition.features.contains(&feature) {
+            partition.features.push(feature);
+        }
+    }
 }
 
 pub(super) fn merge_scontrol_partitions(partitions: &mut Vec<PartitionProfile>, raw: &str) {
@@ -143,10 +193,7 @@ pub(super) fn merge_scontrol_partitions(partitions: &mut Vec<PartitionProfile>, 
                 .filter(|value| value != "NONE");
         }
         if partition.gres.is_none() {
-            partition.gres = attrs
-                .get("TRES")
-                .or_else(|| attrs.get("Gres"))
-                .map(|value| (*value).to_string());
+            partition.gres = extract_scontrol_gres(&attrs);
         }
         if partition.qos.is_empty()
             && let Some(qos) = attrs.get("AllowQos").or_else(|| attrs.get("QoS"))
@@ -157,6 +204,92 @@ pub(super) fn merge_scontrol_partitions(partitions: &mut Vec<PartitionProfile>, 
             partition.default_qos = attrs.get("DefaultQOS").map(|value| (*value).to_string());
         }
     }
+}
+
+/// Splits a comma-separated Slurm GRES list without breaking socket lists
+/// like `gpu:a100:2(S:0,2)`.
+fn split_gres_csv(raw: &str) -> Vec<String> {
+    let mut entries = Vec::new();
+    let mut current = String::new();
+    let mut paren_depth: usize = 0;
+    for ch in raw.chars() {
+        match ch {
+            '(' => {
+                paren_depth += 1;
+                current.push(ch);
+            }
+            ')' => {
+                paren_depth = paren_depth.saturating_sub(1);
+                current.push(ch);
+            }
+            ',' if paren_depth == 0 => {
+                let trimmed = current.trim();
+                if !trimmed.is_empty() {
+                    entries.push(trimmed.to_string());
+                }
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    let trimmed = current.trim();
+    if !trimmed.is_empty() {
+        entries.push(trimmed.to_string());
+    }
+    entries
+}
+
+fn extract_scontrol_gres(attrs: &BTreeMap<&str, &str>) -> Option<String> {
+    if let Some(gres) = attrs
+        .get("Gres")
+        .copied()
+        .and_then(non_empty)
+        .filter(|value| !matches!(value.as_str(), "(null)" | "N/A" | "NONE"))
+    {
+        return Some(gres);
+    }
+    let tres = attrs.get("TRES").copied().and_then(non_empty)?;
+    let mut entries = Vec::new();
+    for entry in split_gres_csv(&tres) {
+        if let Some(normalized) = normalize_tres_gres_entry(&entry)
+            && !entries.contains(&normalized)
+        {
+            entries.push(normalized);
+        }
+    }
+    (!entries.is_empty()).then(|| entries.join(","))
+}
+
+/// Converts a Slurm `TRES` GRES entry (e.g. `gres/gpu=2`, `gres/gpu:a100=4`, or
+/// already-normalized `gpu:a100:4`) into standard GRES notation (`gpu:2`,
+/// `gpu:a100:4`) so `partition_supports_gpu` and `collect_gpu_models` parse it.
+fn normalize_tres_gres_entry(entry: &str) -> Option<String> {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let stripped = trimmed
+        .strip_prefix("gres/")
+        .or_else(|| trimmed.strip_prefix("GRES/"));
+    if let Some(rest) = stripped {
+        let normalized = match rest.rsplit_once('=') {
+            Some((name, count)) if !name.is_empty() && !count.is_empty() => {
+                format!("{name}:{count}")
+            }
+            _ => rest.to_string(),
+        };
+        return (!normalized.is_empty()).then_some(normalized);
+    }
+    if gres_requests_gpu(trimmed) {
+        let normalized = match trimmed.rsplit_once('=') {
+            Some((name, count)) if !name.is_empty() && !count.is_empty() => {
+                format!("{name}:{count}")
+            }
+            _ => trimmed.to_string(),
+        };
+        return Some(normalized);
+    }
+    None
 }
 
 pub(super) fn run_capture(bin: &str, args: &[&str], diagnostics: &mut Report) -> Option<String> {

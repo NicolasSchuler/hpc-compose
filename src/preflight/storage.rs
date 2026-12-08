@@ -3,7 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::options::Options;
-use super::shared_fs_probe::{FsProbeReporter, run_shared_fs_probe, shared_fs_probe_targets};
+use super::shared_fs_probe::{
+    FsProbeReporter, SharedFsProbeSlurmArgs, run_shared_fs_probe, shared_fs_probe_targets,
+};
 use super::tools::check_binary;
 use crate::diagnostics::{Item, Level, Report};
 use crate::domain::{MountParts, split_mount_parts};
@@ -252,6 +254,12 @@ pub(super) fn check_shared_fs_probes(
         return;
     }
 
+    let slurm_args = SharedFsProbeSlurmArgs {
+        partition: plan.slurm.partition.as_deref(),
+        account: plan.slurm.account.as_deref(),
+        qos: plan.slurm.qos.as_deref(),
+        reservation: plan.slurm.reservation.as_deref(),
+    };
     let total = targets.len();
     for (index, target) in targets.into_iter().enumerate() {
         // After Ctrl-C the running probe was cancelled; skip the rest.
@@ -264,6 +272,7 @@ pub(super) fn check_shared_fs_probes(
             &options.sbatch_bin,
             &options.scancel_bin,
             options.fs_probe_timeout,
+            &slurm_args,
             reporter,
         ) {
             Ok(outcome) => {

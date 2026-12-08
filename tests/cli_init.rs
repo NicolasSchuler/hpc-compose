@@ -353,6 +353,9 @@ export SLURM_PROCID=0
 export SLURM_LOCALID=0
 export SLURM_NODEID=0
 PATH="$(dirname "$0"):/usr/bin:/bin"
+if [[ "${1:-}" == "/bin/sh" && "${2:-}" == "-lc" ]]; then
+  set -- /bin/sh -c "${@:3}"
+fi
 if [[ -n "$output_path" ]]; then
   mkdir -p "$(dirname "$output_path")"
   "$@" >> "$output_path" 2>&1
@@ -476,6 +479,9 @@ done
 export SLURM_NTASKS=2
 export SLURM_PROCID=0
 PATH="$(dirname "$0"):/usr/bin:/bin"
+if [[ "${1:-}" == "/bin/sh" && "${2:-}" == "-lc" ]]; then
+  set -- /bin/sh -c "${@:3}"
+fi
 if [[ -n "$output_path" ]]; then
   mkdir -p "$(dirname "$output_path")"
   "$@" >> "$output_path" 2>&1

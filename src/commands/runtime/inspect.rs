@@ -78,24 +78,39 @@ pub(crate) fn status(
     }
     match output::resolve_output_format(format) {
         OutputFormat::Text => {
-            let command_context =
-                output::command_context_args(&context, &snapshot.record.compose_file);
-            output::print_status_snapshot(&snapshot, Some(&command_context))
+            let live_command_context = archive_root
+                .is_none()
+                .then(|| output::command_context_args(&context, &snapshot.record.compose_file));
+            let diagnosis_context = match archive_root.as_deref() {
+                Some(archive) => output::DiagnosisContext::Archive(archive),
+                None => {
+                    output::DiagnosisContext::Live(live_command_context.as_deref().unwrap_or(""))
+                }
+            };
+            output::print_status_snapshot(&snapshot, Some(diagnosis_context))
                 .context("failed to write status output")?;
             if quiet {
                 return Ok(());
             }
             let job_id = snapshot.record.job_id.as_str();
-            let export_dir_configured = snapshot
-                .record
-                .artifact_export_dir
-                .as_deref()
-                .is_some_and(|export_dir| !export_dir.trim().is_empty());
-            output::print_next_steps(&output::inspect_next_commands(
-                (!job_id.is_empty()).then_some(job_id),
-                export_dir_configured,
-                &output::command_context_args(&context, &snapshot.record.compose_file),
-            ));
+            let job_id_opt = (!job_id.is_empty()).then_some(job_id);
+            if let Some(archive_root) = archive_root.as_deref() {
+                output::print_next_steps(&output::archive_inspect_next_commands(
+                    job_id_opt,
+                    archive_root,
+                ));
+            } else {
+                let export_dir_configured = snapshot
+                    .record
+                    .artifact_export_dir
+                    .as_deref()
+                    .is_some_and(|export_dir| !export_dir.trim().is_empty());
+                output::print_next_steps(&output::inspect_next_commands(
+                    job_id_opt,
+                    export_dir_configured,
+                    live_command_context.as_deref().unwrap_or(""),
+                ));
+            }
         }
         OutputFormat::Json => {
             println!(
@@ -462,9 +477,16 @@ pub(crate) fn ps(
     };
     match output::resolve_output_format(format) {
         OutputFormat::Text => {
-            let command_context =
-                output::command_context_args(&context, &snapshot.record.compose_file);
-            output::print_ps_snapshot(&snapshot, verbose, Some(&command_context))
+            let live_command_context = archive_root
+                .is_none()
+                .then(|| output::command_context_args(&context, &snapshot.record.compose_file));
+            let diagnosis_context = match archive_root.as_deref() {
+                Some(archive) => output::DiagnosisContext::Archive(archive),
+                None => {
+                    output::DiagnosisContext::Live(live_command_context.as_deref().unwrap_or(""))
+                }
+            };
+            output::print_ps_snapshot(&snapshot, verbose, Some(diagnosis_context))
                 .context("failed to write ps output")?;
         }
         OutputFormat::Json => {

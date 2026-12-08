@@ -13,8 +13,8 @@ use super::model::{CLUSTER_PROFILE_SCHEMA_VERSION, ClusterValidationWarning, Par
 use super::probe::{
     binary_available, collect_gpu_models, collect_qos, compatible_mpi_types_for_implementation,
     infer_mpi_implementation_from_path, is_slurm_command_version, merge_scontrol_partitions,
-    mpi_installation_name, non_empty, normalize_slurm_version, pmi_library_search_dirs,
-    run_capture, split_csv, split_features,
+    mpi_installation_name, non_empty, normalize_slurm_version, parse_sinfo_partitions,
+    pmi_library_search_dirs, run_capture, split_csv, split_features,
 };
 use super::*;
 use crate::context::ResolvedBinaries;
@@ -713,6 +713,52 @@ fn constraint_token_and_gpu_helpers() {
     assert!(!gres_requests_gpu("mygpu:8"));
 }
 
+/// sinfo prints one line per group of identical nodes. This is the output of
+/// the local dev cluster, where `compose` and `scavenger` span a plain node
+/// and a node with simulated GPUs.
+#[test]
+fn sinfo_partitions_fold_the_node_groups_of_a_mixed_partition() {
+    let raw = "compose*|up|1:00:00|1|4|(null)|cpu\n\
+               compose*|up|1:00:00|1|4|gpu:simgpu:2|cpu,simgpu\n\
+               short|up|5:00|1|4|(null)|cpu\n\
+               gpu|up|1:00:00|1|4|gpu:simgpu:2|cpu,simgpu\n\
+               scavenger|up|1:00:00|1|8|gpu:simgpu:2|cpu,simgpu\n\
+               scavenger|up|1:00:00|1|4|(null)|cpu\n\
+               not a partition line\n";
+    let partitions = parse_sinfo_partitions(raw);
+
+    let names = partitions
+        .iter()
+        .map(|partition| partition.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["compose", "short", "gpu", "scavenger"]);
+
+    let compose = &partitions[0];
+    assert_eq!(compose.state.as_deref(), Some("up"));
+    assert_eq!(compose.max_time.as_deref(), Some("1:00:00"));
+    assert_eq!(compose.nodes, Some(2), "both node groups count");
+    assert_eq!(compose.cpus_per_node, Some(4));
+    assert_eq!(
+        compose.gres.as_deref(),
+        Some("gpu:simgpu:2"),
+        "the GPUs of the second node group must not be lost"
+    );
+    assert_eq!(compose.features, ["cpu", "simgpu"]);
+    assert!(partition_supports_gpu(compose));
+
+    let short = &partitions[1];
+    assert_eq!(short.nodes, Some(1));
+    assert_eq!(short.gres, None);
+    assert_eq!(short.features, ["cpu"]);
+
+    // Whatever the order of the groups: the smallest node, and each feature once.
+    let scavenger = &partitions[3];
+    assert_eq!(scavenger.nodes, Some(2));
+    assert_eq!(scavenger.cpus_per_node, Some(4));
+    assert_eq!(scavenger.gres.as_deref(), Some("gpu:simgpu:2"));
+    assert_eq!(scavenger.features, ["cpu", "simgpu"]);
+}
+
 #[test]
 fn merge_scontrol_partitions_creates_and_fills_without_clobbering() {
     let mut partitions = vec![PartitionProfile {
@@ -720,18 +766,41 @@ fn merge_scontrol_partitions_creates_and_fills_without_clobbering() {
         state: Some("UP".into()),
         ..PartitionProfile::default()
     }];
-    let raw = "PartitionName=gpu State=DOWN MaxTime=1-00:00:00 TRES=gpu:a100:4 AllowQos=normal,debug DefaultQOS=normal\n\
-               PartitionName=cpu State=UP MaxTime=UNLIMITED DefaultTime=NONE\n\
+    let raw = "PartitionName=gpu State=DOWN MaxTime=1-00:00:00 TRES=cpu=128,mem=256G,gres/gpu:a100=4 AllowQos=normal,debug DefaultQOS=normal\n\
+               PartitionName=gpu_generic State=UP TRES=cpu=64,gres/gpu=2\n\
+               PartitionName=cpu State=UP MaxTime=UNLIMITED DefaultTime=NONE TRES=cpu=4,mem=2G,node=1,billing=4\n\
                NotAPartitionLine here\n";
     merge_scontrol_partitions(&mut partitions, raw);
 
-    assert_eq!(partitions.len(), 2);
+    assert_eq!(partitions.len(), 3);
     let gpu = &partitions[0];
     // Existing state is preserved (None-guarded), new attributes are filled.
     assert_eq!(gpu.state.as_deref(), Some("UP"));
     assert_eq!(gpu.max_time.as_deref(), Some("1-00:00:00"));
     assert_eq!(gpu.gres.as_deref(), Some("gpu:a100:4"));
+    assert!(partition_supports_gpu(gpu));
+    assert_eq!(collect_gpu_models(&partitions), vec!["a100".to_string()]);
     assert_eq!(gpu.qos, vec!["normal".to_string(), "debug".into()]);
+    // Generic TRES `gres/gpu=2` normalizes to `gpu:2` and supports GPU requests.
+    assert_eq!(partitions[1].name, "gpu_generic");
+    assert_eq!(partitions[1].gres.as_deref(), Some("gpu:2"));
+    assert!(partition_supports_gpu(&partitions[1]));
+    // CPU-only TRES summary must not be stored in gres.
+    assert_eq!(partitions[2].name, "cpu");
+    assert_eq!(partitions[2].gres, None);
+
+    // Heterogeneous `sinfo` CPU count (`4+`) and socket-affinity GRES (`(S:0,2)`) merge cleanly.
+    let sinfo = "\
+mix|up|1:00:00|2|4+|gpu:a100:2(S:0,2)|a100\n\
+mix|up|1:00:00|1|16|gpu:h100:2(S:0,2)|h100\n";
+    let merged = parse_sinfo_partitions(sinfo);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].nodes, Some(3));
+    assert_eq!(merged[0].cpus_per_node, Some(4));
+    assert_eq!(
+        merged[0].gres.as_deref(),
+        Some("gpu:a100:2(S:0,2),gpu:h100:2(S:0,2)")
+    );
     assert_eq!(gpu.default_qos.as_deref(), Some("normal"));
 
     let cpu = &partitions[1];

@@ -185,7 +185,8 @@ pub(crate) fn debug(
         status_snapshot.scheduler.attributed_state(),
         &status_snapshot.services,
         status_snapshot.queue_diagnostics.as_ref(),
-    );
+    )
+    .map(|d| d.with_job_id(&status_snapshot.record.job_id));
     let (next_command, recommendation) = debug_guidance(
         &command_context,
         &status_snapshot,

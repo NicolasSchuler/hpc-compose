@@ -45,6 +45,19 @@ impl RunDiagnosis {
             next_step,
         }
     }
+
+    /// Replaces the `<job-id>` placeholder in `fix` with the concrete job ID
+    /// when one is known.
+    pub(crate) fn with_job_id(mut self, job_id: &str) -> Self {
+        let trimmed = job_id.trim();
+        if !trimmed.is_empty() && self.fix.contains("<job-id>") {
+            self.fix = self.fix.replace(
+                "<job-id>",
+                &crate::shell_quote::quote_if_needed_for_display(trimmed),
+            );
+        }
+        self
+    }
 }
 
 /// Diagnoses a run from its Slurm state, the exit code of its failing service

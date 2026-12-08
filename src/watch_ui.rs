@@ -5301,21 +5301,7 @@ fn request_service_restart(record: &SubmissionRecord, service: &str) -> Result<P
 }
 
 fn service_matches_failure(service: &PsServiceRow) -> bool {
-    if matches!(
-        service.stop_reason.as_deref(),
-        Some("completed_trigger" | "graceful_stop")
-    ) && service.status.as_deref() != Some("failed")
-    {
-        return false;
-    }
-    service.status.as_deref() == Some("failed")
-        || service.last_exit_code.is_some_and(|code| code != 0)
-        || service.completed_successfully == Some(false)
-            && service
-                .status
-                .as_deref()
-                .is_some_and(|status| status == "exited")
-            && service.last_exit_code != Some(0)
+    crate::output::service_row_is_failed(service)
 }
 
 fn first_failed_service_name(services: &[PsServiceRow]) -> Option<&str> {

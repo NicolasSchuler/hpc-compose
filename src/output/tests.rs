@@ -449,7 +449,7 @@ fn run_diagnosis_names_who_cancelled_the_job_from_the_attributed_state() {
         &[],
         None,
         "777",
-        " -f compose.yaml",
+        DiagnosisContext::Live(" -f compose.yaml"),
     )
     .expect("diagnosis section");
     let text = String::from_utf8(out).expect("utf8");
@@ -527,6 +527,36 @@ fn finish_watch_requires_a_terminal_scheduler_result() {
     .expect_err("unknown watch should fail");
     assert!(err.to_string().contains("could not be tracked"));
     assert!(err.to_string().contains("scheduler tools were unavailable"));
+}
+
+#[test]
+fn failed_service_hint_skips_services_stopped_on_purpose() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache = safe_cache_dir();
+    let compose = write_valid_compose(tmpdir.path(), cache.path());
+    let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("runtime plan");
+    let record = submission_record(tmpdir.path(), &plan, "12345");
+    let state_path = hpc_compose::job::state_path_for_record(&record);
+    fs::create_dir_all(state_path.parent().expect("state dir")).expect("state dir");
+
+    // A companion stopped after a `complete_on` trigger exits 143 from SIGTERM.
+    fs::write(
+        &state_path,
+        r#"{"services":[{"service_name":"server","last_exit_code":143,"stop_reason":"completed_trigger"},{"service_name":"client","last_exit_code":0,"stop_reason":null}]}"#,
+    )
+    .expect("state");
+    assert_eq!(failed_service_hint(&record), None);
+
+    // The same exit code without a stop reason is a real failure.
+    fs::write(
+        &state_path,
+        r#"{"services":[{"service_name":"server","last_exit_code":143,"stop_reason":null},{"service_name":"client","last_exit_code":0}]}"#,
+    )
+    .expect("state");
+    assert_eq!(
+        failed_service_hint(&record),
+        Some(("server".to_string(), Some(143)))
+    );
 }
 
 #[test]
@@ -1877,7 +1907,8 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
         StatsOutputFormat::Json
     );
 
-    print_status_snapshot(&status, Some(" -f compose.yaml")).expect("print status snapshot");
+    print_status_snapshot(&status, Some(DiagnosisContext::Live(" -f compose.yaml")))
+        .expect("print status snapshot");
     print_stats_snapshot(&stats).expect("print stats snapshot");
     print_artifact_export_report(&artifact_report).expect("print artifact export report");
     print_plan_inspect_verbose_with_profile(&plan, &runtime, None).expect("print verbose inspect");
@@ -2747,6 +2778,138 @@ fn inspect_next_commands_omit_status_and_parameterize_job_id() {
             .all(|c| !c.starts_with("hpc-compose artifacts") && !c.starts_with("hpc-compose pull")),
         "artifacts hint must be gated on a configured export_dir"
     );
+}
+
+#[test]
+fn archive_inspect_next_commands_omit_live_and_mutating_hints() {
+    let cmds = archive_inspect_next_commands(Some("777"), Path::new("/tmp/my archive"));
+    assert!(
+        cmds.iter()
+            .all(|c| !c.contains("--follow") && !c.starts_with("hpc-compose down")),
+        "archive hints must never suggest live follow or mutating down: {cmds:?}"
+    );
+    assert!(
+        cmds.contains(
+            &"hpc-compose logs --archive-root '/tmp/my archive' --job-id 777".to_string()
+        )
+    );
+    assert!(cmds.contains(
+        &"hpc-compose stats --archive-root '/tmp/my archive' --job-id 777 --summary".to_string()
+    ));
+    assert!(
+        cmds.contains(&"hpc-compose ps --archive-root '/tmp/my archive' --job-id 777".to_string())
+    );
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let plan = RuntimePlan {
+        name: "demo".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: crate::spec::RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: Vec::new(),
+    };
+    let record = submission_record(tmpdir.path(), &plan, "12345");
+    let mut failed_status = StatusSnapshot {
+        record: record.clone(),
+        scheduler: SchedulerStatus {
+            state: "FAILED".into(),
+            source: SchedulerSource::Sacct,
+            terminal: true,
+            failed: true,
+            detail: None,
+        },
+        queue_diagnostics: None,
+        log_dir: PathBuf::from("/tmp/logs"),
+        batch_log: BatchLogStatus {
+            path: PathBuf::from("/tmp/slurm-12345.out"),
+            present: true,
+            updated_at: None,
+            updated_age_seconds: None,
+        },
+        services: Vec::new(),
+        array: None,
+        telemetry_coverage: Vec::new(),
+        watchdog: None,
+        verification: None,
+        attempt: None,
+        is_resume: None,
+        resume_dir: None,
+    };
+    let mut failed_service = sample_service_status(PathBuf::from("/tmp/logs/app.log"));
+    failed_service.service_name = "app".into();
+    failed_service.status = Some("failed".into());
+    failed_service.last_exit_code = Some(127);
+    failed_status.services.push(failed_service.clone());
+
+    let mut out = Vec::new();
+    write_status_snapshot(
+        &mut out,
+        &StyleContext::plain(),
+        &failed_status,
+        Some(DiagnosisContext::Archive(Path::new("/tmp/bundle"))),
+    )
+    .expect("archived status");
+    let text = String::from_utf8(out).expect("utf8");
+    assert!(text.contains("likely cause"), "{text}");
+    assert!(
+        text.contains("hpc-compose logs --archive-root /tmp/bundle --job-id 12345 --service app"),
+        "{text}"
+    );
+    assert!(!text.contains("--follow"), "{text}");
+
+    let node_fail_ps = PsSnapshot {
+        record,
+        scheduler: SchedulerStatus {
+            state: "NODE_FAIL".into(),
+            source: SchedulerSource::Sacct,
+            terminal: true,
+            failed: true,
+            detail: None,
+        },
+        queue_diagnostics: None,
+        log_dir: PathBuf::from("/tmp/logs"),
+        services: vec![failed_service],
+        attempt: None,
+        is_resume: None,
+        resume_dir: None,
+    };
+    let mut ps_out = Vec::new();
+    write_ps_snapshot(
+        &mut ps_out,
+        &StyleContext::plain(),
+        &node_fail_ps,
+        false,
+        Some(DiagnosisContext::Archive(Path::new("/tmp/bundle"))),
+    )
+    .expect("archived ps");
+    let ps_text = String::from_utf8(ps_out).expect("utf8");
+    assert!(ps_text.contains("likely cause"), "{ps_text}");
+    assert!(!ps_text.contains("next:"), "{ps_text}");
+}
+
+#[test]
+fn service_row_is_failed_ignores_cleanup_stop_reason_and_diagnosis_substitutes_job_id() {
+    let mut row = sample_service_status(PathBuf::from("/tmp/server.log"));
+    row.service_name = "server".into();
+    row.last_exit_code = Some(143);
+    row.status = Some("stopped".into());
+    row.stop_reason = Some("cleanup".into());
+    assert!(!service_row_is_failed(&row));
+    assert!(first_failed_service(std::slice::from_ref(&row)).is_none());
+
+    row.stop_reason = None;
+    row.status = Some("failed".into());
+    assert!(service_row_is_failed(&row));
+    assert_eq!(
+        first_failed_service(std::slice::from_ref(&row)).map(|s| s.service_name.as_str()),
+        Some("server")
+    );
+
+    let held = crate::terminal_state::diagnose_run("PENDING", None, Some("JobHeldUser"))
+        .expect("held diagnosis")
+        .with_job_id("42");
+    assert!(held.fix.contains("scontrol release 42"), "{}", held.fix);
+    assert!(!held.fix.contains("<job-id>"), "{}", held.fix);
 }
 
 #[test]

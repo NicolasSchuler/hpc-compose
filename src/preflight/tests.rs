@@ -18,6 +18,7 @@ use super::storage::{
 use super::tools::{
     check_binary, check_haicore_mount_helpers_with_paths, check_metrics_collectors,
     check_pyxis_support, check_software_environment, find_binary,
+    host_module_command_available_with,
 };
 use crate::cluster::ClusterProfile;
 use crate::diagnostics::{Item, Level, Report};
@@ -1371,4 +1372,22 @@ fn enroot_credentials_path_and_entries_cover_env_and_error_cases() {
             None => env::remove_var("XDG_CONFIG_HOME"),
         }
     }
+}
+
+#[test]
+fn host_module_command_available_detects_moduleshome_init_bash() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    assert!(!host_module_command_available_with(
+        tmpdir.path().to_str(),
+        &[],
+        false
+    ));
+    let init_dir = tmpdir.path().join("init");
+    fs::create_dir_all(&init_dir).expect("init dir");
+    fs::write(init_dir.join("bash"), "module() { :; }\n").expect("init bash");
+    assert!(host_module_command_available_with(
+        tmpdir.path().to_str(),
+        &[],
+        false
+    ));
 }

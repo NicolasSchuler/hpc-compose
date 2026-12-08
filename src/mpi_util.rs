@@ -14,6 +14,9 @@ pub(crate) fn preferred_mpi_type_description(profile: MpiProfile) -> &'static st
 pub(crate) fn advertised_mpi_types(output: &str) -> Vec<String> {
     let mut values = output
         .split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '+')))
+        // Sentence punctuation is not part of a plugin name: srun introduces
+        // the list with "MPI plugin types are...".
+        .map(|token| token.trim_matches('.'))
         .filter(|token| mpi_advertised_token_looks_useful(token))
         .map(str::to_string)
         .collect::<Vec<_>>();
@@ -60,4 +63,21 @@ pub(crate) fn resolved_rank_count(service: &RuntimeService) -> u32 {
                 .map(|per_node| per_node.saturating_mul(service.placement.nodes))
         })
         .unwrap_or(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::advertised_mpi_types;
+
+    /// The exact `srun --mpi=list` output of Slurm 25.11: a heading that ends
+    /// in an ellipsis, one plugin per line, and a trailing version sentence.
+    #[test]
+    fn advertised_mpi_types_reads_the_slurm_25_11_list_without_its_heading() {
+        let output = "MPI plugin types are...\n\tnone\n\tcray_shasta\n\tpmix\n\tpmi2\n\
+                      specific pmix plugin versions available: pmix_v5\n";
+        assert_eq!(
+            advertised_mpi_types(output),
+            ["cray_shasta", "none", "pmi2", "pmix", "pmix_v5"]
+        );
+    }
 }

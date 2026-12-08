@@ -2463,6 +2463,7 @@ fn cache_path_is_absent(err: &std::io::Error) -> bool {
 
 /// Whether the current user may create entries in `dir`, checked with
 /// `access(2)` so `doctor` never writes to disk.
+#[cfg(unix)]
 fn dir_is_writable(dir: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
@@ -2471,6 +2472,13 @@ fn dir_is_writable(dir: &Path) -> bool {
     // SAFETY: `path` is a valid NUL-terminated string that outlives the call,
     // and access(2) only reads it.
     unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+}
+
+/// Without `access(2)` the check reads the directory's read-only attribute,
+/// which also keeps `doctor` from writing to disk.
+#[cfg(not(unix))]
+fn dir_is_writable(dir: &Path) -> bool {
+    fs::metadata(dir).is_ok_and(|metadata| metadata.is_dir() && !metadata.permissions().readonly())
 }
 
 /// Where hpc-compose completions are installed, if anywhere: a zsh function

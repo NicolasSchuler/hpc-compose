@@ -219,6 +219,23 @@ pub(crate) fn inspect_next_commands(
     commands
 }
 
+/// Read-only follow-up commands for an archived run inspected with
+/// `--archive-root`: omits live/mutating suggestions (`logs --follow`, `down`).
+pub(crate) fn archive_inspect_next_commands(
+    job_id: Option<&str>,
+    archive_root: &Path,
+) -> Vec<String> {
+    let archive = quote_if_needed_for_display(&archive_root.display().to_string());
+    let job_flag = job_id.map_or(String::new(), |id| {
+        format!(" --job-id {}", quote_if_needed_for_display(id))
+    });
+    vec![
+        format!("hpc-compose logs --archive-root {archive}{job_flag}"),
+        format!("hpc-compose stats --archive-root {archive}{job_flag} --summary"),
+        format!("hpc-compose ps --archive-root {archive}{job_flag}"),
+    ]
+}
+
 /// Shell arguments that keep a suggested command in the selected spec context.
 pub(crate) fn command_context_args(
     context: &hpc_compose::context::ResolvedContext,
@@ -380,15 +397,27 @@ pub(crate) fn print_report_stdout(title: &str, report: &Report, verbose: bool) {
     let _ = stdout.flush();
 }
 
+/// Returns whether a service row represents a genuine service failure (as
+/// opposed to a service stopped intentionally by the supervisor, e.g. via
+/// `complete_on`, `graceful_stop`, or sibling `cleanup`).
+pub(crate) fn service_row_is_failed(service: &hpc_compose::job::PsServiceRow) -> bool {
+    if service.stop_reason.is_some() && service.status.as_deref() != Some("failed") {
+        return false;
+    }
+    service.status.as_deref() == Some("failed")
+        || service.last_exit_code.is_some_and(|code| code != 0)
+        || service.completed_successfully == Some(false)
+            && service.status.as_deref() == Some("exited")
+            && service.last_exit_code != Some(0)
+}
+
 /// The first service that failed: status `failed` or a nonzero exit code.
 pub(crate) fn first_failed_service(
     services: &[hpc_compose::job::PsServiceRow],
 ) -> Option<&hpc_compose::job::PsServiceRow> {
-    services.iter().find(|service| {
-        service.stop_reason.is_none()
-            && (service.status.as_deref() == Some("failed")
-                || service.last_exit_code.is_some_and(|code| code != 0))
-    })
+    services
+        .iter()
+        .find(|service| service_row_is_failed(service))
 }
 
 /// Diagnoses a tracked run from its scheduler state, the first failed
@@ -403,6 +432,15 @@ pub(crate) fn diagnose_tracked_run(
         .map(i64::from);
     let pending_reason = queue.and_then(|queue| queue.pending_reason.as_deref());
     crate::terminal_state::diagnose_run(state, exit_code, pending_reason)
+}
+
+/// Target context for rendering a run diagnosis's follow-up command: either a
+/// live tracked run (`-f`/`--profile` arguments) or a read-only `--archive-root`
+/// directory (which must never suggest live or mutating commands).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum DiagnosisContext<'a> {
+    Live(&'a str),
+    Archive(&'a Path),
 }
 
 /// The concrete command line for a diagnosis's next step, keeping the
@@ -433,6 +471,41 @@ pub(crate) fn diagnosis_next_command(
     }
 }
 
+fn diagnosis_next_command_for_context(
+    step: crate::terminal_state::NextStep,
+    diagnosis_context: DiagnosisContext<'_>,
+    job_id: &str,
+    service: Option<&str>,
+) -> Option<String> {
+    use crate::terminal_state::NextStep;
+    match diagnosis_context {
+        DiagnosisContext::Live(command_context) => Some(diagnosis_next_command(
+            step,
+            command_context,
+            job_id,
+            service,
+        )),
+        DiagnosisContext::Archive(archive_root) => {
+            let archive = quote_if_needed_for_display(&archive_root.display().to_string());
+            let job_flag = quote_if_needed_for_display(job_id);
+            let service_arg = service
+                .map(|name| format!(" --service {}", quote_if_needed_for_display(name)))
+                .unwrap_or_default();
+            match step {
+                NextStep::Accounting => Some(format!(
+                    "hpc-compose stats --archive-root {archive} --job-id {job_flag} --accounting"
+                )),
+                NextStep::Logs => Some(format!(
+                    "hpc-compose logs --archive-root {archive} --job-id {job_flag}{service_arg} --lines 200"
+                )),
+                NextStep::Resubmit | NextStep::Preflight | NextStep::Watch | NextStep::Cancel => {
+                    None
+                }
+            }
+        }
+    }
+}
+
 /// Writes the `Diagnosis:` section (likely cause, fix, next command) when the
 /// run's state explains itself; a no-op for healthy runs.
 fn write_run_diagnosis(
@@ -442,26 +515,25 @@ fn write_run_diagnosis(
     services: &[hpc_compose::job::PsServiceRow],
     queue: Option<&hpc_compose::job::QueueDiagnostics>,
     job_id: &str,
-    command_context: &str,
+    diagnosis_context: DiagnosisContext<'_>,
 ) -> io::Result<()> {
-    let Some(diagnosis) = diagnose_tracked_run(snapshot_state, services, queue) else {
+    let Some(diagnosis) =
+        diagnose_tracked_run(snapshot_state, services, queue).map(|d| d.with_job_id(job_id))
+    else {
         return Ok(());
     };
     let service = first_failed_service(services).map(|service| service.service_name.as_str());
     write_section(writer, style, "Diagnosis")?;
-    write_kv_block(
-        writer,
-        style,
-        2,
-        &[
-            ("likely cause", diagnosis.likely_cause),
-            ("fix", diagnosis.fix),
-            (
-                "next",
-                diagnosis_next_command(diagnosis.next_step, command_context, job_id, service),
-            ),
-        ],
-    )
+    let mut rows = vec![
+        ("likely cause", diagnosis.likely_cause),
+        ("fix", diagnosis.fix),
+    ];
+    if let Some(next) =
+        diagnosis_next_command_for_context(diagnosis.next_step, diagnosis_context, job_id, service)
+    {
+        rows.push(("next", next));
+    }
+    write_kv_block(writer, style, 2, &rows)
 }
 
 pub(crate) fn print_prepare_summary(summary: &PrepareSummary) {
@@ -503,29 +575,29 @@ fn styled_action_label(action: ArtifactAction) -> String {
 /// `debug` passes `None` because it leads with its own diagnosis.
 pub(crate) fn print_status_snapshot(
     snapshot: &StatusSnapshot,
-    command_context: Option<&str>,
+    diagnosis_context: Option<DiagnosisContext<'_>>,
 ) -> io::Result<()> {
     write_status_snapshot(
         &mut io::stdout(),
         &StyleContext::stdout(),
         snapshot,
-        command_context,
+        diagnosis_context,
     )
 }
 
-/// Prints `ps`; `command_context` enables the likely-cause/fix lines as in
+/// Prints `ps`; `diagnosis_context` enables the likely-cause/fix lines as in
 /// [`print_status_snapshot`].
 pub(crate) fn print_ps_snapshot(
     snapshot: &PsSnapshot,
     verbose: bool,
-    command_context: Option<&str>,
+    diagnosis_context: Option<DiagnosisContext<'_>>,
 ) -> io::Result<()> {
     write_ps_snapshot(
         &mut io::stdout(),
         &StyleContext::stdout(),
         snapshot,
         verbose,
-        command_context,
+        diagnosis_context,
     )
 }
 
@@ -1067,7 +1139,7 @@ fn write_status_snapshot(
     writer: &mut impl Write,
     style: &StyleContext,
     snapshot: &StatusSnapshot,
-    command_context: Option<&str>,
+    diagnosis_context: Option<DiagnosisContext<'_>>,
 ) -> io::Result<()> {
     let attempt = snapshot.attempt.map(|attempt| format!("attempt {attempt}"));
     write_verdict_line(
@@ -1084,7 +1156,7 @@ fn write_status_snapshot(
         snapshot.scheduler.detail.as_deref(),
         snapshot.queue_diagnostics.as_ref(),
     )?;
-    if let Some(command_context) = command_context {
+    if let Some(diagnosis_context) = diagnosis_context {
         write_run_diagnosis(
             writer,
             style,
@@ -1092,7 +1164,7 @@ fn write_status_snapshot(
             &snapshot.services,
             snapshot.queue_diagnostics.as_ref(),
             &snapshot.record.job_id,
-            command_context,
+            diagnosis_context,
         )?;
     }
     let watchdog_coverage = snapshot
@@ -1559,7 +1631,7 @@ fn write_ps_snapshot(
     style: &StyleContext,
     snapshot: &PsSnapshot,
     verbose: bool,
-    command_context: Option<&str>,
+    diagnosis_context: Option<DiagnosisContext<'_>>,
 ) -> io::Result<()> {
     let attempt = snapshot.attempt.map(|attempt| format!("attempt {attempt}"));
     write_verdict_line(
@@ -1582,33 +1654,29 @@ fn write_ps_snapshot(
             &[("pending reason", style.warning(reason))],
         )?;
     }
-    if let Some(command_context) = command_context
+    if let Some(diagnosis_context) = diagnosis_context
         && let Some(diagnosis) = diagnose_tracked_run(
             snapshot.scheduler.attributed_state(),
             &snapshot.services,
             snapshot.queue_diagnostics.as_ref(),
         )
+        .map(|d| d.with_job_id(&snapshot.record.job_id))
     {
         let service =
             first_failed_service(&snapshot.services).map(|service| service.service_name.as_str());
-        write_kv_block(
-            writer,
-            style,
-            2,
-            &[
-                ("likely cause", diagnosis.likely_cause),
-                ("fix", diagnosis.fix),
-                (
-                    "next",
-                    diagnosis_next_command(
-                        diagnosis.next_step,
-                        command_context,
-                        &snapshot.record.job_id,
-                        service,
-                    ),
-                ),
-            ],
-        )?;
+        let mut rows = vec![
+            ("likely cause", diagnosis.likely_cause),
+            ("fix", diagnosis.fix),
+        ];
+        if let Some(next) = diagnosis_next_command_for_context(
+            diagnosis.next_step,
+            diagnosis_context,
+            &snapshot.record.job_id,
+            service,
+        ) {
+            rows.push(("next", next));
+        }
+        write_kv_block(writer, style, 2, &rows)?;
     }
     writeln!(writer)?;
     if snapshot.services.is_empty() {
@@ -3843,7 +3911,9 @@ fn watch_outcome_label(outcome: &WatchOutcome) -> &'static str {
 }
 
 /// The first failed service recorded in the job's runtime state file and its
-/// last exit code.
+/// last exit code. A service the supervisor stopped on purpose (it carries a
+/// `stop_reason`, e.g. after a `complete_on` trigger) exits non-zero from the
+/// signal without having failed, matching [`first_failed_service`].
 fn failed_service_hint(
     record: &hpc_compose::job::SubmissionRecord,
 ) -> Option<(String, Option<i64>)> {
@@ -3853,14 +3923,13 @@ fn failed_service_hint(
     let services = value.get("services")?.as_array()?;
     for service in services {
         let name = service.get("service_name")?.as_str()?;
-        let failed_status = service
-            .get("status")
-            .and_then(|value| value.as_str())
-            .is_some_and(|status| status == "failed");
+        let stopped_on_purpose = service
+            .get("stop_reason")
+            .is_some_and(|reason| !reason.is_null());
         let exit_code = service
             .get("last_exit_code")
             .and_then(|value| value.as_i64());
-        if failed_status || exit_code.is_some_and(|code| code != 0) {
+        if !stopped_on_purpose && exit_code.is_some_and(|code| code != 0) {
             return Some((name.to_string(), exit_code));
         }
     }

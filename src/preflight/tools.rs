@@ -175,6 +175,39 @@ pub(super) fn check_metrics_collectors(report: &mut Report, plan: &RuntimePlan) 
     }
 }
 
+pub(super) const MODULE_INIT_SCRIPT_PATHS: &[&str] = &[
+    "/etc/profile.d/modules.sh",
+    "/etc/profile.d/lmod.sh",
+    "/etc/profile.d/z00_lmod.sh",
+    "/usr/share/lmod/lmod/init/bash",
+    "/usr/share/modules/init/bash",
+    "/usr/share/Modules/init/bash",
+];
+
+pub(super) fn host_module_command_available(modules_home: Option<&str>) -> bool {
+    host_module_command_available_with(
+        modules_home,
+        MODULE_INIT_SCRIPT_PATHS,
+        find_binary("module").is_some(),
+    )
+}
+
+pub(super) fn host_module_command_available_with(
+    modules_home: Option<&str>,
+    search_paths: &[&str],
+    has_module_bin: bool,
+) -> bool {
+    if has_module_bin {
+        return true;
+    }
+    if let Some(home) = modules_home.filter(|value| !value.trim().is_empty())
+        && Path::new(home).join("init/bash").is_file()
+    {
+        return true;
+    }
+    search_paths.iter().any(|path| Path::new(path).is_file())
+}
+
 pub(super) fn check_software_environment(report: &mut Report, plan: &RuntimePlan) {
     let modules_requested = plan.slurm.software_env.modules.purge
         || !plan.slurm.software_env.modules.load.is_empty()
@@ -183,7 +216,8 @@ pub(super) fn check_software_environment(report: &mut Report, plan: &RuntimePlan
                 || !service.slurm.software_env.modules.load.is_empty()
         });
     if modules_requested {
-        if find_binary("module").is_some() || Path::new("/etc/profile.d/modules.sh").is_file() {
+        let modules_home = std::env::var("MODULESHOME").ok();
+        if host_module_command_available(modules_home.as_deref()) {
             report.items.push(Item {
                 level: Level::Ok,
                 contextual: false,

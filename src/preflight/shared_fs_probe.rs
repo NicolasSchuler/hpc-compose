@@ -125,11 +125,37 @@ fn push_shared_fs_probe_target(
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct SharedFsProbeSlurmArgs<'a> {
+    pub(super) partition: Option<&'a str>,
+    pub(super) account: Option<&'a str>,
+    pub(super) qos: Option<&'a str>,
+    pub(super) reservation: Option<&'a str>,
+}
+
+impl SharedFsProbeSlurmArgs<'_> {
+    fn cli_args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        for (flag, value) in [
+            ("--partition", self.partition),
+            ("--account", self.account),
+            ("--qos", self.qos),
+            ("--reservation", self.reservation),
+        ] {
+            if let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) {
+                args.push(format!("{flag}={value}"));
+            }
+        }
+        args
+    }
+}
+
 pub(super) fn run_shared_fs_probe(
     target: &SharedFsProbeTarget,
     sbatch_bin: &str,
     scancel_bin: &str,
     timeout: Duration,
+    slurm_args: &SharedFsProbeSlurmArgs<'_>,
     reporter: &dyn FsProbeReporter,
 ) -> std::result::Result<SharedFsProbeOutcome, String> {
     fs::create_dir_all(&target.path).map_err(|err| {
@@ -179,20 +205,21 @@ pub(super) fn run_shared_fs_probe(
             probe_root.display()
         ));
     };
-    let job_id = match submit_shared_fs_probe(sbatch_bin, &script_path, deadline, timeout) {
-        Ok(job_id) => job_id,
-        Err(submit_error) => {
-            let mut message = submit_error.detail;
-            if let Some(job_id) = submit_error.submitted_job_id {
-                append_probe_cancellation(&mut message, scancel_bin, &job_id);
+    let job_id =
+        match submit_shared_fs_probe(sbatch_bin, &script_path, slurm_args, deadline, timeout) {
+            Ok(job_id) => job_id,
+            Err(submit_error) => {
+                let mut message = submit_error.detail;
+                if let Some(job_id) = submit_error.submitted_job_id {
+                    append_probe_cancellation(&mut message, scancel_bin, &job_id);
+                }
+                if let Some(probe_message) = read_failed_probe_message(&probe_root) {
+                    message.push_str(&format!("; probe reported: {probe_message}"));
+                }
+                message.push_str(&format!("; probe files left at {}", probe_root.display()));
+                return Err(message);
             }
-            if let Some(probe_message) = read_failed_probe_message(&probe_root) {
-                message.push_str(&format!("; probe reported: {probe_message}"));
-            }
-            message.push_str(&format!("; probe files left at {}", probe_root.display()));
-            return Err(message);
-        }
-    };
+        };
 
     reporter.probe_submitted(&job_id);
 
@@ -255,6 +282,7 @@ pub(super) fn run_shared_fs_probe(
 fn submit_shared_fs_probe(
     sbatch_bin: &str,
     script_path: &Path,
+    slurm_args: &SharedFsProbeSlurmArgs<'_>,
     deadline: Instant,
     timeout: Duration,
 ) -> std::result::Result<String, SharedFsProbeSubmitError> {
@@ -271,8 +299,13 @@ fn submit_shared_fs_probe(
 
     // Keep acceptance separate from result polling so the scheduler job ID is
     // available for bounded cleanup instead of delegating the wait to sbatch.
+    // Pass routing options as distinct argv entries so whitespace cannot inject
+    // extra `#SBATCH` flags into the probe script.
     let mut command = Command::new(sbatch_bin);
-    command.arg("--parsable").arg(script_path);
+    command
+        .arg("--parsable")
+        .args(slurm_args.cli_args())
+        .arg(script_path);
     match process_probe::run(
         &mut command,
         "shared filesystem sbatch probe",
@@ -586,6 +619,56 @@ mv "$tmp_result" "$RESULT"
     }
 
     #[test]
+    fn shared_fs_probe_passes_routing_options_as_single_argv_entries() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let target = SharedFsProbeTarget {
+            label: "cache directory",
+            path: tmpdir.path().join("cache"),
+        };
+        let argv_log = tmpdir.path().join("sbatch.argv");
+        let sbatch = tmpdir.path().join("sbatch");
+        write_fake_binary(
+            &sbatch,
+            &format!(
+                r#"#!/bin/bash
+set -euo pipefail
+printf '%s\n' "$@" > {}
+script_path="${{@: -1}}"
+export SLURM_JOB_ID=999
+bash "$script_path" >/dev/null 2>&1 &
+echo "999;test-cluster"
+"#,
+                crate::shell_quote::quote(&argv_log.display().to_string())
+            ),
+        );
+
+        let slurm_args = SharedFsProbeSlurmArgs {
+            partition: Some("short --nodes=99"),
+            account: Some("research"),
+            qos: Some("debug"),
+            reservation: Some("maint-res"),
+        };
+        run_shared_fs_probe(
+            &target,
+            sbatch.to_str().expect("path"),
+            "scancel",
+            PROBE_TEST_TIMEOUT,
+            &slurm_args,
+            &NoopFsProbeReporter,
+        )
+        .expect("probe should pass");
+
+        let logged = fs::read_to_string(&argv_log).expect("read argv log");
+        let args: Vec<&str> = logged.lines().collect();
+        assert_eq!(args[0], "--parsable");
+        assert_eq!(args[1], "--partition=short --nodes=99");
+        assert_eq!(args[2], "--account=research");
+        assert_eq!(args[3], "--qos=debug");
+        assert_eq!(args[4], "--reservation=maint-res");
+        assert_eq!(args.len(), 6, "unexpected extra split args: {args:?}");
+    }
+
+    #[test]
     fn shared_fs_probe_targets_cover_shared_paths_and_deduplicate() {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let mut plan = runtime_plan(tmpdir.path());
@@ -626,6 +709,7 @@ mv "$tmp_result" "$RESULT"
             sbatch.to_str().expect("path"),
             "scancel",
             PROBE_TEST_TIMEOUT,
+            &SharedFsProbeSlurmArgs::default(),
             &NoopFsProbeReporter,
         )
         .expect("probe should pass");
@@ -676,6 +760,7 @@ mv "$tmp_result" "$RESULT"
             sbatch.to_str().expect("path"),
             scancel.to_str().expect("path"),
             FAST_NO_RESULT_TIMEOUT,
+            &SharedFsProbeSlurmArgs::default(),
             &NoopFsProbeReporter,
         )
         .expect_err("a submitted probe without a result must time out");
@@ -765,6 +850,7 @@ echo "777;test-cluster"
             sbatch.to_str().expect("path"),
             "scancel",
             PROBE_TEST_TIMEOUT,
+            &SharedFsProbeSlurmArgs::default(),
             &NoopFsProbeReporter,
         )
         .expect_err("compute-side probe failure must be reported");
@@ -813,6 +899,7 @@ echo "777;test-cluster"
             sbatch.to_str().expect("path"),
             scancel.to_str().expect("path"),
             FAST_HANG_TIMEOUT,
+            &SharedFsProbeSlurmArgs::default(),
             &NoopFsProbeReporter,
         )
         .expect_err("hung scheduler probe must time out");
@@ -885,6 +972,7 @@ echo "777;test-cluster"
             sbatch.to_str().expect("path"),
             scancel.to_str().expect("path"),
             PROBE_TEST_TIMEOUT,
+            &SharedFsProbeSlurmArgs::default(),
             &NoopFsProbeReporter,
         )
         .expect_err("oversized submit output must fail safely");
