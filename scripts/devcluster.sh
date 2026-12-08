@@ -1,24 +1,30 @@
 #!/usr/bin/env bash
-# Thin lifecycle wrapper for the local single-node Slurm dev cluster.
-# Drives `docker compose`/`podman compose` and the in-container hpc-compose so
-# you don't have to memorize the build + exec dance.
+# Thin lifecycle wrapper for the local Slurm dev cluster (a login node and two
+# compute nodes). Drives `docker compose`, a standalone `docker-compose`, or
+# `podman compose` and the in-container hpc-compose so you don't have to
+# memorize the build + exec dance.
 #
-#   scripts/devcluster.sh up [--project DIR]   build + start the cluster
-#   scripts/devcluster.sh run SPEC [ARGS...]   hpc-compose up -f SPEC inside it
-#   scripts/devcluster.sh exec CMD [ARGS...]   run an arbitrary command inside it
+#   scripts/devcluster.sh up [--project DIR]   build + start, wait until ready
+#   scripts/devcluster.sh run SPEC [ARGS...]   hpc-compose up -f SPEC on the login node
+#   scripts/devcluster.sh exec [--node NODE] [--root] CMD [ARGS...]
+#                                              run a command on login (default), node1 or node2
 #   scripts/devcluster.sh sinfo                show node/partition state
-#   scripts/devcluster.sh logs                 follow the slurm daemon logs
-#   scripts/devcluster.sh down                 stop + remove the cluster
+#   scripts/devcluster.sh logs                 follow the daemon logs of all nodes
+#   scripts/devcluster.sh down                 stop + remove the cluster and its volumes
+#
+# Commands run as the cluster user `researcher`, an ordinary account as on a
+# real cluster; `exec --root` is for administering a node.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 compose_file="$repo_root/dev-cluster/compose.yaml"
+# The login node's container. The compute nodes append their node name.
 container="hpc-compose-devcluster"
 
 die() { printf 'devcluster: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 cmd="${1:-}"
@@ -33,23 +39,58 @@ case "$cmd" in
     ;;
 esac
 
-# Pick a compose provider and matching engine CLI.
-if docker compose version >/dev/null 2>&1; then
-  compose=(docker compose)
-  engine=docker
-elif podman compose version >/dev/null 2>&1; then
-  compose=(podman compose)
-  engine=podman
-else
-  die "need 'docker compose' or 'podman compose' on PATH (is the engine running?)"
-fi
+# Pick a compose provider and matching engine CLI. Sourced only after the help
+# case above, so `--help` never probes an engine.
+# shellcheck source=scripts/devcluster_engine.sh
+source "$repo_root/scripts/devcluster_engine.sh"
+devcluster_detect_engine || exit 1
+compose=("${DEVCLUSTER_COMPOSE[@]}")
+engine="$DEVCLUSTER_ENGINE"
 
+# engine_exec USER NODE CMD [ARGS...]: run a command on login, node1 or node2,
+# as the cluster user or as root.
 engine_exec() {
-  local -a exec_flags=()
-  if [[ -t 0 && -t 1 ]]; then
-    exec_flags=(-it)
+  local user="$1" node="$2" target="$container"
+  shift 2
+  [[ "$node" == "login" ]] || target="$container-$node"
+  local -a exec_flags=(--user root)
+  if [[ "$user" == "$DEVCLUSTER_USER" ]]; then
+    exec_flags=("${DEVCLUSTER_USER_EXEC[@]}")
   fi
-  "$engine" exec "${exec_flags[@]}" "$container" "$@"
+  if [[ -t 0 && -t 1 ]]; then
+    exec_flags+=(-it)
+  fi
+  "$engine" exec "${exec_flags[@]}" "$target" "$@"
+}
+
+# Blocks until the scheduler answers and every compute node has registered and
+# accepts work. The Slurm daemons start after the containers do, so without
+# this a caller that submits right after `up` can race the boot.
+wait_until_ready() {
+  local timeout="${DEVCLUSTER_READY_TIMEOUT:-120}"
+  local deadline=$(( $(date +%s) + timeout ))
+  local states=""
+  while (( $(date +%s) < deadline )); do
+    states="$("$engine" exec "$container" sinfo -h -N -o '%T' 2>/dev/null || true)"
+    if [[ -n "$states" ]] && ! grep -Evq '^(idle|mixed|allocated|completing)$' <<<"$states"; then
+      return 0
+    fi
+    sleep 1
+  done
+  printf 'devcluster: node states after %ss: %s\n' "$timeout" \
+    "$(tr '\n' ' ' <<<"${states:-scheduler not answering}")" >&2
+  return 1
+}
+
+# hpc-compose keeps job state under <project>/.hpc-compose and jobs start in
+# the project directory, so the cluster user has to be able to write it. Tried
+# for real: a bind mount's ownership bits do not tell on every engine.
+cluster_user_can_write_workspace() {
+  # $probe belongs to the shell on the node.
+  # shellcheck disable=SC2016
+  "$engine" exec "${DEVCLUSTER_USER_EXEC[@]}" "$container" \
+    sh -c 'probe="$(mktemp /workspace/.devcluster-write-probe.XXXXXX)" && rm -f "$probe"' \
+    >/dev/null 2>&1
 }
 
 case "$cmd" in
@@ -63,36 +104,77 @@ case "$cmd" in
     # DEVCLUSTER_SKIP_BUILD=1 reuses an existing hpc-compose-devcluster image
     # instead of rebuilding it — used by CI, which prebuilds the image with a
     # cached cargo layer before booting (see scripts/devcluster_e2e.sh).
+    # Verify or build the replacement image BEFORE removing any legacy
+    # single-node container so a failed build never destroys an existing cluster.
     if [[ "${DEVCLUSTER_SKIP_BUILD:-0}" == "1" ]]; then
       # Fail fast: without --build, compose would silently fall back to a slow,
       # uncached build if the prebuilt image never loaded — defeating the point.
       if ! "$engine" image inspect hpc-compose-devcluster:latest >/dev/null 2>&1; then
         die "DEVCLUSTER_SKIP_BUILD=1 but image hpc-compose-devcluster:latest is absent; build it first"
       fi
-      HPC_COMPOSE_PROJECT_DIR="$project" "${compose[@]}" -f "$compose_file" up -d "$@"
     else
-      HPC_COMPOSE_PROJECT_DIR="$project" "${compose[@]}" -f "$compose_file" up --build -d "$@"
+      HPC_COMPOSE_PROJECT_DIR="$project" "${compose[@]}" -f "$compose_file" build
     fi
-    printf 'devcluster: started; mounted %s at /workspace\n' "$project"
+    # The former one-node layout ran its only service under the login node's
+    # container name. Remove such a leftover only once the new image is ready,
+    # or creating the login node fails with a name conflict.
+    legacy_service="$("$engine" inspect -f '{{ index .Config.Labels "com.docker.compose.service" }}' "$container" 2>/dev/null || true)"
+    if [[ "$legacy_service" == "devcluster" ]]; then
+      "$engine" rm -f "$container" >/dev/null
+    fi
+    HPC_COMPOSE_PROJECT_DIR="$project" "${compose[@]}" -f "$compose_file" up -d --no-build "$@"
+    wait_until_ready || die "cluster did not become ready (check: scripts/devcluster.sh logs)"
+    user_uid="$("$engine" exec "$container" id -u "$DEVCLUSTER_USER" 2>/dev/null || true)"
+    if ! cluster_user_can_write_workspace; then
+      die "cluster user $DEVCLUSTER_USER (uid ${user_uid:-unknown}) cannot write $project, mounted at /workspace. Run 'scripts/devcluster.sh down', then 'up' again with DEVCLUSTER_USER_UID set to the uid that owns the directory inside the containers. A rootless engine shows that owner as root, which the cluster user cannot be: use a rootful engine"
+    fi
+    printf 'devcluster: ready; mounted %s at /workspace, writable by %s (uid %s)\n' \
+      "$project" "$DEVCLUSTER_USER" "$user_uid"
     ;;
   down)
-    "${compose[@]}" -f "$compose_file" down "$@"
+    # The cluster is disposable: its volumes (shared cache and home
+    # directories) go with it, so the next `up` starts from a clean state.
+    "${compose[@]}" -f "$compose_file" down --volumes --remove-orphans "$@"
     ;;
   run)
     spec="${1:-}"
     [[ -n "$spec" ]] || die "usage: devcluster.sh run SPEC [ARGS...]"
     shift
-    engine_exec hpc-compose up -f "$spec" "$@"
+    engine_exec "$DEVCLUSTER_USER" login hpc-compose up -f "$spec" "$@"
     ;;
   exec)
-    [[ $# -gt 0 ]] || die "usage: devcluster.sh exec CMD [ARGS...]"
-    engine_exec "$@"
+    node="login"
+    user="$DEVCLUSTER_USER"
+    while [[ "${1:-}" == --* ]]; do
+      case "$1" in
+        --node)
+          [[ -n "${2:-}" ]] || die "--node needs login, node1 or node2"
+          node="$2"
+          shift 2
+          ;;
+        --root)
+          user="root"
+          shift
+          ;;
+        --)
+          shift
+          break
+          ;;
+        *) die "unknown exec option '$1' (use --node NODE or --root)" ;;
+      esac
+    done
+    case "$node" in
+      login|node1|node2) ;;
+      *) die "unknown node '$node' (use login, node1 or node2)" ;;
+    esac
+    [[ $# -gt 0 ]] || die "usage: devcluster.sh exec [--node NODE] [--root] CMD [ARGS...]"
+    engine_exec "$user" "$node" "$@"
     ;;
   sinfo)
-    engine_exec sinfo "$@"
+    engine_exec "$DEVCLUSTER_USER" login sinfo "$@"
     ;;
   logs)
-    "$engine" logs -f "$container"
+    "${compose[@]}" -f "$compose_file" logs -f
     ;;
   *)
     die "unknown command '$cmd' (try: up, run, exec, sinfo, logs, down)"

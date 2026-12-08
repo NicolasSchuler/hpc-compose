@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Simulated nvidia-smi of the hpc-compose local dev cluster.
+#
+# The dev cluster has no GPUs. Slurm is configured with two GRES devices on
+# node2 that are links to /dev/null (dev-cluster/gres.conf), and this script
+# stands in for the vendor tool on that node, so that everything hpc-compose
+# does around GPUs can be exercised: scheduling by --gpus, the GPU metrics
+# sampler, host facts, and the idle-GPU accounting in `stats`.
+#
+# NOTHING HERE IS A MEASUREMENT. The numbers are constants chosen to be
+# recognisable, and a GPU is "busy" only because a process says so:
+#
+#   echo "<gpu index> [<memory MiB> [<utilization %>]]" > /run/simgpu/claims/$$
+#
+# The claim counts while the process with that pid is alive. Defaults are
+# 4096 MiB and 90 %.
+#
+# Answers what hpc-compose asks, in csv format without units:
+#   nvidia-smi -L
+#   nvidia-smi --query-gpu=<fields> --format=csv[,noheader][,nounits]
+#   nvidia-smi --query-compute-apps=<fields> --format=csv[,noheader][,nounits]
+# Fields it does not know print as [N/A], as the real tool does for values a
+# device does not support. Any other invocation prints one explanatory line.
+# It never writes to stderr: the sampler reads both streams as one.
+set -u
+
+devices_dir=/var/lib/simgpu/dev
+claims_dir=/run/simgpu/claims
+gpu_name="hpc-compose simulated GPU"
+memory_total_mib=16384
+host="$(hostname)"
+
+gpu_count=0
+if [[ -d "$devices_dir" ]]; then
+  for device in "$devices_dir"/*; do
+    [[ -e "$device" ]] && gpu_count=$((gpu_count + 1))
+  done
+fi
+
+gpu_uuid() { printf 'GPU-SIMULATED-%s-%s' "$host" "$1"; }
+
+# Live claims: used memory and utilization per GPU, and one row per process.
+declare -a gpu_memory=() gpu_utilization=() claim_rows=()
+for ((gpu = 0; gpu < gpu_count; gpu++)); do
+  gpu_memory[gpu]=0
+  gpu_utilization[gpu]=0
+done
+if [[ -d "$claims_dir" ]]; then
+  for claim in "$claims_dir"/*; do
+    [[ -f "$claim" ]] || continue
+    pid="${claim##*/}"
+    [[ "$pid" =~ ^[0-9]+$ && -d "/proc/$pid" ]] || continue
+    gpu="" memory="" utilization=""
+    read -r gpu memory utilization _ <"$claim" 2>/dev/null || true
+    if ! [[ "$gpu" =~ ^[0-9]+$ ]] || ((gpu >= gpu_count)); then
+      continue
+    fi
+    [[ "$memory" =~ ^[0-9]+$ ]] || memory=4096
+    [[ "$utilization" =~ ^[0-9]+$ ]] || utilization=90
+    gpu_memory[gpu]=$((gpu_memory[gpu] + memory))
+    ((gpu_memory[gpu] <= memory_total_mib)) || gpu_memory[gpu]=$memory_total_mib
+    gpu_utilization[gpu]=$((gpu_utilization[gpu] + utilization))
+    ((gpu_utilization[gpu] <= 100)) || gpu_utilization[gpu]=100
+    claim_rows+=("$gpu $pid $memory")
+  done
+fi
+
+# gpu_field and process_field are called by name through print_row.
+# shellcheck disable=SC2329
+gpu_field() {
+  local gpu="$1" field="$2"
+  case "$field" in
+    index) printf '%s' "$gpu" ;;
+    uuid | gpu_uuid) gpu_uuid "$gpu" ;;
+    name | gpu_name) printf '%s' "$gpu_name" ;;
+    driver_version) printf 'simulated' ;;
+    utilization.gpu) printf '%s' "${gpu_utilization[gpu]}" ;;
+    utilization.memory) printf '%s' "$((gpu_memory[gpu] * 100 / memory_total_mib))" ;;
+    memory.used) printf '%s' "${gpu_memory[gpu]}" ;;
+    memory.total) printf '%s' "$memory_total_mib" ;;
+    memory.free) printf '%s' "$((memory_total_mib - gpu_memory[gpu]))" ;;
+    temperature.gpu) if ((gpu_utilization[gpu] > 0)); then printf '70'; else printf '35'; fi ;;
+    power.draw) if ((gpu_utilization[gpu] > 0)); then printf '250.00'; else printf '25.00'; fi ;;
+    power.limit) printf '300.00' ;;
+    *) printf '[N/A]' ;;
+  esac
+}
+
+# shellcheck disable=SC2329
+process_field() {
+  local gpu="$1" pid="$2" memory="$3" field="$4" name
+  case "$field" in
+    gpu_uuid) gpu_uuid "$gpu" ;;
+    pid) printf '%s' "$pid" ;;
+    process_name | name)
+      name="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
+      [[ -n "$name" ]] || name="$(cat "/proc/$pid/comm" 2>/dev/null || true)"
+      printf '%s' "${name:-[N/A]}"
+      ;;
+    used_gpu_memory | used_memory) printf '%s' "$memory" ;;
+    *) printf '[N/A]' ;;
+  esac
+}
+
+# print_row FUNCTION FIELDS ARGS...: one csv row, FUNCTION called per field.
+print_row() {
+  local render="$1" fields="$2" field separator="" row=""
+  shift 2
+  local -a names=()
+  IFS=',' read -r -a names <<<"$fields"
+  for field in "${names[@]}"; do
+    field="${field//[[:space:]]/}"
+    row+="$separator$("$render" "$@" "$field")"
+    separator=", "
+  done
+  printf '%s\n' "$row"
+}
+
+gpu_fields="" process_fields="" list=0 header=1
+for argument in "$@"; do
+  case "$argument" in
+    --query-gpu=*) gpu_fields="${argument#*=}" ;;
+    --query-compute-apps=*) process_fields="${argument#*=}" ;;
+    -L | --list-gpus) list=1 ;;
+    --format=*) [[ "$argument" == *noheader* ]] && header=0 ;;
+  esac
+done
+
+if ((list)); then
+  for ((gpu = 0; gpu < gpu_count; gpu++)); do
+    printf 'GPU %s: %s (UUID: %s)\n' "$gpu" "$gpu_name" "$(gpu_uuid "$gpu")"
+  done
+elif [[ -n "$gpu_fields" ]]; then
+  ((header)) && printf '%s\n' "${gpu_fields//,/, }"
+  for ((gpu = 0; gpu < gpu_count; gpu++)); do
+    print_row gpu_field "$gpu_fields" "$gpu"
+  done
+elif [[ -n "$process_fields" ]]; then
+  ((header)) && printf '%s\n' "${process_fields//,/, }"
+  for claim_row in ${claim_rows[@]+"${claim_rows[@]}"}; do
+    read -r gpu pid memory <<<"$claim_row"
+    print_row process_field "$process_fields" "$gpu" "$pid" "$memory"
+  done
+else
+  printf 'simulated nvidia-smi of the hpc-compose dev cluster: %s simulated GPU(s) on %s, no measurements (see %s)\n' \
+    "$gpu_count" "$host" "$0"
+fi
+exit 0

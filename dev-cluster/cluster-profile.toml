@@ -1,0 +1,124 @@
+schema_version = 1
+generated_at_unix = 1796756694
+slurm_version = "slurm-wlm 25.11.2"
+mpi_types = [
+    "cray_shasta",
+    "none",
+    "pmi2",
+    "pmix",
+    "pmix_v5",
+]
+mpi_installations = []
+qos = [
+    "debug",
+    "normal",
+]
+gpu_models = ["simgpu"]
+shared_cache_paths = [
+    "/home/researcher",
+    "/var/cache/hpc-compose",
+]
+filesystems = []
+
+[[partitions]]
+name = "compose"
+state = "up"
+max_time = "1:00:00"
+default_time = "00:10:00"
+nodes = 2
+cpus_per_node = 4
+gres = "gpu:simgpu:2"
+features = [
+    "cpu",
+    "simgpu",
+]
+qos = [
+    "normal",
+    "debug",
+]
+
+[[partitions]]
+name = "gpu"
+state = "up"
+max_time = "1:00:00"
+default_time = "00:10:00"
+nodes = 1
+cpus_per_node = 4
+gres = "gpu:simgpu:2"
+features = [
+    "cpu",
+    "simgpu",
+]
+qos = [
+    "normal",
+    "debug",
+]
+
+[[partitions]]
+name = "scavenger"
+state = "up"
+max_time = "1:00:00"
+default_time = "00:10:00"
+nodes = 2
+cpus_per_node = 4
+gres = "gpu:simgpu:2"
+features = [
+    "cpu",
+    "simgpu",
+]
+qos = ["normal"]
+
+[[partitions]]
+name = "short"
+state = "up"
+max_time = "5:00"
+default_time = "00:02:00"
+nodes = 1
+cpus_per_node = 4
+features = ["cpu"]
+qos = [
+    "normal",
+    "debug",
+]
+
+[runtimes]
+pyxis = false
+enroot = false
+apptainer = false
+singularity = false
+host = true
+
+[distributed.env]
+
+[site]
+
+[software]
+modules = []
+
+[gpu]
+mig_profiles = []
+
+[network]
+preferred_interfaces = []
+
+[network.nccl_env]
+
+[network.ucx_env]
+
+[network.ofi_env]
+
+[network.ray_env]
+
+[network.dask_env]
+
+[containers]
+approved_backends = []
+required_bind_paths = []
+
+[containers.registry_mirrors]
+
+[containers.required_env]
+
+[slurm.defaults]
+
+[slurm.required]

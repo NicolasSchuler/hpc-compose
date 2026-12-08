@@ -1,35 +1,75 @@
-# Local single-node Slurm dev cluster for hpc-compose.
+# Local Slurm dev cluster for hpc-compose: a login node that also runs the
+# controller, and two compute nodes. One container each, all from one image.
 #
-# Works with either `docker compose` or `podman compose`. Prefer the wrapper:
-#   scripts/devcluster.sh up        # build + start
+# Works with `docker compose`, a standalone `docker-compose`, or
+# `podman compose`. Prefer the wrapper:
+#   scripts/devcluster.sh up        # build + start, wait until ready
 #   scripts/devcluster.sh run dev-cluster/specs/hello.yaml
-#   scripts/devcluster.sh down
+#   scripts/devcluster.sh down      # stop + remove containers and volumes
 #
 # HPC_COMPOSE_PROJECT_DIR selects which project tree is mounted at /workspace
 # (defaults to the repo root so you can dogfood the checked-in specs).
 name: hpc-compose-devcluster
 
+# Settings every node shares. As on a real cluster, the project directory, the
+# home directories and the hpc-compose cache are shared storage; /tmp, /run and
+# the Slurm spool directories are node-local.
+x-node: &node
+  image: hpc-compose-devcluster:latest
+  volumes:
+    - ${HPC_COMPOSE_PROJECT_DIR:-..}:/workspace
+    - home:/home
+    - cache:/var/cache/hpc-compose
+  working_dir: /workspace
+
+x-node-environment: &node-environment
+  # Not under /tmp: hpc-compose preflight flags /tmp as node-local, and here it
+  # really is. /var/cache/hpc-compose is the shared cache volume.
+  CACHE_DIR: /var/cache/hpc-compose
+  # Sites export the shared scratch file system like this. hpc-compose records
+  # it in the cluster profile as a path that login and compute nodes share.
+  SCRATCH: /var/cache/hpc-compose
+  # uid of the cluster user `researcher`. Empty: the uid that owns the project
+  # directory, or 1000 where the engine presents the mount as owned by root.
+  DEVCLUSTER_USER_UID: ${DEVCLUSTER_USER_UID:-}
+
+# What the two compute nodes add to the shared settings.
+x-compute-node: &compute-node
+  <<: *node
+  environment:
+    <<: *node-environment
+    DEVCLUSTER_ROLE: compute
+  depends_on:
+    - login
+
 services:
-  devcluster:
+  login:
+    <<: *node
     build:
       context: ..
       dockerfile: dev-cluster/Dockerfile
-    image: hpc-compose-devcluster:latest
     container_name: hpc-compose-devcluster
-    hostname: hpc-compose-dev
-    # Required: rootless engines mount /sys/fs/cgroup read-only, so slurmd can't
-    # create its cgroup/v2 scope without this. It's a throwaway local dev node.
-    privileged: true
+    hostname: login
     environment:
-      # Host-backend dev runs need a writable cache path. Not under /tmp: hpc-compose
-      # preflight flags /tmp as node-local; /var/cache reads as a normal shared path.
-      CACHE_DIR: /var/cache/hpc-compose
-    # Maps host DEVCLUSTER_SSH_PORT (default 2222) -> container sshd so the
-    # remote-submit e2e can drive the node over ssh/rsync as a login-node
-    # stand-in. Override the host port to avoid a clash. Unused by the
-    # exec-based harness.
+      <<: *node-environment
+      DEVCLUSTER_ROLE: login
+    # Maps loopback DEVCLUSTER_SSH_PORT (default 2222) -> the login node's sshd
+    # so the remote-submit suites can drive it locally over ssh/rsync without
+    # exposing the container on non-loopback interfaces. Override the host port
+    # to avoid a clash. Unused by the exec-based harness.
     ports:
-      - "${DEVCLUSTER_SSH_PORT:-2222}:22"
-    volumes:
-      - ${HPC_COMPOSE_PROJECT_DIR:-..}:/workspace
-    working_dir: /workspace
+      - "127.0.0.1:${DEVCLUSTER_SSH_PORT:-2222}:22"
+
+  node1:
+    <<: *compute-node
+    container_name: hpc-compose-devcluster-node1
+    hostname: node1
+
+  node2:
+    <<: *compute-node
+    container_name: hpc-compose-devcluster-node2
+    hostname: node2
+
+volumes:
+  home:
+  cache:

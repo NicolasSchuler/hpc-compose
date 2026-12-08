@@ -57,11 +57,9 @@ auth    required    pam_permit.so
 account required    pam_permit.so
 session required    pam_permit.so
 EOP
-    # Require BOTH a key AND the interactive step. PermitRootLogin must be `yes`
-    # (prohibit-password disables keyboard-interactive for root). This drop-in
-    # sorts before devcluster.conf, so its values win (first match in sshd_config).
+    # Require BOTH a key AND the interactive step. This drop-in sorts before
+    # devcluster.conf, so its values win (first match in sshd_config).
     cat > "$DROPIN" <<'EOC'
-PermitRootLogin yes
 PubkeyAuthentication yes
 PasswordAuthentication no
 KbdInteractiveAuthentication yes

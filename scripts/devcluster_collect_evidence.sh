@@ -25,6 +25,14 @@ if [[ "${1:-}" == "--redact-stdin" ]]; then
   exit 0
 fi
 
+# shellcheck source=scripts/devcluster_engine.sh
+source "$repo_root/scripts/devcluster_engine.sh"
+if ! devcluster_detect_engine 2>/dev/null; then
+  # Still collect: each capture below records its own command failure.
+  DEVCLUSTER_ENGINE=docker
+  DEVCLUSTER_COMPOSE=(docker compose)
+fi
+
 output_dir="${1:-$repo_root/.tmp/devcluster-failure-evidence}"
 umask 077
 mkdir -p "$output_dir"
@@ -49,18 +57,22 @@ capture() {
 {
   printf 'collected_at_utc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf 'runner=%s\n' "$(uname -srm)"
-  docker --version 2>&1 || true
-  docker compose version 2>&1 || true
+  "$DEVCLUSTER_ENGINE" --version 2>&1 || true
+  "${DEVCLUSTER_COMPOSE[@]}" version 2>&1 || true
 } | redact > "$output_dir/collector-summary.txt"
 
 # Bound raw daemon output by line count, then redact before it leaves scratch.
-capture container.log docker logs --tail 2000 "$container"
-capture compose-ps.txt docker compose -f "$compose_file" ps
+# One log per node: the login node (controller, accounting) and both compute
+# nodes (slurmd), each with what its entrypoint and daemon log printed.
+capture login.log "$DEVCLUSTER_ENGINE" logs --tail 2000 "$container"
+capture node1.log "$DEVCLUSTER_ENGINE" logs --tail 2000 "$container-node1"
+capture node2.log "$DEVCLUSTER_ENGINE" logs --tail 2000 "$container-node2"
+capture compose-ps.txt "${DEVCLUSTER_COMPOSE[@]}" -f "$compose_file" ps --all
 
 # Scheduler control-plane summaries only: no job command lines, scripts, job
 # environment, or job output paths are requested.
 capture sinfo.txt "$repo_root/scripts/devcluster.sh" exec \
-  sinfo --noheader --format '%P|%a|%l|%D|%t|%E'
+  sinfo --noheader --Node --format '%N|%P|%a|%l|%t|%E'
 capture squeue.txt "$repo_root/scripts/devcluster.sh" exec \
   squeue --noheader --format '%i|%j|%T|%M|%l|%R'
 capture sacct.txt "$repo_root/scripts/devcluster.sh" exec \
