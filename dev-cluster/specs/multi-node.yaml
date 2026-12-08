@@ -1,0 +1,77 @@
+name: dev-cluster-multi-node
+
+# One service per node of a two-node allocation: `server` runs on the first
+# node and `client` on the second (x-slurm.placement). The client reaches the
+# server over the cluster network by node hostname ($HPC_COMPOSE_PRIMARY_NODE)
+# and checks that the answer came from another host. A loopback address would
+# not get there: the dev cluster's compute nodes are separate containers with
+# their own network stack, as the nodes of a real cluster are separate machines.
+#
+# The server's readiness probe runs in the batch script, which Slurm starts on
+# the first node of the allocation, next to the server; it may use loopback.
+# CPU metrics are sampled on both nodes. scripts/devcluster_e2e.sh runs this
+# spec once as is and once more for the degraded-telemetry drill, where
+# DEVCLUSTER_CLIENT_SECONDS keeps the client alive long enough to interfere.
+runtime:
+  backend: host
+
+x-slurm:
+  job_name: dev-cluster-multi-node
+  time: "00:05:00"
+  nodes: 2
+  cpus_per_task: 1
+  mem: 256M
+  cache_dir: ${CACHE_DIR:-/var/cache/hpc-compose}
+  complete_on:
+    - client
+  teardown_grace_seconds: 5
+  metrics:
+    interval_seconds: 1
+    collectors:
+      - cpu
+
+services:
+  server:
+    command:
+      - /bin/sh
+      - -lc
+      - |
+        set -eu
+        www="$$HPC_COMPOSE_JOB_DIR/www"
+        mkdir -p "$$www"
+        printf 'served-by=%s\n' "$$(hostname)" >"$$www/health"
+        echo "server: running on $$(hostname)"
+        exec python3 -m http.server 8080 --directory "$$www"
+    readiness:
+      type: http
+      url: http://127.0.0.1:8080/health
+      status_code: 200
+      timeout_seconds: 30
+    x-slurm:
+      placement:
+        node_range: "0"
+
+  client:
+    depends_on:
+      server:
+        condition: service_healthy
+    command:
+      - /bin/sh
+      - -lc
+      - |
+        set -eu
+        echo "client: running on $$(hostname), server node is $$HPC_COMPOSE_PRIMARY_NODE"
+        body="$$(curl --fail --show-error --silent "http://$$HPC_COMPOSE_PRIMARY_NODE:8080/health")"
+        echo "client: server answered $$body"
+        if [ "$$body" = "served-by=$$(hostname)" ]; then
+          echo "client: the server runs on this node; placement did not separate the services" >&2
+          exit 1
+        fi
+        # Stay up for a few sampler ticks so both nodes show up in the metrics.
+        sleep ${DEVCLUSTER_CLIENT_SECONDS:-5}
+        echo "client: done"
+    assert:
+      exit_code: 0
+    x-slurm:
+      placement:
+        node_range: "1"

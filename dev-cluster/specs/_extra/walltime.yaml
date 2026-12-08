@@ -1,0 +1,37 @@
+name: dev-cluster-walltime
+
+# Runs past its two-minute walltime on purpose. Slurm sends USR1 before the
+# limit (x-slurm.signal); the service logs the warning and keeps running, so
+# Slurm stops the job and reports TIMEOUT. Lives under _extra/ because it never
+# drains on its own: the failure-drill block in scripts/devcluster_e2e.sh
+# submits it early and checks the outcome at the end.
+#
+# Why two minutes for a warning thirty seconds ahead: Slurm checks time limits
+# every thirty seconds and may send the warning up to a minute early (sbatch
+# --signal). With a one-minute limit it arrived 5 to 25 seconds after the job
+# started on this cluster, at times before the service could trap it.
+runtime:
+  backend: host
+
+x-slurm:
+  job_name: dev-cluster-walltime
+  time: "00:02:00"
+  nodes: 1
+  cpus_per_task: 1
+  mem: 256M
+  cache_dir: ${CACHE_DIR:-/var/cache/hpc-compose}
+  signal:
+    name: USR1
+    at_seconds: 30
+
+services:
+  app:
+    command:
+      - /bin/bash
+      - -lc
+      - |
+        trap 'echo "walltime: early warning (USR1) received"' USR1
+        echo "walltime: running until Slurm stops the job"
+        while :; do
+          sleep 1 || true
+        done

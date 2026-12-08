@@ -9,7 +9,7 @@ runtime:
 
 x-slurm:
   job_name: devcluster-preempt-${DEVCLUSTER_CASE_ID:-manual}
-  time: "00:01:00"
+  time: "00:02:00"
   nodes: 1
   cpus_per_task: 1
   mem: 256M

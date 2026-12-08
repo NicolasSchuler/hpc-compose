@@ -1,0 +1,64 @@
+name: dev-cluster-local-partition-preemption
+
+# Opt-in local-only drill of preemption by the scheduler itself
+# (`just dev-cluster-case partition-preemption`). This job is low-priority work
+# in the `scavenger` partition and holds every CPU of node1. When a job in the
+# `short` partition, which has only node1, needs one of them, Slurm sends this
+# job the signal it asked for (USR1), waits the partition's GraceTime, kills it
+# and puts it back in the queue. The first attempt writes a checkpoint when the
+# signal arrives; a resumed attempt succeeds only if it finds that checkpoint.
+#
+# The synthetic `preemption` case sends the signal and requeues from the CLI;
+# here nothing but the scheduler's policy does it (see dev-cluster/slurm.conf).
+runtime:
+  backend: host
+
+x-slurm:
+  job_name: devcluster-partition-preemption
+  partition: scavenger
+  time: "00:05:00"
+  nodes: 1
+  cpus_per_task: 4
+  mem: 256M
+  cache_dir: /var/cache/hpc-compose
+  submit_args:
+    - --nodelist=node1
+  requeue: true
+  signal:
+    name: USR1
+    at_seconds: 30
+    shell: step
+  resume:
+    path: /var/cache/hpc-compose/resume/devcluster-partition-preempt-${DEVCLUSTER_CASE_ID:-manual}
+
+services:
+  app:
+    command:
+      - /bin/bash
+      - -lc
+      - |
+        set -u
+        checkpoint="$$HPC_COMPOSE_RESUME_DIR/partition-preemption.checkpoint"
+        mkdir -p "$$HPC_COMPOSE_RESUME_DIR"
+
+        if [[ "$$HPC_COMPOSE_ATTEMPT" -gt 0 ]]; then
+          if [[ ! -f "$$checkpoint" ]]; then
+            echo "partition-preemption: attempt $$HPC_COMPOSE_ATTEMPT found no checkpoint" >&2
+            exit 1
+          fi
+          echo "partition-preemption: attempt $$HPC_COMPOSE_ATTEMPT resumed from $$(cat "$$checkpoint")"
+          exit 0
+        fi
+
+        write_checkpoint() {
+          printf 'checkpoint-of-attempt-%s\n' "$$HPC_COMPOSE_ATTEMPT" >"$$checkpoint.tmp"
+          mv "$$checkpoint.tmp" "$$checkpoint"
+          echo "partition-preemption: USR1 received, checkpoint written"
+        }
+        trap write_checkpoint USR1
+        echo "partition-preemption: attempt 0 running until preempted"
+        while :; do
+          sleep 1 || true
+        done
+    assert:
+      exit_code: 0

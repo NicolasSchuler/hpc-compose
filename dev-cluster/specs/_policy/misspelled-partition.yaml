@@ -1,0 +1,5 @@
+# Overlay for base.yaml: a partition the cluster does not have.
+# The cluster profile warns and suggests the nearest name; sbatch rejects the
+# submission.
+x-slurm:
+  partition: shrot

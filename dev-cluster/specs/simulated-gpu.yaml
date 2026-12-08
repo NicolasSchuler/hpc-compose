@@ -1,0 +1,47 @@
+name: dev-cluster-simulated-gpu
+
+# A job on the dev cluster's `gpu` partition that asks for both simulated GPUs
+# of node2 and uses one. Slurm schedules the GPUs as it would real ones and
+# sets CUDA_VISIBLE_DEVICES; the GPU metrics collector samples them through the
+# simulated nvidia-smi (dev-cluster/simgpu/nvidia-smi).
+#
+# The numbers that end up in `hpc-compose stats` are NOT measurements. A
+# simulated GPU is busy only while a live process claims it, which the trainer
+# does below; the second GPU stays idle on purpose, the way an over-requested
+# GPU does on a real cluster.
+runtime:
+  backend: host
+
+x-slurm:
+  job_name: dev-cluster-simulated-gpu
+  partition: gpu
+  time: "00:05:00"
+  nodes: 1
+  cpus_per_task: 1
+  mem: 256M
+  gpus: 2
+  cache_dir: ${CACHE_DIR:-/var/cache/hpc-compose}
+  metrics:
+    interval_seconds: 1
+    collectors:
+      - cpu
+      - gpu
+
+services:
+  trainer:
+    command:
+      - /bin/sh
+      - -lc
+      - |
+        set -eu
+        first_gpu="$${CUDA_VISIBLE_DEVICES%%,*}"
+        echo "trainer: Slurm granted GPUs $$CUDA_VISIBLE_DEVICES on $$(hostname); using GPU $$first_gpu"
+        nvidia-smi -L
+        # Claim the GPU for as long as this shell lives:
+        # <gpu index> <memory MiB> <utilization %>, in a file named after its pid.
+        echo "$$first_gpu 6144 85" >"/run/simgpu/claims/$$$$"
+        sleep ${DEVCLUSTER_GPU_SECONDS:-8}
+        rm -f "/run/simgpu/claims/$$$$"
+        echo "trainer: done"
+    assert:
+      exit_code: 0

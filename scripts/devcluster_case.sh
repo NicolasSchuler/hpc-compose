@@ -12,6 +12,10 @@ Usage: scripts/devcluster_case.sh --list
 Cases:
   preemption   real USR1 checkpoint -> scontrol requeue -> resumed attempt
   fs-probes    real preflight --fs-probes sbatch --wait round trip
+  node-failure stop the compute node under a running job -> NODE_FAIL -> node returns
+  partition-preemption
+               a job in a higher-priority partition preempts scavenger work
+               -> USR1 checkpoint -> requeue by Slurm -> resumed attempt
   remote-reads remote status/stats/logs/pull over the SSH stand-in
 
 The cluster stays up by default so consecutive cases reuse it. Set
@@ -30,7 +34,7 @@ if [[ -z "$case_name" || $# -ne 1 ]]; then
 fi
 
 case "$case_name" in
-  preemption|fs-probes|remote-reads) ;;
+  preemption|fs-probes|node-failure|partition-preemption|remote-reads) ;;
   *)
     printf 'unknown dev-cluster case: %s\n\n' "$case_name" >&2
     usage >&2
@@ -38,7 +42,7 @@ case "$case_name" in
     ;;
 esac
 
-# The single-node cluster cannot isolate two mutating local case runs. A mkdir
+# The one dev cluster cannot isolate two mutating local case runs. A mkdir
 # lock is portable across macOS/Linux and disappears through the EXIT trap.
 lock_dir="$repo_root/.tmp/devcluster-case.lock"
 mkdir -p "$repo_root/.tmp"
@@ -50,7 +54,7 @@ fi
 trap 'rmdir "$lock_dir" 2>/dev/null || true' EXIT
 
 case "$case_name" in
-  preemption|fs-probes)
+  preemption|fs-probes|node-failure|partition-preemption)
     "$repo_root/scripts/devcluster_local_case.sh" "$case_name"
     ;;
   remote-reads)

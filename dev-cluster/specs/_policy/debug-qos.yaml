@@ -1,0 +1,5 @@
+# Overlay for base.yaml: the `debug` QOS, which runs one job per user at a
+# time. Nothing is wrong with the request, so nothing warns; a second job
+# submitted while the first runs waits with reason QOSMaxJobsPerUserLimit.
+x-slurm:
+  qos: debug

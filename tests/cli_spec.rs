@@ -5026,3 +5026,142 @@ services:
     assert_failure(&bad_settings);
     assert!(stderr_text(&bad_settings).contains("both 'compose_file' and 'compose_files'"));
 }
+
+/// Cluster-profile warnings `validate` reports for the given compose files.
+fn dev_cluster_profile_warnings(
+    project: &std::path::Path,
+    files: &[&std::path::Path],
+) -> Vec<String> {
+    let mut args = vec!["validate", "--format", "json"];
+    for file in files {
+        args.extend(["-f", file.to_str().expect("path")]);
+    }
+    // What the suite provides on the cluster: the cache directory, and the
+    // job the dependency spec waits for.
+    let output = run_cli_with_env(
+        project,
+        &args,
+        &[
+            ("CACHE_DIR", "/var/cache/hpc-compose"),
+            ("PRODUCER_JOB", "1"),
+        ],
+    );
+    assert_success(&output);
+    let report: Value = serde_json::from_str(&stdout_text(&output)).expect("validate json");
+    report
+        .get("cluster_warnings")
+        .and_then(Value::as_array)
+        .map(|warnings| {
+            warnings
+                .iter()
+                .map(|warning| warning.as_str().expect("warning text").to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The local dev cluster ships a committed cluster profile next to the specs
+/// that run on it. Without a container engine this checks that the two fit:
+/// no spec asks for anything the profile does not offer, and each site-policy
+/// overlay draws exactly the warning it exists to demonstrate. The live
+/// cluster is compared with the same profile by `scripts/devcluster_e2e.sh`.
+#[test]
+fn dev_cluster_specs_match_committed_cluster_profile() {
+    let dev_cluster = repo_root().join("dev-cluster");
+    let project = tempfile::tempdir().expect("tmpdir");
+    let profile_dir = project.path().join(".hpc-compose");
+    fs::create_dir_all(&profile_dir).expect("create profile dir");
+    fs::copy(
+        dev_cluster.join("cluster-profile.toml"),
+        profile_dir.join("cluster.toml"),
+    )
+    .expect("copy committed cluster profile");
+
+    let copy_specs = |subdir: &str| -> Vec<std::path::PathBuf> {
+        let target = project.path().join("specs").join(subdir);
+        fs::create_dir_all(&target).expect("create spec dir");
+        let mut copied = Vec::new();
+        for entry in fs::read_dir(dev_cluster.join("specs").join(subdir)).expect("read specs") {
+            let path = entry.expect("spec entry").path();
+            if path.extension().and_then(|ext| ext.to_str()) == Some("yaml") {
+                let copy = target.join(path.file_name().expect("file name"));
+                fs::copy(&path, &copy).expect("copy spec");
+                copied.push(copy);
+            }
+        }
+        copied.sort();
+        copied
+    };
+
+    let mut checked = 0;
+    for subdir in ["", "_extra", "_local"] {
+        for spec in copy_specs(subdir) {
+            let warnings = dev_cluster_profile_warnings(project.path(), &[&spec]);
+            assert!(
+                warnings.is_empty(),
+                "{} does not fit dev-cluster/cluster-profile.toml: {warnings:?}",
+                spec.display()
+            );
+            checked += 1;
+        }
+    }
+    assert!(
+        checked >= 20,
+        "expected the dev-cluster specs, found {checked}"
+    );
+
+    // Overlay file name -> the one warning it must draw (None: it is about
+    // something a profile cannot know, so nothing may warn).
+    let expected_warnings = [
+        ("debug-qos.yaml", None),
+        (
+            "feature-not-in-partition.yaml",
+            Some("was not found in partition 'short' features"),
+        ),
+        (
+            "gpu-on-cpu-partition.yaml",
+            Some("partition 'short' does not report GPU GRES"),
+        ),
+        ("misspelled-partition.yaml", Some("did you mean 'short'?")),
+        (
+            "time-over-partition-limit.yaml",
+            Some("exceeds partition 'short' max_time"),
+        ),
+        ("unknown-account.yaml", None),
+        (
+            "unknown-qos.yaml",
+            Some("x-slurm.qos='express' is not present in the cluster profile"),
+        ),
+    ];
+    let policy_specs = copy_specs("_policy");
+    let base = project.path().join("specs/_policy/base.yaml");
+    assert!(
+        dev_cluster_profile_warnings(project.path(), &[&base]).is_empty(),
+        "the policy base spec must fit the cluster"
+    );
+    let overlays = policy_specs
+        .iter()
+        .filter(|path| **path != base)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        overlays
+            .iter()
+            .map(|path| path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .expect("name"))
+            .collect::<Vec<_>>(),
+        expected_warnings.map(|(name, _)| name),
+        "every overlay under dev-cluster/specs/_policy needs an expectation here"
+    );
+    for (overlay, (name, expected)) in overlays.iter().zip(expected_warnings) {
+        let warnings = dev_cluster_profile_warnings(project.path(), &[&base, overlay]);
+        match expected {
+            Some(phrase) => {
+                assert_eq!(warnings.len(), 1, "{name}: {warnings:?}");
+                assert!(warnings[0].contains(phrase), "{name}: {warnings:?}");
+            }
+            None => assert!(warnings.is_empty(), "{name}: {warnings:?}"),
+        }
+    }
+}

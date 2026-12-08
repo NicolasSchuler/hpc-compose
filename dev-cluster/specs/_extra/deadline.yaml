@@ -1,0 +1,28 @@
+name: dev-cluster-deadline
+
+# Submitted held, with a deadline 70 seconds away and a one-minute walltime.
+# While held the job is PENDING with reason JobHeldUser. Nobody releases it, so
+# ten seconds later it can no longer finish in time and Slurm ends it in state
+# DEADLINE without ever starting it. The failure-drill block in
+# scripts/devcluster_e2e.sh checks both diagnoses.
+runtime:
+  backend: host
+
+x-slurm:
+  job_name: dev-cluster-deadline
+  time: "00:01:00"
+  nodes: 1
+  cpus_per_task: 1
+  mem: 256M
+  cache_dir: ${CACHE_DIR:-/var/cache/hpc-compose}
+  submit_args:
+    - --hold
+    - --deadline=now+70
+
+services:
+  app:
+    command:
+      - /bin/sh
+      - -lc
+      - |
+        echo "deadline: this job must never start"

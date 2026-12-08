@@ -48,9 +48,10 @@ partition="${HPC_SLURM_PARTITION:-normal}"
 gres="${HPC_SLURM_GRES:-gpu:1}"
 extra_ssh_opts="${HPC_REMOTE_EXTRA_SSH_OPTS:-}"
 
-# Deterministic work dir: its basename becomes the remote stage name
-# (~/.hpc-compose-remote/<basename>), so cleanup can target the exact remote dir.
-stage_name="remote-gpu-e2e"
+# Per-run work dir: its basename includes `$$`, so the hashed remote stage dir
+# (~/.hpc-compose-remote/<basename>-<hash12>) is unique to this invocation and
+# cleanup never deletes another checkout's or concurrent run's stage.
+stage_name="remote-gpu-e2e-$$"
 work_dir="$repo_root/.tmp/$stage_name"
 spec="$work_dir/hpc-compose.yaml"
 pulled_dir="$work_dir/pulled"
@@ -75,15 +76,17 @@ fail() { printf '  %bFAIL%b %s\n' "$red" "$reset" "$*" >&2; exit 1; }
 # RemoteCommand=none/RequestTTY=no neutralize an interactive Host alias (e.g. a
 # `RemoteCommand tmux ...` block) so plain commands are not hijacked. User extra
 # opts come FIRST so they win ssh's first-value-wins order.
-read -r -a extra_opts_arr <<<"$extra_ssh_opts"
 mux_opts=(
-  "${extra_opts_arr[@]}"
   -o ControlMaster=auto
   -o ControlPath="$ctl_path"
   -o ControlPersist=10m
   -o RemoteCommand=none
   -o RequestTTY=no
 )
+if [[ -n "$extra_ssh_opts" ]]; then
+  read -r -a extra_opts_arr <<<"$extra_ssh_opts"
+  mux_opts=("${extra_opts_arr[@]}" "${mux_opts[@]}")
+fi
 
 # Resolve a host hpc-compose binary (same strategy as the dev-cluster harnesses).
 resolve_binary() {
@@ -100,6 +103,7 @@ resolve_binary() {
 }
 
 remote_jobid=""
+remote_stage_created=0
 finish() {
   # Cancel ONLY our own job id if we parsed one — never a blanket scancel, this
   # is a shared cluster with possibly-unrelated production jobs.
@@ -109,11 +113,14 @@ finish() {
     # shellcheck disable=SC2029
     ssh "${mux_opts[@]}" "$host" "scancel $remote_jobid" >/dev/null 2>&1 || true
   fi
-  # Drop this run's remote stage dir (deterministic basename => exact target).
-  # SC2029: $stage_name is a fixed local literal; expanding it client-side is
-  # intentional, and ~ must expand remotely (the login node's home).
-  # shellcheck disable=SC2029
-  ssh "${mux_opts[@]}" "$host" "rm -rf ~/.hpc-compose-remote/$stage_name" >/dev/null 2>&1 || true
+  # Drop only this invocation's remote stage dir (remote_stage_path appends
+  # `-<hash12>` to our per-PID basename), and only if we actually staged one.
+  if [[ "$remote_stage_created" == 1 ]]; then
+    # SC2029: $stage_name is a per-PID literal; expanding it client-side is
+    # intentional, and ~ / * must expand remotely on the login node.
+    # shellcheck disable=SC2029
+    ssh "${mux_opts[@]}" "$host" "rm -rf ~/.hpc-compose-remote/${stage_name}-*" >/dev/null 2>&1 || true
+  fi
   # Close the ControlMaster (ssh expands the ControlPath template itself), then
   # remove the per-run socket dir and local temp.
   ssh "${mux_opts[@]}" -O exit "$host" >/dev/null 2>&1 || true
@@ -186,6 +193,7 @@ pass "generated 1-GPU spec (account=$account partition=$partition gres=$gres)"
 
 # --- 3. up --remote and watch to COMPLETED ---------------------------------
 note "Delegating: hpc-compose up --remote=$host (real 1-GPU submission)"
+remote_stage_created=1
 out="$work_dir/up.log"
 status=0
 "$bin" up --remote="$host" -f "$spec" --watch-mode line >"$out" 2>&1 || status=$?

@@ -1,0 +1,27 @@
+name: dev-cluster-local-node-failure
+
+# Opt-in local-only node-failure drill (`just dev-cluster-case node-failure`).
+# The case stops the compute node this job runs on. Slurm marks the node DOWN
+# once it has been silent for SlurmdTimeout and ends the job as NODE_FAIL.
+# Requeue is off: by default Slurm would put the job back in the queue and
+# start it on the other node, and the failure would never surface.
+runtime:
+  backend: host
+
+x-slurm:
+  job_name: devcluster-node-failure
+  time: "00:05:00"
+  nodes: 1
+  cpus_per_task: 1
+  mem: 256M
+  cache_dir: /var/cache/hpc-compose
+  requeue: false
+
+services:
+  app:
+    command:
+      - /bin/sh
+      - -lc
+      - |
+        echo "node-failure: running on $$(hostname) until the node goes away"
+        sleep 300

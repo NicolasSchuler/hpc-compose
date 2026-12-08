@@ -1,0 +1,5 @@
+# Overlay for base.yaml: a GPU in the `short` partition, whose only node
+# (node1) has none; the simulated GPUs are on node2, in `compose` and `gpu`.
+# The cluster profile warns; sbatch rejects the submission.
+x-slurm:
+  gpus: 1

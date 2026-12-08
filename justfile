@@ -100,7 +100,7 @@ docs-check: (_require-tools "mdbook" "lychee" "pa11y-ci" "typos" "markdownlint-c
     cargo run --locked --features manpage-bin --bin gen-manpages -- --check
     typos docs/src docs/brand docs/plans/2026-07-feature-brainstorm.md examples dev-cluster/README.md skills/hpc-compose llms.txt README.md AGENTS.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md
     markdownlint-cli2
-    shopt -s globstar nullglob; lychee --no-progress --include-fragments=anchor-only --fallback-extensions md --exclude '^https://github\.com/NicolasSchuler/hpc-compose/edit/main/' --exclude '^https://nicolasschuler\.github\.io/hpc-compose/(raw/|llms-ctx(-full)?\.txt$|agent-command-policy(-v[0-9.]+)?\.json$|schema/)' --exclude '^https://nicolasschuler\.github\.io/hpc-compose/[^#]+\.html#' --exclude-path 'target/mdbook/404\.html$' README.md AGENTS.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md llms.txt dev-cluster/README.md docs/brand/README.md docs/plans/2026-07-feature-brainstorm.md docs/src/**/*.md examples/**/*.md skills/hpc-compose/**/*.md target/mdbook/**/*.html
+    shopt -s globstar nullglob; lychee --no-progress --include-fragments --fallback-extensions md --exclude '^https://github\.com/NicolasSchuler/hpc-compose/edit/main/' --exclude '^https://nicolasschuler\.github\.io/hpc-compose/(raw/|llms-ctx(-full)?\.txt$|agent-command-policy(-v[0-9.]+)?\.json$|schema/)' --exclude '^https://nicolasschuler\.github\.io/hpc-compose/[^#]+\.html#' --exclude-path 'target/mdbook/404\.html$' README.md AGENTS.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md llms.txt dev-cluster/README.md docs/brand/README.md docs/plans/2026-07-feature-brainstorm.md docs/src/**/*.md examples/**/*.md skills/hpc-compose/**/*.md target/mdbook/**/*.html
     python3 scripts/gen_pa11y_urls.py --output target/pa11y-ci.json
     # Browser asset bursts can overflow Python's default five-connection queue.
     python3 -c 'import functools, http.server; http.server.ThreadingHTTPServer.request_queue_size = 128; handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory="target/mdbook"); http.server.ThreadingHTTPServer(("127.0.0.1", 3000), handler).serve_forever()' >/tmp/hpc-compose-docs-http.log 2>&1 & server_pid=$!; trap 'kill "$server_pid"' EXIT; for _ in $(seq 1 30); do if curl -fsS http://127.0.0.1:3000/ >/dev/null; then break; fi; sleep 1; done; python3 scripts/generate_agent_assets.py --check --site-dir target/mdbook --base-url http://127.0.0.1:3000; pa11y-ci --config target/pa11y-ci.json
@@ -108,20 +108,28 @@ docs-check: (_require-tools "mdbook" "lychee" "pa11y-ci" "typos" "markdownlint-c
 examples-check: (_require-tools "shellcheck")
     cargo build --locked --bin hpc-compose
     printf '%s\0' examples/*.yaml | xargs -0 -n 1 -P 8 bash -euo pipefail -c 'echo "Validating $1"; env -u CACHE_DIR ./target/debug/hpc-compose validate -f "$1"' _
-    shellcheck install.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh dev-cluster/otp-sim.sh
+    shellcheck install.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_engine.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh scripts/test_linux.sh dev-cluster/otp-sim.sh dev-cluster/entrypoint.sh dev-cluster/simgpu/nvidia-smi
     tmpdir="$(mktemp -d)"; trap 'rm -rf "$tmpdir"' EXIT; printf '%s\0' examples/*.yaml | xargs -0 -n 1 -P 8 bash -euo pipefail -c 'out="$1/$(basename "$2" .yaml).sbatch"; echo "Rendering $2"; env -u CACHE_DIR ./target/debug/hpc-compose render -f "$2" --output "$out"' _ "$tmpdir"; printf '%s\0' "$tmpdir"/*.sbatch | xargs -0 -n 4 -P 8 shellcheck -e SC2034 -x -s bash
 
-# Boot the local single-node Slurm dev cluster and run the real
-# up -> sbatch -> slurmd -> sacct path end to end against every spec under
-# dev-cluster/specs (see dev-cluster/README.md). Needs docker/podman compose and
-# a privileged container, so it is NOT part of `ci`; CI runs it as the separate
+# Boot the local Slurm dev cluster (a login node and two compute nodes) and run
+# the real up -> sbatch -> slurmd -> sacct path end to end against every spec
+# under dev-cluster/specs (see dev-cluster/README.md). Needs a container engine
+# with compose, so it is NOT part of `ci`; CI runs it as the separate
 # `dev-cluster-e2e` job with a cached image build.
 dev-cluster-e2e:
     scripts/devcluster_e2e.sh
 
+# Regenerate dev-cluster/cluster-profile.toml, the committed hpc-compose
+# cluster profile of the dev cluster, from the running cluster. Run it after
+# changing dev-cluster/slurm.conf or gres.conf; the end-to-end suite fails when
+# the cluster and the profile differ.
+dev-cluster-profile:
+    scripts/devcluster.sh up
+    scripts/devcluster.sh exec hpc-compose doctor cluster-report --out dev-cluster/cluster-profile.toml
+
 # List the opt-in local-only real-scheduler cases. These are intentionally not
-# wired into CI; use them while changing preemption, active probes, or remote
-# follow-up behavior.
+# wired into CI; use them while changing preemption, node-failure handling,
+# active probes, or remote follow-up behavior.
 dev-cluster-cases:
     @scripts/devcluster_case.sh --list
 
@@ -132,8 +140,8 @@ dev-cluster-case case:
 
 # Boot the dev cluster as an SSH login-node stand-in and exercise the thin
 # remote-submit path (`up --remote`) from this host: rsync the project over,
-# submit on the node via real sbatch, and track to COMPLETED. Same privileged
-# container requirements as dev-cluster-e2e; CI runs it in the same job.
+# submit on the node via real sbatch, and track to COMPLETED. Same
+# requirements as dev-cluster-e2e; CI runs it in the same job.
 dev-cluster-remote-e2e:
     scripts/devcluster_remote_e2e.sh
 
@@ -151,9 +159,18 @@ remote-gpu-e2e:
 # Flip the login-node stand-in into an OTP/2FA-requiring mode and prove the
 # laptop thin client's SSH ControlMaster multiplexing authenticates a whole
 # multi-command session exactly ONCE (the one-OTP-per-session property). Same
-# privileged container requirements as dev-cluster-e2e; CI runs it in the same job.
+# requirements as dev-cluster-e2e; CI runs it in the same job.
 dev-cluster-otp-e2e:
     scripts/devcluster_otp_e2e.sh
+
+# Run the Rust test suite on Linux inside the dev-cluster toolchain image. A
+# macOS run compiles out the Linux-only tests (`--local` launches, the perf
+# probe) and cannot see filesystem-dependent behaviour, so run this before
+# tagging. Needs docker or podman. Extra arguments go to `cargo test`, e.g.
+# `just test-linux --test cli_runtime submit_local`.
+[positional-arguments]
+test-linux *args:
+    scripts/test_linux.sh "$@"
 
 fuzz-check:
     cargo fuzz check spec_parser

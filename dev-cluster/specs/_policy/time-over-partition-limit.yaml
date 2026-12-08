@@ -1,0 +1,5 @@
+# Overlay for base.yaml: thirty minutes in a partition that allows five.
+# The cluster profile warns; Slurm accepts the job and leaves it pending with
+# reason PartitionTimeLimit, where it would wait forever.
+x-slurm:
+  time: "00:30:00"

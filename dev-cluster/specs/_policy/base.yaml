@@ -1,0 +1,35 @@
+name: dev-cluster-policy
+
+# Base spec of the site-policy drills: a request that fits the dev cluster's
+# `short` partition, `research` account and `normal` QOS. Each other file in
+# this directory is an overlay that changes one field, so that the request no
+# longer fits the site (see dev-cluster/slurm.conf for the policy):
+#
+#   hpc-compose validate -f base.yaml -f <overlay>.yaml   what the cluster profile warns about
+#   hpc-compose up       -f base.yaml -f <overlay>.yaml   what sbatch or the scheduler does
+#
+# scripts/devcluster_e2e.sh runs both for every overlay.
+runtime:
+  backend: host
+
+x-slurm:
+  job_name: dev-cluster-policy
+  partition: short
+  account: research
+  qos: normal
+  constraint: cpu
+  time: "00:02:00"
+  nodes: 1
+  cpus_per_task: 1
+  mem: 256M
+  cache_dir: ${CACHE_DIR:-/var/cache/hpc-compose}
+
+services:
+  app:
+    command:
+      - /bin/sh
+      - -lc
+      - |
+        echo "policy: partition $$SLURM_JOB_PARTITION, account $$SLURM_JOB_ACCOUNT, QOS $$SLURM_JOB_QOS"
+        sleep ${DEVCLUSTER_POLICY_SECONDS:-1}
+        echo "policy: done"

@@ -1,0 +1,5 @@
+# Overlay for base.yaml: an account the cluster user does not belong to.
+# A cluster profile records no accounts, so nothing warns before submission;
+# sbatch rejects it, and hpc-compose adds how to list the valid combinations.
+x-slurm:
+  account: physics

@@ -1,0 +1,25 @@
+name: dev-cluster-reservation
+
+# Asks for the advance reservation `devcluster-drill`, which the failure-drill
+# block in scripts/devcluster_e2e.sh creates a day in the future. The job stays
+# PENDING with reason Reservation until the block cancels it and deletes the
+# reservation.
+runtime:
+  backend: host
+
+x-slurm:
+  job_name: dev-cluster-reservation
+  time: "00:01:00"
+  nodes: 1
+  cpus_per_task: 1
+  mem: 256M
+  cache_dir: ${CACHE_DIR:-/var/cache/hpc-compose}
+  reservation: devcluster-drill
+
+services:
+  app:
+    command:
+      - /bin/sh
+      - -lc
+      - |
+        echo "reservation: this job must never start"

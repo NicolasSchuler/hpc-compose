@@ -1,0 +1,5 @@
+# Overlay for base.yaml: a node feature no node of the `short` partition has
+# (only node2 offers `simgpu`, and `short` is node1).
+# The cluster profile warns; sbatch rejects the submission.
+x-slurm:
+  constraint: simgpu

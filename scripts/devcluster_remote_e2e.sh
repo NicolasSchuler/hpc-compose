@@ -39,7 +39,7 @@ local_baseline_jobs="$work_dir/baseline-jobs.txt"
 # Per-run dir for the SSH ControlMaster socket, so nothing lands in the
 # developer's real ~/.ssh (removed in the EXIT trap). Based under /tmp (not
 # $TMPDIR): macOS $TMPDIR lives under a long /var/folders/... path that, plus the
-# `cm-root@localhost:PORT` socket name and the random suffix ssh appends while
+# `cm-researcher@localhost:PORT` socket name and the random suffix ssh appends while
 # opening the master, overruns the ~104-char sun_path limit. The binary honours
 # the ControlPath we inject below via HPC_COMPOSE_REMOTE_SSH_OPTS (those env opts
 # come first and win ssh's first-value-wins order over its built-in default).
@@ -51,14 +51,16 @@ pass() { printf '  %bok%b   %s\n' "$green" "$reset" "$*"; }
 fail() { printf '  %bFAIL%b %s\n' "$red" "$reset" "$*" >&2; exit 1; }
 
 # Pick the same engine the lifecycle wrapper would.
-if docker compose version >/dev/null 2>&1; then
-  engine=docker
-elif podman compose version >/dev/null 2>&1; then
-  engine=podman
-else
-  fail "need 'docker compose' or 'podman compose' on PATH (is the engine running?)"
-fi
-inctr() { "$engine" exec "$container" "$@"; }
+# shellcheck source=scripts/devcluster_engine.sh
+source "$repo_root/scripts/devcluster_engine.sh"
+devcluster_detect_engine || fail "no container engine with compose support"
+engine="$DEVCLUSTER_ENGINE"
+# inctr CMD...: run a command on the login node as the cluster user, the
+# account the suite logs in with. asroot CMD...: administer the login node.
+inctr() { "$engine" exec "${DEVCLUSTER_USER_EXEC[@]}" "$container" "$@"; }
+asroot() { "$engine" exec --user root "$container" "$@"; }
+login="$DEVCLUSTER_USER@localhost"
+login_home="/home/$DEVCLUSTER_USER"
 
 # Resolve a host hpc-compose binary (see header).
 resolve_binary() {
@@ -88,10 +90,10 @@ resolve_binary() {
 
 remote_jobid=""
 case_ok=0
-# up --remote multiplexes over the ControlPath we inject below; for root@localhost
-# -p $ssh_port that expands to this socket. Close + remove it (and its dir) so no
+# up --remote multiplexes over the ControlPath we inject below; for $login
+# on port $ssh_port that expands to this socket. Close + remove it (and its dir) so no
 # live master is left behind and nothing is written to the developer's ~/.ssh.
-control_socket="$ssh_ctl_dir/cm-root@localhost:$ssh_port"
+control_socket="$ssh_ctl_dir/cm-$login:$ssh_port"
 finish() {
   local current_jobs case_job_id
   # Snapshot the failure before cancellation and stage cleanup erase the most
@@ -103,8 +105,8 @@ finish() {
     inctr sacct -S now-1hour -X -P --format=JobIDRaw,JobName,State,ExitCode,Start,End \
       >"$work_dir/sacct.txt" 2>&1 || true
     "$engine" logs "$container" >"$work_dir/container.log" 2>&1 || true
-    if inctr test -d /root/.hpc-compose-remote; then
-      inctr tar -C /root/.hpc-compose-remote -czf - . \
+    if inctr test -d "$login_home/.hpc-compose-remote"; then
+      inctr tar -C "$login_home/.hpc-compose-remote" -czf - . \
         >"$work_dir/remote-stage.tar.gz" 2>/dev/null || true
     fi
     note "Failure diagnostics preserved at $work_dir"
@@ -117,7 +119,7 @@ finish() {
   # retains its belt-and-suspenders cleanup. Selectable local cases must never
   # cancel a different local run, so they clean only the parsed job id above.
   if [[ "${DEVCLUSTER_CASE_LOCAL_ONLY:-0}" != "1" ]]; then
-    inctr scancel --user=root >/dev/null 2>&1 || true
+    inctr scancel --user="$DEVCLUSTER_USER" >/dev/null 2>&1 || true
   elif [[ -f "$local_baseline_jobs" ]]; then
     current_jobs="$(inctr squeue -h -o '%A' 2>/dev/null | sort -u || true)"
     while IFS= read -r case_job_id; do
@@ -128,14 +130,14 @@ finish() {
     done <<< "$current_jobs"
   fi
   if [[ -S "$control_socket" ]]; then
-    ssh -o ControlPath="$control_socket" -O exit root@localhost >/dev/null 2>&1 || true
+    ssh -o ControlPath="$control_socket" -O exit "$login" >/dev/null 2>&1 || true
   fi
   rm -rf "$ssh_ctl_dir" 2>/dev/null || true
   if [[ "${DEVCLUSTER_CASE_LOCAL_ONLY:-0}" != "1" || "$case_ok" == "1" ]]; then
     rm -rf "$work_dir" 2>/dev/null || true
   fi
-  inctr rm -f /root/.ssh/authorized_keys >/dev/null 2>&1 || true
-  inctr bash -lc 'rm -rf /root/.hpc-compose-remote /root/.hpc-compose-remote-*' >/dev/null 2>&1 || true
+  inctr sh -c 'rm -f ~/.ssh/authorized_keys' >/dev/null 2>&1 || true
+  inctr bash -lc 'rm -rf ~/.hpc-compose-remote ~/.hpc-compose-remote-*' >/dev/null 2>&1 || true
   if [[ "${DEVCLUSTER_E2E_DOWN:-0}" == "1" ]]; then
     note "Tearing the cluster down"
     "$repo_root/scripts/devcluster.sh" down >/dev/null
@@ -164,10 +166,10 @@ mkdir -p "$work_dir"
 key="$work_dir/id_devcluster"
 rm -f "$key" "$key.pub"
 ssh-keygen -t ed25519 -N '' -f "$key" -q
-# Inject the public key as an authorized key for root in the container. No
+# Inject the public key as an authorized key for the cluster user. No
 # credentials are baked into the image; this is a throwaway per-run keypair.
 # Needs `exec -i` so the key on stdin actually reaches the container process.
-"$engine" exec -i "$container" sh -c 'mkdir -p /root/.ssh && chmod 700 /root/.ssh && cat > /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys' < "$key.pub" \
+"$engine" exec -i "${DEVCLUSTER_USER_EXEC[@]}" "$container" sh -c 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat > ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys' < "$key.pub" \
   || fail "could not install the test public key in the container"
 
 # Ad-hoc ssh options for a host not in ~/.ssh/config (port + key + no host-key
@@ -181,7 +183,7 @@ note "Waiting for sshd to accept the key"
 reachable=0
 for _ in $(seq 1 30); do
   # shellcheck disable=SC2086
-  if ssh $HPC_COMPOSE_REMOTE_SSH_OPTS -o BatchMode=yes root@localhost true >/dev/null 2>&1; then
+  if ssh $HPC_COMPOSE_REMOTE_SSH_OPTS -o BatchMode=yes "$login" true >/dev/null 2>&1; then
     reachable=1
     break
   fi
@@ -204,10 +206,12 @@ if [[ "${DEVCLUSTER_REMOTE_READS:-0}" == "1" ]]; then
   out="$work_dir/up.out"
   err="$work_dir/up.err"
   remote_status=0
-  "$bin" up --remote=root@localhost -f "$spec" >"$out" 2>"$err" || remote_status=$?
+  "$bin" up --remote="$login" -f "$spec" >"$out" 2>"$err" || remote_status=$?
   [[ "$remote_status" == 0 ]] \
     || { sed 's/^/    | /' "$err" >&2; sed 's/^/    | /' "$out" >&2; fail "remote artifact run exited $remote_status"; }
-  remote_jobid="$(grep -oE 'Submitted batch job [0-9]+' "$out" "$err" | head -n1 | grep -oE '[0-9]+')"
+  # -h: with two files grep would prefix each match with the file's path, and
+  # the case's work directory has digits in its name.
+  remote_jobid="$(grep -ohE 'Submitted batch job [0-9]+' "$out" "$err" | head -n1 | grep -oE '[0-9]+')"
   [[ -n "$remote_jobid" ]] || fail "could not parse the remote artifact job id"
   grep -Eq 'final state:[[:space:]]+COMPLETED' "$out" || fail "remote artifact job did not reach COMPLETED"
   grep -q 'dev-cluster artifacts produced' "$out" || fail "remote artifact job output was not streamed back"
@@ -240,14 +244,14 @@ if [[ "${DEVCLUSTER_REMOTE_READS:-0}" == "1" ]]; then
   }
 
   run_remote_json status remote-status 3 \
-    "$bin" status --remote=root@localhost -f "$spec" --job-id "$remote_jobid" --format json
+    "$bin" status --remote="$login" -f "$spec" --job-id "$remote_jobid" --format json
   run_remote_json stats remote-stats 3 \
-    "$bin" stats --remote=root@localhost -f "$spec" --job-id "$remote_jobid" \
+    "$bin" stats --remote="$login" -f "$spec" --job-id "$remote_jobid" \
       --accounting --format json
 
   logs_out="$work_dir/logs.out"
   logs_err="$work_dir/logs.err"
-  "$bin" logs --remote=root@localhost -f "$spec" --job-id "$remote_jobid" \
+  "$bin" logs --remote="$login" -f "$spec" --job-id "$remote_jobid" \
     --service app --lines 100 \
     >"$logs_out" 2>"$logs_err" \
     || { sed 's/^/    | /' "$logs_err" >&2; fail "remote logs failed"; }
@@ -256,7 +260,7 @@ if [[ "${DEVCLUSTER_REMOTE_READS:-0}" == "1" ]]; then
   pass "remote logs returned service output"
 
   run_remote_json pull remote-pull 10 \
-    "$bin" pull --remote=root@localhost -f "$spec" --job-id "$remote_jobid" --format json
+    "$bin" pull --remote="$login" -f "$spec" --job-id "$remote_jobid" --format json
 
   next_job_after="$(inctr scontrol show config 2>/dev/null \
     | awk '$1 == "NEXT_JOB_ID" { value=$3 } END { print value }')"
@@ -269,10 +273,10 @@ if [[ "${DEVCLUSTER_REMOTE_READS:-0}" == "1" ]]; then
 fi
 
 # --- 3. drive `up --remote` and assert a real remote submission ------------
-note "Delegating: hpc-compose up --remote=root@localhost -f hello.yaml"
+note "Delegating: hpc-compose up --remote=$login -f hello.yaml"
 out="$(mktemp)"
 remote_status=0
-if "$bin" up --remote=root@localhost -f "$spec" >"$out" 2>&1; then
+if "$bin" up --remote="$login" -f "$spec" >"$out" 2>&1; then
   remote_status=0
 else
   remote_status=$?
@@ -296,7 +300,8 @@ state="$(inctr sacct -j "$remote_jobid" -n -P -X --format=State 2>/dev/null | he
 pass "sacct confirms remote job $remote_jobid COMPLETED"
 
 # The project really was staged over rsync (not run from a pre-existing mount).
-inctr bash -lc 'find /root -maxdepth 3 -path "/root/.hpc-compose-remote*/specs/hello.yaml" -type f | grep -q .' \
+# The stage is ~/.hpc-compose-remote/<project basename>-<12 hex of its path>.
+inctr bash -lc 'find ~/.hpc-compose-remote -mindepth 2 -maxdepth 2 -name hello.yaml -type f | grep -q .' \
   || fail "the project was not rsync-staged into the remote stage dir"
 pass "project was rsync-staged to the remote stage dir"
 rm -f "$out"
@@ -306,15 +311,15 @@ rm -f "$out"
 # as ordinary `up --dry-run`: no SSH, rsync, remote install/probe, or submission.
 # The focused fake-tool test proves no transport is invoked; this harness proves
 # the remote stage and scheduler remain untouched after a real remote run.
-note "Local static preview: up --remote=root@localhost --dry-run"
-inctr bash -lc 'rm -f /root/.hpc-compose-remote*/specs/hpc-compose.sbatch' >/dev/null 2>&1 || true
+note "Local static preview: up --remote=$login --dry-run"
+inctr bash -lc 'rm -f ~/.hpc-compose-remote/*/hpc-compose.sbatch' >/dev/null 2>&1 || true
 preview="$work_dir/remote-flag-static-preview.sbatch"
 rm -f "$preview"
 acct_before="$(inctr sacct -n -X -P --format=JobID 2>/dev/null | wc -l | tr -d ' ')"
 queue_before="$(inctr squeue -h 2>/dev/null | wc -l | tr -d ' ')"
 dry_out="$(mktemp)"
 dry_status=0
-"$bin" --offline up --remote=root@localhost -f "$spec" --dry-run \
+"$bin" --offline up --remote="$login" -f "$spec" --dry-run \
   --script-out "$preview" >"$dry_out" 2>&1 || dry_status=$?
 sed 's/^/    | /' "$dry_out"
 [[ "$dry_status" == 0 ]] || { rm -f "$dry_out"; fail "up --remote --dry-run exited $dry_status"; }
@@ -336,7 +341,7 @@ queue_after="$(inctr squeue -h 2>/dev/null | wc -l | tr -d ' ')"
 pass "remote-flag dry-run submitted nothing (remote sacct=$acct_after, squeue=$queue_after unchanged)"
 [[ -f "$preview" ]] || fail "remote-flag dry-run did not write the local preview"
 grep -q '^#SBATCH ' "$preview" || fail "local preview has no #SBATCH directives"
-if inctr bash -lc 'find /root -maxdepth 3 -path "/root/.hpc-compose-remote*/specs/hpc-compose.sbatch" -type f | grep -q .'; then
+if inctr bash -lc 'find ~/.hpc-compose-remote -mindepth 2 -maxdepth 2 -name hpc-compose.sbatch -type f | grep -q .'; then
   fail "remote-flag dry-run recreated a script in the remote stage"
 fi
 pass "remote-flag dry-run rendered locally and did not restage the project"

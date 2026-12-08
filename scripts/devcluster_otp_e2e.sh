@@ -23,8 +23,8 @@
 #   DEVCLUSTER_E2E_DOWN=1 ...             tear the cluster down when finished
 #   HPC_COMPOSE_BIN=/path/to/hpc-compose use a specific host binary
 #
-# Same host-backend scope and privileged-container requirements as the other two
-# dev-cluster harnesses.
+# Same host-backend scope and requirements as the other two dev-cluster
+# harnesses.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -34,16 +34,13 @@ ssh_port="${DEVCLUSTER_SSH_PORT:-2222}"
 # Per-run dir for the SSH ControlMaster socket, so the whole session multiplexes
 # through our temp dir instead of the developer's real ~/.ssh (removed in the
 # EXIT trap). Based under /tmp (not $TMPDIR): macOS $TMPDIR lives under a long
-# /var/folders/... path that, plus the `cm-root@localhost:PORT` socket name and
+# /var/folders/... path that, plus the `cm-researcher@localhost:PORT` socket name and
 # the random suffix ssh appends while opening the master, overruns the ~104-char
 # sun_path limit. Below we inject `ControlPath=$ssh_ctl_dir/cm-%r@%h:%p` into
 # HPC_COMPOSE_REMOTE_SSH_OPTS so the binary AND the manual corroboration probes
 # share this exact one socket — the one-OTP-per-session assertion depends on
 # every ssh invocation using an identical ControlPath.
 ssh_ctl_dir="$(mktemp -d /tmp/hcdc-ssh.XXXXXX)"
-# The control socket the binary opens: the injected ControlPath expands
-# %r@%h:%p to root@localhost:$ssh_port under our per-run dir.
-control_socket="$ssh_ctl_dir/cm-root@localhost:$ssh_port"
 
 red='\033[31m'; green='\033[32m'; bold='\033[1m'; reset='\033[0m'
 note() { printf '%b==>%b %s\n' "$bold" "$reset" "$*"; }
@@ -51,14 +48,18 @@ pass() { printf '  %bok%b   %s\n' "$green" "$reset" "$*"; }
 fail() { printf '  %bFAIL%b %s\n' "$red" "$reset" "$*" >&2; exit 1; }
 
 # Pick the same engine the lifecycle wrapper would.
-if docker compose version >/dev/null 2>&1; then
-  engine=docker
-elif podman compose version >/dev/null 2>&1; then
-  engine=podman
-else
-  fail "need 'docker compose' or 'podman compose' on PATH (is the engine running?)"
-fi
-inctr() { "$engine" exec "$container" "$@"; }
+# shellcheck source=scripts/devcluster_engine.sh
+source "$repo_root/scripts/devcluster_engine.sh"
+devcluster_detect_engine || fail "no container engine with compose support"
+engine="$DEVCLUSTER_ENGINE"
+# inctr CMD...: run a command on the login node as the cluster user, the
+# account the suite logs in with. asroot CMD...: administer the login node.
+inctr() { "$engine" exec "${DEVCLUSTER_USER_EXEC[@]}" "$container" "$@"; }
+asroot() { "$engine" exec --user root "$container" "$@"; }
+login="$DEVCLUSTER_USER@localhost"
+# The control socket the binary opens: the injected ControlPath expands
+# %r@%h:%p to $login:$ssh_port under our per-run dir.
+control_socket="$ssh_ctl_dir/cm-$login:$ssh_port"
 
 # Resolve a host hpc-compose binary (same strategy as devcluster_remote_e2e.sh).
 resolve_binary() {
@@ -81,7 +82,7 @@ resolve_binary() {
   fail "no runnable host hpc-compose binary; set HPC_COMPOSE_BIN or run 'cargo build'"
 }
 
-otp_count() { inctr otp-sim count 2>/dev/null | tr -d '[:space:]'; }
+otp_count() { asroot otp-sim count 2>/dev/null | tr -d '[:space:]'; }
 
 assert_single_otp() {
   local label="$1" count
@@ -94,13 +95,13 @@ assert_single_otp() {
 finish() {
   # Close the laptop's ControlMaster, restore key-only sshd, and drop all state.
   if [[ -S "$control_socket" ]]; then
-    ssh -o ControlPath="$control_socket" -O exit root@localhost >/dev/null 2>&1 || true
+    ssh -o ControlPath="$control_socket" -O exit "$login" >/dev/null 2>&1 || true
   fi
   rm -rf "$ssh_ctl_dir" 2>/dev/null || true
-  inctr scancel --user=root >/dev/null 2>&1 || true
-  inctr otp-sim disable >/dev/null 2>&1 || true
-  inctr bash -lc 'rm -rf /root/.hpc-compose-remote /root/.hpc-compose-remote-* /var/cache/hpc-compose/otp-export' >/dev/null 2>&1 || true
-  inctr rm -f /root/.ssh/authorized_keys >/dev/null 2>&1 || true
+  inctr scancel --user="$DEVCLUSTER_USER" >/dev/null 2>&1 || true
+  asroot otp-sim disable >/dev/null 2>&1 || true
+  inctr bash -lc 'rm -rf ~/.hpc-compose-remote ~/.hpc-compose-remote-* /var/cache/hpc-compose/otp-export' >/dev/null 2>&1 || true
+  inctr sh -c 'rm -f ~/.ssh/authorized_keys' >/dev/null 2>&1 || true
   rm -rf "$work_dir" 2>/dev/null || true
   if [[ "${DEVCLUSTER_E2E_DOWN:-0}" == "1" ]]; then
     note "Tearing the cluster down"
@@ -127,11 +128,11 @@ mkdir -p "$work_dir/project"
 key="$work_dir/id_devcluster"
 rm -f "$key" "$key.pub" "$control_socket"
 ssh-keygen -t ed25519 -N '' -f "$key" -q
-"$engine" exec -i "$container" sh -c 'mkdir -p /root/.ssh && chmod 700 /root/.ssh && cat > /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys' < "$key.pub" \
+"$engine" exec -i "${DEVCLUSTER_USER_EXEC[@]}" "$container" sh -c 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat > ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys' < "$key.pub" \
   || fail "could not install the test public key in the container"
 
 note "Enabling OTP/2FA simulation on the login-node stand-in"
-inctr otp-sim enable >/dev/null || fail "otp-sim enable failed"
+asroot otp-sim enable >/dev/null || fail "otp-sim enable failed"
 pass "sshd now requires publickey + an interactive (OTP) second factor"
 
 # Connection opts the binary appends to every ssh/rsync (host not in ~/.ssh/config).
@@ -152,7 +153,7 @@ for _ in $(seq 1 30); do
   # creates nor reuses any master socket (ControlPath=none also ignores a
   # developer ~/.ssh/config that matches localhost), so it can't be mistaken for
   # the session's first connection below.
-  if ssh "${conn_opts[@]}" -o ControlMaster=no -o ControlPath=none root@localhost true >/dev/null 2>&1; then
+  if ssh "${conn_opts[@]}" -o ControlMaster=no -o ControlPath=none "$login" true >/dev/null 2>&1; then
     reachable=1; break
   fi
   sleep 1
@@ -162,7 +163,7 @@ pass "OTP login flow succeeds (publickey + interactive factor)"
 
 # Negative control: a key-only (BatchMode) login MUST be rejected, proving the
 # second factor is genuinely required and not silently bypassed.
-if ssh "${conn_opts[@]}" -o ControlMaster=no -o ControlPath=none -o BatchMode=yes root@localhost true >/dev/null 2>&1; then
+if ssh "${conn_opts[@]}" -o ControlMaster=no -o ControlPath=none -o BatchMode=yes "$login" true >/dev/null 2>&1; then
   fail "publickey-only login succeeded; the OTP second factor is not being enforced"
 fi
 pass "publickey-only (no OTP) login is rejected — second factor enforced"
@@ -207,7 +208,7 @@ YAML
 
 # --- 3. drive a full multi-command laptop session over one ControlMaster ---
 # Zero the counter AFTER readiness probing; the measured session starts clean.
-inctr otp-sim reset >/dev/null
+asroot otp-sim reset >/dev/null
 [[ ! -S "$control_socket" ]] || fail "a ControlMaster socket already exists before the session began"
 pass "no ControlMaster socket yet (counter reset to $(otp_count))"
 
@@ -218,7 +219,7 @@ pass "using host binary: $bin"
 note "Command 1: up --remote (first artifact-producing run)"
 up1_output="$work_dir/up1.out"
 status=0
-"$bin" up --remote=root@localhost -f "$spec" --watch-mode line >"$up1_output" 2>&1 || status=$?
+"$bin" up --remote="$login" -f "$spec" --watch-mode line >"$up1_output" 2>&1 || status=$?
 sed 's/^/    | /' "$up1_output"
 [[ "$status" == 0 ]] || fail "up --remote (#1) exited $status"
 grep -q 'Submitted batch job' "$up1_output" || fail "no remote sbatch submission found (#1)"
@@ -229,7 +230,7 @@ grep -q 'only prompts on the first connection' "$up1_output" \
   || fail "up --remote did not print the OTP/ControlMaster multiplexing note"
 assert_single_otp "command 1 (up --remote #1, job $job1)"
 [[ -S "$control_socket" ]] || fail "ControlMaster socket was not created at $control_socket"
-ssh "${conn_opts[@]}" -o ControlPath="$control_socket" -O check root@localhost >/dev/null 2>&1 \
+ssh "${conn_opts[@]}" -o ControlPath="$control_socket" -O check "$login" >/dev/null 2>&1 \
   || fail "ssh -O check did not find a live master after command 1"
 pass "ControlMaster socket is live ($control_socket)"
 
@@ -237,7 +238,7 @@ pass "ControlMaster socket is live ($control_socket)"
 note "Command 2: up --remote (second run for pairwise diff)"
 up2_output="$work_dir/up2.out"
 status=0
-"$bin" up --remote=root@localhost -f "$spec" --watch-mode line >"$up2_output" 2>&1 || status=$?
+"$bin" up --remote="$login" -f "$spec" --watch-mode line >"$up2_output" 2>&1 || status=$?
 [[ "$status" == 0 ]] || { sed 's/^/    | /' "$up2_output" >&2; fail "up --remote (#2) exited $status"; }
 job2="$(grep -oE 'Submitted batch job [0-9]+' "$up2_output" | head -n1 | grep -oE '[0-9]+')"
 [[ -n "$job2" ]] || fail "could not parse remote job id #2"
@@ -248,7 +249,7 @@ assert_single_otp "command 2 (up --remote #2, job $job2)"
 note "Command 3: status --remote"
 status_output="$work_dir/status.json"
 status_err="$work_dir/status.err"
-"$bin" status --remote=root@localhost --format json -f "$spec" --job-id "$job2" >"$status_output" 2>"$status_err" \
+"$bin" status --remote="$login" --format json -f "$spec" --job-id "$job2" >"$status_output" 2>"$status_err" \
   || { sed 's/^/    | /' "$status_err" >&2; sed 's/^/    | /' "$status_output" >&2; fail "remote status failed"; }
 grep -q "\"job_id\": \"$job2\"" "$status_output" || fail "remote status did not report job $job2"
 assert_single_otp "command 3 (status --remote)"
@@ -256,14 +257,14 @@ assert_single_otp "command 3 (status --remote)"
 # Command 4: artifacts --remote --tarball (emits bundles, tarballs, and .sha256 sidecars).
 note "Command 4: artifacts --remote --tarball"
 artifacts_output="$work_dir/artifacts.out"
-"$bin" artifacts --remote=root@localhost -f "$spec" --job-id "$job2" --tarball >"$artifacts_output" 2>&1 \
+"$bin" artifacts --remote="$login" -f "$spec" --job-id "$job2" --tarball >"$artifacts_output" 2>&1 \
   || { sed 's/^/    | /' "$artifacts_output" >&2; fail "artifacts --remote --tarball failed"; }
 assert_single_otp "command 4 (artifacts --remote --tarball)"
 
 # Command 5: pairwise diff --remote.
 note "Command 5: diff --remote (pairwise)"
 diff_pair_output="$work_dir/diff-pair.out"
-"$bin" diff --remote=root@localhost "$job1" "$job2" -f "$spec" >"$diff_pair_output" 2>&1 \
+"$bin" diff --remote="$login" "$job1" "$job2" -f "$spec" >"$diff_pair_output" 2>&1 \
   || { sed 's/^/    | /' "$diff_pair_output" >&2; fail "pairwise diff --remote failed"; }
 grep -q "$job1 -> $job2" "$diff_pair_output" \
   || { sed 's/^/    | /' "$diff_pair_output" >&2; fail "pairwise diff --remote missing header"; }
@@ -275,7 +276,7 @@ note "Command 6: diff --remote --against-spec (laptop-side local edit check)"
 spec_edited="$work_dir/project/compose.edited.yaml"
 sed 's/mem: 512M/mem: 1G/' "$spec" >"$spec_edited"
 diff_spec_output="$work_dir/diff-spec.out"
-"$bin" diff --remote=root@localhost --against-spec --job-id "$job2" -f "$spec_edited" >"$diff_spec_output" 2>&1 \
+"$bin" diff --remote="$login" --against-spec --job-id "$job2" -f "$spec_edited" >"$diff_spec_output" 2>&1 \
   || { sed 's/^/    | /' "$diff_spec_output" >&2; fail "diff --remote --against-spec failed"; }
 if ! grep -q '512M' "$diff_spec_output" || ! grep -q '1G' "$diff_spec_output"; then
   sed 's/^/    | /' "$diff_spec_output" >&2
@@ -287,18 +288,18 @@ assert_single_otp "command 6 (diff --remote --against-spec)"
 note "Command 7: reach --remote --format json"
 reach_output="$work_dir/reach.json"
 reach_err="$work_dir/reach.err"
-"$bin" reach --remote=root@localhost app --port 8080 --job-id "$job2" --format json -f "$spec" >"$reach_output" 2>"$reach_err" \
+"$bin" reach --remote="$login" app --port 8080 --job-id "$job2" --format json -f "$spec" >"$reach_output" 2>"$reach_err" \
   || { sed 's/^/    | /' "$reach_err" >&2; sed 's/^/    | /' "$reach_output" >&2; fail "reach --remote failed"; }
-python3 - "$reach_output" "$job2" "$ssh_ctl_dir" <<'PY' || fail "reach --remote JSON contract failed"
+python3 - "$reach_output" "$job2" "$ssh_ctl_dir" "$login" <<'PY' || fail "reach --remote JSON contract failed"
 import json, sys
 
 data = json.loads(open(sys.argv[1]).read())
 assert data["job_id"] == sys.argv[2], data
-assert data["login_host"] == "root@localhost", data
+assert data["login_host"] == sys.argv[4], data
 assert data["remote_port"] == 8080, data
 assert data.get("compute_node"), f"expected resolved compute_node: {data}"
 assert sys.argv[3] in data["ssh_command"], f"expected ControlPath in ssh_command: {data}"
-assert "root@localhost" in data["ssh_command"], data
+assert sys.argv[4] in data["ssh_command"], data
 PY
 assert_single_otp "command 7 (reach --remote --format json)"
 
@@ -308,7 +309,7 @@ pull_output="$work_dir/pull.json"
 pull_err="$work_dir/pull.err"
 pulled_dir="$work_dir/pulled"
 mkdir -p "$pulled_dir"
-"$bin" pull --remote=root@localhost --exported --into "$pulled_dir" --job-id "$job2" --format json -f "$spec" >"$pull_output" 2>"$pull_err" \
+"$bin" pull --remote="$login" --exported --into "$pulled_dir" --job-id "$job2" --format json -f "$spec" >"$pull_output" 2>"$pull_err" \
   || { sed 's/^/    | /' "$pull_err" >&2; sed 's/^/    | /' "$pull_output" >&2; fail "pull --remote --exported failed"; }
 rsync_cmd="$(python3 - "$pull_output" "$job2" <<'PY'
 import json, sys
