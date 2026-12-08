@@ -134,8 +134,10 @@ pub(super) fn render_process_teardown_helpers(out: &mut String, features: &Scrip
         "    done < <(squeue -j \"$SLURM_JOB_ID\" --steps -h -o '%i %j' 2>/dev/null || true)\n",
     );
     out.push_str("  fi\n");
+    // The signal name is compared as a string: inside `(( ))` bash would read
+    // `TERM`/`KILL` as variable names and abort cleanup under `set -u`.
     out.push_str(
-        "  if [[ -n \"$pid\" ]] && (( signaled_step == 0 || \"${sig}\" == \"KILL\" )); then\n",
+        "  if [[ -n \"$pid\" ]] && { (( signaled_step == 0 )) || [[ \"$sig\" == \"KILL\" ]]; }; then\n",
     );
     out.push_str("    kill -\"$sig\" \"$pid\" 2>/dev/null || true\n");
     out.push_str("  fi\n");

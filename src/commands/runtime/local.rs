@@ -2,6 +2,8 @@ use std::env;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use hpc_compose::cli::OutputFormat;
@@ -265,9 +267,9 @@ pub(super) enum LocalSupervisorProcess {
     Unknown,
 }
 
-/// Classifies `pid` against the launcher script recorded for a local job by
+/// Classifies `pid` against the launcher scripts recorded for a local job by
 /// reading `/proc/<pid>/cmdline` (Linux) or `ps -p <pid> -o command=`.
-pub(super) fn inspect_local_supervisor(pid: u32, script_path: &Path) -> LocalSupervisorProcess {
+pub(super) fn inspect_local_supervisor(pid: u32, script_paths: &[&Path]) -> LocalSupervisorProcess {
     if !crate::job::pid_is_running(pid) {
         return LocalSupervisorProcess::NotRunning;
     }
@@ -276,11 +278,26 @@ pub(super) fn inspect_local_supervisor(pid: u32, script_path: &Path) -> LocalSup
         ProcessCommandLine::Unavailable => return LocalSupervisorProcess::Unknown,
         ProcessCommandLine::Line(line) => line,
     };
-    if command_line_runs_script(&command_line, script_path) {
+    if script_paths
+        .iter()
+        .any(|script_path| command_line_runs_script(&command_line, script_path))
+    {
         LocalSupervisorProcess::Ours
     } else {
         LocalSupervisorProcess::Unrelated(command_line)
     }
+}
+
+/// The scripts a local supervisor may have been launched from: the sealed
+/// archive copy when the record has one (what launches run today), and the
+/// rendered script that records without an archive copy were launched from.
+fn local_launch_scripts(record: &SubmissionRecord) -> Vec<&Path> {
+    record
+        .archived_script_path
+        .as_deref()
+        .into_iter()
+        .chain(std::iter::once(record.script_path.as_path()))
+        .collect()
 }
 
 enum ProcessCommandLine {
@@ -329,17 +346,38 @@ fn read_process_command_line(pid: u32) -> ProcessCommandLine {
     }
 }
 
-/// The supervisor is spawned as `bash <script>`, so its command line names the
-/// launcher script; matching on the file name tolerates a relative spelling.
+/// The supervisor is spawned as `bash <script>`, so its command line starts
+/// with a shell interpreter and passes the launcher script as an argument.
+/// Matching the interpreter prevents mistaking an unrelated process such as
+/// `tail -f <script>` or an editor for the supervisor after PID reuse.
 fn command_line_runs_script(command_line: &str, script_path: &Path) -> bool {
+    let mut parts = command_line.split_whitespace();
+    let Some(argv0) = parts.next() else {
+        return false;
+    };
+    let interpreter = Path::new(argv0)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(argv0)
+        .trim_start_matches('-');
+    if !matches!(interpreter, "bash" | "sh" | "dash" | "zsh") {
+        return false;
+    }
     let full = script_path.to_string_lossy();
-    if !full.is_empty() && command_line.contains(full.as_ref()) {
+    let basename = script_path.file_name().map(|name| name.to_string_lossy());
+    if !full.is_empty() && command_line[argv0.len()..].contains(full.as_ref()) {
         return true;
     }
-    script_path
-        .file_name()
-        .map(|name| name.to_string_lossy())
-        .is_some_and(|name| !name.is_empty() && command_line.contains(name.as_ref()))
+    parts.any(|arg| {
+        if !full.is_empty() && arg == full.as_ref() {
+            return true;
+        }
+        basename.as_deref().is_some_and(|name| {
+            !name.is_empty()
+                && (arg == name
+                    || Path::new(arg).file_name().and_then(|file| file.to_str()) == Some(name))
+        })
+    })
 }
 
 pub(super) fn rollback_local_tracking(record: &SubmissionRecord, supervisor_pid: Option<u32>) {
@@ -442,7 +480,7 @@ pub(super) fn stop_local_supervisor(record: &SubmissionRecord, json: bool) -> Re
     let Some(pid) = read_local_supervisor_pid(record)? else {
         return Ok(false);
     };
-    match inspect_local_supervisor(pid, &record.script_path) {
+    match inspect_local_supervisor(pid, &local_launch_scripts(record)) {
         LocalSupervisorProcess::NotRunning => Ok(false),
         LocalSupervisorProcess::Unrelated(command_line) => {
             if !json {
@@ -453,9 +491,100 @@ pub(super) fn stop_local_supervisor(record: &SubmissionRecord, json: bool) -> Re
             }
             Ok(false)
         }
-        LocalSupervisorProcess::Ours | LocalSupervisorProcess::Unknown => kill_pid_if_running(pid)
-            .with_context(|| format!("failed to cancel local job {}", record.job_id)),
+        LocalSupervisorProcess::Ours | LocalSupervisorProcess::Unknown => {
+            let signalled = kill_pid_if_running(pid)
+                .with_context(|| format!("failed to cancel local job {}", record.job_id))?;
+            if signalled {
+                record_cancellation_if_supervisor_exited_silently(record, pid)?;
+            }
+            Ok(signalled)
+        }
     }
+}
+
+/// How long a signalled supervisor is watched for an immediate exit.
+const SUPERVISOR_SETTLE_WINDOW: Duration = Duration::from_millis(500);
+
+/// Returns whether `pid` is still a live (non-zombie) process. When `pid` is a
+/// direct child of the current process (for example from `up --local` or
+/// `dev`), a non-blocking `waitpid(WNOHANG)` reaps it immediately instead of
+/// leaving a zombie that `kill(pid, 0)` would keep reporting as running.
+fn local_supervisor_still_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    if pid > 0 && pid <= i32::MAX as u32 {
+        let mut status: libc::c_int = 0;
+        let reaped = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG) };
+        if reaped == pid as libc::pid_t {
+            return false;
+        }
+        if process_is_zombie(pid) {
+            return false;
+        }
+    }
+    crate::job::pid_is_running(pid)
+}
+
+#[cfg(unix)]
+fn process_is_zombie(pid: u32) -> bool {
+    if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat"))
+        && let Some((_, rest)) = stat.rsplit_once(')')
+    {
+        return rest.trim_start().starts_with('Z');
+    }
+    if let Ok(output) = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "stat="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        && output.status.success()
+    {
+        return String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .starts_with('Z');
+    }
+    false
+}
+
+/// Records the cancellation when the signalled supervisor exits without
+/// recording an outcome of its own.
+///
+/// The supervisor script installs its signal traps only after it has loaded
+/// its helpers, while its PID is published as soon as it is spawned. SIGTERM
+/// in between ends it at once with the runtime state still `RUNNING`, which
+/// `status` would then report as a failed job. A supervisor that outlives the
+/// window is running its own teardown and records the outcome itself.
+fn record_cancellation_if_supervisor_exited_silently(
+    record: &SubmissionRecord,
+    pid: u32,
+) -> Result<()> {
+    let deadline = Instant::now() + SUPERVISOR_SETTLE_WINDOW;
+    while local_supervisor_still_alive(pid) {
+        if local_runtime_state_is_terminal(record)? || Instant::now() >= deadline {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    // Checked after the exit: the supervisor may have recorded its outcome as
+    // its last action.
+    if local_runtime_state_is_terminal(record)? {
+        return Ok(());
+    }
+
+    let state_path = state_path_for_record(record);
+    let raw = fs::read_to_string(&state_path)
+        .with_context(|| format!("failed to read {}", state_path.display()))?;
+    let mut state: serde_json::Value = serde_json::from_str(&raw)
+        .with_context(|| format!("failed to parse {}", state_path.display()))?;
+    let Some(fields) = state.as_object_mut() else {
+        bail!("{} does not hold a JSON object", state_path.display());
+    };
+    fields.insert("job_status".into(), "CANCELLED".into());
+    // 128 + SIGTERM, the exit code the supervisor's own TERM trap records.
+    fields.insert("job_exit_code".into(), 143.into());
+    let serialized =
+        serde_json::to_vec_pretty(&state).context("failed to serialize local runtime state")?;
+    crate::secure_io::write_atomic(&state_path, &serialized, true)
+        .with_context(|| format!("failed to write {}", state_path.display()))
 }
 
 /// Whether the local runtime state already records a terminal outcome (a
@@ -724,4 +853,198 @@ pub(super) fn print_local_launch_outcome(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_line_match_accepts_full_path_or_file_name_of_the_script() {
+        let script = Path::new("/work/.hpc-compose/jobs/local-1.sbatch");
+        assert!(command_line_runs_script(
+            "bash /work/.hpc-compose/jobs/local-1.sbatch",
+            script
+        ));
+        assert!(command_line_runs_script(
+            "bash .hpc-compose/jobs/local-1.sbatch",
+            script
+        ));
+        assert!(!command_line_runs_script(
+            "bash /work/hpc-compose.local.sh",
+            script
+        ));
+        assert!(!command_line_runs_script("sleep 30", script));
+    }
+
+    /// A tracked local job whose launch script is the sealed archive copy,
+    /// with `script_body` as its supervisor stand-in.
+    #[cfg(unix)]
+    fn local_record_with_archived_script(
+        script_body: &str,
+    ) -> (tempfile::TempDir, SubmissionRecord, PathBuf) {
+        // Not under /tmp: the planner rejects node-local cache directories.
+        let test_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tmp/hpc-compose-tests");
+        fs::create_dir_all(&test_root).expect("test root");
+        let tmpdir = tempfile::Builder::new()
+            .prefix("local-stop-")
+            .tempdir_in(&test_root)
+            .expect("tmpdir");
+        let compose = tmpdir.path().join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                "name: local-stop\nruntime:\n  backend: host\nx-slurm:\n  cache_dir: {}\nservices:\n  app:\n    command: [\"sleep\", \"30\"]\n",
+                tmpdir.path().join("cache").display()
+            ),
+        )
+        .expect("compose");
+        let plan = load::load_runtime_plan_from_path(&compose).expect("runtime plan");
+        let mut record = hpc_compose::job::build_submission_record(
+            &compose,
+            tmpdir.path(),
+            &tmpdir.path().join("hpc-compose.local.sh"),
+            &plan,
+            "local-1",
+        )
+        .expect("record");
+
+        let archived = tmpdir.path().join(".hpc-compose/jobs/local-1.sbatch");
+        fs::create_dir_all(archived.parent().expect("archive dir")).expect("archive dir");
+        fs::write(&archived, script_body).expect("script");
+        record.archived_script_path = Some(archived.clone());
+        (tmpdir, record, archived)
+    }
+
+    #[cfg(unix)]
+    fn write_running_state(record: &SubmissionRecord, supervisor_pid: u32) {
+        let state_path = state_path_for_record(record);
+        fs::create_dir_all(state_path.parent().expect("state dir")).expect("state dir");
+        fs::write(
+            &state_path,
+            format!(r#"{{"job_status":"RUNNING","supervisor_pid":{supervisor_pid}}}"#),
+        )
+        .expect("state");
+    }
+
+    /// `cancel` and `down` must recognize a supervisor that was launched from
+    /// the sealed archive copy of the script, not only from the rendered one.
+    #[cfg(unix)]
+    #[test]
+    fn stop_local_supervisor_signals_a_supervisor_launched_from_the_archived_script() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let (_tmpdir, record, archived) =
+            local_record_with_archived_script("#!/bin/bash\nwhile :; do sleep 0.2; done\n");
+        let mut supervisor = Command::new("bash")
+            .arg(&archived)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn supervisor stand-in");
+        write_running_state(&record, supervisor.id());
+
+        let signalled = stop_local_supervisor(&record, true);
+        // Reap the stand-in whatever happened, so a failure leaves no process.
+        if !matches!(signalled, Ok(true)) {
+            let _ = supervisor.kill();
+        }
+        let status = supervisor.wait().expect("wait for supervisor stand-in");
+        assert!(
+            signalled.expect("stop local supervisor"),
+            "a supervisor launched from the archived script was not signalled"
+        );
+        assert_eq!(status.signal(), Some(libc::SIGTERM));
+    }
+
+    /// SIGTERM can reach the supervisor before it has installed its traps. It
+    /// then exits without recording an outcome, and `cancel` records one.
+    #[cfg(unix)]
+    #[test]
+    fn stop_local_supervisor_records_cancellation_when_the_supervisor_exits_silently() {
+        // No trap: SIGTERM ends this stand-in the way it ends a supervisor
+        // that is still starting up.
+        let (_tmpdir, record, archived) =
+            local_record_with_archived_script("#!/bin/bash\nwhile :; do sleep 0.2; done\n");
+        // Started through a shell that exits at once, as a detached launch
+        // does: the stand-in is then reaped by init instead of lingering as a
+        // zombie child of this test.
+        let launcher = Command::new("bash")
+            .arg("-c")
+            .arg(r#"bash "$1" </dev/null >/dev/null 2>&1 & echo $!"#)
+            .arg("launcher")
+            .arg(&archived)
+            .output()
+            .expect("launch supervisor stand-in");
+        let pid: u32 = String::from_utf8_lossy(&launcher.stdout)
+            .trim()
+            .parse()
+            .expect("stand-in pid");
+        write_running_state(&record, pid);
+
+        let signalled = stop_local_supervisor(&record, true);
+        if !matches!(signalled, Ok(true)) {
+            let _ = kill_pid_if_running(pid);
+        }
+        assert!(signalled.expect("stop local supervisor"));
+
+        let state: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(state_path_for_record(&record)).expect("read state"),
+        )
+        .expect("parse state");
+        assert_eq!(state["job_status"], "CANCELLED");
+        assert_eq!(state["job_exit_code"], 143);
+        assert_eq!(state["supervisor_pid"], pid);
+        assert!(local_runtime_state_is_terminal(&record).expect("terminal check"));
+    }
+
+    #[test]
+    fn command_line_runs_script_rejects_non_shell_processes_referencing_script() {
+        let script = Path::new("/tmp/project/.hpc-compose/jobs/local-1.sbatch");
+        assert!(command_line_runs_script(
+            "/bin/bash /tmp/project/.hpc-compose/jobs/local-1.sbatch",
+            script
+        ));
+        assert!(command_line_runs_script("bash local-1.sbatch", script));
+        assert!(!command_line_runs_script(
+            "tail -f /tmp/project/.hpc-compose/jobs/local-1.sbatch",
+            script
+        ));
+        assert!(!command_line_runs_script(
+            "vim /tmp/project/.hpc-compose/jobs/local-1.sbatch",
+            script
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_local_supervisor_reaps_direct_child_and_records_cancellation() {
+        let (_tmpdir, record, archived) =
+            local_record_with_archived_script("#!/bin/bash\nwhile :; do sleep 0.2; done\n");
+        let child = Command::new("bash")
+            .arg(&archived)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn direct supervisor stand-in");
+        let pid = child.id();
+        drop(child);
+        write_running_state(&record, pid);
+
+        let signalled = stop_local_supervisor(&record, true);
+        if !matches!(signalled, Ok(true)) {
+            let _ = kill_pid_if_running(pid);
+        }
+        assert!(signalled.expect("stop direct local supervisor"));
+
+        let state: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(state_path_for_record(&record)).expect("read state"),
+        )
+        .expect("parse state");
+        assert_eq!(state["job_status"], "CANCELLED");
+        assert_eq!(state["job_exit_code"], 143);
+        assert!(local_runtime_state_is_terminal(&record).expect("terminal check"));
+    }
 }

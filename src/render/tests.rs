@@ -1229,6 +1229,28 @@ fn render_host_runtime_exposes_host_scratch_path_to_service_env() {
 }
 
 #[test]
+fn render_host_backend_launch_marker_does_not_mention_a_container() {
+    let mut service = runtime_service();
+    service.source = crate::planner::ImageSource::Host;
+    service.runtime_image = PathBuf::new();
+    let plan = RuntimePlan {
+        name: "host-marker".into(),
+        cache_dir: PathBuf::from("/shared/cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![service],
+    };
+
+    let script = render_script(&plan).expect("script");
+    assert!(script.contains("service %s: command starting via srun\\n"));
+    assert!(!script.contains("container starting via srun"));
+    assert!(!script.contains("image extract"));
+}
+
+#[test]
 fn render_exposes_job_dir_pointing_at_the_real_path_per_backend() {
     // Host backend: no bind mount exists at /hpc-compose/job, so services must be
     // pointed at the real on-node job directory ($JOB_TMP) instead.
@@ -4863,6 +4885,140 @@ exec "$@"
         stubborn_state["first_failure_exit_code"],
         serde_json::Value::Null
     );
+}
+
+/// On real Slurm the teardown signal reaches a service through
+/// `scancel --signal` on its step. The fake-tool tests above never list a
+/// step, so they only cover the direct-PID fallback.
+#[test]
+fn teardown_signals_listed_slurm_step_through_scancel_and_completes() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let bin_dir = tmpdir.path().join("bin");
+    fs::create_dir_all(&bin_dir).expect("bin dir");
+    write_executable(
+        &bin_dir.join("srun"),
+        r#"#!/bin/bash
+set -euo pipefail
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    sh|/bin/sh|bash|/bin/bash|env) break ;;
+    *) shift ;;
+  esac
+done
+exec "$@"
+"#,
+    );
+    write_fake_scontrol(&bin_dir);
+    // The step list names the server's step, so the supervisor takes the
+    // scancel path. This scancel records the request without delivering it,
+    // which also forces the KILL escalation after the grace period.
+    write_executable(
+        &bin_dir.join("squeue"),
+        "#!/bin/bash\nprintf '77003.0 hpc-compose:server\\n'\n",
+    );
+    let scancel_log = tmpdir.path().join("scancel.log");
+    write_executable(
+        &bin_dir.join("scancel"),
+        &format!(
+            "#!/bin/bash\nprintf '%s\\n' \"$*\" >>'{}'\n",
+            scancel_log.display()
+        ),
+    );
+
+    let mut server = runtime_service();
+    server.name = "server".into();
+    server.source = crate::planner::ImageSource::Host;
+    server.runtime_image = PathBuf::new();
+    server.working_dir = None;
+    server.execution = ExecutionSpec::Shell("echo ready-now; exec sleep 30".into());
+    server.readiness = Some(ReadinessSpec::Log {
+        pattern: "ready-now".into(),
+        timeout_seconds: Some(10),
+    });
+
+    let mut client = runtime_service();
+    client.name = "client".into();
+    client.source = crate::planner::ImageSource::Host;
+    client.runtime_image = PathBuf::new();
+    client.working_dir = None;
+    client.execution = ExecutionSpec::Shell("echo client-done".into());
+    client.depends_on = vec![crate::spec::ServiceDependency {
+        name: "server".into(),
+        condition: DependencyCondition::ServiceHealthy,
+        implicit: false,
+    }];
+    client.readiness = None;
+
+    let plan = RuntimePlan {
+        name: "scancel-teardown-demo".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig {
+            complete_on: Some(vec!["client".into()]),
+            teardown_grace_seconds: Some(1),
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![server, client],
+    };
+
+    let script = render_script(&plan).expect("render script");
+    assert_bash_syntax(&script);
+    let script_path = tmpdir.path().join("scancel-teardown.sbatch");
+    write_executable(&script_path, &script);
+
+    let output = Command::new(bash_executable())
+        .arg(&script_path)
+        .current_dir(tmpdir.path())
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin_dir.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .env("SLURM_JOB_ID", "77003")
+        .env("SLURM_JOB_NODELIST", "node01")
+        .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.05")
+        // Slurm batch shells run with TERM=dumb; a signal name evaluated as
+        // an arithmetic variable would resolve to this value.
+        .env("TERM", "dumb")
+        .output()
+        .expect("run scancel teardown script");
+    assert!(
+        output.status.success(),
+        "teardown through scancel failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let scancel_calls = fs::read_to_string(&scancel_log).expect("scancel log");
+    assert!(
+        scancel_calls.contains("--signal=TERM 77003.0"),
+        "expected SIGTERM through scancel, got:\n{scancel_calls}"
+    );
+    assert!(
+        scancel_calls.contains("--signal=KILL 77003.0"),
+        "expected SIGKILL escalation through scancel, got:\n{scancel_calls}"
+    );
+
+    let state: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(tmpdir.path().join(".hpc-compose/77003/state.json"))
+            .expect("read state.json"),
+    )
+    .expect("parse state.json");
+    assert_eq!(state["job_status"], "COMPLETED");
+    assert_eq!(state["job_exit_code"], 0);
+    let server_state = state["services"]
+        .as_array()
+        .expect("services array")
+        .iter()
+        .find(|s| s["service_name"] == "server")
+        .expect("server state");
+    assert_eq!(server_state["stop_reason"], "completed_trigger");
 }
 
 #[test]

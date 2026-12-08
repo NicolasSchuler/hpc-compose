@@ -1088,9 +1088,18 @@ mod tests {
             let payload_dir = tempdir().expect("payload");
             fs::write(payload_dir.path().join("big.bin"), vec![b'x'; 4096]).expect("big file");
             let orphan_with_link = tempdir().expect("orphan with link");
-            symlink(payload_dir.path(), orphan_with_link.path().join("escape")).expect("symlink");
-            assert!(
-                crate::job::record::size_of_path(orphan_with_link.path()).expect("size") < 4096,
+            let link = orphan_with_link.path().join("escape");
+            symlink(payload_dir.path(), &link).expect("symlink");
+            // Expect exactly the directory entry plus the link itself. A fixed
+            // byte threshold does not hold across filesystems: an empty
+            // directory is already 4096 bytes on ext4.
+            let own_size = fs::symlink_metadata(orphan_with_link.path())
+                .expect("directory metadata")
+                .len()
+                + fs::symlink_metadata(&link).expect("link metadata").len();
+            assert_eq!(
+                crate::job::record::size_of_path(orphan_with_link.path()).expect("size"),
+                own_size,
                 "size_of_path must not follow symlinks"
             );
         }

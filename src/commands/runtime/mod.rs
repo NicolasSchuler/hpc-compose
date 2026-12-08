@@ -701,9 +701,63 @@ fn diff_lines(previous: &str, current: &str) -> Option<String> {
     Some(out)
 }
 
+fn compare_submission_recency(
+    left: &SubmissionRecord,
+    right: &SubmissionRecord,
+) -> std::cmp::Ordering {
+    left.submitted_at.cmp(&right.submitted_at).then_with(|| {
+        match (left.job_id.parse::<u64>(), right.job_id.parse::<u64>()) {
+            (Ok(a), Ok(b)) => a.cmp(&b),
+            _ => left.job_id.cmp(&right.job_id),
+        }
+    })
+}
+
+fn legacy_snapshot_has_resume(record: &SubmissionRecord) -> bool {
+    record
+        .config_snapshot_yaml
+        .as_deref()
+        .is_some_and(|yaml| yaml.contains("\n  resume:") || yaml.contains("\nresume:"))
+}
+
+fn previous_resume_main_submission(
+    compose_file: &Path,
+    resume_dir: &Path,
+) -> Option<SubmissionRecord> {
+    let is_exact = |record: &SubmissionRecord| {
+        record.kind == SubmissionKind::Main && record.resume_dir.as_deref() == Some(resume_dir)
+    };
+    let is_legacy_match = |record: &SubmissionRecord| {
+        record.kind == SubmissionKind::Main
+            && record.resume_dir.is_none()
+            && record.compose_file == compose_file
+            && legacy_snapshot_has_resume(record)
+    };
+    if let Ok(records) = hpc_compose::job::scan_job_records(compose_file) {
+        if let Some(exact) = records
+            .iter()
+            .filter(|record| is_exact(record))
+            .max_by(|left, right| compare_submission_recency(left, right))
+            .cloned()
+        {
+            return Some(exact);
+        }
+        if let Some(legacy) = records
+            .into_iter()
+            .filter(is_legacy_match)
+            .max_by(compare_submission_recency)
+        {
+            return Some(legacy);
+        }
+    }
+    load_submission_record(compose_file, None)
+        .ok()
+        .filter(|record| is_exact(record) || is_legacy_match(record))
+}
+
 fn maybe_check_resume_diff(
     compose_file: &Path,
-    resume_enabled: bool,
+    resume_dir: Option<&Path>,
     effective_config_yaml: &str,
     allow_resume_changes: bool,
     resume_diff_only: bool,
@@ -713,24 +767,20 @@ fn maybe_check_resume_diff(
         bail!("--resume-diff-only does not support --format json");
     }
 
-    if !resume_enabled {
+    let Some(resume_dir) = resume_dir else {
         if resume_diff_only {
             println!("resume diff: x-slurm.resume is not configured");
             return Ok(true);
         }
         return Ok(false);
-    }
+    };
 
-    let previous = match load_submission_record(compose_file, None) {
-        Ok(record) if record.kind == SubmissionKind::Main => record,
-        Ok(_) => return Ok(false),
-        Err(_) => {
-            if resume_diff_only {
-                println!("resume diff: no prior tracked main submission exists");
-                return Ok(true);
-            }
-            return Ok(false);
+    let Some(previous) = previous_resume_main_submission(compose_file, resume_dir) else {
+        if resume_diff_only {
+            println!("resume diff: no prior tracked main submission exists");
+            return Ok(true);
         }
+        return Ok(false);
     };
     let Some(previous_yaml) = previous.config_snapshot_yaml.as_deref() else {
         let note = "resume diff unavailable because the previous tracked submission has no config snapshot";
@@ -1453,7 +1503,7 @@ where
 
     if maybe_check_resume_diff(
         &file,
-        runtime_plan.slurm.resume_dir().is_some(),
+        runtime_plan.slurm.resume_dir().map(Path::new),
         &effective_config_yaml,
         allow_resume_changes,
         false,
@@ -1620,7 +1670,7 @@ pub(crate) fn launch(
 
     if maybe_check_resume_diff(
         &file,
-        runtime_plan.slurm.resume_dir().is_some(),
+        runtime_plan.slurm.resume_dir().map(Path::new),
         &effective_config_yaml,
         allow_resume_changes,
         resume_diff_only,

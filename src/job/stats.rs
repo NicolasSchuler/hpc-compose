@@ -1141,8 +1141,42 @@ fn load_latest_gpu_devices(path: &Path) -> Result<Option<(String, Vec<GpuDeviceS
         ))?;
         devices.push(gpu_device_from_row(row));
     }
+    let devices = keep_last_row_per_key(devices, |device| {
+        let identity = match (&device.uuid, &device.index) {
+            (Some(uuid), _) => ("uuid", uuid.clone()),
+            (None, Some(index)) => ("index", index.clone()),
+            (None, None) => return None,
+        };
+        Some((device.node.clone(), device.device_kind.clone(), identity))
+    });
 
     Ok(Some((latest_sampled_at, devices)))
+}
+
+/// Keeps the last row of each key, at the position of its first row; rows
+/// without a key are all kept.
+///
+/// The sampler stamps rows to the second. Two ticks that fall into the same
+/// second, typically the last periodic one and the final one at teardown,
+/// therefore form a single timestamp group that holds every device and process
+/// twice. Reporting them as they are would double the GPU count of a node.
+fn keep_last_row_per_key<T, K: Ord>(rows: Vec<T>, key: impl Fn(&T) -> Option<K>) -> Vec<T> {
+    let mut kept: Vec<T> = Vec::with_capacity(rows.len());
+    let mut position_of: BTreeMap<K, usize> = BTreeMap::new();
+    for row in rows {
+        let Some(row_key) = key(&row) else {
+            kept.push(row);
+            continue;
+        };
+        match position_of.get(&row_key) {
+            Some(&position) => kept[position] = row,
+            None => {
+                position_of.insert(row_key, kept.len());
+                kept.push(row);
+            }
+        }
+    }
+    kept
 }
 
 fn gpu_device_from_row(row: GpuDeviceSampleRow) -> GpuDeviceSample {
@@ -1385,7 +1419,10 @@ fn load_gpu_processes_for_timestamp(
         });
     }
 
-    Ok(processes)
+    Ok(keep_last_row_per_key(processes, |process| {
+        let pid = process.pid.clone()?;
+        Some((process.node.clone(), process.gpu_uuid.clone(), pid))
+    }))
 }
 
 fn load_slurm_sampler_snapshot(metrics_dir: &Path) -> Result<Option<SlurmSamplerSnapshot>> {
@@ -1900,6 +1937,64 @@ mod tests {
             processes: Vec::new(),
         };
         assert_eq!(observed_gpu_device_count(&empty), None);
+    }
+
+    /// Two sampler ticks in the same second share one `sampled_at`. These are
+    /// the rows the local dev cluster recorded for a two-GPU node whose last
+    /// periodic tick and final tick both carried 19:02:09.
+    #[test]
+    fn gpu_snapshot_counts_each_device_once_when_two_ticks_share_a_second() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let metrics_dir = tmpdir.path();
+        let device_row = |sampled_at: &str, index: u32, utilization: u32, memory: u32| {
+            format!(
+                r#"{{"sampled_at":"{sampled_at}","node":"node2","collector":"nvidia-smi","vendor":"nvidia","device_kind":"physical","index":"{index}","uuid":"GPU-SIMULATED-node2-{index}","name":"hpc-compose simulated GPU","utilization_gpu":"{utilization}","memory_used_mib":"{memory}","memory_total_mib":"16384"}}"#
+            )
+        };
+        let gpu_rows = [
+            device_row("2026-12-08T19:02:07Z", 0, 85, 6144),
+            device_row("2026-12-08T19:02:07Z", 1, 0, 0),
+            device_row("2026-12-08T19:02:09Z", 0, 85, 6144),
+            device_row("2026-12-08T19:02:09Z", 1, 0, 0),
+            device_row("2026-12-08T19:02:09Z", 0, 0, 0),
+            device_row("2026-12-08T19:02:09Z", 1, 0, 0),
+        ]
+        .join("\n");
+        fs::write(metrics_dir.join("gpu.jsonl"), gpu_rows + "\n").expect("write gpu");
+        let process_row = |memory: u32| {
+            format!(
+                r#"{{"sampled_at":"2026-12-08T19:02:09Z","node":"node2","collector":"nvidia-smi","gpu_uuid":"GPU-SIMULATED-node2-0","pid":"544","process_name":"/usr/bin/dash","used_memory_mib":"{memory}"}}"#
+            )
+        };
+        fs::write(
+            metrics_dir.join("gpu_processes.jsonl"),
+            format!("{}\n{}\n", process_row(6144), process_row(4096)),
+        )
+        .expect("write gpu processes");
+
+        let snapshot = load_gpu_snapshot(metrics_dir, None)
+            .expect("gpu snapshot")
+            .expect("rows");
+
+        assert_eq!(snapshot.sampled_at, "2026-12-08T19:02:09Z");
+        let devices = snapshot
+            .gpus
+            .iter()
+            .map(|device| (device.index.as_deref(), device.utilization_gpu.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            devices,
+            [(Some("0"), Some("0")), (Some("1"), Some("0"))],
+            "each device once, with the values of the later tick"
+        );
+        assert_eq!(snapshot.nodes.len(), 1);
+        assert_eq!(snapshot.nodes[0].gpu_count, 2);
+        assert_eq!(snapshot.nodes[0].memory_total_mib, Some(32768));
+        assert_eq!(snapshot.processes.len(), 1, "the process once as well");
+        assert_eq!(
+            snapshot.processes[0].used_memory_mib.as_deref(),
+            Some("4096")
+        );
     }
 
     #[test]

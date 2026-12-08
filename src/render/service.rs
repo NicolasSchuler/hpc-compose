@@ -656,9 +656,17 @@ fn render_service_launch_subshell_and_registration(
         render_apply_software_env(out, &service.slurm.software_env, "      ");
     }
     // Lifecycle marker: a timestamped line in the service log right before the
-    // container launch, so the gap before the command's own first output (srun
-    // scheduling + container image extract) is visible instead of looking stuck.
-    out.push_str("      printf '[hpc-compose] %s service %s: container starting via srun (image extract on first node use can take a moment)\\n' \"$(date -u '+%Y-%m-%dT%H:%M:%SZ')\" \"$service_name\" >>\"$logfile\" 2>&1\n");
+    // launch, so the gap before the command's own first output (srun scheduling
+    // and, for containers, the image extract) is visible instead of looking
+    // stuck. The host backend starts no container, so its marker says so.
+    let launch_marker = if context.runtime.backend.is_host() {
+        "command starting via srun"
+    } else {
+        "container starting via srun (image extract on first node use can take a moment)"
+    };
+    out.push_str(&format!(
+        "      printf '[hpc-compose] %s service %s: {launch_marker}\\n' \"$(date -u '+%Y-%m-%dT%H:%M:%SZ')\" \"$service_name\" >>\"$logfile\" 2>&1\n"
+    ));
     // `exec` replaces the launch subshell with srun, so `$!` below is srun's
     // PID: forwarded signals and teardown reach the step instead of killing
     // the subshell and orphaning srun.

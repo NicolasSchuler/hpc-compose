@@ -1817,3 +1817,118 @@ fn enrich_sbatch_failure_adds_association_hint_only_for_account_errors() {
     assert_eq!(other, "sbatch: error: Unable to open file script.sh");
     assert!(!other.contains("sacctmgr"));
 }
+
+#[test]
+fn maybe_check_resume_diff_ignores_latest_submission_from_other_compose_file() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let compose_a = tmpdir.path().join("a.yaml");
+    let compose_b = tmpdir.path().join("b.yaml");
+    fs::write(&compose_a, "services:\n  app:\n    image: alpine:3.20\n").expect("write a");
+    fs::write(&compose_b, "services:\n  other:\n    image: alpine:3.20\n").expect("write b");
+
+    let resume_a = tmpdir.path().join("resume-a");
+    let record_a = SubmissionRecord {
+        schema_version: 2,
+        backend: SubmissionBackend::Slurm,
+        kind: SubmissionKind::Main,
+        job_id: "100".into(),
+        submitted_at: 1_700_000_000,
+        compose_file: compose_a.clone(),
+        submit_dir: tmpdir.path().to_path_buf(),
+        script_path: tmpdir.path().join("a.sbatch"),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime_root: None,
+        batch_log: tmpdir.path().join("slurm-100.out"),
+        batch_log_managed: false,
+        service_logs: BTreeMap::new(),
+        artifact_export_dir: None,
+        resume_dir: Some(resume_a.clone()),
+        service_name: None,
+        command_override: None,
+        requested_walltime: None,
+        slurm_array: None,
+        config_snapshot_yaml: Some("name: a\n".into()),
+        cached_artifacts: Vec::new(),
+        provenance: None,
+        script_sha256: None,
+        archived_script_path: None,
+        lineage: None,
+        cluster_profile: None,
+        overlay_files: Vec::new(),
+    };
+    let record_b = SubmissionRecord {
+        job_id: "101".into(),
+        submitted_at: 1_700_000_100,
+        compose_file: compose_b.clone(),
+        script_path: tmpdir.path().join("b.sbatch"),
+        batch_log: tmpdir.path().join("slurm-101.out"),
+        resume_dir: None,
+        config_snapshot_yaml: Some("name: b\n".into()),
+        ..record_a.clone()
+    };
+    hpc_compose::job::write_submission_record(&record_a).expect("write record a");
+    hpc_compose::job::write_submission_record(&record_b).expect("write record b");
+
+    // b.yaml is now latest.json, but resuming a.yaml with unchanged snapshot must
+    // compare against record_a (same resume_dir) and pass with no drift.
+    let handled = maybe_check_resume_diff(
+        &compose_a,
+        Some(resume_a.as_path()),
+        "name: a\n",
+        false,
+        false,
+        OutputFormat::Text,
+    )
+    .expect("unchanged resume should not drift against unrelated latest.json");
+    assert!(!handled);
+
+    // Resuming a brand-new resume_dir must not compare against b.yaml either.
+    let resume_c = tmpdir.path().join("resume-c");
+    let handled_new = maybe_check_resume_diff(
+        &compose_a,
+        Some(resume_c.as_path()),
+        "name: brand-new\n",
+        false,
+        false,
+        OutputFormat::Text,
+    )
+    .expect("new resume_dir should have no prior baseline");
+    assert!(!handled_new);
+
+    // A newer ordinary (non-resume) submission of the SAME compose file must not
+    // override the exact resume_dir baseline from record_a.
+    let record_a_non_resume = SubmissionRecord {
+        job_id: "102".into(),
+        submitted_at: 1_700_000_200,
+        compose_file: compose_a.clone(),
+        script_path: tmpdir.path().join("a-plain.sbatch"),
+        batch_log: tmpdir.path().join("slurm-102.out"),
+        resume_dir: None,
+        config_snapshot_yaml: Some("name: a-plain-overlay\n".into()),
+        ..record_a.clone()
+    };
+    hpc_compose::job::write_submission_record(&record_a_non_resume)
+        .expect("write non-resume record for compose_a");
+    let handled_after_plain = maybe_check_resume_diff(
+        &compose_a,
+        Some(resume_a.as_path()),
+        "name: a\n",
+        false,
+        false,
+        OutputFormat::Text,
+    )
+    .expect("exact resume_dir baseline should beat newer non-resume run of same compose file");
+    assert!(!handled_after_plain);
+
+    // Actual drift against record_a must still be rejected.
+    let err = maybe_check_resume_diff(
+        &compose_a,
+        Some(resume_a.as_path()),
+        "name: a-changed\n",
+        false,
+        false,
+        OutputFormat::Text,
+    )
+    .expect_err("changed resume config must be rejected");
+    assert!(err.to_string().contains("resume config drift detected"));
+}

@@ -120,6 +120,9 @@ impl CollectorCoverage {
         let collector = collector.to_ascii_uppercase();
         let detail = match self.scope {
             CollectorCoverageScope::BatchNode => "covers batch node only".to_string(),
+            CollectorCoverageScope::Allocation if self.observed_nodes >= expected => {
+                "had degraded coverage intervals".to_string()
+            }
             CollectorCoverageScope::Allocation if self.observed_nodes > 0 => {
                 "covers only part of the allocation".to_string()
             }
@@ -478,6 +481,19 @@ mod tests {
         assert_eq!(
             unavailable.warning("gpu").as_deref(),
             Some("TELEMETRY DEGRADED: GPU coverage is unavailable (0/4)")
+        );
+
+        let sticky_degraded = CollectorCoverage {
+            scope: CollectorCoverageScope::Allocation,
+            expected_nodes: 2,
+            observed_nodes: 2,
+            degraded: true,
+            degraded_ticks: Some(1),
+            reason: Some("sampler_timeout".into()),
+        };
+        assert_eq!(
+            sticky_degraded.warning("cpu").as_deref(),
+            Some("TELEMETRY DEGRADED: CPU had degraded coverage intervals (2/2)")
         );
 
         let legacy: CollectorStatus = serde_json::from_str(

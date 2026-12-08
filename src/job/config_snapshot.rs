@@ -85,6 +85,13 @@ services:
 "#;
         assert_eq!(snapshot.as_bytes(), expected.as_bytes());
 
+        // The watchdog and telemetry readers load the snapshot back as the
+        // typed config, so every field the writer omits must be optional.
+        let reloaded: EffectiveComposeConfig = serde_norway::from_str(&snapshot)
+            .expect("snapshot loads back as the typed effective config");
+        assert!(reloaded.software_env.is_empty());
+        assert!(reloaded.services["app"].software_env.is_empty());
+
         let runtime_plan = crate::runtime_plan::build_runtime_plan(&plan);
         let script_path = tmpdir.path().join("job.sbatch");
         fs::write(&script_path, "#!/bin/sh\n").expect("write script");

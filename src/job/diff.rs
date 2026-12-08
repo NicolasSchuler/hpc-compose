@@ -1188,8 +1188,14 @@ fn diff_side(record: &SubmissionRecord, status: Option<&StatusSnapshot>) -> JobD
     }
 }
 
+/// The first service that failed on its own. A service the supervisor stopped
+/// on purpose carries a `stop_reason` and a signal exit code without having
+/// failed, so it is skipped.
 fn first_failure_from_services(services: &[PsServiceRow]) -> Option<FirstFailure> {
     services.iter().find_map(|service| {
+        if service.stop_reason.is_some() {
+            return None;
+        }
         Some(FirstFailure {
             service: service.service_name.clone(),
             exit_code: service.last_exit_code?,
@@ -1594,6 +1600,33 @@ mod tests {
                 .outcome_changes
                 .iter()
                 .any(|change| change.path == "services.app.last_exit_code")
+        );
+    }
+
+    #[test]
+    fn diff_first_failure_skips_services_stopped_on_purpose() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let snapshot = "services:\n  app:\n    image: app.sqsh\n";
+        let crashed = local_diff_record(tmpdir.path(), "111", snapshot);
+        let stopped = local_diff_record(tmpdir.path(), "222", snapshot);
+        write_local_diff_record(
+            &crashed,
+            r#"{"backend":"local","job_status":"FAILED","job_exit_code":143,"services":[{"service_name":"app","last_exit_code":143}]}"#,
+        );
+        // A companion stopped after a `complete_on` trigger exits 143 too.
+        write_local_diff_record(
+            &stopped,
+            r#"{"backend":"local","job_status":"COMPLETED","job_exit_code":0,"services":[{"service_name":"app","last_exit_code":143,"stop_reason":"completed_trigger"}]}"#,
+        );
+
+        let report = build_job_diff_report(&crashed, &stopped, &SchedulerOptions::default());
+        let crashed_failure = report.left.first_failure.expect("crashed service");
+        assert_eq!(crashed_failure.service, "app");
+        assert_eq!(crashed_failure.exit_code, 143);
+        assert!(
+            report.right.first_failure.is_none(),
+            "a service stopped on purpose is not a failure: {:?}",
+            report.right.first_failure
         );
     }
 

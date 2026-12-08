@@ -32,8 +32,12 @@ pub struct EffectiveComposeConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub runtime: RuntimeConfig,
-    #[serde(rename = "x-env", skip_serializing_if = "SoftwareEnvConfig::is_empty")]
-    #[schemars(default)]
+    // `default` keeps the snapshot loadable: an empty value is not serialized.
+    #[serde(
+        rename = "x-env",
+        default,
+        skip_serializing_if = "SoftwareEnvConfig::is_empty"
+    )]
     pub software_env: SoftwareEnvConfig,
     #[serde(rename = "x-slurm")]
     pub slurm: EffectiveSlurmConfig,
@@ -270,8 +274,12 @@ pub struct EffectiveServiceConfig {
     pub readiness: Option<ReadinessSpec>,
     #[serde(rename = "assert", skip_serializing_if = "Option::is_none")]
     pub assertions: Option<ServiceAssertSpec>,
-    #[serde(rename = "x-env", skip_serializing_if = "SoftwareEnvConfig::is_empty")]
-    #[schemars(default)]
+    // `default` keeps the snapshot loadable: an empty value is not serialized.
+    #[serde(
+        rename = "x-env",
+        default,
+        skip_serializing_if = "SoftwareEnvConfig::is_empty"
+    )]
     pub software_env: SoftwareEnvConfig,
     #[serde(rename = "x-slurm")]
     pub slurm: EffectiveServiceSlurmConfig,

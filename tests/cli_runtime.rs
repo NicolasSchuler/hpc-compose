@@ -1127,6 +1127,14 @@ services:
     assert!(stats_stdout.contains("Watchdog:"));
     assert!(stats_stdout.contains("gpu: resident_idle"));
     assert!(stats_stdout.contains("resident VRAM"));
+    // The watchdog reads its thresholds from the submit-time config snapshot;
+    // a snapshot that does not load back silently switches to the current spec.
+    let stats_stderr = stderr_text(&stats);
+    assert!(
+        !stats_stdout.contains("snapshot unavailable")
+            && !stats_stderr.contains("snapshot unavailable"),
+        "watchdog fell back to the current spec:\nstdout:\n{stats_stdout}\nstderr:\n{stats_stderr}"
+    );
 }
 
 #[test]
@@ -9581,7 +9589,14 @@ services:
         ],
     );
     assert_success(&status_text);
-    assert!(stdout_text(&status_text).contains("assert service 'train': status=passed"));
+    // `status` renders one aligned block per service; the assertion verdict is
+    // that block's `assertions` row.
+    let status_stdout = stdout_text(&status_text);
+    let assertions = kv_value(&status_stdout, "assertions").unwrap_or_default();
+    assert!(
+        assertions.starts_with("passed") && assertions.contains("exit_code=0"),
+        "expected a passed assertions row for 'train', got:\n{status_stdout}"
+    );
 }
 
 #[cfg(target_os = "linux")]
