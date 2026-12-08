@@ -26,10 +26,13 @@ impl OverlayProvenance {
     /// (for example `services.app.readiness.tcp` -> `services.app.readiness`).
     #[must_use]
     pub fn source_file_for(&self, field_path: &str) -> Option<&Path> {
-        if let Some(path) = self.field_sources.get(field_path) {
-            return Some(path.as_path());
+        let normalized = normalize_provenance_field_path(field_path);
+        for candidate in [field_path, normalized.as_str()] {
+            if let Some(path) = self.field_sources.get(candidate) {
+                return Some(path.as_path());
+            }
         }
-        let mut prefix = field_path;
+        let mut prefix = normalized.as_str();
         while let Some((parent, _)) = prefix.rsplit_once('.') {
             if let Some(path) = self.field_sources.get(parent) {
                 return Some(path.as_path());
@@ -92,6 +95,34 @@ fn mirror_modules_provenance_path(path: &str) -> Option<String> {
     None
 }
 
+fn normalize_provenance_field_path(field_path: &str) -> String {
+    if !field_path.contains('[') {
+        return field_path.to_string();
+    }
+    let mut out = String::with_capacity(field_path.len());
+    let mut chars = field_path.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '[' {
+            let mut inner = String::new();
+            for next in chars.by_ref() {
+                if next == ']' {
+                    break;
+                }
+                inner.push(next);
+            }
+            if !inner.is_empty() {
+                if !out.is_empty() && !out.ends_with('.') {
+                    out.push('.');
+                }
+                out.push_str(&inner);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn join_field_path(prefix: &str, key: &str) -> String {
     if prefix.is_empty() {
         key.to_string()
@@ -144,16 +175,90 @@ fn load_merged_authoring_value(
     mut provenance: Option<&mut OverlayProvenance>,
 ) -> Result<Value> {
     let base_path = &paths[0];
-    let raw_base = load_resolved_value(base_path, &mut Vec::new(), None)?;
+    let mut raw_base = load_resolved_value(base_path, &mut Vec::new(), None)?;
+    if paths.len() > 1 {
+        normalize_overlay_document_aliases(&mut raw_base, base_path)?;
+    }
     let mut merged = strip_and_validate_tags(raw_base, "", base_path)?;
     if let Some(prov) = provenance.as_deref_mut() {
         prov.record_tree("", &merged, base_path);
     }
     for overlay_path in &paths[1..] {
-        let overlay = load_resolved_value(overlay_path, &mut Vec::new(), None)?;
+        let mut overlay = load_resolved_value(overlay_path, &mut Vec::new(), None)?;
+        normalize_overlay_document_aliases(&mut overlay, overlay_path)?;
         merged = merge_overlay_root(merged, overlay, overlay_path, provenance.as_deref_mut())?;
     }
     Ok(merged)
+}
+
+/// Normalizes per-document authoring aliases (`steps` -> `services`, `modules`
+/// -> `x-env.modules`) before multi-file overlay merging so a base using
+/// `modules` and an overlay using `x-env.modules` (or vice versa) merge cleanly
+/// while a single file setting both spellings is still rejected.
+fn normalize_overlay_document_aliases(value: &mut Value, source_file: &Path) -> Result<()> {
+    let Some(root) = value.as_mapping_mut() else {
+        return Ok(());
+    };
+    let steps_key = string_key("steps");
+    let services_key = string_key("services");
+    if !root.contains_key(&services_key)
+        && let Some(steps) = root.remove(&steps_key)
+    {
+        root.insert(services_key.clone(), steps);
+    }
+    normalize_overlay_modules_alias("root", root, source_file)?;
+    let Some(services) = root.get_mut(&services_key).and_then(Value::as_mapping_mut) else {
+        return Ok(());
+    };
+    for (name, service) in services {
+        let service_name = name.as_str().unwrap_or("<non-string>");
+        let Some(service_mapping) = service.as_mapping_mut() else {
+            continue;
+        };
+        normalize_overlay_modules_alias(
+            &format!("service '{service_name}'"),
+            service_mapping,
+            source_file,
+        )?;
+    }
+    Ok(())
+}
+
+fn normalize_overlay_modules_alias(
+    scope: &str,
+    mapping: &mut Mapping,
+    source_file: &Path,
+) -> Result<()> {
+    let modules_key = string_key("modules");
+    let x_env_key = string_key("x-env");
+    if !mapping.contains_key(&modules_key) {
+        return Ok(());
+    }
+    if mapping
+        .get(&x_env_key)
+        .and_then(Value::as_mapping)
+        .is_some_and(|x_env| x_env.contains_key(&modules_key))
+    {
+        bail!(
+            "{scope} sets both 'modules' and 'x-env.modules' in {}; use only one spelling",
+            source_file.display()
+        );
+    }
+    let Some(modules) = mapping.remove(&modules_key) else {
+        return Ok(());
+    };
+    let is_tagged = matches!(&modules, Value::Tagged(_));
+    if !is_tagged {
+        validate_module_list(scope, &modules)?;
+    }
+    let x_env = mapping
+        .entry(x_env_key)
+        .or_insert_with(|| Value::Mapping(Mapping::new()));
+    let Some(x_env_mapping) = x_env.as_mapping_mut() else {
+        bail!("{scope} sets modules shorthand but x-env is not a mapping");
+    };
+    x_env_mapping.insert(modules_key, modules);
+    Ok(())
 }
 
 #[cfg(feature = "fuzzing")]
@@ -555,12 +660,12 @@ fn classify_yaml_tag(
             };
             match tag_str.as_str() {
                 "!reset" => {
-                    if tagged.value.is_null() {
-                        Ok(OverlayTagDirective::ResetNull)
-                    } else {
-                        let inner = strip_and_validate_tags(tagged.value, field_path, source_file)?;
-                        Ok(OverlayTagDirective::Replace(inner))
-                    }
+                    // Per Docker Compose `!reset` semantics, any value supplied
+                    // alongside `!reset` is a type-valid placeholder and is
+                    // discarded to reset/remove the target field. Validate
+                    // nested tags so unsupported tags cannot hide inside it.
+                    let _ = strip_and_validate_tags(tagged.value, field_path, source_file)?;
+                    Ok(OverlayTagDirective::ResetNull)
                 }
                 "!override" => {
                     let inner = strip_and_validate_tags(tagged.value, field_path, source_file)?;
@@ -1340,5 +1445,126 @@ services:
             format!("{err:#}").contains("KEY=VALUE"),
             "unexpected error: {err:#}"
         );
+    }
+
+    #[test]
+    fn overlay_reset_with_payload_provenance_brackets_and_cross_file_aliases() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // 1. `!reset` with a non-empty placeholder still clears the inherited key
+        //    and still rejects unknown tags nested inside its payload.
+        let base = dir.path().join("base.yaml");
+        fs::write(
+            &base,
+            concat!(
+                "services:\n",
+                "  db:\n",
+                "    image: redis:7\n",
+                "    command: [\"redis-server\"]\n",
+                "  app:\n",
+                "    image: python:3.12\n",
+                "    command: [\"python\", \"app.py\"]\n",
+                "    volumes:\n",
+                "      - ./a:/a\n",
+                "    depends_on:\n",
+                "      db:\n",
+                "        condition: service_started\n",
+            ),
+        )
+        .expect("base");
+        let overlay = dir.path().join("overlay.yaml");
+        fs::write(
+            &overlay,
+            concat!(
+                "services:\n",
+                "  app:\n",
+                "    command: [\"python\", \"override.py\"]\n",
+                "    volumes: !reset [\"./ignored:/ignored\"]\n",
+            ),
+        )
+        .expect("overlay");
+        let (spec, prov) =
+            load_raw_specs_with_provenance(&[base.clone(), overlay.clone()]).expect("merge");
+        let app = spec.services.get("app").expect("app");
+        assert!(
+            app.volumes.is_empty(),
+            "!reset with non-empty placeholder must still clear volumes: {:?}",
+            app.volumes
+        );
+        // Bracket-normalized provenance lookup resolves `depends_on[db].condition` to base.yaml
+        // even though overlay.yaml modified another field on `services.app`.
+        assert_eq!(
+            prov.source_file_for("services.app.depends_on[db].condition"),
+            Some(base.as_path())
+        );
+        assert_eq!(
+            prov.source_file_for("services.app.command"),
+            Some(overlay.as_path())
+        );
+
+        let bad_nested = dir.path().join("bad-nested.yaml");
+        fs::write(
+            &bad_nested,
+            "services:\n  app:\n    volumes: !reset [!bogus \"./x:/x\"]\n",
+        )
+        .expect("bad nested");
+        let err = load_raw_specs_with_provenance(&[base.clone(), bad_nested])
+            .expect_err("unknown nested tag under !reset must fail");
+        assert!(format!("{err:#}").contains("!bogus"), "got: {err:#}");
+
+        // 2. Cross-file alias mixing (`modules` in base + `x-env.modules` in overlay,
+        //    `steps` in base + `services` in overlay) merges cleanly.
+        let alias_base = dir.path().join("alias-base.yaml");
+        fs::write(
+            &alias_base,
+            concat!(
+                "modules:\n",
+                "  - cuda/12.1\n",
+                "steps:\n",
+                "  train:\n",
+                "    image: python:3.12\n",
+                "    command: [\"echo\", \"base\"]\n",
+            ),
+        )
+        .expect("alias base");
+        let alias_overlay = dir.path().join("alias-overlay.yaml");
+        fs::write(
+            &alias_overlay,
+            concat!(
+                "x-env:\n",
+                "  modules:\n",
+                "    load: [nccl/2.20]\n",
+                "services:\n",
+                "  train:\n",
+                "    command: [\"echo\", \"overlay\"]\n",
+            ),
+        )
+        .expect("alias overlay");
+        let (merged, _) = load_raw_specs_with_provenance(&[alias_base, alias_overlay])
+            .expect("cross-file aliases should normalize before merging");
+        assert_eq!(
+            merged.software_env.modules.load,
+            vec!["cuda/12.1", "nccl/2.20"]
+        );
+        assert!(merged.services.contains_key("train"));
+
+        // Same-file duplicate alias + canonical key is still rejected.
+        let same_file_dup = dir.path().join("same-file-dup.yaml");
+        fs::write(
+            &same_file_dup,
+            concat!(
+                "modules:\n",
+                "  - cuda/12.1\n",
+                "x-env:\n",
+                "  modules:\n",
+                "    load: [nccl/2.20]\n",
+                "services:\n",
+                "  train:\n",
+                "    image: python:3.12\n",
+                "    command: [\"true\"]\n",
+            ),
+        )
+        .expect("dup");
+        assert!(load_raw_specs_with_provenance(&[same_file_dup.clone(), overlay]).is_err());
     }
 }

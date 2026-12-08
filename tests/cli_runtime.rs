@@ -13253,3 +13253,86 @@ services:
         "cancel --graceful must collect artifacts before exiting"
     );
 }
+
+#[test]
+fn up_submits_private_staged_script_immune_to_public_script_out_mutation_and_keeps_duplicate_hf_pins()
+ {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let cache_dir = root.join("cache");
+    let image = root.join("app.sqsh");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    fs::write(&image, "fake").expect("image");
+
+    let compose = write_compose(
+        root,
+        "compose.yaml",
+        &format!(
+            "x-slurm:\n  cache_dir: {}\n  stage_in:\n    - hf:\n        repo: org/model\n        kind: model\n        revision: v1.0.0\n      to: /models/a\n    - hf:\n        repo: org/model\n        kind: model\n        revision: v2.0.0\n      to: /models/b\nservices:\n  app:\n    image: {}\n    command: ['echo', 'ok']\n",
+            cache_dir.display(),
+            image.display()
+        ),
+    );
+    let public_script = root.join("public.sbatch");
+    let captured_submitted = root.join("submitted-script-copy.sbatch");
+
+    // Fake sbatch intentionally overwrites the public `--script-out` path BEFORE
+    // reading its script argument, proving `sbatch` received an isolated private copy
+    // and that the archived `.sbatch` and `script_sha256` remain intact.
+    let racing_sbatch = root.join("sbatch-race");
+    write_script(
+        &racing_sbatch,
+        &format!(
+            "#!/bin/sh\n\
+             set -eu\n\
+             echo 'TAMPERED_PUBLIC_SCRIPT' > \"{public}\"\n\
+             for last; do :; done\n\
+             cp \"$last\" \"{captured}\"\n\
+             echo 'Submitted batch job 66301'\n",
+            public = public_script.display(),
+            captured = captured_submitted.display(),
+        ),
+    );
+
+    let up = run_cli(
+        root,
+        &[
+            "up",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--script-out",
+            public_script.to_str().expect("script_out"),
+            "--detach",
+            "--no-preflight",
+            "--skip-prepare",
+            "--sbatch-bin",
+            racing_sbatch.to_str().expect("sbatch"),
+        ],
+    );
+    assert_success(&up);
+
+    let submitted_bytes = fs::read(&captured_submitted).expect("captured submitted script");
+    assert!(
+        !String::from_utf8_lossy(&submitted_bytes).contains("TAMPERED_PUBLIC_SCRIPT"),
+        "sbatch must receive an isolated private staged script, not mutable --script-out"
+    );
+    let archived_bytes =
+        fs::read(root.join(".hpc-compose/jobs/66301.sbatch")).expect("archived sbatch");
+    assert_eq!(
+        archived_bytes, submitted_bytes,
+        "archived .sbatch must exactly match the bytes submitted to sbatch"
+    );
+
+    let record_json: Value = serde_json::from_str(
+        &fs::read_to_string(root.join(".hpc-compose/jobs/66301.json")).expect("record"),
+    )
+    .expect("parse record");
+    let staged = record_json["provenance"]["staged_inputs"]
+        .as_object()
+        .expect("staged_inputs");
+    assert_eq!(
+        staged.len(),
+        2,
+        "duplicate hf.repo entries with distinct revisions/targets must both be preserved: {staged:?}"
+    );
+}

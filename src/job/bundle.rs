@@ -9,21 +9,23 @@
 //! Slurm accounts/partitions/QOS, and secret tokens never leave the cluster.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
-use flate2::Compression;
-use flate2::write::GzEncoder;
+use flate2::{Compression, GzBuilder};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tar::Builder;
+use tar::{Builder, Header, HeaderMode};
 
 pub use crate::redaction::RedactionSummary;
-use crate::redaction::{PublishRedactor, REDACTED_PLACEHOLDER, RedactKind, redact_yaml_value};
+use crate::redaction::{
+    PublishRedactor, REDACTED_PLACEHOLDER, RedactKind, extract_command_secret_values,
+    redact_yaml_value,
+};
 use crate::secure_io;
 use crate::time_util::unix_timestamp_now;
 use crate::tracked_paths;
@@ -34,7 +36,8 @@ use super::artifacts::{
 use super::file_digest::sha256_file;
 use super::model::SubmissionRecord;
 use super::record::{
-    load_submission_record_from_archive_root, log_dir_for_record, state_path_for_record,
+    load_submission_record_from_archive_root, log_dir_for_record, path_within_boundary,
+    state_path_for_record,
 };
 use super::telemetry::{
     HostFacts, host_facts_path_for_record, load_host_facts_bounded, metrics_dir_for_record,
@@ -230,12 +233,41 @@ pub fn export_run_bundle(
         bail!("jobs export requires at least one tracked job record");
     }
     let out_dir = &options.out_dir;
-    if out_dir.exists() {
+    if fs::symlink_metadata(out_dir).is_ok() {
         bail!(
             "bundle destination {} already exists; choose a fresh --out directory",
             out_dir.display()
         );
     }
+
+    let parent = out_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let out_name = out_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow::anyhow!("bundle path {} has no file name", out_dir.display()))?;
+    let tarball_destinations = if options.tarball {
+        let tarball_name = format!("{out_name}.tar.gz");
+        let tarball_path = parent.join(&tarball_name);
+        let sha_path = parent.join(format!("{tarball_name}.sha256"));
+        if fs::symlink_metadata(&tarball_path).is_ok() {
+            bail!(
+                "bundle tarball destination {} already exists; remove it or choose a fresh --out path",
+                tarball_path.display()
+            );
+        }
+        if fs::symlink_metadata(&sha_path).is_ok() {
+            bail!(
+                "bundle tarball checksum destination {} already exists; remove it or choose a fresh --out path",
+                sha_path.display()
+            );
+        }
+        Some((tarball_name, tarball_path, sha_path))
+    } else {
+        None
+    };
 
     // Ensure duplicate job IDs cannot silently overwrite each other.
     let mut seen_ids = BTreeSet::new();
@@ -248,18 +280,30 @@ pub fn export_run_bundle(
         }
     }
 
-    let parent = out_dir
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let canonical_boundary = options
+        .archive_boundary
+        .as_deref()
+        .map(|boundary| {
+            fs::canonicalize(boundary).with_context(|| {
+                format!("failed to canonicalize archive root {}", boundary.display())
+            })
+        })
+        .transpose()?;
+
+    let mut effective_options = options.clone();
+    effective_options.archive_boundary = canonical_boundary;
+    for record in records {
+        if let Some(cmd) = record.command_override.as_deref() {
+            for secret in extract_command_secret_values(cmd) {
+                effective_options.known_secrets.insert(secret);
+            }
+        }
+    }
+
     fs::create_dir_all(parent)
         .with_context(|| format!("failed to create parent directory {}", parent.display()))?;
 
     let stage_id = BUNDLE_STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let out_name = out_dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("bundle");
     let staging_dir = parent.join(format!(
         ".{out_name}.staging-{}-{stage_id}",
         std::process::id()
@@ -274,25 +318,59 @@ pub fn export_run_bundle(
         )
     })?;
 
-    let result = export_into_staging(records, options, &staging_dir);
+    let result = export_into_staging(records, &effective_options, &staging_dir);
     match result {
         Ok(mut staged) => {
-            fs::rename(&staging_dir, out_dir).with_context(|| {
-                format!(
-                    "failed to commit staged bundle {} to {}",
-                    staging_dir.display(),
-                    out_dir.display()
-                )
-            })?;
+            // Build the deterministic tarball from the staged directory BEFORE
+            // committing `out_dir`, so a tarball error never leaves a committed
+            // directory blocking retry.
+            let staged_tarball =
+                if let Some((tarball_name, tarball_path, sha_path)) = tarball_destinations {
+                    let tmp_tar = parent.join(format!(
+                        ".{tarball_name}.tmp-{}-{stage_id}",
+                        std::process::id()
+                    ));
+                    match write_deterministic_bundle_tarball(&staging_dir, out_name, &tmp_tar) {
+                        Ok(sha) => Some((tarball_name, tarball_path, sha_path, tmp_tar, sha)),
+                        Err(err) => {
+                            let _ = fs::remove_file(&tmp_tar);
+                            let _ = fs::remove_dir_all(&staging_dir);
+                            return Err(err);
+                        }
+                    }
+                } else {
+                    None
+                };
+
+            if let Err(err) = fs::rename(&staging_dir, out_dir) {
+                if let Some((_, _, _, tmp_tar, _)) = &staged_tarball {
+                    let _ = fs::remove_file(tmp_tar);
+                }
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(err).with_context(|| {
+                    format!(
+                        "failed to commit staged bundle {} to {}",
+                        staging_dir.display(),
+                        out_dir.display()
+                    )
+                });
+            }
             staged.out_dir = out_dir.clone();
             staged.receipt_path = out_dir.join(RECEIPT_FILE_NAME);
             staged.redaction_report_path = out_dir.join(REDACTION_REPORT_FILE_NAME);
             staged.checksums_path = out_dir.join(CHECKSUMS_FILE_NAME);
             staged.ro_crate_path = options.ro_crate.then(|| out_dir.join(RO_CRATE_FILE_NAME));
-            if options.tarball {
-                let (tarball_path, tarball_sha256) = build_bundle_tarball(out_dir)?;
+            if let Some((tarball_name, tarball_path, sha_path, tmp_tar, sha)) = staged_tarball {
+                if let Err(err) = publish_file_no_clobber(&tmp_tar, &tarball_path) {
+                    let _ = fs::remove_file(&tmp_tar);
+                    return Err(err);
+                }
+                write_new_file_no_clobber(
+                    &sha_path,
+                    format!("{sha}  {tarball_name}\n").as_bytes(),
+                )?;
                 staged.tarball_path = Some(tarball_path);
-                staged.tarball_sha256 = Some(tarball_sha256);
+                staged.tarball_sha256 = Some(sha);
             }
             Ok(staged)
         }
@@ -303,13 +381,59 @@ pub fn export_run_bundle(
     }
 }
 
+/// Builds a deterministic `.tar.gz` and `.tar.gz.sha256` alongside `bundle_dir`
+/// without clobbering existing files.
+pub fn build_bundle_tarball_no_clobber(bundle_dir: &Path) -> Result<(PathBuf, String)> {
+    let dir_name = bundle_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow::anyhow!("bundle path {} has no file name", bundle_dir.display()))?;
+    let parent = bundle_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let tarball_name = format!("{dir_name}.tar.gz");
+    let tarball_path = parent.join(&tarball_name);
+    let sha_path = parent.join(format!("{tarball_name}.sha256"));
+    if fs::symlink_metadata(&tarball_path).is_ok() {
+        bail!(
+            "bundle tarball destination {} already exists; remove it or choose a fresh --out path",
+            tarball_path.display()
+        );
+    }
+    if fs::symlink_metadata(&sha_path).is_ok() {
+        bail!(
+            "bundle tarball checksum destination {} already exists; remove it or choose a fresh --out path",
+            sha_path.display()
+        );
+    }
+    let stage_id = BUNDLE_STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_tar = parent.join(format!(
+        ".{tarball_name}.tmp-{}-{stage_id}",
+        std::process::id()
+    ));
+    let sha = match write_deterministic_bundle_tarball(bundle_dir, dir_name, &tmp_tar) {
+        Ok(sha) => sha,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_tar);
+            return Err(err);
+        }
+    };
+    if let Err(err) = publish_file_no_clobber(&tmp_tar, &tarball_path) {
+        let _ = fs::remove_file(&tmp_tar);
+        return Err(err);
+    }
+    write_new_file_no_clobber(&sha_path, format!("{sha}  {tarball_name}\n").as_bytes())?;
+    Ok((tarball_path, sha))
+}
+
 fn export_into_staging(
     records: &[SubmissionRecord],
     options: &RunBundleExportOptions,
     staging_dir: &Path,
 ) -> Result<RunBundleExportReport> {
     let mut redactor = PublishRedactor::new();
-    preregister_pseudonyms(records, &mut redactor);
+    preregister_pseudonyms(records, options, &mut redactor)?;
 
     let meta_root = staging_dir.join(tracked_paths::METADATA_DIR_NAME);
     let jobs_dir = meta_root.join(tracked_paths::JOBS_DIR_NAME);
@@ -415,8 +539,117 @@ fn export_into_staging(
     })
 }
 
-fn preregister_pseudonyms(records: &[SubmissionRecord], redactor: &mut PublishRedactor) {
+fn checked_source_regular_file(path: &Path, boundary: Option<&Path>) -> Result<bool> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to inspect {}", path.display()));
+        }
+    };
+    if meta.file_type().is_symlink() {
+        bail!(
+            "refusing to read symlink {} during publish-safe bundle export",
+            path.display()
+        );
+    }
+    if !meta.file_type().is_file() {
+        return Ok(false);
+    }
+    if let Some(root) = boundary
+        && !path_within_boundary(path, Some(root))
+    {
+        bail!(
+            "refusing to read {} outside archive boundary {}",
+            path.display(),
+            root.display()
+        );
+    }
+    Ok(true)
+}
+
+fn checked_source_dir(path: &Path, boundary: Option<&Path>) -> Result<bool> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to inspect {}", path.display()));
+        }
+    };
+    if meta.file_type().is_symlink() {
+        bail!(
+            "refusing to traverse symlink directory {} during publish-safe bundle export",
+            path.display()
+        );
+    }
+    if !meta.file_type().is_dir() {
+        return Ok(false);
+    }
+    if let Some(root) = boundary
+        && !path_within_boundary(path, Some(root))
+    {
+        bail!(
+            "refusing to traverse {} outside archive boundary {}",
+            path.display(),
+            root.display()
+        );
+    }
+    Ok(true)
+}
+
+fn read_source_bytes_checked(path: &Path, boundary: Option<&Path>) -> Result<Option<Vec<u8>>> {
+    if !checked_source_regular_file(path, boundary)? {
+        return Ok(None);
+    }
+    let bytes =
+        fs::read(path).with_context(|| format!("failed to read source file {}", path.display()))?;
+    Ok(Some(bytes))
+}
+
+fn read_source_string_checked(path: &Path, boundary: Option<&Path>) -> Result<Option<String>> {
+    if !checked_source_regular_file(path, boundary)? {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("failed to read source file {}", path.display()))?;
+    Ok(Some(raw))
+}
+
+fn preregister_pseudonyms(
+    records: &[SubmissionRecord],
+    options: &RunBundleExportOptions,
+    redactor: &mut PublishRedactor,
+) -> Result<()> {
+    let boundary = options.archive_boundary.as_deref();
+    if boundary.is_none()
+        && let Ok(home) = std::env::var("HOME")
+    {
+        redactor.register_sensitive_path_root(Path::new(&home));
+    }
     for record in records {
+        redactor.register_sensitive_path_root(&record.submit_dir);
+        redactor.register_sensitive_path_root(&record.cache_dir);
+        if let Some(parent) = record.compose_file.parent() {
+            redactor.register_sensitive_path_root(parent);
+        }
+        for overlay in &record.overlay_files {
+            if let Some(parent) = overlay.parent() {
+                redactor.register_sensitive_path_root(parent);
+            }
+        }
+        if let Some(root) = record.runtime_root.as_deref() {
+            redactor.register_sensitive_path_root(root);
+        }
+        if let Some(resume) = record.resume_dir.as_deref() {
+            redactor.register_sensitive_path_root(resume);
+        }
+        if let Some(export_dir) = record.artifact_export_dir.as_deref() {
+            redactor.register_sensitive_path_root(Path::new(export_dir));
+        }
+        if let Some(profile) = record.cluster_profile.as_deref() {
+            let _ = redactor.pseudonymize_identifier(RedactKind::ClusterProfile, profile);
+        }
+
         // 1. Register Slurm site identifiers from config_snapshot_yaml.
         if let Some(snapshot) = record.config_snapshot_yaml.as_deref()
             && let Ok(yaml) = serde_norway::from_str::<serde_norway::Value>(snapshot)
@@ -434,11 +667,22 @@ fn preregister_pseudonyms(records: &[SubmissionRecord], redactor: &mut PublishRe
             if let Some(qos) = slurm.get("qos").and_then(serde_norway::Value::as_str) {
                 let _ = redactor.pseudonymize_identifier(RedactKind::Qos, qos);
             }
+            if let Some(reservation) = slurm
+                .get("reservation")
+                .and_then(serde_norway::Value::as_str)
+            {
+                let _ = redactor.pseudonymize_identifier(RedactKind::Reservation, reservation);
+            }
+            for path_key in ["cache_dir", "runtime_root", "chdir"] {
+                if let Some(p) = slurm.get(path_key).and_then(serde_norway::Value::as_str) {
+                    redactor.register_sensitive_path_root(Path::new(p));
+                }
+            }
         }
 
         // 2. Register hostnames from host.json.
         let host_path = host_facts_path_for_record(record);
-        if let Ok(raw) = fs::read_to_string(&host_path)
+        if let Some(raw) = read_source_string_checked(&host_path, boundary)?
             && let Ok(facts) = serde_json::from_str::<HostFacts>(&raw)
         {
             if let Some(nodelist) = facts.nodelist.as_deref() {
@@ -451,7 +695,7 @@ fn preregister_pseudonyms(records: &[SubmissionRecord], redactor: &mut PublishRe
 
         // 3. Register hostnames from state.json.
         let state_path = state_path_for_record(record);
-        if let Ok(raw) = fs::read_to_string(&state_path)
+        if let Some(raw) = read_source_string_checked(&state_path, boundary)?
             && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
             && let Some(services) = val.get("services").and_then(serde_json::Value::as_array)
         {
@@ -470,32 +714,38 @@ fn preregister_pseudonyms(records: &[SubmissionRecord], redactor: &mut PublishRe
 
         // 4. Register hostnames & GPU/MIG UUIDs from gpu.jsonl and cpu.jsonl.
         let metrics_dir = metrics_dir_for_record(record);
-        if let Ok(raw) = fs::read_to_string(metrics_dir.join("gpu.jsonl")) {
-            for line in raw.lines() {
-                if let Ok(row) = serde_json::from_str::<serde_json::Value>(line) {
-                    if let Some(node) = row.get("node").and_then(serde_json::Value::as_str) {
-                        let _ = redactor.pseudonymize_hostname(node);
-                    }
-                    if let Some(parent) = row.get("parent_uuid").and_then(serde_json::Value::as_str)
-                    {
-                        let _ = redactor.pseudonymize_gpu_uuid(parent);
-                    }
-                    if let Some(uuid) = row.get("uuid").and_then(serde_json::Value::as_str) {
-                        let _ = redactor.pseudonymize_gpu_uuid(uuid);
+        if checked_source_dir(&metrics_dir, boundary)? {
+            if let Some(raw) = read_source_string_checked(&metrics_dir.join("gpu.jsonl"), boundary)?
+            {
+                for line in raw.lines() {
+                    if let Ok(row) = serde_json::from_str::<serde_json::Value>(line) {
+                        if let Some(node) = row.get("node").and_then(serde_json::Value::as_str) {
+                            let _ = redactor.pseudonymize_hostname(node);
+                        }
+                        if let Some(parent) =
+                            row.get("parent_uuid").and_then(serde_json::Value::as_str)
+                        {
+                            let _ = redactor.pseudonymize_gpu_uuid(parent);
+                        }
+                        if let Some(uuid) = row.get("uuid").and_then(serde_json::Value::as_str) {
+                            let _ = redactor.pseudonymize_gpu_uuid(uuid);
+                        }
                     }
                 }
             }
-        }
-        if let Ok(raw) = fs::read_to_string(metrics_dir.join("cpu.jsonl")) {
-            for line in raw.lines() {
-                if let Ok(row) = serde_json::from_str::<serde_json::Value>(line)
-                    && let Some(node) = row.get("node").and_then(serde_json::Value::as_str)
-                {
-                    let _ = redactor.pseudonymize_hostname(node);
+            if let Some(raw) = read_source_string_checked(&metrics_dir.join("cpu.jsonl"), boundary)?
+            {
+                for line in raw.lines() {
+                    if let Ok(row) = serde_json::from_str::<serde_json::Value>(line)
+                        && let Some(node) = row.get("node").and_then(serde_json::Value::as_str)
+                    {
+                        let _ = redactor.pseudonymize_hostname(node);
+                    }
                 }
             }
         }
     }
+    Ok(())
 }
 
 fn export_one_job(
@@ -576,6 +826,7 @@ fn export_submitted_script(
     redactor: &mut PublishRedactor,
     omissions: &mut Vec<BundleOmission>,
 ) -> Result<(Option<String>, Option<String>, bool)> {
+    let boundary = options.archive_boundary.as_deref();
     let candidate_paths: Vec<PathBuf> = [
         record.archived_script_path.clone(),
         Some(tracked_paths::submitted_script_archive_path_for(
@@ -588,8 +839,14 @@ fn export_submitted_script(
     .flatten()
     .collect();
 
-    let source_path = candidate_paths.into_iter().find(|p| p.is_file());
-    let Some(source_path) = source_path else {
+    let mut chosen: Option<(PathBuf, Vec<u8>)> = None;
+    for candidate in candidate_paths {
+        if let Some(bytes) = read_source_bytes_checked(&candidate, boundary)? {
+            chosen = Some((candidate, bytes));
+            break;
+        }
+    }
+    let Some((source_path, raw_bytes)) = chosen else {
         omissions.push(BundleOmission {
             job_id: Some(record.job_id.clone()),
             category: "submitted_script".to_string(),
@@ -598,12 +855,21 @@ fn export_submitted_script(
         return Ok((record.script_sha256.clone(), None, false));
     };
 
-    let raw_bytes = fs::read(&source_path)
-        .with_context(|| format!("failed to read submitted script {}", source_path.display()))?;
-    let source_sha = record
-        .script_sha256
-        .clone()
-        .unwrap_or_else(|| sha256_bytes(&raw_bytes));
+    let actual_source_sha = sha256_bytes(&raw_bytes);
+    if let Some(expected_sha) = record.script_sha256.as_deref()
+        && expected_sha != actual_source_sha
+    {
+        omissions.push(BundleOmission {
+            job_id: Some(record.job_id.clone()),
+            category: "submitted_script".to_string(),
+            reason: format!(
+                "omitted script {} because its SHA-256 ({actual_source_sha}) does not match recorded script_sha256 ({expected_sha}); the mutable script was likely overwritten by a later submission",
+                source_path.display()
+            ),
+        });
+        return Ok((record.script_sha256.clone(), None, false));
+    }
+    let source_sha = record.script_sha256.clone().unwrap_or(actual_source_sha);
     let raw_text = String::from_utf8_lossy(&raw_bytes);
     let (scrubbed, _) = redactor.scrub_text(&raw_text, &options.known_secrets);
     let out_path = jobs_dir.join(format!("{}.sbatch", record.job_id));
@@ -621,11 +887,10 @@ fn export_host_facts(
     redactor: &mut PublishRedactor,
 ) -> Result<Option<String>> {
     let source_path = host_facts_path_for_record(record);
-    if !source_path.is_file() {
+    let Some(raw) = read_source_string_checked(&source_path, options.archive_boundary.as_deref())?
+    else {
         return Ok(None);
-    }
-    let raw = fs::read_to_string(&source_path)
-        .with_context(|| format!("failed to read host facts {}", source_path.display()))?;
+    };
     let mut facts: HostFacts = serde_json::from_str(&raw)
         .with_context(|| format!("failed to parse host facts {}", source_path.display()))?;
     if let Some(nodelist) = facts.nodelist.as_deref() {
@@ -650,13 +915,13 @@ fn export_state_file(
     redactor: &mut PublishRedactor,
 ) -> Result<Option<String>> {
     let source_path = state_path_for_record(record);
-    if !source_path.is_file() {
+    let Some(raw) = read_source_string_checked(&source_path, options.archive_boundary.as_deref())?
+    else {
         return Ok(None);
-    }
-    let raw = fs::read_to_string(&source_path)
-        .with_context(|| format!("failed to read state file {}", source_path.display()))?;
+    };
     let mut val: serde_json::Value = serde_json::from_str(&raw)
         .with_context(|| format!("failed to parse state file {}", source_path.display()))?;
+    let mut preserved_service_names: Vec<(usize, Option<String>, Option<String>)> = Vec::new();
     if let Some(obj) = val.as_object_mut() {
         if obj.get("resume_dir").is_some_and(|v| !v.is_null()) {
             let old = obj
@@ -674,10 +939,19 @@ fn export_state_file(
             .get_mut("services")
             .and_then(serde_json::Value::as_array_mut)
         {
-            for svc in services {
+            for (idx, svc) in services.iter_mut().enumerate() {
                 let Some(sobj) = svc.as_object_mut() else {
                     continue;
                 };
+                preserved_service_names.push((
+                    idx,
+                    sobj.get("service_name")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string),
+                    sobj.get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string),
+                ));
                 if sobj.contains_key("launcher_pid") {
                     sobj.insert("launcher_pid".to_string(), serde_json::Value::Null);
                 }
@@ -725,6 +999,31 @@ fn export_state_file(
         }
     }
     scrub_json_strings_recursive(&mut val, redactor, &options.known_secrets);
+    // Preserve service identity fields so archive replay joins `state.json`
+    // against `record.service_logs` even when a service name overlaps a site
+    // identifier (for example partition `batch` and service `batch-worker`).
+    if let Some(services) = val
+        .as_object_mut()
+        .and_then(|obj| obj.get_mut("services"))
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for (idx, svc_name, name) in preserved_service_names {
+            if let Some(sobj) = services
+                .get_mut(idx)
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                if let Some(svc_name) = svc_name {
+                    sobj.insert(
+                        "service_name".to_string(),
+                        serde_json::Value::String(svc_name),
+                    );
+                }
+                if let Some(name) = name {
+                    sobj.insert("name".to_string(), serde_json::Value::String(name));
+                }
+            }
+        }
+    }
     let out_path = job_dir.join(tracked_paths::STATE_FILE_NAME);
     write_pretty_json(&out_path, &val)?;
     Ok(Some(sha256_file(&out_path)?))
@@ -737,20 +1036,21 @@ fn export_metrics_dir(
     redactor: &mut PublishRedactor,
     omissions: &mut Vec<BundleOmission>,
 ) -> Result<BTreeMap<String, String>> {
+    let boundary = options.archive_boundary.as_deref();
     let source_dir = metrics_dir_for_record(record);
     let mut digests = BTreeMap::new();
-    if !source_dir.is_dir() {
+    if !checked_source_dir(&source_dir, boundary)? {
         return Ok(digests);
     }
 
-    if source_dir.join("diagnostics").exists() {
+    if fs::symlink_metadata(source_dir.join("diagnostics")).is_ok() {
         omissions.push(BundleOmission {
             job_id: Some(record.job_id.clone()),
             category: "diagnostics".to_string(),
             reason: "excluded by publish-safe allowlist (metrics/diagnostics/** may contain raw driver, fabric, or environment output)".to_string(),
         });
     }
-    if source_dir.join("gpu_processes.jsonl").is_file() {
+    if fs::symlink_metadata(source_dir.join("gpu_processes.jsonl")).is_ok() {
         omissions.push(BundleOmission {
             job_id: Some(record.job_id.clone()),
             category: "gpu_processes".to_string(),
@@ -762,17 +1062,15 @@ fn export_metrics_dir(
     let mut created_dir = false;
     for &file_name in ALLOWLISTED_METRIC_FILES {
         let src = source_dir.join(file_name);
-        if !src.is_file() {
+        let Some(raw) = read_source_string_checked(&src, boundary)? else {
             continue;
-        }
+        };
         if !created_dir {
             fs::create_dir_all(&out_metrics_dir)
                 .with_context(|| format!("failed to create {}", out_metrics_dir.display()))?;
             created_dir = true;
         }
         let dst = out_metrics_dir.join(file_name);
-        let raw = fs::read_to_string(&src)
-            .with_context(|| format!("failed to read metrics file {}", src.display()))?;
         let rendered = if file_name == "meta.json" {
             let mut val: serde_json::Value = serde_json::from_str(&raw)
                 .with_context(|| format!("failed to parse {}", src.display()))?;
@@ -850,9 +1148,12 @@ fn export_job_artifacts(
     redactor: &mut PublishRedactor,
     omissions: &mut Vec<BundleOmission>,
 ) -> Result<Option<String>> {
+    let boundary = options.archive_boundary.as_deref();
     let manifest_src = artifact_manifest_path_for_record(record);
     let payload_src = artifact_payload_dir_for_record(record);
-    if !manifest_src.is_file() && !payload_src.is_dir() {
+    let has_manifest = checked_source_regular_file(&manifest_src, boundary)?;
+    let has_payload = checked_source_dir(&payload_src, boundary)?;
+    if !has_manifest && !has_payload {
         return Ok(None);
     }
     if !options.include_artifacts {
@@ -871,17 +1172,19 @@ fn export_job_artifacts(
     fs::create_dir_all(&out_payload_dir)
         .with_context(|| format!("failed to create {}", out_payload_dir.display()))?;
 
-    if payload_src.is_dir() {
-        copy_regular_files_only(&payload_src, &out_payload_dir, &record.job_id, omissions)?;
-    }
+    let copied_rel_paths = if has_payload {
+        copy_regular_files_only(
+            &payload_src,
+            &out_payload_dir,
+            &record.job_id,
+            boundary,
+            omissions,
+        )?
+    } else {
+        BTreeSet::new()
+    };
 
-    if manifest_src.is_file() {
-        let raw = fs::read_to_string(&manifest_src).with_context(|| {
-            format!(
-                "failed to read artifact manifest {}",
-                manifest_src.display()
-            )
-        })?;
+    if let Some(raw) = read_source_string_checked(&manifest_src, boundary)? {
         let mut manifest: ArtifactManifest = serde_json::from_str(&raw).with_context(|| {
             format!(
                 "failed to parse artifact manifest {}",
@@ -890,6 +1193,43 @@ fn export_job_artifacts(
         })?;
         if let Some(resume_dir) = manifest.resume_dir.take() {
             let _ = redactor.scrub_path_value(&resume_dir.to_string_lossy(), "");
+        }
+        // Reconcile manifest entries against the files actually copied (dropping
+        // skipped symlinks, nested `.env` files, and unsupported filenames) and
+        // scrub host paths in matched/declared source lists.
+        if has_payload {
+            manifest
+                .copied_relative_paths
+                .retain(|rel| copied_rel_paths.contains(rel));
+            manifest
+                .file_digests
+                .retain(|rel, _| copied_rel_paths.contains(rel));
+            for bundle in manifest.bundles.values_mut() {
+                bundle
+                    .copied_relative_paths
+                    .retain(|rel| copied_rel_paths.contains(rel));
+                bundle
+                    .matched_source_paths
+                    .retain(|p| !is_excluded_dotenv_path(Path::new(p)));
+                for path in &mut bundle.matched_source_paths {
+                    *path = redactor.scrub_text(path, &options.known_secrets).0;
+                }
+                for pat in &mut bundle.declared_source_patterns {
+                    *pat = redactor.scrub_text(pat, &options.known_secrets).0;
+                }
+                for warning in &mut bundle.warnings {
+                    *warning = redactor.scrub_text(warning, &options.known_secrets).0;
+                }
+            }
+        }
+        manifest
+            .matched_source_paths
+            .retain(|p| !is_excluded_dotenv_path(Path::new(p)));
+        for path in &mut manifest.matched_source_paths {
+            *path = redactor.scrub_text(path, &options.known_secrets).0;
+        }
+        for pat in &mut manifest.declared_source_patterns {
+            *pat = redactor.scrub_text(pat, &options.known_secrets).0;
         }
         for warning in &mut manifest.warnings {
             let (clean, _) = redactor.scrub_text(warning, &options.known_secrets);
@@ -903,18 +1243,35 @@ fn export_job_artifacts(
     }
 }
 
+fn is_excluded_dotenv_name(name: &str) -> bool {
+    name == ".env" || name.starts_with(".env.")
+}
+
+fn is_excluded_dotenv_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(is_excluded_dotenv_name)
+}
+
+fn has_unsupported_bundle_name_chars(name: &str) -> bool {
+    name.contains('\\') || name.contains('\n') || name.contains('\r')
+}
+
 fn copy_regular_files_only(
     src_root: &Path,
     dst_root: &Path,
     job_id: &str,
+    boundary: Option<&Path>,
     omissions: &mut Vec<BundleOmission>,
-) -> Result<()> {
+) -> Result<BTreeSet<String>> {
     fn walk(
         base: &Path,
         current: &Path,
         dst_root: &Path,
         job_id: &str,
+        boundary: Option<&Path>,
         omissions: &mut Vec<BundleOmission>,
+        copied: &mut BTreeSet<String>,
     ) -> Result<()> {
         let mut entries: Vec<PathBuf> = fs::read_dir(current)
             .with_context(|| format!("failed to read {}", current.display()))?
@@ -927,6 +1284,10 @@ fn copy_regular_files_only(
             let meta = fs::symlink_metadata(&path)
                 .with_context(|| format!("failed to stat {}", path.display()))?;
             let rel = path.strip_prefix(base).expect("path under base");
+            let file_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
             if meta.file_type().is_symlink() {
                 omissions.push(BundleOmission {
                     job_id: Some(job_id.to_string()),
@@ -938,11 +1299,42 @@ fn copy_regular_files_only(
                 });
                 continue;
             }
+            if has_unsupported_bundle_name_chars(&file_name) {
+                omissions.push(BundleOmission {
+                    job_id: Some(job_id.to_string()),
+                    category: "unsafe_artifact_filename".to_string(),
+                    reason: format!(
+                        "skipped artifact {:?} with unsupported filename character (backslash or newline)",
+                        rel.display()
+                    ),
+                });
+                continue;
+            }
+            if is_excluded_dotenv_name(&file_name) {
+                omissions.push(BundleOmission {
+                    job_id: Some(job_id.to_string()),
+                    category: "dotenv".to_string(),
+                    reason: format!(
+                        "excluded dotenv file {} inside artifacts payload under publish-safe policy",
+                        rel.display()
+                    ),
+                });
+                continue;
+            }
+            if let Some(root) = boundary
+                && !path_within_boundary(&path, Some(root))
+            {
+                bail!(
+                    "refusing to copy artifact {} outside archive boundary {}",
+                    path.display(),
+                    root.display()
+                );
+            }
             let target = dst_root.join(rel);
             if meta.is_dir() {
                 fs::create_dir_all(&target)
                     .with_context(|| format!("failed to create {}", target.display()))?;
-                walk(base, &path, dst_root, job_id, omissions)?;
+                walk(base, &path, dst_root, job_id, boundary, omissions, copied)?;
             } else if meta.is_file() {
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent)?;
@@ -954,11 +1346,22 @@ fn copy_regular_files_only(
                         target.display()
                     )
                 })?;
+                copied.insert(rel.to_string_lossy().replace('\\', "/"));
             }
         }
         Ok(())
     }
-    walk(src_root, src_root, dst_root, job_id, omissions)
+    let mut copied = BTreeSet::new();
+    walk(
+        src_root,
+        src_root,
+        dst_root,
+        job_id,
+        boundary,
+        omissions,
+        &mut copied,
+    )?;
+    Ok(copied)
 }
 
 fn export_job_logs(
@@ -968,13 +1371,22 @@ fn export_job_logs(
     redactor: &mut PublishRedactor,
     omissions: &mut Vec<BundleOmission>,
 ) -> Result<Vec<String>> {
+    let boundary = options.archive_boundary.as_deref();
     let log_dir = log_dir_for_record(record);
-    let has_any_log = record.batch_log.is_file()
-        || record.service_logs.values().any(|p| p.is_file())
-        || (log_dir.is_dir()
-            && fs::read_dir(&log_dir)
-                .ok()
-                .is_some_and(|mut it| it.next().is_some()));
+    let batch_log_present = checked_source_regular_file(&record.batch_log, boundary)?;
+    let mut service_log_sources: Vec<(String, PathBuf)> = Vec::new();
+    for path in record.service_logs.values() {
+        if checked_source_regular_file(path, boundary)?
+            && let Some(name) = path.file_name().and_then(|n| n.to_str())
+        {
+            service_log_sources.push((name.to_string(), path.clone()));
+        }
+    }
+    let has_log_dir_entries = checked_source_dir(&log_dir, boundary)?
+        && fs::read_dir(&log_dir)
+            .ok()
+            .is_some_and(|mut it| it.next().is_some());
+    let has_any_log = batch_log_present || !service_log_sources.is_empty() || has_log_dir_entries;
 
     if !has_any_log {
         return Ok(Vec::new());
@@ -994,23 +1406,18 @@ fn export_job_logs(
         .with_context(|| format!("failed to create {}", out_logs_dir.display()))?;
 
     let mut sources: BTreeMap<String, PathBuf> = BTreeMap::new();
-    if record.batch_log.is_file()
-        && let Some(name) = record.batch_log.file_name().and_then(|n| n.to_str())
-    {
+    if batch_log_present && let Some(name) = record.batch_log.file_name().and_then(|n| n.to_str()) {
         sources.insert(name.to_string(), record.batch_log.clone());
     }
-    for path in record.service_logs.values() {
-        if path.is_file()
-            && let Some(name) = path.file_name().and_then(|n| n.to_str())
-        {
-            sources.insert(name.to_string(), path.clone());
-        }
+    for (name, path) in service_log_sources {
+        sources.insert(name, path);
     }
 
     let mut included = Vec::new();
     for (name, src) in sources {
-        let raw_bytes =
-            fs::read(&src).with_context(|| format!("failed to read log file {}", src.display()))?;
+        let Some(raw_bytes) = read_source_bytes_checked(&src, boundary)? else {
+            continue;
+        };
         let raw_text = String::from_utf8_lossy(&raw_bytes);
         let (scrubbed, _) = redactor.scrub_text(&raw_text, &options.known_secrets);
         let dst = out_logs_dir.join(&name);
@@ -1130,11 +1537,56 @@ fn build_redacted_record(
         out.resume_dir = None;
     }
     if let Some(cmd) = record.command_override.as_ref() {
-        out.command_override = Some(
-            cmd.iter()
-                .map(|arg| redactor.scrub_text(arg, &options.known_secrets).0)
-                .collect(),
-        );
+        out.command_override = Some(redactor.scrub_command_argv(cmd, &options.known_secrets));
+    }
+    // Scrub host-identifying cached artifact paths (absolute cache/scratch paths).
+    out.cached_artifacts = record
+        .cached_artifacts
+        .iter()
+        .map(|path| {
+            let base = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("artifact");
+            let replacement = format!("<redacted-cache-dir>/{base}");
+            PathBuf::from(redactor.scrub_path_value(&path.to_string_lossy(), &replacement))
+        })
+        .collect();
+    // Pseudonymize cluster profile name so site/cluster identity does not leak.
+    out.cluster_profile = record
+        .cluster_profile
+        .as_deref()
+        .map(|profile| redactor.pseudonymize_identifier(RedactKind::ClusterProfile, profile));
+    // Scrub local host paths and potentially sensitive branch strings in provenance
+    // while retaining content digests, tool versions, commit SHAs, and remote OCI refs.
+    if let Some(prov) = out.provenance.as_mut() {
+        if let Some(git) = prov.git.as_mut()
+            && let Some(branch) = git.branch.as_deref()
+        {
+            git.branch = Some(redactor.scrub_text(branch, &options.known_secrets).0);
+        }
+        for (svc, image_ref) in &mut prov.image_refs {
+            if is_local_filesystem_image_ref(image_ref) {
+                let replacement = format!("<redacted-local-image:{svc}>");
+                *image_ref = redactor.scrub_path_value(image_ref, &replacement);
+            } else {
+                *image_ref = redactor.scrub_text(image_ref, &options.known_secrets).0;
+            }
+        }
+        let scrubbed_staged: BTreeMap<String, String> = prov
+            .staged_inputs
+            .iter()
+            .map(|(uri, digest)| {
+                let clean_uri = if is_local_filesystem_image_ref(uri) {
+                    redactor.scrub_path_value(uri, "<redacted-staged-input>")
+                } else {
+                    redactor.scrub_text(uri, &options.known_secrets).0
+                };
+                let clean_digest = redactor.scrub_text(digest, &options.known_secrets).0;
+                (clean_uri, clean_digest)
+            })
+            .collect();
+        prov.staged_inputs = scrubbed_staged;
     }
     if let Some(lineage) = out.lineage.as_mut()
         && let Some(parent_compose) = lineage.parent_compose_file.as_ref()
@@ -1154,6 +1606,14 @@ fn build_redacted_record(
         ));
     }
     out
+}
+
+fn is_local_filesystem_image_ref(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.starts_with('/')
+        || trimmed.starts_with("./")
+        || trimmed.starts_with("../")
+        || trimmed.starts_with("~/")
 }
 
 fn redact_config_snapshot_yaml(
@@ -1178,12 +1638,71 @@ fn redact_config_snapshot_yaml(
                 pseudonymize_yaml_str_field(slurm, "account", RedactKind::Account, redactor);
                 pseudonymize_yaml_str_field(slurm, "partition", RedactKind::Partition, redactor);
                 pseudonymize_yaml_str_field(slurm, "qos", RedactKind::Qos, redactor);
+                pseudonymize_yaml_str_field(
+                    slurm,
+                    "reservation",
+                    RedactKind::Reservation,
+                    redactor,
+                );
                 scrub_yaml_path_field(slurm, "cache_dir", "<redacted-cache-dir>", redactor);
                 scrub_yaml_path_field(slurm, "runtime_root", "<redacted-runtime-root>", redactor);
+                scrub_yaml_path_field(slurm, "chdir", "<redacted-path>", redactor);
+                scrub_yaml_path_field(slurm, "output", "<redacted-path>", redactor);
+                scrub_yaml_path_field(slurm, "error", "<redacted-path>", redactor);
+                if let Some(val) = slurm.get_mut(serde_norway::Value::String("constraint".into()))
+                    && val.is_string()
+                {
+                    *val = serde_norway::Value::String(REDACTED_PLACEHOLDER.to_string());
+                }
                 if let Some(val) = slurm.get_mut(serde_norway::Value::String("mail_user".into()))
                     && val.is_string()
                 {
                     *val = serde_norway::Value::String(REDACTED_PLACEHOLDER.to_string());
+                }
+                if let Some(notify) = slurm
+                    .get_mut(serde_norway::Value::String("notify".into()))
+                    .and_then(serde_norway::Value::as_mapping_mut)
+                    && let Some(email) = notify
+                        .get_mut(serde_norway::Value::String("email".into()))
+                        .and_then(serde_norway::Value::as_mapping_mut)
+                    && let Some(to) = email.get_mut(serde_norway::Value::String("to".into()))
+                    && to.is_string()
+                {
+                    *to = serde_norway::Value::String(REDACTED_PLACEHOLDER.to_string());
+                }
+                if let Some(scratch) = slurm
+                    .get_mut(serde_norway::Value::String("scratch".into()))
+                    .and_then(serde_norway::Value::as_mapping_mut)
+                {
+                    scrub_yaml_path_field(scratch, "base", "<redacted-path>", redactor);
+                }
+                for stage_key in ["stage_in", "stage_out"] {
+                    if let Some(entries) = slurm
+                        .get_mut(serde_norway::Value::String(stage_key.into()))
+                        .and_then(serde_norway::Value::as_sequence_mut)
+                    {
+                        for entry in entries.iter_mut() {
+                            if let Some(emap) = entry.as_mapping_mut() {
+                                for field in ["source", "destination", "from", "to"] {
+                                    let k = serde_norway::Value::String(field.to_string());
+                                    if let Some(v) = emap.get_mut(&k)
+                                        && let Some(raw) = v.as_str().map(str::to_string)
+                                        && raw.starts_with('/')
+                                    {
+                                        *v = serde_norway::Value::String(
+                                            redactor.scrub_path_value(&raw, "<redacted-path>"),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(submit_args) = slurm
+                    .get_mut(serde_norway::Value::String("submit_args".into()))
+                    .and_then(serde_norway::Value::as_sequence_mut)
+                {
+                    scrub_yaml_submit_args(submit_args, redactor, known_secrets);
                 }
                 if let Some(resume) = slurm
                     .get_mut(serde_norway::Value::String("resume".into()))
@@ -1209,10 +1728,19 @@ fn redact_config_snapshot_yaml(
             .get_mut(serde_norway::Value::String("services".into()))
             .and_then(serde_norway::Value::as_mapping_mut)
         {
-            for (_, svc) in services.iter_mut() {
+            for (svc_name, svc) in services.iter_mut() {
                 let Some(smap) = svc.as_mapping_mut() else {
                     continue;
                 };
+                if let Some(img) = smap.get_mut(serde_norway::Value::String("image".into()))
+                    && let Some(raw) = img.as_str().map(str::to_string)
+                    && is_local_filesystem_image_ref(&raw)
+                {
+                    let label = svc_name.as_str().unwrap_or("service");
+                    *img = serde_norway::Value::String(
+                        redactor.scrub_path_value(&raw, &format!("<redacted-local-image:{label}>")),
+                    );
+                }
                 if let Some(vols) = smap
                     .get_mut(serde_norway::Value::String("volumes".into()))
                     .and_then(serde_norway::Value::as_sequence_mut)
@@ -1230,6 +1758,84 @@ fn redact_config_snapshot_yaml(
 
     scrub_yaml_strings_recursive(&mut doc, redactor, known_secrets);
     serde_norway::to_string(&doc).unwrap_or_else(|_| redactor.scrub_text(raw_yaml, known_secrets).0)
+}
+
+fn scrub_yaml_submit_args(
+    args: &mut [serde_norway::Value],
+    redactor: &mut PublishRedactor,
+    known_secrets: &BTreeSet<String>,
+) {
+    #[derive(Clone, Copy)]
+    enum NextAction {
+        None,
+        Pseudonymize(RedactKind),
+        Nodelist,
+        RedactPath,
+        RedactValue,
+    }
+    let classify = |flag: &str| match flag {
+        "--account" | "-A" => NextAction::Pseudonymize(RedactKind::Account),
+        "--partition" | "-p" => NextAction::Pseudonymize(RedactKind::Partition),
+        "--qos" => NextAction::Pseudonymize(RedactKind::Qos),
+        "--reservation" => NextAction::Pseudonymize(RedactKind::Reservation),
+        "--nodelist" | "-w" | "--exclude" | "-x" => NextAction::Nodelist,
+        "--chdir" | "-D" | "--output" | "-o" | "--error" | "-e" => NextAction::RedactPath,
+        "--mail-user" | "--constraint" | "-C" => NextAction::RedactValue,
+        _ => NextAction::None,
+    };
+    let mut pending = NextAction::None;
+    for item in args.iter_mut() {
+        let Some(raw) = item.as_str().map(str::to_string) else {
+            pending = NextAction::None;
+            continue;
+        };
+        let next_val = match pending {
+            NextAction::Pseudonymize(kind) => {
+                pending = NextAction::None;
+                redactor.pseudonymize_identifier(kind, &raw)
+            }
+            NextAction::Nodelist => {
+                pending = NextAction::None;
+                redactor.pseudonymize_nodelist(&raw)
+            }
+            NextAction::RedactPath => {
+                pending = NextAction::None;
+                redactor.scrub_path_value(&raw, "<redacted-path>")
+            }
+            NextAction::RedactValue => {
+                pending = NextAction::None;
+                REDACTED_PLACEHOLDER.to_string()
+            }
+            NextAction::None => {
+                if let Some((flag, val)) = raw.split_once('=') {
+                    match classify(flag) {
+                        NextAction::Pseudonymize(kind) => {
+                            format!("{flag}={}", redactor.pseudonymize_identifier(kind, val))
+                        }
+                        NextAction::Nodelist => {
+                            format!("{flag}={}", redactor.pseudonymize_nodelist(val))
+                        }
+                        NextAction::RedactPath => {
+                            format!(
+                                "{flag}={}",
+                                redactor.scrub_path_value(val, "<redacted-path>")
+                            )
+                        }
+                        NextAction::RedactValue => format!("{flag}={REDACTED_PLACEHOLDER}"),
+                        NextAction::None => redactor.scrub_text(&raw, known_secrets).0,
+                    }
+                } else {
+                    pending = classify(&raw);
+                    if matches!(pending, NextAction::None) {
+                        redactor.scrub_text(&raw, known_secrets).0
+                    } else {
+                        raw
+                    }
+                }
+            }
+        };
+        *item = serde_norway::Value::String(next_val);
+    }
 }
 
 fn pseudonymize_yaml_str_field(
@@ -1511,6 +2117,35 @@ pub fn verify_run_bundle(bundle_dir: &Path) -> Result<RunBundleVerifyReport> {
             );
             verify_receipt_binding(&expected_digests, &rel, sha)?;
         }
+        if let Some(artifact_sha) = job.artifact_manifest_sha256.as_deref() {
+            let rel = format!(
+                "{}/{}/{}/{}",
+                tracked_paths::METADATA_DIR_NAME,
+                job.job_id,
+                tracked_paths::ARTIFACTS_DIR_NAME,
+                tracked_paths::ARTIFACT_MANIFEST_FILE_NAME
+            );
+            verify_receipt_binding(&expected_digests, &rel, artifact_sha)?;
+        }
+        // Verify `effective_config_sha256` against the exported record's `config_snapshot_yaml`.
+        let exported_record: SubmissionRecord = serde_json::from_str(
+            &fs::read_to_string(bundle_dir.join(&rec_rel))
+                .with_context(|| format!("failed to read exported record {rec_rel}"))?,
+        )
+        .with_context(|| format!("failed to parse exported record {rec_rel}"))?;
+        let actual_config_sha = exported_record
+            .config_snapshot_yaml
+            .as_deref()
+            .map(|s| sha256_bytes(s.as_bytes()));
+        if actual_config_sha != job.effective_config_sha256 {
+            bail!(
+                "{} effective_config_sha256 mismatch for job {}: receipt has {:?}, exported record has {:?}",
+                RECEIPT_FILE_NAME,
+                job.job_id,
+                job.effective_config_sha256,
+                actual_config_sha
+            );
+        }
     }
 
     let jobs_replayed = verify_archive_replay_in_dir(bundle_dir, &receipt.jobs)?;
@@ -1586,14 +2221,32 @@ fn collect_bundle_relative_files(root: &Path) -> Result<Vec<String>> {
             if meta.is_dir() {
                 walk(base, &path, out)?;
             } else if meta.is_file() {
-                let rel = path
-                    .strip_prefix(base)
-                    .expect("path under base")
-                    .to_string_lossy()
-                    .replace('\\', "/");
+                let rel_path = path.strip_prefix(base).expect("path under base");
+                let mut rel_parts = Vec::new();
+                for comp in rel_path.components() {
+                    let Component::Normal(os_part) = comp else {
+                        bail!("unexpected path component in bundle at {}", path.display());
+                    };
+                    let part = os_part.to_str().ok_or_else(|| {
+                        anyhow::anyhow!("non-UTF-8 path {} inside bundle", path.display())
+                    })?;
+                    if has_unsupported_bundle_name_chars(part) {
+                        bail!(
+                            "disallowed filename character (backslash or newline) in bundle path {}",
+                            path.display()
+                        );
+                    }
+                    rel_parts.push(part);
+                }
+                let rel = rel_parts.join("/");
                 if rel != CHECKSUMS_FILE_NAME {
                     out.push(rel);
                 }
+            } else {
+                bail!(
+                    "unexpected special file {} inside bundle (only regular files and directories are allowed)",
+                    path.display()
+                );
             }
         }
         Ok(())
@@ -1622,59 +2275,100 @@ fn write_sha256sums(path: &Path, digests: &BTreeMap<String, String>) -> Result<(
         .with_context(|| format!("failed to write {}", path.display()))
 }
 
-fn build_bundle_tarball(bundle_dir: &Path) -> Result<(PathBuf, String)> {
-    let dir_name = bundle_dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| anyhow::anyhow!("bundle path {} has no file name", bundle_dir.display()))?;
-    let parent = bundle_dir
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let tarball_name = format!("{dir_name}.tar.gz");
-    let tarball_path = parent.join(&tarball_name);
-    let tmp_tar = parent.join(format!(".{tarball_name}.tmp-{}", std::process::id()));
+fn write_deterministic_bundle_tarball(
+    bundle_dir: &Path,
+    archive_root_name: &str,
+    tmp_tar: &Path,
+) -> Result<String> {
     {
-        let file = File::create(&tmp_tar)
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(tmp_tar)
             .with_context(|| format!("failed to create tarball {}", tmp_tar.display()))?;
-        let encoder = GzEncoder::new(file, Compression::default());
+        let encoder = GzBuilder::new()
+            .mtime(0)
+            .write(file, Compression::default());
         let mut tar = Builder::new(encoder);
+        tar.mode(HeaderMode::Deterministic);
         tar.follow_symlinks(false);
         let mut all_files = collect_bundle_relative_files(bundle_dir)?;
         all_files.push(CHECKSUMS_FILE_NAME.to_string());
         all_files.sort();
         for rel in all_files {
             let src = bundle_dir.join(&rel);
-            let archive_path = Path::new(dir_name).join(&rel);
-            tar.append_path_with_name(&src, &archive_path)
-                .with_context(|| {
-                    format!(
-                        "failed to add {} to tarball {}",
-                        rel,
-                        tarball_path.display()
-                    )
-                })?;
+            let archive_path = Path::new(archive_root_name).join(&rel);
+            let mut src_file = File::open(&src)
+                .with_context(|| format!("failed to open {} for tarball", src.display()))?;
+            let meta = src_file
+                .metadata()
+                .with_context(|| format!("failed to stat {} for tarball", src.display()))?;
+            let mut header = Header::new_gnu();
+            header.set_size(meta.len());
+            header.set_mode(0o644);
+            header.set_uid(0);
+            header.set_gid(0);
+            header.set_mtime(0);
+            let _ = header.set_username("");
+            let _ = header.set_groupname("");
+            header.set_cksum();
+            tar.append_data(&mut header, &archive_path, &mut src_file)
+                .with_context(|| format!("failed to add {} to tarball", rel))?;
         }
         let encoder = tar.into_inner()?;
         let mut file = encoder.finish()?;
         file.flush()?;
     }
-    fs::rename(&tmp_tar, &tarball_path).with_context(|| {
-        format!(
-            "failed to finalize tarball {} to {}",
-            tmp_tar.display(),
-            tarball_path.display()
-        )
-    })?;
-    let sha = sha256_file(&tarball_path)?;
-    let sha_path = parent.join(format!("{tarball_name}.sha256"));
-    secure_io::write_atomic(
-        &sha_path,
-        format!("{sha}  {tarball_name}\n").as_bytes(),
-        false,
-    )
-    .with_context(|| format!("failed to write {}", sha_path.display()))?;
-    Ok((tarball_path, sha))
+    sha256_file(tmp_tar)
+}
+
+fn publish_file_no_clobber(src: &Path, dst: &Path) -> Result<()> {
+    match fs::hard_link(src, dst) {
+        Ok(()) => {
+            let _ = fs::remove_file(src);
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            bail!(
+                "bundle destination {} already exists; refusing to overwrite",
+                dst.display()
+            );
+        }
+        Err(err) => {
+            // Filesystems that do not support hard links fall back to checked rename.
+            if fs::symlink_metadata(dst).is_ok() {
+                bail!(
+                    "bundle destination {} already exists; refusing to overwrite",
+                    dst.display()
+                );
+            }
+            fs::rename(src, dst).with_context(|| {
+                format!(
+                    "failed to finalize {} to {} (hard_link failed: {err})",
+                    src.display(),
+                    dst.display()
+                )
+            })
+        }
+    }
+}
+
+fn write_new_file_no_clobber(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| {
+            format!(
+                "failed to create {} without overwriting an existing file",
+                path.display()
+            )
+        })?;
+    file.write_all(bytes)
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    file.flush()
+        .with_context(|| format!("failed to flush {}", path.display()))?;
+    Ok(())
 }
 
 fn build_ro_crate_metadata(
@@ -1990,5 +2684,277 @@ mod tests {
         let empty = tmpdir.path().join("empty-bundle");
         fs::create_dir_all(&empty).expect("empty");
         assert!(verify_run_bundle(&empty).is_err());
+    }
+
+    #[test]
+    fn export_and_verify_harden_redaction_nested_env_digest_boundaries_tarball_and_metadata() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let root = tmpdir.path().join("src");
+        fs::create_dir_all(&root).expect("src");
+        let mut record = sample_rich_job_fixture(&root, "778");
+
+        // Exercise extra sensitive fields that must be scrubbed or excluded:
+        // - username "batch" with service "batch-worker" (must not corrupt state.json service_name)
+        // - cached_artifacts, cluster_profile, local image_refs, notify.email.to, reservation
+        // - nested .env file under artifacts/payload/default/sub/.env
+        record.cluster_profile = Some("secret-cluster-name".to_string());
+        record.cached_artifacts = vec![PathBuf::from("/lustre/project/batch/cache/app.sqsh")];
+        record.provenance = Some(crate::job::provenance::JobProvenance {
+            tool_version: "0.4.0".to_string(),
+            git: None,
+            image_refs: BTreeMap::from([(
+                "batch-worker".to_string(),
+                "/hkfs/work/workspace/scratch/batch/local.sqsh".to_string(),
+            )]),
+            image_digests: BTreeMap::new(),
+            staged_inputs: BTreeMap::new(),
+            source_content_hash: None,
+        });
+        record.config_snapshot_yaml = Some(
+            "x-slurm:\n  account: secret-acct\n  partition: gpu-a100\n  cache_dir: /home/batch/cache\n  reservation: maint-99\n  notify:\n    email:\n      to: ops@example.edu\nservices:\n  batch-worker:\n    image: /hkfs/work/workspace/scratch/batch/local.sqsh\n"
+                .to_string(),
+        );
+        let runtime_dir = root.join(".hpc-compose/778");
+        fs::write(
+            runtime_dir.join("state.json"),
+            r#"{"schema_version":1,"job_id":"778","status":"completed","services":[{"name":"batch-worker","status":"exited","exit_code":0}]}"#,
+        )
+        .expect("state.json");
+        let nested_env = runtime_dir.join("artifacts/payload/default/sub/.env");
+        fs::create_dir_all(nested_env.parent().expect("parent")).expect("sub dir");
+        fs::write(&nested_env, "PRIVATE_API_KEY=nested-secret-value\n").expect("nested env");
+        let manifest_path = runtime_dir.join("artifacts/manifest.json");
+        fs::write(
+            &manifest_path,
+            r#"{"schema_version":4,"job_id":"778","job_outcome":"succeeded","attempt":1,"collected_at":"2026-12-07T00:00:00Z","collect_policy":"always","resume_dir":"/home/batch/resume","declared_source_patterns":["/hpc-compose/job/result.txt"],"matched_source_paths":["/home/batch/run/result.txt","/home/batch/run/sub/.env"],"copied_relative_paths":["default/result.txt","default/sub/.env"],"warnings":[],"bundles":{}}"#,
+        )
+        .expect("write manifest");
+
+        // First export with tarball + artifacts.
+        let out_a = tmpdir.path().join("bundle-a");
+        let summary_a = export_run_bundle(
+            &[record.clone()],
+            &RunBundleExportOptions {
+                out_dir: out_a.clone(),
+                include_logs: true,
+                include_artifacts: true,
+                ro_crate: true,
+                tarball: true,
+                known_secrets: BTreeSet::from(["supersecret-token-xyz".to_string()]),
+                archive_boundary: Some(root.clone()),
+            },
+        )
+        .expect("export bundle-a");
+
+        // Nested .env must be omitted and manifest.json reconciled.
+        assert!(
+            !out_a
+                .join(".hpc-compose/778/artifacts/payload/default/sub/.env")
+                .exists()
+        );
+        assert!(
+            summary_a
+                .receipt
+                .omissions
+                .iter()
+                .any(|o| o.reason.contains(".env")),
+            "expected omission for nested .env: {:?}",
+            summary_a.receipt.omissions
+        );
+        let exported_manifest =
+            fs::read_to_string(out_a.join(".hpc-compose/778/artifacts/manifest.json"))
+                .expect("exported manifest");
+        assert!(!exported_manifest.contains(".env"), "{exported_manifest}");
+
+        // Exported job JSON & effective config must scrub sensitive fields while
+        // preserving `batch-worker` in state.json.
+        let exported_job =
+            fs::read_to_string(out_a.join(".hpc-compose/jobs/778.json")).expect("job json");
+        for forbidden in [
+            "secret-cluster-name",
+            "ops@example.edu",
+            "maint-99",
+            "/lustre/project/batch",
+            "/hkfs/work/workspace/scratch/batch",
+            "nested-secret-value",
+        ] {
+            assert!(
+                !exported_job.contains(forbidden),
+                "exported job JSON leaked '{forbidden}': {exported_job}"
+            );
+        }
+        let exported_state =
+            fs::read_to_string(out_a.join(".hpc-compose/778/state.json")).expect("state.json");
+        assert!(
+            exported_state.contains("\"batch-worker\""),
+            "service name must be preserved in state.json: {exported_state}"
+        );
+
+        // Deterministic tarball: a second export of the exact same input to another
+        // directory (same basename? Different basename changes internal prefix, so
+        // compare exporting to two directories with identical basename `same-bundle`
+        // under separate parent temp dirs).
+        let dir1 = tempfile::tempdir().expect("dir1");
+        let dir2 = tempfile::tempdir().expect("dir2");
+        let t1 = export_run_bundle(
+            &[record.clone()],
+            &RunBundleExportOptions {
+                out_dir: dir1.path().join("same-bundle"),
+                include_logs: false,
+                include_artifacts: false,
+                ro_crate: false,
+                tarball: true,
+                known_secrets: BTreeSet::new(),
+                archive_boundary: Some(root.clone()),
+            },
+        )
+        .expect("tarball 1");
+        let t2 = export_run_bundle(
+            &[record.clone()],
+            &RunBundleExportOptions {
+                out_dir: dir2.path().join("same-bundle"),
+                include_logs: false,
+                include_artifacts: false,
+                ro_crate: false,
+                tarball: true,
+                known_secrets: BTreeSet::new(),
+                archive_boundary: Some(root.clone()),
+            },
+        )
+        .expect("tarball 2");
+        assert_eq!(
+            t1.tarball_sha256, t2.tarball_sha256,
+            "deterministic tarball must yield identical sha256 across exports"
+        );
+        // Existing sibling tarball must refuse clobbering AND leave no partial out_dir.
+        let clobber_out = tmpdir.path().join("clobber-test");
+        fs::write(tmpdir.path().join("clobber-test.tar.gz"), b"existing").expect("existing tar");
+        let err = export_run_bundle(
+            &[record.clone()],
+            &RunBundleExportOptions {
+                out_dir: clobber_out.clone(),
+                include_logs: false,
+                include_artifacts: false,
+                ro_crate: false,
+                tarball: true,
+                known_secrets: BTreeSet::new(),
+                archive_boundary: Some(root.clone()),
+            },
+        )
+        .expect_err("must refuse to clobber existing tarball");
+        assert!(err.to_string().contains("already exists"), "got: {err:#}");
+        assert!(
+            !clobber_out.exists(),
+            "failed pre-check must not leave partial out_dir behind"
+        );
+
+        // Mutable script digest mismatch -> rendered.sbatch omitted with omission entry.
+        let mut mismatch_rec = record.clone();
+        mismatch_rec.script_sha256 = Some("0".repeat(64));
+        let mismatch_out = tmpdir.path().join("bundle-mismatch");
+        let mismatch_summary = export_run_bundle(
+            &[mismatch_rec],
+            &RunBundleExportOptions {
+                out_dir: mismatch_out.clone(),
+                include_logs: false,
+                include_artifacts: false,
+                ro_crate: false,
+                tarball: false,
+                known_secrets: BTreeSet::new(),
+                archive_boundary: Some(root.clone()),
+            },
+        )
+        .expect("export with mismatched script digest");
+        assert!(!mismatch_out.join(".hpc-compose/jobs/778.sbatch").exists());
+        assert!(
+            mismatch_summary
+                .receipt
+                .omissions
+                .iter()
+                .any(|o| o.reason.contains("sha256") || o.reason.contains("digest")),
+            "expected digest mismatch omission: {:?}",
+            mismatch_summary.receipt.omissions
+        );
+
+        // verify_run_bundle catches tampered effective_config_sha256 even when SHA256SUMS matches.
+        let verify_dir = tmpdir.path().join("bundle-verify-tamper");
+        export_run_bundle(
+            &[record.clone()],
+            &RunBundleExportOptions {
+                out_dir: verify_dir.clone(),
+                include_logs: false,
+                include_artifacts: true,
+                ro_crate: false,
+                tarball: false,
+                known_secrets: BTreeSet::new(),
+                archive_boundary: Some(root.clone()),
+            },
+        )
+        .expect("export verify_dir");
+        let receipt_path = verify_dir.join(RECEIPT_FILE_NAME);
+        let mut receipt_val: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&receipt_path).expect("read receipt"))
+                .expect("parse receipt");
+        receipt_val["jobs"][0]["effective_config_sha256"] = serde_json::json!("f".repeat(64));
+        fs::write(
+            &receipt_path,
+            serde_json::to_string_pretty(&receipt_val).expect("ser receipt"),
+        )
+        .expect("write tampered receipt");
+        // Recompute SHA256SUMS so checksum verification passes and semantic metadata check fires.
+        let sums_path = verify_dir.join(CHECKSUMS_FILE_NAME);
+        let sums_raw = fs::read_to_string(&sums_path).expect("read sums");
+        let new_receipt_sha =
+            crate::job::file_digest::sha256_file(&receipt_path).expect("receipt sha");
+        let receipt_suffix = format!("  {RECEIPT_FILE_NAME}");
+        let updated_sums = sums_raw
+            .lines()
+            .map(|line| {
+                if line.ends_with(&receipt_suffix) {
+                    format!("{new_receipt_sha}{receipt_suffix}")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(&sums_path, updated_sums).expect("write sums");
+        let verify_err = verify_run_bundle(&verify_dir)
+            .expect_err("tampered effective_config_sha256 must fail verification");
+        assert!(
+            verify_err.to_string().contains("effective_config_sha256"),
+            "unexpected verify err: {verify_err:#}"
+        );
+
+        // Symlink escaping archive_boundary must be rejected during export.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside_secret = tmpdir.path().join("outside-secret.sbatch");
+            fs::write(&outside_secret, "TOPSECRET_OUTSIDE_FILE\n").expect("outside secret");
+            let mut escape_rec = record;
+            let link_script = root.join("escape.sbatch");
+            symlink(&outside_secret, &link_script).expect("symlink");
+            escape_rec.archived_script_path = Some(link_script);
+            let esc_out = tmpdir.path().join("bundle-escape");
+            let esc_err = export_run_bundle(
+                &[escape_rec],
+                &RunBundleExportOptions {
+                    out_dir: esc_out,
+                    include_logs: false,
+                    include_artifacts: false,
+                    ro_crate: false,
+                    tarball: false,
+                    known_secrets: BTreeSet::new(),
+                    archive_boundary: Some(root),
+                },
+            )
+            .expect_err("symlink outside archive boundary must fail export");
+            assert!(
+                esc_err.to_string().contains("symlink") || esc_err.to_string().contains("boundary"),
+                "unexpected escape err: {esc_err:#}"
+            );
+        }
     }
 }

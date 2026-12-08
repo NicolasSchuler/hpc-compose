@@ -10,10 +10,10 @@ use hpc_compose::context::{ResolvedContext, ValueSource};
 use hpc_compose::job::{
     ArtifactExportOptions, CleanupMode, CleanupReport, JobInventoryEntry, JobState,
     RunBundleExportOptions, SchedulerOptions, SubmissionBackend, SubmissionRecord,
-    active_job_runtime_dir_for_record, build_cleanup_report, build_deep_cleanup_report,
-    export_run_bundle, jobs_dir_for, load_submission_record_from_archive_root,
-    probe_scheduler_status, remove_submission_record, run_cleanup_report, run_deep_cleanup_report,
-    runtime_job_root_for_record, scan_job_inventory, state_path_for_record, verify_run_bundle,
+    build_cleanup_report, build_deep_cleanup_report, export_run_bundle, jobs_dir_for,
+    load_submission_record_from_archive_root, probe_scheduler_status, remove_submission_record,
+    run_cleanup_report, run_deep_cleanup_report, runtime_job_root_for_record, scan_job_inventory,
+    state_path_for_record, verify_run_bundle,
 };
 
 use super::local::stop_local_supervisor;
@@ -610,10 +610,30 @@ pub(crate) fn jobs_export(
         }
     };
 
-    let known_secrets = context
-        .as_ref()
-        .map(ResolvedContext::secret_values)
-        .unwrap_or_default();
+    let collect_context_secrets =
+        |ctx: &ResolvedContext, out: &mut std::collections::BTreeSet<String>| {
+            out.extend(ctx.secret_values());
+            for (k, v) in &ctx.interpolation_vars {
+                if hpc_compose::redaction::is_sensitive_name(k) && !v.trim().is_empty() {
+                    out.insert(v.clone());
+                }
+            }
+        };
+    let mut known_secrets = std::collections::BTreeSet::new();
+    if let Some(ctx) = context.as_ref() {
+        collect_context_secrets(ctx, &mut known_secrets);
+        if options.archive_root.is_none() {
+            for record in &records {
+                let tracked_files = record.compose_files();
+                if tracked_files != ctx.effective_compose_files()
+                    && let Ok(tracked_ctx) =
+                        super::debug::resolve_context_for_tracked_compose(ctx, tracked_files)
+                {
+                    collect_context_secrets(&tracked_ctx, &mut known_secrets);
+                }
+            }
+        }
+    }
 
     let report = export_run_bundle(
         &records,
@@ -701,16 +721,22 @@ pub(crate) fn restart(context: ResolvedContext, options: RestartCliOptions) -> R
         )
     })?;
 
-    // Verify job is still live before writing a control request.
+    // Verify job is live and running before writing a control request.
     let scheduler_options = SchedulerOptions {
         squeue_bin: context.binaries.squeue.value.clone(),
         sacct_bin: context.binaries.sacct.value.clone(),
     };
-    if let Some(terminal_state) = restart_job_terminal_state(&record, &scheduler_options) {
+    if let Some(state) = restart_job_non_runnable_state(&record, &scheduler_options) {
+        if state.eq_ignore_ascii_case("PENDING") {
+            bail!(
+                "cannot restart services for job {}: job is still PENDING and has not started running yet",
+                record.job_id
+            );
+        }
         bail!(
             "cannot restart services for job {}: job is already in terminal state {}",
             record.job_id,
-            terminal_state
+            state
         );
     }
 
@@ -743,8 +769,10 @@ pub(crate) fn restart(context: ResolvedContext, options: RestartCliOptions) -> R
     };
 
     let is_local = record.backend == SubmissionBackend::Local;
-    let runtime_dir = active_job_runtime_dir_for_record(&record);
-    let control_dir = crate::runtime_control::control_dir_for_job_root(&runtime_dir, is_local);
+    // The supervisor always watches `$JOB_ROOT/control` (even for resume-enabled
+    // jobs whose per-attempt state lives under `$JOB_ROOT/attempts/<N>`).
+    let job_root = runtime_job_root_for_record(&record);
+    let control_dir = crate::runtime_control::control_dir_for_job_root(&job_root, is_local);
     let (request_id, request_path) =
         crate::runtime_control::write_restart_request_with_id(&control_dir, &target_services)?;
     let ack_path = crate::runtime_control::restart_ack_path(&control_dir, &request_id);
@@ -752,20 +780,39 @@ pub(crate) fn restart(context: ResolvedContext, options: RestartCliOptions) -> R
     let mut acknowledged = false;
     let mut restarted_at = None;
     if options.wait {
+        const SCHEDULER_POLL_INTERVAL: Duration = Duration::from_secs(2);
         let deadline = Instant::now() + timeout;
+        let mut last_scheduler_check = Instant::now();
         loop {
             if ack_path.is_file() {
                 acknowledged = true;
+                let mut skipped_services: Vec<String> = Vec::new();
                 if let Ok(raw) = fs::read_to_string(&ack_path) {
                     for line in raw.lines() {
                         if let Some(val) = line.strip_prefix("restarted_at=") {
                             restarted_at = val.trim().parse::<u64>().ok();
+                        } else if let Some(val) = line.strip_prefix("skipped=") {
+                            skipped_services.extend(
+                                val.split(',')
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string),
+                            );
                         }
                     }
                 }
+                if !skipped_services.is_empty() {
+                    bail!(
+                        "supervisor acknowledged restart request {} for job {} but could not restart service(s) {} (not yet launched or unregistered)",
+                        request_id,
+                        record.job_id,
+                        skipped_services.join(", ")
+                    );
+                }
                 break;
             }
-            if Instant::now() >= deadline {
+            let now = Instant::now();
+            if now >= deadline {
                 bail!(
                     "timed out after {} waiting for supervisor restart acknowledgement for job {} (request_id={}); check `hpc-compose status --job-id {}`",
                     options.timeout,
@@ -774,15 +821,23 @@ pub(crate) fn restart(context: ResolvedContext, options: RestartCliOptions) -> R
                     record.job_id
                 );
             }
-            if let Some(terminal_state) = restart_job_terminal_state(&record, &scheduler_options) {
-                bail!(
-                    "job {} entered terminal state {} before acknowledging restart request {}",
-                    record.job_id,
-                    terminal_state,
-                    request_id
-                );
+            let remaining = deadline.saturating_duration_since(now);
+            if now.saturating_duration_since(last_scheduler_check) >= SCHEDULER_POLL_INTERVAL
+                && remaining >= Duration::from_secs(1)
+            {
+                last_scheduler_check = now;
+                if let Some(terminal_state) =
+                    restart_job_terminal_state(&record, &scheduler_options)
+                {
+                    bail!(
+                        "job {} entered terminal state {} before acknowledging restart request {}",
+                        record.job_id,
+                        terminal_state,
+                        request_id
+                    );
+                }
             }
-            thread::sleep(Duration::from_millis(100));
+            thread::sleep(Duration::from_millis(100).min(remaining));
         }
     }
 
@@ -823,6 +878,24 @@ pub(crate) fn restart(context: ResolvedContext, options: RestartCliOptions) -> R
         }
     }
     Ok(())
+}
+
+fn restart_job_non_runnable_state(
+    record: &SubmissionRecord,
+    scheduler_options: &SchedulerOptions,
+) -> Option<String> {
+    if record.backend == SubmissionBackend::Local {
+        return restart_job_terminal_state(record, scheduler_options);
+    }
+    let status = probe_scheduler_status(&record.job_id, scheduler_options);
+    if status.terminal
+        || JobState::parse(&status.state).is_terminal()
+        || status.state.eq_ignore_ascii_case("PENDING")
+    {
+        Some(status.state)
+    } else {
+        None
+    }
 }
 
 fn restart_job_terminal_state(
@@ -878,17 +951,15 @@ pub(crate) fn jobs_list_all_profiles(
     if let Some(settings_path) = settings_path
         && let Some(settings) = hpc_compose::context::load_settings_if_exists(&settings_path)?
     {
-        let settings_base = settings_path
-            .parent()
-            .and_then(Path::parent)
-            .unwrap_or(&cwd)
-            .to_path_buf();
+        let abs_settings_path = crate::path_util::absolute_path(&settings_path, &cwd);
+        let settings_base = hpc_compose::context::settings_base_dir(&abs_settings_path);
         let env_user = env::var("HPC_COMPOSE_REMOTE_USER").ok();
         let ssh_bin = settings.defaults.binaries.ssh.as_deref().unwrap_or("ssh");
         for (profile_name, profile) in &settings.profiles {
             let Some(raw_host) = profile
                 .login_host
                 .as_deref()
+                .or(settings.defaults.login_host.as_deref())
                 .filter(|h| !h.trim().is_empty())
             else {
                 continue;

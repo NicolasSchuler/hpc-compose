@@ -1624,3 +1624,367 @@ fn remote_forwards_in_repo_overlays_and_rejects_out_of_tree_overlays() {
     assert_eq!(bad.status.code(), Some(2));
     assert!(stderr_text(&bad).contains("outside staged project"));
 }
+
+#[test]
+fn restart_resume_uses_job_root_control_and_fails_on_skipped_ack() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let resume_dir = root.join("resume-run");
+    let compose = write_compose(
+        root,
+        "compose.yaml",
+        &format!(
+            "x-slurm:\n  resume:\n    path: {}\nservices:\n  api:\n    image: alpine:3.20\n",
+            resume_dir.display()
+        ),
+    );
+    let jobs_dir = root.join(".hpc-compose/jobs");
+    let job_root = root.join(".hpc-compose/9301");
+    fs::create_dir_all(&jobs_dir).expect("jobs dir");
+    fs::create_dir_all(job_root.join("logs")).expect("logs dir");
+    fs::create_dir_all(resume_dir.join("attempts/0/logs")).expect("attempt dir");
+
+    let record_json = serde_json::json!({
+        "schema_version": 3,
+        "backend": "slurm",
+        "kind": "main",
+        "job_id": "9301",
+        "submitted_at": 1_796_637_600u64,
+        "compose_file": compose,
+        "submit_dir": root,
+        "script_path": root.join("job.sbatch"),
+        "cache_dir": root.join("cache"),
+        "batch_log": root.join("hpc-compose-9301.out"),
+        "service_logs": {
+            "api": resume_dir.join("attempts/0/logs/api.log"),
+        },
+        "resume_dir": resume_dir,
+    });
+    fs::write(
+        jobs_dir.join("9301.json"),
+        serde_json::to_string_pretty(&record_json).expect("json"),
+    )
+    .expect("write record");
+    fs::write(
+        root.join(".hpc-compose/latest.json"),
+        r#"{"job_id":"9301"}"#,
+    )
+    .expect("latest");
+
+    let fake_squeue = root.join("squeue");
+    write_script(&fake_squeue, "#!/bin/sh\necho 'RUNNING'\n");
+    let fake_sacct = root.join("sacct");
+    write_script(&fake_sacct, "#!/bin/sh\necho 'RUNNING'\n");
+
+    // 1. Restart on a resume-enabled job writes into `$JOB_ROOT/control/restart/*.request`
+    //    (NOT into `$RESUME_DIR/attempts/0/control/restart`).
+    let out = run_cli(
+        root,
+        &[
+            "restart",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "9301",
+            "api",
+            "--squeue-bin",
+            fake_squeue.to_str().expect("squeue"),
+            "--sacct-bin",
+            fake_sacct.to_str().expect("sacct"),
+        ],
+    );
+    assert_success(&out);
+    let restart_dir = job_root.join("control/restart");
+    let has_request = fs::read_dir(&restart_dir)
+        .expect("restart dir")
+        .flatten()
+        .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("request"));
+    assert!(
+        has_request,
+        "restart must write request under $JOB_ROOT/control/restart for resume jobs"
+    );
+    assert!(
+        !resume_dir.join("attempts/0/control/restart").exists(),
+        "restart must not write into resume attempt dir"
+    );
+    // Clean initial request before exercising `--wait` skipped ack.
+    for entry in fs::read_dir(&restart_dir)
+        .expect("clean restart dir")
+        .flatten()
+    {
+        let _ = fs::remove_file(entry.path());
+    }
+
+    // 2. When supervisor writes an ack reporting `skipped=api`, `restart --wait` fails.
+    let restart_clone = restart_dir.clone();
+    let responder = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if let Ok(entries) = fs::read_dir(&restart_clone) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) == Some("request")
+                        && let Some(req_id) = path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .map(str::to_string)
+                    {
+                        let _ = fs::write(
+                            restart_clone.join(format!("ack-{req_id}")),
+                            format!(
+                                "request_id={req_id}\nrestarted_at=1796637655\nservices=\nskipped=api\n"
+                            ),
+                        );
+                        let _ = fs::remove_file(&path);
+                        return;
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    });
+
+    let wait_out = run_cli(
+        root,
+        &[
+            "restart",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "9301",
+            "api",
+            "--wait",
+            "--timeout",
+            "5s",
+            "--squeue-bin",
+            fake_squeue.to_str().expect("squeue"),
+            "--sacct-bin",
+            fake_sacct.to_str().expect("sacct"),
+        ],
+    );
+    responder.join().expect("responder thread");
+    assert_failure(&wait_out);
+    assert!(
+        stderr_text(&wait_out).contains("skipped") || stderr_text(&wait_out).contains("api"),
+        "expected skipped-service failure, got: {}",
+        stderr_text(&wait_out)
+    );
+}
+
+#[test]
+fn jobs_list_all_profiles_inherits_defaults_login_host_and_settings_base() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = fs::canonicalize(tmpdir.path()).expect("canonicalize");
+    let project = root.join("proj");
+    let elsewhere = root.join("elsewhere");
+    fs::create_dir_all(project.join(".hpc-compose")).expect("project settings");
+    fs::create_dir_all(&elsewhere).expect("elsewhere");
+
+    let ssh_log = root.join("ssh.log");
+    let fake_ssh = root.join("fake-ssh");
+    write_script(
+        &fake_ssh,
+        &format!(
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "{log}"
+cmd="${{@: -1}}"
+case "$cmd" in
+  *"--version"*)
+    printf '/usr/local/bin/hpc-compose\thpc-compose {ver}\n'
+    ;;
+  *)
+    echo '{{"jobs":[]}}'
+    ;;
+esac
+"#,
+            log = ssh_log.display(),
+            ver = env!("CARGO_PKG_VERSION")
+        ),
+    );
+    let settings = project.join(".hpc-compose/settings.toml");
+    fs::write(
+        &settings,
+        format!(
+            "version = 1\n\
+             [defaults]\n\
+             login_host = \"inherited@default-cluster\"\n\
+             [defaults.binaries]\n\
+             ssh = \"{ssh}\"\n\
+             [profiles.gpu]\n\
+             ssh_opts = []\n",
+            ssh = fake_ssh.display()
+        ),
+    )
+    .expect("settings");
+
+    let out = run_cli_with_env(
+        &elsewhere,
+        &[
+            "jobs",
+            "list",
+            "--all-profiles",
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "--format",
+            "json",
+        ],
+        &[("HOME", root.to_str().expect("home"))],
+    );
+    assert_success(&out);
+    let payload: serde_json::Value = serde_json::from_str(&stdout_text(&out)).expect("json");
+    let profiles = payload["profile_results"]
+        .as_array()
+        .expect("profile_results");
+    let gpu = profiles
+        .iter()
+        .find(|p| p["profile"] == "gpu")
+        .expect("gpu profile entry");
+    assert_eq!(gpu["status"], "ok");
+    assert_eq!(gpu["login_host"], "inherited@default-cluster");
+
+    let log = fs::read_to_string(&ssh_log).expect("ssh log");
+    assert!(
+        log.contains("proj-"),
+        "remote stage should be derived from settings base (`proj`), not cwd (`elsewhere`):\n{log}"
+    );
+}
+
+#[test]
+fn jobs_export_remote_fetches_and_verifies_bundle_locally() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = fs::canonicalize(tmpdir.path()).expect("canonicalize");
+    let compose = write_compose(
+        &root,
+        "compose.yaml",
+        "services:\n  app:\n    image: alpine:3.20\n    command: ['true']\n",
+    );
+
+    // Prepare a real valid publish-safe bundle on the "remote" side that fake-rsync copies.
+    let remote_source = root.join("remote-src");
+    fs::create_dir_all(&remote_source).expect("remote-src");
+    let remote_compose = write_compose(
+        &remote_source,
+        "compose.yaml",
+        "services:\n  app:\n    image: alpine:3.20\n    command: ['true']\n",
+    );
+    let jobs_dir = remote_source.join(".hpc-compose/jobs");
+    let job_dir = remote_source.join(".hpc-compose/9401");
+    fs::create_dir_all(&jobs_dir).expect("jobs");
+    fs::create_dir_all(job_dir.join("logs")).expect("logs");
+    fs::write(job_dir.join("logs/app.log"), "ok\n").expect("log");
+    fs::write(
+        jobs_dir.join("9401.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": 3,
+            "backend": "slurm",
+            "kind": "main",
+            "job_id": "9401",
+            "submitted_at": 1_796_637_600u64,
+            "compose_file": remote_compose,
+            "submit_dir": remote_source,
+            "script_path": remote_source.join("job.sbatch"),
+            "cache_dir": remote_source.join("cache"),
+            "batch_log": remote_source.join("hpc-compose-9401.out"),
+            "service_logs": { "app": job_dir.join("logs/app.log") }
+        }))
+        .expect("record json"),
+    )
+    .expect("write record");
+    let prebuilt_remote_bundle = root.join("remote-bundle");
+    let prep_export = run_cli(
+        &remote_source,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            remote_compose.to_str().expect("remote compose"),
+            "--job-id",
+            "9401",
+            "--out",
+            prebuilt_remote_bundle.to_str().expect("prebuilt"),
+        ],
+    );
+    assert_success(&prep_export);
+
+    let ssh_log = root.join("ssh-export.log");
+    let fake_ssh = root.join("fake-ssh-export");
+    write_script(
+        &fake_ssh,
+        &format!(
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "{log}"
+cmd="${{@: -1}}"
+case "$cmd" in
+  *"--version"*)
+    printf '/usr/local/bin/hpc-compose\thpc-compose {ver}\n'
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+"#,
+            log = ssh_log.display(),
+            ver = env!("CARGO_PKG_VERSION")
+        ),
+    );
+    let fake_rsync = root.join("fake-rsync-export");
+    write_script(
+        &fake_rsync,
+        &format!(
+            r#"#!/bin/sh
+# Last argument is the local destination directory.
+for last; do :; done
+mkdir -p "$last"
+cp -R "{src}/." "$last/"
+"#,
+            src = prebuilt_remote_bundle.display()
+        ),
+    );
+    fs::create_dir_all(root.join(".hpc-compose")).expect("settings dir");
+    fs::write(
+        root.join(".hpc-compose/settings.toml"),
+        format!(
+            "version = 1\n\
+             [defaults]\n\
+             login_host = \"alice@fakehost\"\n\
+             [defaults.binaries]\n\
+             ssh = \"{}\"\n\
+             rsync = \"{}\"\n",
+            fake_ssh.display(),
+            fake_rsync.display()
+        ),
+    )
+    .expect("settings");
+
+    let local_out = root.join("fetched-bundle");
+    let out = run_cli_with_env(
+        &root,
+        &[
+            "jobs",
+            "export",
+            "--remote",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "9401",
+            "--out",
+            local_out.to_str().expect("local_out"),
+            "--tarball",
+            "--format",
+            "json",
+        ],
+        &[("HOME", root.to_str().expect("home"))],
+    );
+    assert_success(&out);
+    assert!(local_out.join("bundle-receipt.json").is_file());
+    assert!(local_out.join("SHA256SUMS").is_file());
+    assert!(root.join("fetched-bundle.tar.gz").is_file());
+    assert!(root.join("fetched-bundle.tar.gz.sha256").is_file());
+    let log = fs::read_to_string(&ssh_log).expect("ssh log");
+    assert!(
+        log.contains("jobs") && log.contains("export") && log.contains("rm -rf"),
+        "expected remote export + cleanup in ssh log:\n{log}"
+    );
+}

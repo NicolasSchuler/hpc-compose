@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::support::{assert_failure, assert_success, run_cli, stdout_text, write_script};
+use crate::support::{
+    assert_failure, assert_success, run_cli, stdout_text, write_compose, write_script,
+};
 
 fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
@@ -991,4 +993,89 @@ fn jobs_export_produces_publish_safe_replayable_bundle_with_checksums_rocrate_an
         &["jobs", "export", "--offline", "--verify", &bundle_arg],
     );
     assert_failure(&tampered_verify);
+}
+
+#[test]
+fn jobs_export_by_job_id_scrubs_secrets_declared_only_in_tracked_overlay() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let cache_dir = root.join("cache");
+    let image = root.join("app.sqsh");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    fs::write(&image, "fake").expect("image");
+
+    let base = write_compose(
+        root,
+        "base.yaml",
+        &format!(
+            "x-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: ['echo', 'hi']\n",
+            cache_dir.display(),
+            image.display()
+        ),
+    );
+    let secret_file = root.join("overlay-secret.txt");
+    fs::write(&secret_file, "file-secret-val-999\n").expect("secret file");
+    let overlay = write_compose(
+        root,
+        "overlay.yaml",
+        "secrets:\n  overlay_tok:\n    file: ./overlay-secret.txt\nservices:\n  app:\n    environment:\n      CUSTOM_PRIVATE_VAL: ${CUSTOM_OVERLAY_SECRET:?required}\n      OVERLAY_FILE_VAL: ${overlay_tok}\n",
+    );
+    fs::write(
+        root.join(".env"),
+        "CUSTOM_OVERLAY_SECRET=opaque-overlay-val-777\n",
+    )
+    .expect(".env");
+
+    let fake_sbatch = root.join("sbatch");
+    write_script(&fake_sbatch, "#!/bin/sh\necho 'Submitted batch job 8201'\n");
+    let up = run_cli(
+        root,
+        &[
+            "up",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            overlay.to_str().expect("overlay"),
+            "--detach",
+            "--no-preflight",
+            "--skip-prepare",
+            "--sbatch-bin",
+            fake_sbatch.to_str().expect("sbatch"),
+        ],
+    );
+    assert_success(&up);
+
+    // Seed a log containing both the overlay-declared `secrets:` value and the
+    // sensitive `.env` value without using secret-looking key names in the log line.
+    let log_dir = root.join(".hpc-compose/8201/logs");
+    fs::create_dir_all(&log_dir).expect("logs");
+    fs::write(
+        log_dir.join("app.log"),
+        "value=opaque-overlay-val-777\nother=file-secret-val-999\n",
+    )
+    .expect("log");
+
+    let out_dir = root.join("exported");
+    let export = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            base.to_str().expect("base"),
+            "--job-id",
+            "8201",
+            "--include-logs",
+            "--out",
+            out_dir.to_str().expect("out"),
+        ],
+    );
+    assert_success(&export);
+    let exported_log =
+        fs::read_to_string(out_dir.join(".hpc-compose/8201/logs/app.log")).expect("exported log");
+    assert!(
+        !exported_log.contains("opaque-overlay-val-777")
+            && !exported_log.contains("file-secret-val-999"),
+        "overlay-only secret leaked into exported log:\n{exported_log}"
+    );
 }

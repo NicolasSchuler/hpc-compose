@@ -35,11 +35,6 @@ impl<'a> LoadRequest<'a> {
         }
     }
 
-    pub(crate) fn with_paths(mut self, paths: Vec<PathBuf>) -> Self {
-        self.paths = paths;
-        self
-    }
-
     pub(crate) fn primary_path(&self) -> &Path {
         self.paths
             .first()

@@ -24,7 +24,8 @@ use hpc_compose::job::{
     SchedulerOptions, SchedulerStatus, SubmissionBackend, SubmissionKind, SubmissionRecord,
     SubmissionRecordBuildOptions, build_status_snapshot,
     build_submission_record_with_backend_and_options, build_submission_record_with_options,
-    probe_scheduler_status, wait_for_job_start, write_submission_record,
+    probe_scheduler_status, sha256_bytes, wait_for_job_start,
+    write_submission_record_with_script_bytes,
 };
 use hpc_compose::planner::{ExecutionSpec, apply_resource_profile_defaults};
 use hpc_compose::preflight::Options as PreflightOptions;
@@ -37,13 +38,13 @@ use hpc_compose::runtime_plan::RuntimePlan;
 use hpc_compose::spec::RuntimeConfig;
 
 use super::{
-    PrepareFlags, ResourceCliOptions, active_allocation_job_id, allocation_bootstrap_script,
-    collect_submit_provenance, default_ephemeral_run_script_path, default_run_script_path,
-    enrich_sbatch_failure, ensure_batch_submission_supported, ensure_local_submit_supported,
-    generate_local_job_id, load_discovered_cluster_profile, local_render_options,
-    print_tracked_submission, requested_walltime, rollback_local_tracking, sbatch_cli_args,
-    spawn_local_supervisor, tracked_cached_artifacts, warn_local_ignored_scheduler_settings,
-    watch_with_fallback, write_local_runtime_state_stub,
+    PrepareFlags, ResourceCliOptions, StagedSubmitScript, active_allocation_job_id,
+    allocation_bootstrap_script, collect_submit_provenance, default_ephemeral_run_script_path,
+    default_run_script_path, enrich_sbatch_failure, ensure_batch_submission_supported,
+    ensure_local_submit_supported, generate_local_job_id, load_discovered_cluster_profile,
+    local_render_options, print_tracked_submission, requested_walltime, rollback_local_tracking,
+    sbatch_cli_args, spawn_local_supervisor, tracked_cached_artifacts,
+    warn_local_ignored_scheduler_settings, watch_with_fallback, write_local_runtime_state_stub,
 };
 use crate::commands::load;
 use crate::domain::extract_human_sbatch_job_id;
@@ -330,7 +331,9 @@ pub(crate) fn run_service(
         )
     })?;
     let script_path = script_out.unwrap_or_else(|| default_run_script_path(&file, &service_name));
-    crate::secure_io::write(&script_path, script, true).with_context(|| {
+    let script_bytes = script.into_bytes();
+    let script_sha256 = sha256_bytes(&script_bytes);
+    crate::secure_io::write_atomic(&script_path, &script_bytes, true).with_context(|| {
         format!(
             "failed to write rendered script to {}",
             script_path.display()
@@ -353,12 +356,13 @@ pub(crate) fn run_service(
                 config_snapshot_yaml: None,
                 cached_artifacts: tracked_cached_artifacts(&runtime_plan),
                 provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
+                script_sha256: Some(script_sha256),
                 cluster_profile: context.selected_profile.clone(),
                 overlay_files: context.effective_compose_files()[1..].to_vec(),
                 ..SubmissionRecordBuildOptions::default()
             },
         )?;
-        write_submission_record(&record)
+        write_submission_record_with_script_bytes(&record, Some(&script_bytes))
             .context("failed to persist tracking metadata for in-allocation run")?;
         print_tracked_submission(
             &context,
@@ -368,11 +372,15 @@ pub(crate) fn run_service(
             "started in the active allocation",
             quiet,
         )?;
+        let exec_script = record
+            .archived_script_path
+            .as_deref()
+            .unwrap_or(&script_path);
         let status = Command::new("bash")
-            .arg(&script_path)
+            .arg(exec_script)
             .current_dir(&submit_dir)
             .status()
-            .with_context(|| format!("failed to execute '{}'", script_path.display()))?;
+            .with_context(|| format!("failed to execute '{}'", exec_script.display()))?;
         if !status.success() {
             if let Some(code) = status.code() {
                 return Err(crate::exit::ExitCodeError(code).into());
@@ -383,13 +391,15 @@ pub(crate) fn run_service(
     }
 
     super::ensure_default_batch_log_dir(&submit_dir, &runtime_plan)?;
+    let staged_script = StagedSubmitScript::create(&file, &script_path, &script_bytes)?;
     let output_result = progress.run_result("Submitting run job to Slurm", || {
         Command::new(&context.binaries.sbatch.value)
             .args(sbatch_cli_args(&runtime_plan))
-            .arg(&script_path)
+            .arg(staged_script.path())
             .output()
             .with_context(|| format!("failed to execute '{}'", context.binaries.sbatch.value))
     })?;
+    drop(staged_script);
     if !output_result.status.success() {
         bail!(
             "sbatch failed: {}",
@@ -422,12 +432,13 @@ pub(crate) fn run_service(
             config_snapshot_yaml: None,
             cached_artifacts: tracked_cached_artifacts(&runtime_plan),
             provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
+            script_sha256: Some(script_sha256),
             cluster_profile: context.selected_profile.clone(),
             overlay_files: context.effective_compose_files()[1..].to_vec(),
             ..SubmissionRecordBuildOptions::default()
         },
     )?;
-    write_submission_record(&record)?;
+    write_submission_record_with_script_bytes(&record, Some(&script_bytes))?;
     print_tracked_submission(
         &context,
         &runtime_plan,
@@ -619,7 +630,9 @@ pub(crate) fn run_ephemeral(
     })?;
     let script_path =
         script_out.unwrap_or_else(|| default_ephemeral_run_script_path(&context.cwd, local));
-    crate::secure_io::write(&script_path, script, true).with_context(|| {
+    let script_bytes = script.into_bytes();
+    let script_sha256 = sha256_bytes(&script_bytes);
+    crate::secure_io::write_atomic(&script_path, &script_bytes, true).with_context(|| {
         format!(
             "failed to write rendered script to {}",
             script_path.display()
@@ -635,6 +648,7 @@ pub(crate) fn run_ephemeral(
         config_snapshot_yaml: None,
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
         provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
+        script_sha256: Some(script_sha256),
         ..SubmissionRecordBuildOptions::default()
     };
 
@@ -650,10 +664,14 @@ pub(crate) fn run_ephemeral(
             SubmissionBackend::Local,
             &record_options,
         )?;
-        write_submission_record(&record)
+        write_submission_record_with_script_bytes(&record, Some(&script_bytes))
             .context("failed to persist tracking metadata for local launch")?;
+        let launch_script = record
+            .archived_script_path
+            .as_deref()
+            .unwrap_or(&script_path);
         let supervisor_pid =
-            match spawn_local_supervisor(&submit_dir, &script_path, &record.batch_log) {
+            match spawn_local_supervisor(&submit_dir, launch_script, &record.batch_log) {
                 Ok(pid) => pid,
                 Err(err) => {
                     rollback_local_tracking(&record, None);
@@ -691,13 +709,15 @@ pub(crate) fn run_ephemeral(
     }
 
     super::ensure_default_batch_log_dir(&submit_dir, &runtime_plan)?;
+    let staged_script = StagedSubmitScript::create(&file, &script_path, &script_bytes)?;
     let output_result = progress.run_result("Submitting run job to Slurm", || {
         Command::new(&context.binaries.sbatch.value)
             .args(sbatch_cli_args(&runtime_plan))
-            .arg(&script_path)
+            .arg(staged_script.path())
             .output()
             .with_context(|| format!("failed to execute '{}'", context.binaries.sbatch.value))
     })?;
+    drop(staged_script);
     if !output_result.status.success() {
         bail!(
             "sbatch failed: {}",
@@ -723,7 +743,7 @@ pub(crate) fn run_ephemeral(
         job_id,
         &record_options,
     )?;
-    write_submission_record(&record)?;
+    write_submission_record_with_script_bytes(&record, Some(&script_bytes))?;
     print_tracked_submission(
         &context,
         &runtime_plan,
@@ -829,9 +849,9 @@ pub(crate) fn shell_service(
         );
     }
 
-    let loaded = load::load_submission_inputs(
-        load::LoadRequest::from_context(&context).with_paths(record.compose_files()),
-    )?;
+    let tracked_context =
+        super::debug::resolve_context_for_tracked_compose(&context, record.compose_files())?;
+    let loaded = load::load_submission_inputs(load::LoadRequest::from_context(&tracked_context))?;
     let plan = loaded.runtime_plan;
     let Some(service) = plan
         .ordered_services
@@ -858,7 +878,7 @@ pub(crate) fn shell_service(
         &record,
         &service_name,
         &loaded.effective_config,
-        &context.secret_values(),
+        &tracked_context.secret_values(),
         allow_drift,
     )?;
 
@@ -929,7 +949,13 @@ pub(crate) fn shell_service(
             .as_ref()
             .map(|(host, mount)| (host.as_path(), *mount)),
         attempt: snapshot.attempt,
-        is_resume: snapshot.is_resume == Some(true) || record.resume_dir.is_some(),
+        is_resume: snapshot.is_resume.unwrap_or_else(|| {
+            record.resume_dir.as_deref().is_some_and(|dir| {
+                dir.join(crate::tracked_paths::RESUME_METADATA_DIR_NAME)
+                    .join(crate::tracked_paths::LATEST_RECORD_FILE_NAME)
+                    .is_file()
+            })
+        }),
         options: &render_options,
         allocation_gpu_requested: plan.slurm.requests_gpu(),
         command: &command_override,
@@ -960,7 +986,11 @@ pub(crate) fn shell_service(
 }
 
 fn is_structural_shell_drift_path(path: &str, service_name: &str) -> bool {
-    if matches!(path, "x-runtime" | "x-runtime.backend" | "x-slurm.scratch")
+    if matches!(
+        path,
+        "runtime" | "x-runtime" | "x-runtime.backend" | "x-slurm.cache_dir" | "x-slurm.scratch"
+    ) || path.starts_with("runtime.")
+        || path.starts_with("x-runtime.")
         || path.starts_with("x-slurm.scratch.")
     {
         return true;
@@ -1425,7 +1455,9 @@ pub(crate) fn notebook(
     })?;
     let script_path =
         script_out.unwrap_or_else(|| default_notebook_script_path(&context.cwd, local));
-    crate::secure_io::write(&script_path, script, true).with_context(|| {
+    let script_bytes = script.into_bytes();
+    let script_sha256 = sha256_bytes(&script_bytes);
+    crate::secure_io::write_atomic(&script_path, &script_bytes, true).with_context(|| {
         format!(
             "failed to write rendered script to {}",
             script_path.display()
@@ -1467,6 +1499,7 @@ pub(crate) fn notebook(
         config_snapshot_yaml: None,
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
         provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
+        script_sha256: Some(script_sha256),
         ..SubmissionRecordBuildOptions::default()
     };
 
@@ -1488,10 +1521,14 @@ pub(crate) fn notebook(
             SubmissionBackend::Local,
             &record_options,
         )?;
-        write_submission_record(&record)
+        write_submission_record_with_script_bytes(&record, Some(&script_bytes))
             .context("failed to persist tracking metadata for local notebook")?;
+        let launch_script = record
+            .archived_script_path
+            .as_deref()
+            .unwrap_or(&script_path);
         let supervisor_pid =
-            match spawn_local_supervisor(&submit_dir, &script_path, &record.batch_log) {
+            match spawn_local_supervisor(&submit_dir, launch_script, &record.batch_log) {
                 Ok(pid) => pid,
                 Err(err) => {
                     rollback_local_tracking(&record, None);
@@ -1505,13 +1542,15 @@ pub(crate) fn notebook(
         record
     } else {
         super::ensure_default_batch_log_dir(&submit_dir, &runtime_plan)?;
+        let staged_script = StagedSubmitScript::create(&file, &script_path, &script_bytes)?;
         let output_result = progress.run_result("Submitting notebook job to Slurm", || {
             Command::new(&context.binaries.sbatch.value)
                 .args(sbatch_cli_args(&runtime_plan))
-                .arg(&script_path)
+                .arg(staged_script.path())
                 .output()
                 .with_context(|| format!("failed to execute '{}'", context.binaries.sbatch.value))
         })?;
+        drop(staged_script);
         if !output_result.status.success() {
             bail!(
                 "sbatch failed: {}",
@@ -1535,7 +1574,7 @@ pub(crate) fn notebook(
             job_id,
             &record_options,
         )?;
-        write_submission_record(&record)?;
+        write_submission_record_with_script_bytes(&record, Some(&script_bytes))?;
         // Wait until the allocation is RUNNING before polling the log. Queue
         // progress goes to stderr and is silenced for --quiet/--format json so
         // stdout carries only the final JSON document.

@@ -21,8 +21,9 @@ pub use manifest::{
 };
 pub(crate) use manifest::{
     acquire_image_artifact_build_lock_with_wait_notice, extract_inline_registry_digest,
-    image_artifact_is_committed, sha256_artifact_file, touch_manifest_returning_digests,
-    upsert_base_manifest_with_digest, upsert_prepared_manifest_with_digest,
+    image_artifact_is_committed, remove_manifest_if_exists, sha256_artifact_file,
+    touch_manifest_returning_digests, upsert_base_manifest_with_digest,
+    upsert_prepared_manifest_with_digest,
 };
 pub use prune::{
     CachePrunePlan, CachePruneResult, execute_prune_plan, plan_prune_all_unused, plan_prune_by_age,

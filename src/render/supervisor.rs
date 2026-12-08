@@ -99,6 +99,7 @@ pub(super) fn render_runtime_bootstrap(out: &mut String, features: &ScriptFeatur
     out.push_str("CONTROL_STOP_REQUEST_ID=\"\"\n");
     out.push_str("if [[ -n \"${CONTROL_DIR:-}\" ]]; then\n");
     out.push_str("  rm -f \"$CONTROL_DIR/stopped\" 2>/dev/null || true\n");
+    out.push_str("  rm -rf \"$CONTROL_DIR/restart\" 2>/dev/null || true\n");
     out.push_str("fi\n");
     if features.scratch_enabled {
         out.push_str("init_scratch\n");
@@ -369,6 +370,7 @@ pub(super) fn render_service_registry(out: &mut String, features: &ScriptFeature
     out.push_str("    SERVICE_WINDOW_SECONDS+=(\"$window_seconds\")\n");
     out.push_str("    SERVICE_MAX_RESTARTS_IN_WINDOW+=(\"$max_restarts_in_window\")\n");
     out.push_str("    SERVICE_RESTART_COUNT+=(\"0\")\n");
+    out.push_str("    SERVICE_FAILURE_RESTART_COUNT+=(\"0\")\n");
     out.push_str("    SERVICE_LAST_RESTARTED_AT+=(\"\")\n");
     out.push_str("    SERVICE_RESTART_FAILURES_IN_WINDOW+=(\"0\")\n");
     out.push_str("    SERVICE_RESTART_FAILURE_TIMESTAMPS+=(\"\")\n");
@@ -626,6 +628,7 @@ pub(super) fn render_exit_handler_and_monitor(out: &mut String, features: &Scrip
     out.push_str("  local mode=${SERVICE_FAILURE_POLICY_MODE[index]:-fail_job}\n");
     out.push_str("  local max_restarts=${SERVICE_MAX_RESTARTS[index]:-0}\n");
     out.push_str("  local restart_count=${SERVICE_RESTART_COUNT[index]:-0}\n");
+    out.push_str("  local failure_restart_count=${SERVICE_FAILURE_RESTART_COUNT[index]:-0}\n");
     out.push_str("  local backoff_seconds=${SERVICE_BACKOFF_SECONDS[index]:-0}\n");
     out.push_str("  local window_seconds=${SERVICE_WINDOW_SECONDS[index]:-0}\n");
     out.push_str("  local max_restarts_in_window=${SERVICE_MAX_RESTARTS_IN_WINDOW[index]:-0}\n");
@@ -683,9 +686,9 @@ pub(super) fn render_exit_handler_and_monitor(out: &mut String, features: &Scrip
     out.push_str(
         "    local restart_failures_in_window=${SERVICE_RESTART_FAILURES_IN_WINDOW[index]:-0}\n",
     );
-    out.push_str("    if (( restart_count >= max_restarts )); then\n");
+    out.push_str("    if (( failure_restart_count >= max_restarts )); then\n");
     out.push_str(
-        "      echo \"Service '$name' exited with status $status after $restart_count/$max_restarts restarts\" >&2\n",
+        "      echo \"Service '$name' exited with status $status after $failure_restart_count/$max_restarts restarts\" >&2\n",
     );
     out.push_str("      emit_dependency_failure_diagnostic \"$name\"\n");
     out.push_str("      return \"$status\"\n");
@@ -712,7 +715,9 @@ pub(super) fn render_exit_handler_and_monitor(out: &mut String, features: &Scrip
     );
     out.push_str("    prune_restart_window \"$index\" \"$now\"\n");
     out.push_str("    local next_restart=$((restart_count + 1))\n");
+    out.push_str("    local next_failure_restart=$((failure_restart_count + 1))\n");
     out.push_str("    SERVICE_RESTART_COUNT[index]=\"$next_restart\"\n");
+    out.push_str("    SERVICE_FAILURE_RESTART_COUNT[index]=\"$next_failure_restart\"\n");
     out.push_str("    write_state_file\n");
     out.push_str("    if [[ -z \"$launch_fn\" ]]; then\n");
     out.push_str(
@@ -728,7 +733,7 @@ pub(super) fn render_exit_handler_and_monitor(out: &mut String, features: &Scrip
     out.push_str("      sleep \"$backoff_seconds\"\n");
     out.push_str("    fi\n");
     out.push_str(
-        "    echo \"Service '$name' exited with status $status; restarting ($next_restart/$max_restarts)\" >&2\n",
+        "    echo \"Service '$name' exited with status $status; restarting ($next_failure_restart/$max_restarts)\" >&2\n",
     );
     out.push_str("    \"$launch_fn\"\n");
     out.push_str("    return 0\n");
@@ -743,7 +748,7 @@ pub(super) fn render_exit_handler_and_monitor(out: &mut String, features: &Scrip
     out.push_str("  local index=${SERVICE_INDEX_BY_NAME[\"$name\"]:-}\n");
     out.push_str("  if [[ -z \"$index\" ]]; then\n");
     out.push_str("    echo \"control restart requested unknown service '$name'\" >&2\n");
-    out.push_str("    return 0\n");
+    out.push_str("    return 1\n");
     out.push_str("  fi\n");
     out.push_str("  local pid=${SERVICE_PIDS[index]:-}\n");
     out.push_str("  local grace_seconds=${TEARDOWN_GRACE_SECONDS:-15}\n");
@@ -776,7 +781,7 @@ pub(super) fn render_exit_handler_and_monitor(out: &mut String, features: &Scrip
     out.push_str("  local launch_fn=${SERVICE_LAUNCH_FNS[index]:-}\n");
     out.push_str("  if [[ -z \"$launch_fn\" ]]; then\n");
     out.push_str("    echo \"control restart requested service '$name' but no launch function is registered\" >&2\n");
-    out.push_str("    return 0\n");
+    out.push_str("    return 1\n");
     out.push_str("  fi\n");
     out.push_str("  echo \"Control request: restarting service '$name'\" >&2\n");
     out.push_str("  \"$launch_fn\"\n");
@@ -824,15 +829,22 @@ pub(super) fn render_exit_handler_and_monitor(out: &mut String, features: &Scrip
     out.push_str("      request_id=$request_stem\n");
     out.push_str("    fi\n");
     out.push_str("    rm -f \"$request_file\" || true\n");
+    out.push_str("    local -a restarted_services=()\n");
+    out.push_str("    local -a skipped_services=()\n");
     out.push_str("    for service_name in \"${requested_services[@]}\"; do\n");
-    out.push_str("      restart_service_for_dev \"$service_name\"\n");
+    out.push_str("      if restart_service_for_dev \"$service_name\"; then\n");
+    out.push_str("        restarted_services+=(\"$service_name\")\n");
+    out.push_str("      else\n");
+    out.push_str("        skipped_services+=(\"$service_name\")\n");
+    out.push_str("      fi\n");
     out.push_str("    done\n");
     out.push_str("    if [[ -n \"$request_id\" ]]; then\n");
     out.push_str("      local ack_file=\"$request_dir/ack-$request_id\"\n");
     out.push_str("      local ack_tmp=\"$ack_file.tmp\"\n");
-    out.push_str("      local ack_services\n");
-    out.push_str("      ack_services=$(IFS=,; printf '%s' \"${requested_services[*]}\")\n");
-    out.push_str("      printf 'request_id=%s\\nrestarted_at=%s\\nservices=%s\\n' \"$request_id\" \"$(date +%s)\" \"$ack_services\" > \"$ack_tmp\" && mv \"$ack_tmp\" \"$ack_file\" || true\n");
+    out.push_str("      local ack_services ack_skipped\n");
+    out.push_str("      ack_services=$(IFS=,; printf '%s' \"${restarted_services[*]:-}\")\n");
+    out.push_str("      ack_skipped=$(IFS=,; printf '%s' \"${skipped_services[*]:-}\")\n");
+    out.push_str("      printf 'request_id=%s\\nrestarted_at=%s\\nservices=%s\\nskipped=%s\\n' \"$request_id\" \"$(date +%s)\" \"$ack_services\" \"$ack_skipped\" > \"$ack_tmp\" && mv \"$ack_tmp\" \"$ack_file\" || true\n");
     out.push_str("    fi\n");
     out.push_str("  done\n");
     out.push_str("}\n\n");

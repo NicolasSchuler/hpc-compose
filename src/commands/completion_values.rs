@@ -233,8 +233,7 @@ fn service_names_from_yaml(path: &Path) -> Result<Vec<(String, bool)>> {
         {
             let is_reset = matches!(
                 svc_val,
-                serde_norway::Value::Tagged(tagged)
-                    if tagged.tag == "!reset" && tagged.value.is_null()
+                serde_norway::Value::Tagged(tagged) if tagged.tag == "!reset"
             );
             names.push((name.to_string(), is_reset));
         }

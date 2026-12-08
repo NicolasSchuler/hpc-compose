@@ -18,8 +18,9 @@ use super::model::SubmissionKind;
 use super::record::{
     JobInventoryEntry, PRUNED_SCAN_DIR_NAMES, build_inventory_entries_for_metadata_root,
     checked_record_path_for_job_id, compare_records, lock_submission_record, metadata_root_for,
-    normalized, read_latest_pointer_job_id, removable_paths_from_paths, remove_path_if_present,
-    repair_latest_records, runtime_job_root_for_record, scan_job_inventory_from_root, size_of_path,
+    normalized, owned_archived_script_path, read_latest_pointer_job_id, removable_paths_from_paths,
+    remove_path_if_present, remove_regular_file_if_present, repair_latest_records,
+    runtime_job_root_for_record, scan_job_inventory_from_root, size_of_path,
     validate_direct_job_child, validate_job_id_component, validate_managed_record_directories,
     validate_owned_removal_parents, validate_submission_record_for_metadata_root,
 };
@@ -206,8 +207,10 @@ pub fn run_cleanup_report(report: &CleanupReport) -> Result<()> {
             true,
         )?;
         validate_owned_removal_parents(&record, &record_path)?;
+        let archived_script_path = owned_archived_script_path(&record);
         let persisted_paths = removable_paths_from_paths(
             &record_path,
+            archived_script_path.as_deref(),
             &runtime_job_root_for_record(&record),
             &metadata_root.join(&record.job_id),
             &tracked_paths::enroot_runtime_job_dir(&record.cache_dir, &record.job_id),
@@ -230,8 +233,10 @@ pub fn run_cleanup_report(report: &CleanupReport) -> Result<()> {
         let record_path = checked_record_path_for_job_id(&record.compose_file, &record.job_id)?;
         validate_owned_removal_parents(record, &record_path)?;
         let normalized_record_path = normalized(&record_path);
+        let normalized_archive_path = owned_archived_script_path(record).map(|p| normalized(&p));
         for path in paths {
-            if normalized(path) == normalized_record_path {
+            let norm = normalized(path);
+            if norm == normalized_record_path || normalized_archive_path.as_ref() == Some(&norm) {
                 continue;
             }
             remove_path_if_present(path)?;
@@ -242,8 +247,10 @@ pub fn run_cleanup_report(report: &CleanupReport) -> Result<()> {
     // live through latest-pointer repair.
     for (_record_lock, record, _paths) in &plans {
         let record_path = checked_record_path_for_job_id(&record.compose_file, &record.job_id)?;
-        remove_path_if_present(&record_path.with_extension("sbatch"))?;
-        remove_path_if_present(&record_path)?;
+        if let Some(archive_path) = owned_archived_script_path(record) {
+            remove_regular_file_if_present(&archive_path)?;
+        }
+        remove_regular_file_if_present(&record_path)?;
     }
     repair_latest_records(&report.compose_file)
 }
@@ -361,6 +368,7 @@ fn cleanup_mode_label(mode: CleanupMode) -> &'static str {
 fn removable_paths_for_job(job: &JobInventoryEntry) -> Vec<PathBuf> {
     removable_paths_from_paths(
         &job.record_path,
+        job.archived_script_path.as_deref(),
         &job.runtime_job_root,
         &job.legacy_runtime_job_root,
         &job.runtime_cache_dir,
@@ -404,6 +412,18 @@ fn validate_cleanup_job(report: &CleanupReport, job: &CleanupJobReport) -> Resul
             inventory.record_path.display(),
             expected_record_path.display()
         )));
+    }
+    if let Some(archived_script_path) = inventory.archived_script_path.as_deref() {
+        let expected_archive_path = metadata_root
+            .join(tracked_paths::JOBS_DIR_NAME)
+            .join(format!("{}.sbatch", inventory.job_id));
+        if normalized(archived_script_path) != expected_archive_path {
+            return Err(fail(format!(
+                "archived script path {} does not match {}",
+                archived_script_path.display(),
+                expected_archive_path.display()
+            )));
+        }
     }
 
     let runtime_parent = inventory.runtime_job_root.parent().ok_or_else(|| {
@@ -1074,5 +1094,35 @@ mod tests {
                 "size_of_path must not follow symlinks"
             );
         }
+    }
+
+    #[test]
+    fn cleanup_preserves_unclaimed_directory_named_like_archived_script_for_legacy_record() {
+        let tmpdir = tempdir().expect("tmpdir");
+        let cache_dir = tmpdir.path().join("cache");
+        let compose = write_compose(tmpdir.path(), &cache_dir);
+        let old = tracked_record(&compose, "1001", 10, "main");
+        let latest = tracked_record(&compose, "1002", 20, "main");
+        write_submission_record(&old).expect("old record");
+        write_submission_record(&latest).expect("latest record");
+
+        // Legacy record has `archived_script_path: None`, while an unrelated
+        // directory happens to sit at `.hpc-compose/jobs/1001.sbatch`.
+        let unclaimed_dir = jobs_dir_for(&compose).join("1001.sbatch");
+        fs::create_dir_all(&unclaimed_dir).expect("unclaimed dir");
+        let sentinel = unclaimed_dir.join("keep.txt");
+        fs::write(&sentinel, "do not delete").expect("sentinel");
+
+        let report = build_cleanup_report(&compose, CleanupMode::AllExceptLatest, false, false)
+            .expect("report");
+        run_cleanup_report(&report).expect("run cleanup");
+        assert!(
+            sentinel.exists(),
+            "cleanup must not delete an unclaimed directory at <id>.sbatch on legacy records"
+        );
+        assert!(
+            !jobs_dir_for(&compose).join("1001.json").exists(),
+            "old record json should be removed"
+        );
     }
 }

@@ -114,6 +114,7 @@ pub(super) fn run_base_artifact_transaction(
     let committed = image_artifact_is_committed(target, CacheEntryKind::Base, cache_key);
     let needs_build = !committed || (force_rebuild && !refreshed.contains(target));
     let action = if needs_build {
+        crate::cache::remove_manifest_if_exists(target)?;
         build_and_publish_artifact(target, build)?;
         refreshed.insert(target.to_path_buf());
         ArtifactAction::Built
@@ -150,6 +151,7 @@ pub(super) fn run_prepared_artifact_transaction(
         image_artifact_is_committed(&service.runtime_image, CacheEntryKind::Prepared, cache_key);
     let should_rebuild = force_rebuild || forced_by_mounts || !committed;
     if should_rebuild {
+        crate::cache::remove_manifest_if_exists(&service.runtime_image)?;
         build_and_publish_artifact(&service.runtime_image, build)?;
         let note = if force_rebuild {
             Some("rebuilt because --force/--force-rebuild was requested".to_string())

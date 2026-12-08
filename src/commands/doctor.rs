@@ -92,9 +92,85 @@ pub(crate) struct DoctorOptions {
     pub verbose: bool,
 }
 
+#[derive(serde::Deserialize, Default)]
+struct RemoteDiagnosticItem {
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    remediation: Option<String>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct RemoteGroupedReport {
+    #[serde(default)]
+    blockers: Vec<RemoteDiagnosticItem>,
+    #[serde(default)]
+    actionable_warnings: Vec<RemoteDiagnosticItem>,
+    #[serde(default)]
+    contextual_warnings: Vec<RemoteDiagnosticItem>,
+    #[serde(default)]
+    passed_checks: Vec<RemoteDiagnosticItem>,
+}
+
+impl RemoteGroupedReport {
+    fn into_report(self) -> Report {
+        let mut items = Vec::new();
+        for item in self.blockers {
+            items.push(Item {
+                level: Level::Error,
+                contextual: false,
+                message: item.message,
+                remediation: item.remediation,
+            });
+        }
+        for item in self.actionable_warnings {
+            items.push(Item {
+                level: Level::Warn,
+                contextual: false,
+                message: item.message,
+                remediation: item.remediation,
+            });
+        }
+        for item in self.contextual_warnings {
+            items.push(Item {
+                level: Level::Warn,
+                contextual: true,
+                message: item.message,
+                remediation: item.remediation,
+            });
+        }
+        for item in self.passed_checks {
+            items.push(Item {
+                level: Level::Ok,
+                contextual: false,
+                message: item.message,
+                remediation: item.remediation,
+            });
+        }
+        Report {
+            items,
+            ..Report::default()
+        }
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct RemoteClusterReportEnvelope {
     profile: ClusterProfile,
+    #[serde(default)]
+    diagnostics: RemoteGroupedReport,
+}
+
+fn probe_failed_for_command(diagnostics: &Report, cmd_hint: &str) -> bool {
+    diagnostics.items.iter().any(|item| {
+        matches!(item.level, Level::Warn | Level::Error)
+            && !item.contextual
+            && item.message.contains(cmd_hint)
+            && (item.message.contains("exited with status")
+                || item.message.contains("failed to run")
+                || item.message.contains("not found")
+                || item.message.contains("timed out"))
+    })
 }
 
 pub(crate) fn doctor_cluster_report_with_options(
@@ -141,7 +217,7 @@ pub(crate) fn doctor_cluster_report_with_options(
                     "failed to parse remote `doctor cluster-report --format json` output from {host}"
                 )
             })?;
-        (parsed.profile, Report::default())
+        (parsed.profile, parsed.diagnostics.into_report())
     } else {
         let generated = generate_cluster_profile(binaries);
         (generated.profile, generated.diagnostics)
@@ -160,13 +236,42 @@ pub(crate) fn doctor_cluster_report_with_options(
             );
         }
         let baseline = load_cluster_profile(&baseline_path)?;
-        let mut drift = diff_cluster_profiles(&baseline, &probed_profile, opts.include_volatile);
+        let mut effective_probed = probed_profile.clone();
+        let mut incomplete_probe_reasons: Vec<&'static str> = Vec::new();
+        if effective_probed.partitions.is_empty()
+            && !baseline.partitions.is_empty()
+            && (probe_failed_for_command(&diagnostics, "sinfo")
+                || probe_failed_for_command(&diagnostics, "scontrol"))
+        {
+            effective_probed.partitions = baseline.partitions.clone();
+            effective_probed.qos = baseline.qos.clone();
+            effective_probed.gpu_models = baseline.gpu_models.clone();
+            incomplete_probe_reasons.push("partition/qos/gpu_models probe failed");
+        }
+        if effective_probed.slurm_version.is_none()
+            && baseline.slurm_version.is_some()
+            && probe_failed_for_command(&diagnostics, "--version")
+        {
+            effective_probed.slurm_version = baseline.slurm_version.clone();
+            incomplete_probe_reasons.push("slurm_version probe failed");
+        }
+        if effective_probed.mpi_types.is_empty()
+            && !baseline.mpi_types.is_empty()
+            && probe_failed_for_command(&diagnostics, "--mpi=list")
+        {
+            effective_probed.mpi_types = baseline.mpi_types.clone();
+            incomplete_probe_reasons.push("mpi_types probe failed");
+        }
+        let mut drift = diff_cluster_profiles(&baseline, &effective_probed, opts.include_volatile);
         drift.baseline_path = Some(baseline_path.clone());
         let has_drift = drift.has_drift;
         let change_count = drift.changes.len();
         match output_format {
             OutputFormat::Text => {
                 print_cluster_profile_drift(&baseline_path, &drift);
+                if diagnostics.has_warnings() || diagnostics.has_errors() {
+                    output::print_report("Cluster report", &diagnostics, false);
+                }
             }
             OutputFormat::Json => {
                 println!(
@@ -181,6 +286,13 @@ pub(crate) fn doctor_cluster_report_with_options(
                     })?
                 );
             }
+        }
+        if !incomplete_probe_reasons.is_empty() {
+            bail!(
+                "cluster capability probe was incomplete ({}); refusing to report reliable drift against {}",
+                incomplete_probe_reasons.join("; "),
+                baseline_path.display()
+            );
         }
         if opts.check && has_drift {
             bail!(
@@ -267,7 +379,14 @@ pub(crate) fn doctor(
 ) -> Result<()> {
     let output_format = output::resolve_output_format(format);
     if options.cluster_report {
-        return doctor_cluster_report(output_format, target.binaries, options.cluster_report_out);
+        return doctor_cluster_report_with_options(
+            Some(output_format),
+            target.binaries,
+            ClusterReportOptions {
+                out: options.cluster_report_out,
+                ..ClusterReportOptions::default()
+            },
+        );
     }
     let outcome = run_doctor(
         &target,
@@ -895,47 +1014,6 @@ pub(crate) struct FabricSmokeOptions {
     pub(crate) script_out: Option<PathBuf>,
     pub(crate) timeout_seconds: u64,
     pub(crate) quiet: bool,
-}
-
-fn doctor_cluster_report(
-    output_format: OutputFormat,
-    binaries: &ResolvedBinaries,
-    cluster_report_out: Option<PathBuf>,
-) -> Result<()> {
-    let generated = generate_cluster_profile(binaries);
-    let cwd = std::env::current_dir()?;
-    let out_path = cluster_report_out.unwrap_or_else(|| default_cluster_profile_path(&cwd));
-    let print_toml = out_path.as_os_str() == "-";
-    if !print_toml {
-        write_cluster_profile(&out_path, &generated.profile)?;
-    }
-    match output_format {
-        OutputFormat::Text => {
-            if print_toml {
-                println!("{}", toml::to_string_pretty(&generated.profile)?);
-            } else {
-                println!("cluster profile: {}", out_path.display());
-                print_cluster_profile_summary(&generated.profile);
-                if generated.diagnostics.has_warnings() {
-                    output::print_report("Cluster report", &generated.diagnostics, false);
-                }
-            }
-        }
-        OutputFormat::Json => {
-            println!(
-                "{}",
-                crate::output::to_pretty_json(&ClusterReportJsonOutput {
-                    schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
-                    path: (!print_toml).then_some(out_path.as_path()),
-                    wrote: !print_toml,
-                    profile: &generated.profile,
-                    diagnostics: generated.diagnostics.grouped(),
-                    drift: None,
-                })?
-            );
-        }
-    }
-    Ok(())
 }
 
 fn mpi_profile_warnings(
@@ -2214,10 +2292,18 @@ fn check_gpu(items: &mut Vec<Item>) {
     if let Ok(out) = process_probe::capture("rocm-smi", &["--showid"], "rocm-smi")
         && out.status.success()
     {
-        let count = String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter(|l| l.contains("GPU["))
-            .count();
+        let mut indices = BTreeSet::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            if let Some(after) = line.split("GPU[").nth(1)
+                && let Some((idx, _)) = after.split_once(']')
+            {
+                let idx = idx.trim();
+                if !idx.is_empty() {
+                    indices.insert(idx.to_string());
+                }
+            }
+        }
+        let count = indices.len();
         items.push(Item::ok(format!(
             "GPU: {count} AMD ROCm device(s) detected via rocm-smi"
         )));

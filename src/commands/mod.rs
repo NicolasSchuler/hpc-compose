@@ -10,7 +10,7 @@ use hpc_compose::cli::{
 };
 use hpc_compose::context::{
     BinaryOverrides, ResolveRequest, ResolvedContext, ValueSource, resolve_binaries_only,
-    resolve_with_compose_files,
+    resolve_cluster_report_context, resolve_with_compose_files,
 };
 use hpc_compose::diagnostics::{self, NoticeFormat};
 use hpc_compose::job::parse_queue_warn_after_duration;
@@ -1828,14 +1828,25 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     )?)
                 };
                 if let Some(ctx) = context.as_ref()
-                    && let Some(result) = runtime::maybe_remote_followup(
+                    && let Some(remote_flag) = remote.remote.as_deref()
+                {
+                    runtime::remote_jobs_export(
                         ctx,
-                        remote.remote.as_deref(),
-                        runtime::FollowupAdjustments::default(),
+                        remote_flag,
+                        runtime::JobsExportCliOptions {
+                            job_id,
+                            jobs,
+                            out,
+                            tarball,
+                            include_logs,
+                            include_artifacts,
+                            ro_crate,
+                            verify,
+                            archive_root,
+                            format,
+                        },
                         options.quiet,
                     )
-                {
-                    result
                 } else {
                     runtime::jobs_export(
                         context,
@@ -2244,11 +2255,24 @@ fn run_doctor_subcommand(
                     "doctor cluster-report --replace-policy only applies when writing a profile, not with --diff/--check",
                 );
             }
-            let context =
-                resolve_command_context(options, options.files.clone(), binary_overrides, None)?;
+            if !diff && !check && (against.is_some() || include_volatile) {
+                return usage_error(
+                    "doctor cluster-report --against and --include-volatile require --diff or --check",
+                );
+            }
+            let cwd =
+                env::current_dir().context("failed to determine current working directory")?;
+            let report_ctx = resolve_cluster_report_context(&ResolveRequest {
+                cwd,
+                profile: options.profile.clone(),
+                settings_file: options.settings_file.clone(),
+                compose_file_override: None,
+                binary_overrides,
+                huggingface_cli_bin: None,
+            })?;
             doctor::doctor_cluster_report_with_options(
                 Some(format.or(parent_format).unwrap_or(OutputFormat::Text)),
-                &context.binaries,
+                &report_ctx.binaries,
                 doctor::ClusterReportOptions {
                     out,
                     diff,
@@ -2257,10 +2281,10 @@ fn run_doctor_subcommand(
                     include_volatile,
                     replace_policy,
                     remote: remote.remote,
-                    configured_cluster_profile: context.cluster_profile,
-                    login_host: context.login_host,
-                    login_user: context.login_user,
-                    ssh_opts: context.ssh_opts,
+                    configured_cluster_profile: report_ctx.cluster_profile,
+                    login_host: report_ctx.login_host,
+                    login_user: report_ctx.login_user,
+                    ssh_opts: report_ctx.ssh_opts,
                 },
             )
         }

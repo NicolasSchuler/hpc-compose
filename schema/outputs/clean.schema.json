@@ -8,6 +8,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "archived_script_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "batch_log": {
           "default": "",
           "type": "string"

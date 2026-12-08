@@ -5733,3 +5733,172 @@ esac
         "expected sampler_timeout in coverage.jsonl: {cov}"
     );
 }
+
+#[test]
+fn gpu_sampler_falls_through_on_failing_nvidia_smi_and_preserves_empty_rocm_columns() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let bin = tmp.path().join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+
+    // Failing `nvidia-smi` must fall through to `rocm-smi` (instead of dropping GPU telemetry).
+    write_executable(
+        &bin.join("nvidia-smi"),
+        "#!/usr/bin/env bash\necho 'NVIDIA-SMI has failed' >&2\nexit 1\n",
+    );
+    // `rocm-smi` emits missing interior fields (`GPU use (%)`, `Temperature`) while
+    // keeping `VRAM Total Used Memory (B)` and `Current Socket Graphics Package Power (W)`.
+    // Because rows are emitted directly as JSONL without IFS=$'\t' collapsing,
+    // later columns must NOT shift left!
+    write_executable(
+        &bin.join("rocm-smi"),
+        r#"#!/usr/bin/env bash
+case "$*" in
+  *--showpids*)
+    printf '%s\n' '{"system":{"PID 9001":"0, 4294967296"}}'
+    ;;
+  *)
+    cat <<'JSON'
+{
+  "card0": {
+    "Card series": "AMD Instinct MI250X",
+    "Unique ID": "0xabcd",
+    "VRAM Total Used Memory (B)": "17179869184",
+    "VRAM Total Memory (B)": "68719476736",
+    "Current Socket Graphics Package Power (W)": "215.0"
+  }
+}
+JSON
+    ;;
+esac
+"#,
+    );
+
+    let metrics_dir = tmp.path().join("metrics");
+    fs::create_dir_all(&metrics_dir).expect("metrics");
+    let mut plan = RuntimePlan {
+        name: "rocm-fallback".into(),
+        cache_dir: tmp.path().join("cache"),
+        runtime: RuntimeConfig::default(),
+        slurm: SlurmConfig {
+            metrics: Some(crate::spec::MetricsConfig {
+                enabled: Some(true),
+                interval_seconds: Some(10),
+                collectors: vec![MetricsCollector::Gpu],
+            }),
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![runtime_service()],
+    };
+    plan.ordered_services[0].execution = ExecutionSpec::Shell("true".into());
+    let script = render_script(&plan).expect("render script");
+    assert!(
+        script.contains("run_with_budget_seconds"),
+        "rendered script must include portable timeout fallback helper"
+    );
+
+    let driver = format!(
+        r#"
+export PATH="{bin}:/usr/bin:/bin"
+METRICS_DIR="{mdir}"
+METRICS_META_FILE="{mdir}/meta.json"
+GPU_METRICS_FILE="{mdir}/gpu.jsonl"
+GPU_PROCESSES_FILE="{mdir}/gpu_processes.jsonl"
+COVERAGE_METRICS_FILE="{mdir}/coverage.jsonl"
+METRICS_INTERVAL_SECONDS=10
+SAMPLER_PID=100
+GPU_COLLECTOR_ENABLED=1
+GPU_COLLECTOR_AVAILABLE=0
+GPU_COLLECTOR_NOTE=""
+GPU_COLLECTOR_LAST_SAMPLED_AT=""
+GPU_COVERAGE_SCOPE=unknown
+GPU_COVERAGE_EXPECTED_NODES=1
+GPU_COVERAGE_OBSERVED_NODES=0
+GPU_COVERAGE_DEGRADED=0
+GPU_COVERAGE_DEGRADED_TICKS=0
+GPU_COVERAGE_REASON=""
+SLURM_COLLECTOR_ENABLED=0
+SLURM_COLLECTOR_AVAILABLE=0
+SLURM_COLLECTOR_NOTE=""
+SLURM_COLLECTOR_LAST_SAMPLED_AT=""
+CPU_COLLECTOR_ENABLED=0
+CPU_COLLECTOR_AVAILABLE=0
+CPU_COLLECTOR_NOTE=""
+CPU_COLLECTOR_LAST_SAMPLED_AT=""
+CPU_COVERAGE_SCOPE=unknown
+CPU_COVERAGE_EXPECTED_NODES=1
+CPU_COVERAGE_OBSERVED_NODES=0
+CPU_COVERAGE_DEGRADED=0
+CPU_COVERAGE_DEGRADED_TICKS=0
+CPU_COVERAGE_REASON=""
+GPU_WARNING_EMITTED=0
+HPC_COMPOSE_GPU_SAMPLE_NODE=gpu01
+: > "$GPU_METRICS_FILE"
+: > "$GPU_PROCESSES_FILE"
+: > "$COVERAGE_METRICS_FILE"
+sample_gpu_metrics_current_node
+"#,
+        bin = bin.display(),
+        mdir = metrics_dir.display(),
+    );
+    let out = run_metrics_bash(tmp.path(), &driver);
+    assert!(
+        out.status.success(),
+        "fallback sampler failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows: Vec<serde_json::Value> = fs::read_to_string(metrics_dir.join("gpu.jsonl"))
+        .expect("gpu.jsonl")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid json"))
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["collector"], "rocm-smi");
+    assert!(
+        rows[0]["utilization_gpu"].is_null() || rows[0]["utilization_gpu"] == "",
+        "unexpected utilization_gpu: {:?}",
+        rows[0]
+    );
+    assert!(
+        rows[0]["temperature_gpu"].is_null() || rows[0]["temperature_gpu"] == "",
+        "unexpected temperature_gpu: {:?}",
+        rows[0]
+    );
+    assert_eq!(rows[0]["memory_used_mib"], "16384");
+    assert_eq!(rows[0]["memory_total_mib"], "65536");
+    assert_eq!(rows[0]["power_draw_w"], "215.0");
+}
+
+#[test]
+fn manual_restart_does_not_exhaust_max_restarts_and_unknown_service_records_skipped_ack() {
+    let mut svc = runtime_service();
+    svc.name = "api".into();
+    svc.execution = ExecutionSpec::Shell("sleep 30".into());
+    svc.failure_policy = ServiceFailurePolicy {
+        mode: ServiceFailureMode::RestartOnFailure,
+        max_restarts: 1,
+        backoff_seconds: 0,
+        window_seconds: 0,
+        max_restarts_in_window: 0,
+    };
+    let plan = RuntimePlan {
+        name: "restart-budget".into(),
+        cache_dir: PathBuf::from("/shared/cache"),
+        runtime: RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![svc],
+    };
+    let script = render_script(&plan).expect("render script");
+    assert!(
+        script.contains("SERVICE_FAILURE_RESTART_COUNT=("),
+        "rendered script must separate failure restart budget from total restart count"
+    );
+    assert!(
+        script.contains("ack_skipped=$(IFS=,; printf '%s' \"${skipped_services[*]:-}\")")
+            && script.contains("skipped=%s"),
+        "rendered supervisor ack must report skipped/unregistered services"
+    );
+    assert!(
+        script.contains("rm -rf \"$CONTROL_DIR/restart\""),
+        "supervisor bootstrap must clear stale restart control files"
+    );
+}

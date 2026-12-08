@@ -361,6 +361,7 @@ fn mpi_installation_from_root(
         bind_paths: vec![format!("{root}:{root}:ro")],
         env,
         pmi_library,
+        manual: false,
     }
 }
 
@@ -414,6 +415,7 @@ fn mpi_installation_from_binary(
         bind_paths,
         env,
         pmi_library,
+        manual: false,
     }
 }
 

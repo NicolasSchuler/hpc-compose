@@ -192,6 +192,23 @@ pub(crate) fn acquire_image_artifact_build_lock_with_wait_notice(
 ///
 /// A bare artifact file is never sufficient: external tools can create their
 /// output before failing, and a killed process may leave that output partial.
+/// Removes any existing sidecar manifest for `artifact_path` so an interrupted
+/// rebuild cannot leave a stale commit marker and old `content_digest` paired
+/// with newly published image bytes.
+pub(crate) fn remove_manifest_if_exists(artifact_path: &Path) -> Result<()> {
+    let manifest_path = manifest_path_for(artifact_path);
+    with_manifest_lock(artifact_path, || match fs::remove_file(&manifest_path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| {
+            format!(
+                "failed to invalidate stale image manifest {}",
+                manifest_path.display()
+            )
+        }),
+    })
+}
+
 /// The manifest is written only after a staged artifact is atomically published,
 /// so the matching sidecar acts as the cache commit marker.
 pub(crate) fn image_artifact_is_committed(

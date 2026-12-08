@@ -225,6 +225,16 @@ pub(crate) fn merge_probed_preserving_policy(
     probed: &ClusterProfile,
 ) -> ClusterProfile {
     let mut merged = probed.clone();
+    for entry in &existing.mpi_installations {
+        if entry.manual
+            && !merged
+                .mpi_installations
+                .iter()
+                .any(|p| p.name == entry.name && p.bin_dir == entry.bin_dir)
+        {
+            merged.mpi_installations.push(entry.clone());
+        }
+    }
     merged.distributed = existing.distributed.clone();
     merged.site = existing.site.clone();
     merged.software = existing.software.clone();
@@ -310,22 +320,63 @@ fn compare_string_set(
     }
 }
 
+fn mpi_installation_identity_key(
+    install: &MpiInstallationProfile,
+    has_duplicate_name: bool,
+) -> String {
+    if !has_duplicate_name {
+        return install.name.clone();
+    }
+    let discriminator = install
+        .bin_dir
+        .as_deref()
+        .or(install.lib_dir.as_deref())
+        .or_else(|| install.bind_paths.first().map(String::as_str))
+        .unwrap_or("default");
+    format!("{}@{discriminator}", install.name)
+}
+
 fn compare_mpi_installations(
     changes: &mut Vec<ClusterDriftChange>,
     base: &[MpiInstallationProfile],
     probe: &[MpiInstallationProfile],
 ) {
-    let base_map: BTreeMap<&str, &MpiInstallationProfile> =
-        base.iter().map(|i| (i.name.as_str(), i)).collect();
-    let probe_map: BTreeMap<&str, &MpiInstallationProfile> =
-        probe.iter().map(|i| (i.name.as_str(), i)).collect();
-    let names: BTreeSet<&str> = base_map.keys().chain(probe_map.keys()).copied().collect();
+    let base_auto: Vec<&MpiInstallationProfile> = base.iter().filter(|i| !i.manual).collect();
+    let probe_auto: Vec<&MpiInstallationProfile> = probe.iter().filter(|i| !i.manual).collect();
 
-    for name in names {
-        match (base_map.get(name), probe_map.get(name)) {
+    let mut base_name_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for install in &base_auto {
+        *base_name_counts.entry(install.name.as_str()).or_insert(0) += 1;
+    }
+    let mut probe_name_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for install in &probe_auto {
+        *probe_name_counts.entry(install.name.as_str()).or_insert(0) += 1;
+    }
+
+    let is_dup = |name: &str| {
+        base_name_counts.get(name).copied().unwrap_or(0) > 1
+            || probe_name_counts.get(name).copied().unwrap_or(0) > 1
+    };
+
+    let base_map: BTreeMap<String, &MpiInstallationProfile> = base_auto
+        .into_iter()
+        .map(|i| (mpi_installation_identity_key(i, is_dup(&i.name)), i))
+        .collect();
+    let probe_map: BTreeMap<String, &MpiInstallationProfile> = probe_auto
+        .into_iter()
+        .map(|i| (mpi_installation_identity_key(i, is_dup(&i.name)), i))
+        .collect();
+    let keys: BTreeSet<&str> = base_map
+        .keys()
+        .chain(probe_map.keys())
+        .map(String::as_str)
+        .collect();
+
+    for key in keys {
+        match (base_map.get(key), probe_map.get(key)) {
             (None, Some(p)) => changes.push(ClusterDriftChange {
                 section: "mpi".to_string(),
-                field: format!("mpi_installations[{name}]"),
+                field: format!("mpi_installations[{key}]"),
                 kind: ClusterDriftKind::Added,
                 baseline: None,
                 probed: Some(format_mpi_summary(p)),
@@ -333,7 +384,7 @@ fn compare_mpi_installations(
             }),
             (Some(b), None) => changes.push(ClusterDriftChange {
                 section: "mpi".to_string(),
-                field: format!("mpi_installations[{name}]"),
+                field: format!("mpi_installations[{key}]"),
                 kind: ClusterDriftKind::Removed,
                 baseline: Some(format_mpi_summary(b)),
                 probed: None,
@@ -341,7 +392,7 @@ fn compare_mpi_installations(
             }),
             (Some(b), Some(p)) if b != p => changes.push(ClusterDriftChange {
                 section: "mpi".to_string(),
-                field: format!("mpi_installations[{name}]"),
+                field: format!("mpi_installations[{key}]"),
                 kind: ClusterDriftKind::Changed,
                 baseline: Some(format_mpi_summary(b)),
                 probed: Some(format_mpi_summary(p)),
@@ -742,6 +793,81 @@ mod tests {
         assert_eq!(
             find("partitions[gpu].cpus_per_node").kind,
             ClusterDriftKind::Changed
+        );
+    }
+
+    #[test]
+    fn duplicate_mpi_names_and_manual_mpi_installations_are_handled_distinctly() {
+        let baseline = ClusterProfile {
+            mpi_installations: vec![
+                MpiInstallationProfile {
+                    name: "openmpi".into(),
+                    version: Some("4.1.5".into()),
+                    bin_dir: Some("/opt/ompi4/bin".into()),
+                    ..MpiInstallationProfile::default()
+                },
+                MpiInstallationProfile {
+                    name: "openmpi".into(),
+                    version: Some("5.0.1".into()),
+                    bin_dir: Some("/opt/ompi5/bin".into()),
+                    ..MpiInstallationProfile::default()
+                },
+                MpiInstallationProfile {
+                    name: "site-custom".into(),
+                    version: Some("1.0".into()),
+                    bin_dir: Some("/custom/mpi/bin".into()),
+                    manual: true,
+                    ..MpiInstallationProfile::default()
+                },
+            ],
+            ..ClusterProfile::default()
+        };
+        let probed = ClusterProfile {
+            mpi_installations: vec![
+                MpiInstallationProfile {
+                    name: "openmpi".into(),
+                    version: Some("4.1.5".into()),
+                    bin_dir: Some("/opt/ompi4/bin".into()),
+                    ..MpiInstallationProfile::default()
+                },
+                MpiInstallationProfile {
+                    name: "openmpi".into(),
+                    version: Some("5.0.3".into()),
+                    bin_dir: Some("/opt/ompi5/bin".into()),
+                    ..MpiInstallationProfile::default()
+                },
+            ],
+            ..ClusterProfile::default()
+        };
+
+        let drift = diff_cluster_profiles(&baseline, &probed, false);
+        assert!(drift.has_drift);
+        assert!(
+            drift
+                .changes
+                .iter()
+                .all(|c| !c.field.contains("site-custom")),
+            "manual MPI installation should not trigger false removal drift: {:?}",
+            drift.changes
+        );
+        assert!(
+            drift.changes.iter().any(|c| {
+                c.field.contains("openmpi")
+                    && c.field.contains("/opt/ompi5/bin")
+                    && c.kind == ClusterDriftKind::Changed
+            }),
+            "second duplicate-name MPI installation change must be detected: {:?}",
+            drift.changes
+        );
+
+        let merged = merge_probed_preserving_policy(&baseline, &probed);
+        assert!(
+            merged
+                .mpi_installations
+                .iter()
+                .any(|m| m.name == "site-custom" && m.manual),
+            "merge_probed_preserving_policy must preserve manual MPI entries: {:?}",
+            merged.mpi_installations
         );
     }
 }

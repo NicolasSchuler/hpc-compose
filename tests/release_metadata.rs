@@ -554,6 +554,18 @@ fn settings_schema_matches_context_struct_fields() {
         serde_deny_unknown_fields::<WatchSettings>(),
         "settings schema watchSettings should match WatchSettings serde fields"
     );
+    // Schema must mirror runtime validation forbidding both compose_file and non-empty compose_files.
+    let profile_not = schema
+        .pointer("/definitions/profileDefaults/not")
+        .expect("profileDefaults must forbid combining compose_file and non-empty compose_files");
+    assert_eq!(
+        profile_not["required"],
+        serde_json::json!(["compose_file", "compose_files"])
+    );
+    assert_eq!(
+        profile_not["properties"]["compose_files"]["minItems"],
+        serde_json::json!(1)
+    );
 }
 
 #[test]

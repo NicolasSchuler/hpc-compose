@@ -467,6 +467,27 @@ fn forward_safety_scenarios_preserve_agent_boundaries() {
             "destructive command lacks a destructive effect: {path}"
         );
     }
+
+    // Single-flag overrides must trigger independently (not require passing both
+    // flags simultaneously).
+    for flag in ["--diff", "--check"] {
+        let decision = decide(&policy, "doctor cluster-report", &[flag]);
+        assert_eq!(
+            decision.tier, "automatic-read-only",
+            "doctor cluster-report {flag} should override to automatic-read-only"
+        );
+        assert!(
+            !decision.effects.contains("local-write"),
+            "doctor cluster-report {flag} should drop local-write effect"
+        );
+    }
+    for flag in ["--remote", "--all-profiles"] {
+        let decision = decide(&policy, "jobs list", &[flag]);
+        assert!(
+            decision.effects.contains("network-or-ssh"),
+            "jobs list {flag} should add network-or-ssh effect"
+        );
+    }
 }
 
 #[test]

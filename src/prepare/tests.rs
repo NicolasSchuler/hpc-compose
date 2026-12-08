@@ -2978,3 +2978,98 @@ fn pyxis_backend_removes_transient_scratch_dirs_on_drop_unless_keep_failed_prep(
         "keep_failed_prep should preserve per-PID scratch dirs after failure, got: {kept:?}"
     );
 }
+
+#[test]
+fn failed_force_rebuild_invalidates_stale_manifest_digest() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let log = tmpdir.path().join("enroot.log");
+    let fake_ok = write_fake_enroot(tmpdir.path(), &log);
+
+    let service = fake_service(tmpdir.path());
+    let runtime_image = service.runtime_image.clone();
+    let plan = RuntimePlan {
+        name: "demo".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: crate::spec::RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![service],
+    };
+    let base_image = base_image_path_for_backend(
+        &plan.cache_dir,
+        &plan.ordered_services[0],
+        plan.runtime.backend,
+    );
+
+    prepare_runtime_plan(
+        &plan,
+        &PrepareOptions {
+            enroot_bin: fake_ok.display().to_string(),
+            force_rebuild: false,
+            ..test_prepare_options()
+        },
+    )
+    .expect("initial prepare");
+    assert!(
+        crate::cache::load_manifest_if_exists(&base_image)
+            .expect("load base manifest")
+            .is_some(),
+        "initial prepare must commit base manifest"
+    );
+    assert!(
+        crate::cache::load_manifest_if_exists(&runtime_image)
+            .expect("load runtime manifest")
+            .is_some(),
+        "initial prepare must commit prepared manifest"
+    );
+
+    // 1. Failing base import during force-rebuild invalidates the previous base manifest.
+    let failing = tmpdir.path().join("enroot-always-fail.sh");
+    fs::write(&failing, "#!/bin/sh\nexit 1\n").expect("write failing");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&failing, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    assert!(
+        prepare_runtime_plan(
+            &plan,
+            &PrepareOptions {
+                enroot_bin: failing.display().to_string(),
+                force_rebuild: true,
+                ..test_prepare_options()
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        crate::cache::load_manifest_if_exists(&base_image)
+            .expect("load base after failed rebuild")
+            .is_none(),
+        "failed force_rebuild on base must invalidate the previous committed base manifest"
+    );
+
+    // 2. Failing prepared step during force-rebuild invalidates the previous prepared manifest.
+    let mut failing_prep_plan = plan;
+    failing_prep_plan.ordered_services[0]
+        .prepare
+        .as_mut()
+        .expect("prepare")
+        .commands = vec!["fail-me".into()];
+    assert!(
+        prepare_runtime_plan(
+            &failing_prep_plan,
+            &PrepareOptions {
+                enroot_bin: fake_ok.display().to_string(),
+                force_rebuild: true,
+                ..test_prepare_options()
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        crate::cache::load_manifest_if_exists(&runtime_image)
+            .expect("load runtime after failed rebuild")
+            .is_none(),
+        "failed force_rebuild on prepared image must invalidate the previous committed manifest"
+    );
+}

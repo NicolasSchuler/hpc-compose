@@ -24,7 +24,7 @@ The profile generator uses available local tools and environment hints:
 - loaded MPI stack hints from `PATH`, `MPI_HOME`, `MPI_DIR`, `I_MPI_ROOT`, `EBROOTOPENMPI`, and `EBROOTMPICH`
 - editable distributed defaults such as rendezvous port and `[distributed.env]`
 
-It does not run `module avail`. Module-only MPI installations can be added manually to the generated `mpi_installations` list.
+It does not run `module avail`. Module-only MPI installations can be added manually to the generated `mpi_installations` list with `manual = true` so subsequent profile refreshes preserve them and drift checks skip them.
 
 ## Site Policy Packs
 

@@ -1416,4 +1416,99 @@ fn doctor_cluster_report_diff_check_and_policy_preservation() {
         !replaced.contains("HAICORE-Test"),
         "--replace-policy should drop old policy sections:\n{replaced}"
     );
+
+    // 6. --against / --include-volatile without --diff or --check fail with UsageError (exit 2).
+    let bad_against = run_cli(
+        root,
+        &[
+            "doctor",
+            "cluster-report",
+            "--against",
+            profile_path.to_str().expect("against"),
+        ],
+    );
+    assert_eq!(bad_against.status.code(), Some(2));
+    assert!(
+        stderr_text(&bad_against).contains("--against"),
+        "stderr: {}",
+        stderr_text(&bad_against)
+    );
+    let bad_volatile = run_cli(root, &["doctor", "cluster-report", "--include-volatile"]);
+    assert_eq!(bad_volatile.status.code(), Some(2));
+
+    // 7. Deprecated `doctor --cluster-report` alias also preserves policy on refresh.
+    let current = fs::read_to_string(&profile_path).expect("read profile");
+    let seeded_policy = if current.contains("[site]") {
+        current.replacen("[site]", "[site]\nname = \"Alias-Policy-Keep\"", 1)
+    } else {
+        format!("{current}\n[site]\nname = \"Alias-Policy-Keep\"\n")
+    };
+    fs::write(&profile_path, seeded_policy).expect("seed policy");
+    let alias_refresh = run_cli(
+        root,
+        &[
+            "doctor",
+            "--cluster-report",
+            "--cluster-report-out",
+            profile_path.to_str().expect("out"),
+        ],
+    );
+    assert_success(&alias_refresh);
+    let alias_text = fs::read_to_string(&profile_path).expect("alias refreshed");
+    assert!(
+        alias_text.contains("Alias-Policy-Keep"),
+        "deprecated doctor --cluster-report must preserve site policy:\n{alias_text}"
+    );
+
+    // 8. `doctor cluster-report` works even when a compose file in cwd references
+    //    an unset secret variable (it does not resolve compose secrets).
+    fs::write(
+        root.join("compose.yaml"),
+        "services:\n  app:\n    image: alpine:3.20\n    environment:\n      API_TOKEN: ${UNSET_CLUSTER_REPORT_SECRET:?required}\n",
+    )
+    .expect("write secret compose");
+    let report_with_unset_secret = run_cli(
+        root,
+        &["doctor", "cluster-report", "--out", "-", "--format", "json"],
+    );
+    assert_success(&report_with_unset_secret);
+}
+
+#[test]
+fn doctor_counts_distinct_rocm_gpu_indices() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let fake_bin = root.join("bin");
+    fs::create_dir_all(&fake_bin).expect("bin dir");
+    write_script(
+        &fake_bin.join("rocm-smi"),
+        "#!/bin/sh\n\
+         echo 'GPU[0] : GPU ID: 0x740c'\n\
+         echo 'GPU[0] : Unique ID: 0xaaaa'\n\
+         echo 'GPU[1] : GPU ID: 0x740c'\n\
+         echo 'GPU[1] : Unique ID: 0xbbbb'\n",
+    );
+    let out = run_cli_with_env(
+        root,
+        &["doctor", "--format", "json"],
+        &[(
+            "PATH",
+            &format!(
+                "{}:{}",
+                fake_bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )],
+    );
+    let payload: Value = serde_json::from_str(&stdout_text(&out)).expect("doctor json");
+    let passed = payload["passed_checks"].as_array().expect("passed_checks");
+    let gpu_check = passed
+        .iter()
+        .find(|c| c["message"].as_str().unwrap_or_default().contains("ROCm"))
+        .unwrap_or_else(|| panic!("missing ROCm GPU check in: {payload}"));
+    let msg = gpu_check["message"].as_str().unwrap_or_default();
+    assert!(
+        msg.contains("2 AMD ROCm device(s)"),
+        "expected 2 distinct ROCm GPUs (not 4 output lines), got: {msg}"
+    );
 }

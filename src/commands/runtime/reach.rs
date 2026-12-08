@@ -94,9 +94,9 @@ pub(crate) fn reach(
     let record = resolve_tracked_record(&context, job_id.as_deref())?
         .with_context(|| tracked_job_hint(job_id.as_deref()))?;
 
-    let plan = load::load_runtime_plan(
-        load::LoadRequest::from_context(&context).with_paths(record.compose_files()),
-    )?;
+    let tracked_context =
+        super::debug::resolve_context_for_tracked_compose(&context, record.compose_files())?;
+    let plan = load::load_runtime_plan(load::LoadRequest::from_context(&tracked_context))?;
     if !plan.ordered_services.iter().any(|s| s.name == service) {
         let available: Vec<&str> = plan
             .ordered_services

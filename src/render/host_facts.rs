@@ -71,8 +71,14 @@ pub(super) fn render_host_facts_helpers(out: &mut String) {
     out.push_str("  if command -v nvidia-smi >/dev/null 2>&1; then\n");
     out.push_str("    if (( has_timeout == 1 )); then\n");
     out.push_str("      gpu_output=$(timeout 10 nvidia-smi --query-gpu=name,driver_version,memory.total,mig.mode.current --format=csv,noheader,nounits 2>/dev/null) || gpu_output=\"\"\n");
+    out.push_str("      if [[ -z \"$gpu_output\" ]]; then\n");
+    out.push_str("        gpu_output=$(timeout 10 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader,nounits 2>/dev/null) || gpu_output=\"\"\n");
+    out.push_str("      fi\n");
     out.push_str("    else\n");
     out.push_str("      gpu_output=$(nvidia-smi --query-gpu=name,driver_version,memory.total,mig.mode.current --format=csv,noheader,nounits 2>/dev/null) || gpu_output=\"\"\n");
+    out.push_str("      if [[ -z \"$gpu_output\" ]]; then\n");
+    out.push_str("        gpu_output=$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader,nounits 2>/dev/null) || gpu_output=\"\"\n");
+    out.push_str("      fi\n");
     out.push_str("    fi\n");
     out.push_str("    if [[ -n \"$gpu_output\" ]]; then\n");
     out.push_str("      gpu_vendor=\"nvidia\"\n");
@@ -125,10 +131,13 @@ pub(super) fn render_host_facts_helpers(out: &mut String) {
     );
     out.push_str("    mem = pick_mem_mib(item.get(\"vram\"))\n");
     out.push_str("    if name:\n");
-    out.push_str("        print(\"\\t\".join([name.replace(\"\\t\", \" \"), driver.replace(\"\\t\", \" \"), mem]))\n");
+    out.push_str("        print(\"\\x1f\".join([name.replace(\"\\x1f\", \" \"), driver.replace(\"\\x1f\", \" \"), mem]))\n");
     out.push_str("' 2>/dev/null || true)\n");
     out.push_str("      fi\n");
-    out.push_str("    elif command -v rocm-smi >/dev/null 2>&1; then\n");
+    out.push_str("    fi\n");
+    out.push_str(
+        "    if [[ -z \"$amd_gpu_rows\" ]] && command -v rocm-smi >/dev/null 2>&1; then\n",
+    );
     out.push_str("      local rocm_raw=\"\"\n");
     out.push_str("      if (( has_timeout == 1 )); then\n");
     out.push_str("        rocm_raw=$(timeout 10 rocm-smi --showproductname --showdriverversion --showmeminfo vram --json 2>/dev/null) || rocm_raw=\"\"\n");
@@ -167,7 +176,7 @@ pub(super) fn render_host_facts_helpers(out: &mut String) {
     out.push_str("        except Exception:\n");
     out.push_str("            mem = \"\"\n");
     out.push_str("    if name:\n");
-    out.push_str("        print(\"\\t\".join([name.replace(\"\\t\", \" \"), driver.replace(\"\\t\", \" \"), mem]))\n");
+    out.push_str("        print(\"\\x1f\".join([name.replace(\"\\x1f\", \" \"), driver.replace(\"\\x1f\", \" \"), mem]))\n");
     out.push_str("' 2>/dev/null || true)\n");
     out.push_str("      fi\n");
     out.push_str("    fi\n");
@@ -225,7 +234,7 @@ pub(super) fn render_host_facts_helpers(out: &mut String) {
     out.push_str("        first_gpu=0\n");
     out.push_str("      done <<< \"$gpu_output\"\n");
     out.push_str("    elif [[ \"$gpu_vendor\" == \"amd\" && -n \"$amd_gpu_rows\" ]]; then\n");
-    out.push_str("      while IFS=$'\\t' read -r raw_name raw_driver raw_mem; do\n");
+    out.push_str("      while IFS=$'\\x1f' read -r raw_name raw_driver raw_mem; do\n");
     out.push_str("        gpu_name=$(trim_whitespace \"${raw_name:-}\")\n");
     out.push_str("        gpu_driver=$(trim_whitespace \"${raw_driver:-}\")\n");
     out.push_str("        gpu_mem=$(trim_whitespace \"${raw_mem:-}\")\n");

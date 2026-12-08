@@ -291,6 +291,7 @@ pub(super) fn render_service_state_arrays(
     out.push_str("SERVICE_WINDOW_SECONDS=()\n");
     out.push_str("SERVICE_MAX_RESTARTS_IN_WINDOW=()\n");
     out.push_str("SERVICE_RESTART_COUNT=()\n");
+    out.push_str("SERVICE_FAILURE_RESTART_COUNT=()\n");
     out.push_str("SERVICE_LAST_RESTARTED_AT=()\n");
     out.push_str("SERVICE_RESTART_FAILURES_IN_WINDOW=()\n");
     out.push_str("SERVICE_RESTART_FAILURE_TIMESTAMPS=()\n");

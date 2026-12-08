@@ -9,7 +9,8 @@ use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::{
     SubmissionBackend, SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
     build_submission_record_with_backend_and_options, remove_submission_record,
-    runtime_job_root_for_record, state_path_for_record, write_submission_record,
+    runtime_job_root_for_record, sha256_bytes, state_path_for_record,
+    write_submission_record_with_script_bytes,
 };
 use hpc_compose::planner::ServicePlacementMode;
 use hpc_compose::preflight::Options as PreflightOptions;
@@ -481,6 +482,7 @@ pub(super) struct PreparedLocalLaunch {
     pub(super) file: PathBuf,
     pub(super) submit_dir: PathBuf,
     pub(super) script_path: PathBuf,
+    pub(super) script_bytes: Vec<u8>,
     pub(super) runtime_plan: RuntimePlan,
     pub(super) record_options: SubmissionRecordBuildOptions,
     pub(super) output_format: OutputFormat,
@@ -621,7 +623,9 @@ where
     })?;
     let script_path =
         script_out.unwrap_or_else(|| crate::path_util::default_local_script_path(&file));
-    crate::secure_io::write(&script_path, script, true).with_context(|| {
+    let script_bytes = script.into_bytes();
+    record_options.script_sha256 = Some(sha256_bytes(&script_bytes));
+    crate::secure_io::write_atomic(&script_path, &script_bytes, true).with_context(|| {
         format!(
             "failed to write rendered script to {}",
             script_path.display()
@@ -632,6 +636,7 @@ where
         file,
         submit_dir,
         script_path,
+        script_bytes,
         runtime_plan,
         record_options,
         output_format,
@@ -651,19 +656,20 @@ pub(super) fn start_prepared_local_launch(
         SubmissionBackend::Local,
         &prepared.record_options,
     )?;
-    write_submission_record(&record)
+    write_submission_record_with_script_bytes(&record, Some(&prepared.script_bytes))
         .context("failed to persist tracking metadata for local launch")?;
-    let supervisor_pid = match spawn_local_supervisor(
-        &prepared.submit_dir,
-        &prepared.script_path,
-        &record.batch_log,
-    ) {
-        Ok(pid) => pid,
-        Err(err) => {
-            rollback_local_tracking(&record, None);
-            return Err(err);
-        }
-    };
+    let launch_script = record
+        .archived_script_path
+        .as_deref()
+        .unwrap_or(&prepared.script_path);
+    let supervisor_pid =
+        match spawn_local_supervisor(&prepared.submit_dir, launch_script, &record.batch_log) {
+            Ok(pid) => pid,
+            Err(err) => {
+                rollback_local_tracking(&record, None);
+                return Err(err);
+            }
+        };
     if let Err(err) =
         write_local_runtime_state_stub(&record, &prepared.runtime_plan, supervisor_pid)
     {

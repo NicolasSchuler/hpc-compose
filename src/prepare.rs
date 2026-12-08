@@ -1,6 +1,6 @@
 //! Runtime artifact preparation for container and host backends.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
@@ -68,6 +68,7 @@ fn prepare_container_runtime_plan<B: ContainerPrepareBackend>(
 ) -> Result<PrepareSummary> {
     let mut summary = PrepareSummary::default();
     let mut refreshed_base_images = HashSet::new();
+    let mut local_image_digests: HashMap<PathBuf, Option<String>> = HashMap::new();
 
     for service in &plan.ordered_services {
         let mut result = ServicePrepareResult {
@@ -88,11 +89,15 @@ fn prepare_container_runtime_plan<B: ContainerPrepareBackend>(
                     if !path.exists() {
                         bail!("{}", backend.missing_local_image_error(service, path));
                     }
+                    let artifact_sha256 = local_image_digests
+                        .entry(path.to_path_buf())
+                        .or_insert_with(|| sha256_artifact_file(path))
+                        .clone();
                     result.runtime_image = ArtifactStatus {
                         path: path.to_path_buf(),
                         action: ArtifactAction::Present,
                         note: Some(direct_note.to_string()),
-                        artifact_sha256: sha256_artifact_file(path),
+                        artifact_sha256,
                         registry_digest: None,
                     };
                     true

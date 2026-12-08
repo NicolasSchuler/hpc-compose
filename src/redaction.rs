@@ -7,6 +7,7 @@
 //! all agree on what is hidden.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::OnceLock;
 
 use hpc_compose::context::ValueSource;
@@ -369,6 +370,8 @@ pub(crate) enum RedactKind {
     Account,
     Partition,
     Qos,
+    Reservation,
+    ClusterProfile,
 }
 
 impl RedactKind {
@@ -378,6 +381,8 @@ impl RedactKind {
             Self::Account => "account",
             Self::Partition => "partition",
             Self::Qos => "qos",
+            Self::Reservation => "reservation",
+            Self::ClusterProfile => "cluster_profile",
         }
     }
 }
@@ -410,11 +415,16 @@ pub struct RedactionSummary {
 #[derive(Debug, Default)]
 pub(crate) struct PublishRedactor {
     hostnames: BTreeMap<String, String>,
+    host_counter: usize,
+    used_host_pseudonyms: BTreeSet<String>,
     gpu_uuids: BTreeMap<String, String>,
     mig_counter: usize,
     gpu_counter: usize,
+    used_gpu_pseudonyms: BTreeSet<String>,
     identifiers: BTreeMap<(RedactKind, String), String>,
     identifier_counters: BTreeMap<RedactKind, usize>,
+    used_identifier_pseudonyms: BTreeMap<RedactKind, BTreeSet<String>>,
+    sensitive_path_roots: BTreeSet<String>,
     paths_scrubbed: usize,
     secret_values_scrubbed: usize,
     credential_patterns_scrubbed: usize,
@@ -426,7 +436,50 @@ impl PublishRedactor {
         Self::default()
     }
 
-    /// Deterministically maps a hostname to `node-01`, `node-02`, ...
+    /// Registers an exact host path root (such as `submit_dir`, `cache_dir`,
+    /// `runtime_root`, or `$HOME`) so occurrences under site-specific mount
+    /// prefixes (`/lustre/...`, `/gpfs/...`, `/hkfs/...`, `/work/...`) are
+    /// scrubbed before fallback pattern matching.
+    pub(crate) fn register_sensitive_path_root(&mut self, path: &Path) {
+        if !path.is_absolute() {
+            return;
+        }
+        let raw = path.to_string_lossy();
+        let trimmed = raw.trim_end_matches('/');
+        if trimmed.len() < 4 {
+            return;
+        }
+        if matches!(
+            trimmed,
+            "/tmp"
+                | "/var"
+                | "/var/tmp"
+                | "/usr"
+                | "/opt"
+                | "/etc"
+                | "/bin"
+                | "/sbin"
+                | "/lib"
+                | "/lib64"
+                | "/dev"
+                | "/proc"
+                | "/sys"
+                | "/home"
+                | "/Users"
+                | "/scratch"
+                | "/work"
+                | "/lustre"
+                | "/gpfs"
+                | "/project"
+                | "/projects"
+        ) {
+            return;
+        }
+        self.sensitive_path_roots.insert(trimmed.to_string());
+    }
+
+    /// Deterministically maps a hostname to `node-01`, `node-02`, ... without
+    /// ever mapping two distinct raw hostnames to the same pseudonym.
     pub(crate) fn pseudonymize_hostname(&mut self, raw: &str) -> String {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -435,11 +488,17 @@ impl PublishRedactor {
         if let Some(existing) = self.hostnames.get(trimmed) {
             return existing.clone();
         }
-        if self.hostnames.values().any(|v| v == trimmed) {
-            return trimmed.to_string();
-        }
-        let next = self.hostnames.len() + 1;
-        let pseudonym = format!("node-{next:02}");
+        let pseudonym = loop {
+            self.host_counter += 1;
+            let candidate = format!("node-{:02}", self.host_counter);
+            if candidate != trimmed
+                && !self.used_host_pseudonyms.contains(&candidate)
+                && !self.hostnames.contains_key(&candidate)
+            {
+                break candidate;
+            }
+        };
+        self.used_host_pseudonyms.insert(pseudonym.clone());
         self.hostnames
             .insert(trimmed.to_string(), pseudonym.clone());
         self.rules_applied.insert("hostname_pseudonymization");
@@ -465,7 +524,8 @@ impl PublishRedactor {
     }
 
     /// Deterministically maps a GPU or MIG UUID to `gpu-01` or `mig-01`,
-    /// preserving joins between `gpu.jsonl` and parent/child MIG rows.
+    /// preserving joins between `gpu.jsonl` and parent/child MIG rows without
+    /// colliding distinct raw IDs.
     pub(crate) fn pseudonymize_gpu_uuid(&mut self, raw: &str) -> String {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -474,24 +534,31 @@ impl PublishRedactor {
         if let Some(existing) = self.gpu_uuids.get(trimmed) {
             return existing.clone();
         }
-        if self.gpu_uuids.values().any(|v| v == trimmed) {
-            return trimmed.to_string();
-        }
         let is_mig = trimmed.to_ascii_lowercase().starts_with("mig-");
-        let pseudonym = if is_mig {
-            self.mig_counter += 1;
-            format!("mig-{:02}", self.mig_counter)
-        } else {
-            self.gpu_counter += 1;
-            format!("gpu-{:02}", self.gpu_counter)
+        let pseudonym = loop {
+            let candidate = if is_mig {
+                self.mig_counter += 1;
+                format!("mig-{:02}", self.mig_counter)
+            } else {
+                self.gpu_counter += 1;
+                format!("gpu-{:02}", self.gpu_counter)
+            };
+            if candidate != trimmed
+                && !self.used_gpu_pseudonyms.contains(&candidate)
+                && !self.gpu_uuids.contains_key(&candidate)
+            {
+                break candidate;
+            }
         };
+        self.used_gpu_pseudonyms.insert(pseudonym.clone());
         self.gpu_uuids
             .insert(trimmed.to_string(), pseudonym.clone());
         self.rules_applied.insert("gpu_uuid_pseudonymization");
         pseudonym
     }
 
-    /// Deterministically maps a site identifier (`user`, `account`, `partition`, `qos`).
+    /// Deterministically maps a site identifier (`user`, `account`, `partition`, `qos`,
+    /// `reservation`, `cluster_profile`).
     pub(crate) fn pseudonymize_identifier(&mut self, kind: RedactKind, raw: &str) -> String {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -501,9 +568,19 @@ impl PublishRedactor {
         if let Some(existing) = self.identifiers.get(&key) {
             return existing.clone();
         }
+        let used = self.used_identifier_pseudonyms.entry(kind).or_default();
         let counter = self.identifier_counters.entry(kind).or_insert(0);
-        *counter += 1;
-        let pseudonym = format!("{}-{:02}", kind.key(), *counter);
+        let pseudonym = loop {
+            *counter += 1;
+            let candidate = format!("{}-{:02}", kind.key(), *counter);
+            if candidate != trimmed
+                && !used.contains(&candidate)
+                && !self.identifiers.contains_key(&(kind, candidate.clone()))
+            {
+                used.insert(candidate.clone());
+                break candidate;
+            }
+        };
         self.identifiers.insert(key, pseudonym.clone());
         self.rules_applied
             .insert("site_identifier_pseudonymization");
@@ -517,6 +594,42 @@ impl PublishRedactor {
             self.rules_applied.insert("host_path_scrubbing");
         }
         replacement.to_string()
+    }
+
+    /// Scrubs a command argv slice pairwise so two-token sensitive CLI flags
+    /// (such as `["--ServerApp.token", "<hex>"]` or `["--password", "secret"]`)
+    /// redact their following value token as well as inline `--flag=value` forms.
+    pub(crate) fn scrub_command_argv(
+        &mut self,
+        argv: &[String],
+        known_secrets: &BTreeSet<String>,
+    ) -> Vec<String> {
+        let mut out = Vec::with_capacity(argv.len());
+        let mut redact_next = false;
+        for arg in argv {
+            if redact_next {
+                self.credential_patterns_scrubbed += 1;
+                self.rules_applied.insert("cli_credential_flag_scrubbing");
+                out.push(REDACTED_PLACEHOLDER.to_string());
+                redact_next = false;
+                continue;
+            }
+            if let Some((flag, _val)) = arg.split_once('=')
+                && is_sensitive_cli_flag(flag)
+            {
+                self.credential_patterns_scrubbed += 1;
+                self.rules_applied.insert("cli_credential_flag_scrubbing");
+                out.push(format!("{flag}={REDACTED_PLACEHOLDER}"));
+                continue;
+            }
+            if is_sensitive_cli_flag(arg) {
+                redact_next = true;
+                out.push(arg.clone());
+                continue;
+            }
+            out.push(self.scrub_text(arg, known_secrets).0);
+        }
+        out
     }
 
     /// Scrubs known secret values, credential patterns, `#SBATCH` site
@@ -546,19 +659,28 @@ impl PublishRedactor {
             }
         }
 
-        // 2. #SBATCH site directives (account, partition, qos, mail-user).
+        // 2. #SBATCH site directives (account, partition, qos, reservation, mail-user,
+        //    chdir, output, error, nodelist, exclude, constraint).
         let sbatch_rules = sbatch_directive_regexes();
-        for (kind_opt, re) in sbatch_rules {
+        for (action, re) in sbatch_rules {
             let mut local_hits = 0usize;
             let replaced = re.replace_all(&out, |caps: &regex::Captures<'_>| {
                 local_hits += 1;
                 let prefix = caps.get(1).map_or("", |m| m.as_str());
                 let val = caps.get(2).map_or("", |m| m.as_str());
-                let replacement = match kind_opt {
-                    Some(kind) => self.pseudonymize_identifier(*kind, val),
-                    None => {
+                let replacement = match action {
+                    SbatchDirectiveAction::Pseudonymize(kind) => {
+                        self.pseudonymize_identifier(*kind, val)
+                    }
+                    SbatchDirectiveAction::Nodelist => self.pseudonymize_nodelist(val),
+                    SbatchDirectiveAction::RedactPath => {
+                        self.paths_scrubbed += 1;
+                        self.rules_applied.insert("host_path_scrubbing");
+                        "<redacted-path>".to_string()
+                    }
+                    SbatchDirectiveAction::RedactValue(rule_name) => {
                         self.credential_patterns_scrubbed += 1;
-                        self.rules_applied.insert("sbatch_mail_user_scrubbing");
+                        self.rules_applied.insert(rule_name);
                         REDACTED_PLACEHOLDER.to_string()
                     }
                 };
@@ -570,7 +692,7 @@ impl PublishRedactor {
             }
         }
 
-        // 3. Credential and token patterns.
+        // 3. Credential and token patterns (including CLI flags like `--ServerApp.token <hex>`).
         for (rule_name, re, replacement) in credential_regexes() {
             let count = re.find_iter(&out).count();
             if count > 0 {
@@ -581,28 +703,49 @@ impl PublishRedactor {
             }
         }
 
-        // 4. Sensitive inline env assignments (KEY=VALUE where key matches sensitive pattern).
-        let env_re = sensitive_env_assignment_regex();
-        let env_hits = env_re.find_iter(&out).count();
-        if env_hits > 0 {
-            out = env_re.replace_all(&out, "$1=<redacted>").into_owned();
-            self.credential_patterns_scrubbed += env_hits;
-            self.rules_applied
-                .insert("sensitive_env_assignment_scrubbing");
-            changes += env_hits;
+        // 4. Sensitive inline env assignments (single-quoted, double-quoted, and unquoted
+        //    KEY=VALUE entries matching all `domain::SENSITIVE_NAME_NEEDLES`, case-insensitively).
+        for (re, replacement) in sensitive_env_assignment_regexes() {
+            let env_hits = re.find_iter(&out).count();
+            if env_hits > 0 {
+                out = re.replace_all(&out, *replacement).into_owned();
+                self.credential_patterns_scrubbed += env_hits;
+                self.rules_applied
+                    .insert("sensitive_env_assignment_scrubbing");
+                changes += env_hits;
+            }
         }
 
-        // 5. Absolute user home / cluster scratch path prefixes.
+        // 5a. Known exact absolute path roots registered from submission metadata / $HOME.
+        if !self.sensitive_path_roots.is_empty() {
+            let mut roots: Vec<String> = self.sensitive_path_roots.iter().cloned().collect();
+            roots.sort_by_key(|p| std::cmp::Reverse(p.len()));
+            for root in roots {
+                let (replaced, count) = replace_path_prefix(&out, &root, "<redacted-path>");
+                if count > 0 {
+                    out = replaced;
+                    self.paths_scrubbed += count;
+                    self.rules_applied.insert("host_path_scrubbing");
+                    changes += count;
+                }
+            }
+        }
+
+        // 5b. Fallback anchored absolute user home / cluster scratch path prefixes.
         let path_re = user_path_prefix_regex();
         let path_hits = path_re.find_iter(&out).count();
         if path_hits > 0 {
-            out = path_re.replace_all(&out, "<redacted-path>").into_owned();
+            out = path_re
+                .replace_all(&out, "${1}<redacted-path>")
+                .into_owned();
             self.paths_scrubbed += path_hits;
             self.rules_applied.insert("host_path_scrubbing");
             changes += path_hits;
         }
 
-        // 6. Replace already-registered raw GPU UUIDs, hostnames, and accounts (longest-first).
+        // 6. Single-pass token-boundary replacement of already-registered raw GPU UUIDs,
+        //    hostnames, and site identifiers (longest-first so replacements never chain
+        //    and ordinary words such as `sbatch` or `batch-worker` are never corrupted).
         let mut exact_replacements: Vec<(String, String, &'static str)> = Vec::new();
         for (raw, pseudo) in &self.gpu_uuids {
             if raw.len() >= MIN_SUBSTRING_REDACTION_LEN && raw != pseudo {
@@ -623,13 +766,15 @@ impl PublishRedactor {
                 ));
             }
         }
-        exact_replacements.sort_by_key(|(raw, _, _)| std::cmp::Reverse(raw.len()));
-        for (raw, pseudo, rule) in exact_replacements {
-            let count = out.matches(raw.as_str()).count();
-            if count > 0 {
-                out = out.replace(raw.as_str(), pseudo.as_str());
-                self.rules_applied.insert(rule);
-                changes += count;
+        if !exact_replacements.is_empty() {
+            exact_replacements.sort_by_key(|(raw, _, _)| std::cmp::Reverse(raw.len()));
+            let (replaced, hit_rules) = replace_tokens_single_pass(&out, &exact_replacements);
+            if !hit_rules.is_empty() {
+                out = replaced;
+                changes += hit_rules.len();
+                for rule in hit_rules {
+                    self.rules_applied.insert(rule);
+                }
             }
         }
 
@@ -726,28 +871,208 @@ pub(crate) fn expand_slurm_hostlist(raw: &str) -> Vec<String> {
     expanded
 }
 
-fn sbatch_directive_regexes() -> &'static [(Option<RedactKind>, Regex)] {
-    static RULES: OnceLock<Vec<(Option<RedactKind>, Regex)>> = OnceLock::new();
+/// Returns `true` when a CLI flag name carries a credential/token value in its
+/// attached (`--flag=VAL`) or following argv token (`--flag VAL`).
+pub(crate) fn is_sensitive_cli_flag(flag: &str) -> bool {
+    let Some(stripped) = flag.strip_prefix("--") else {
+        return false;
+    };
+    let lower = stripped.to_ascii_lowercase();
+    let tail = lower.rsplit('.').next().unwrap_or(&lower);
+    matches!(
+        tail,
+        "token"
+            | "password"
+            | "passwd"
+            | "secret"
+            | "api-key"
+            | "api_key"
+            | "access-key"
+            | "access_key"
+            | "auth-token"
+            | "auth_token"
+            | "client-secret"
+            | "client_secret"
+            | "bearer-token"
+            | "bearer_token"
+    )
+}
+
+/// Extracts literal secret values passed via sensitive CLI flags (for example
+/// Jupyter's `["--ServerApp.token", "<hex>"]`) so they can be added to the
+/// bundle's `known_secrets` set and scrubbed from scripts and logs too.
+pub(crate) fn extract_command_secret_values(argv: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut expect_secret = false;
+    for arg in argv {
+        if expect_secret {
+            if arg.len() >= MIN_SUBSTRING_REDACTION_LEN && arg != REDACTED_PLACEHOLDER {
+                out.push(arg.clone());
+            }
+            expect_secret = false;
+            continue;
+        }
+        if let Some((flag, val)) = arg.split_once('=')
+            && is_sensitive_cli_flag(flag)
+        {
+            let trimmed = val.trim_matches(|c| c == '\'' || c == '"');
+            if trimmed.len() >= MIN_SUBSTRING_REDACTION_LEN && trimmed != REDACTED_PLACEHOLDER {
+                out.push(trimmed.to_string());
+            }
+            continue;
+        }
+        if is_sensitive_cli_flag(arg) {
+            expect_secret = true;
+        }
+    }
+    out
+}
+
+fn is_token_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn replace_tokens_single_pass(
+    haystack: &str,
+    replacements: &[(String, String, &'static str)],
+) -> (String, Vec<&'static str>) {
+    let bytes = haystack.as_bytes();
+    let mut out = String::with_capacity(haystack.len());
+    let mut hit_rules = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let prev_ok = i == 0 || !is_token_ident_byte(bytes[i - 1]);
+        let mut matched = false;
+        if prev_ok {
+            let rest = &haystack[i..];
+            for (raw, pseudo, rule) in replacements {
+                if rest.starts_with(raw.as_str()) {
+                    let end = i + raw.len();
+                    let next_ok = end == bytes.len() || !is_token_ident_byte(bytes[end]);
+                    if next_ok {
+                        out.push_str(pseudo);
+                        hit_rules.push(*rule);
+                        i = end;
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !matched {
+            let ch = haystack[i..].chars().next().expect("valid char boundary");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    (out, hit_rules)
+}
+
+fn is_path_start_boundary(prev: Option<u8>) -> bool {
+    match prev {
+        None => true,
+        Some(b) => matches!(
+            b,
+            b' ' | b'\t' | b'\n' | b'\r' | b'\'' | b'"' | b'=' | b':' | b',' | b';' | b'(' | b'['
+        ),
+    }
+}
+
+fn is_path_end_boundary(next: Option<u8>) -> bool {
+    match next {
+        None => true,
+        Some(b) => matches!(
+            b,
+            b'/' | b' '
+                | b'\t'
+                | b'\n'
+                | b'\r'
+                | b'\''
+                | b'"'
+                | b':'
+                | b','
+                | b';'
+                | b')'
+                | b']'
+                | b'}'
+        ),
+    }
+}
+
+fn replace_path_prefix(haystack: &str, root: &str, replacement: &str) -> (String, usize) {
+    let bytes = haystack.as_bytes();
+    let mut out = String::with_capacity(haystack.len());
+    let mut hits = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        let prev = if i == 0 { None } else { Some(bytes[i - 1]) };
+        if is_path_start_boundary(prev) && haystack[i..].starts_with(root) {
+            let end = i + root.len();
+            let next = bytes.get(end).copied();
+            if is_path_end_boundary(next) {
+                out.push_str(replacement);
+                hits += 1;
+                i = end;
+                continue;
+            }
+        }
+        let ch = haystack[i..].chars().next().expect("valid char boundary");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    (out, hits)
+}
+
+#[derive(Clone, Copy)]
+enum SbatchDirectiveAction {
+    Pseudonymize(RedactKind),
+    Nodelist,
+    RedactPath,
+    RedactValue(&'static str),
+}
+
+fn sbatch_directive_regexes() -> &'static [(SbatchDirectiveAction, Regex)] {
+    static RULES: OnceLock<Vec<(SbatchDirectiveAction, Regex)>> = OnceLock::new();
     RULES.get_or_init(|| {
         vec![
             (
-                Some(RedactKind::Account),
+                SbatchDirectiveAction::Pseudonymize(RedactKind::Account),
                 Regex::new(r"(?m)^(#SBATCH\s+(?:--account|-A)(?:=|\s+))(\S+)")
                     .expect("sbatch account regex"),
             ),
             (
-                Some(RedactKind::Partition),
+                SbatchDirectiveAction::Pseudonymize(RedactKind::Partition),
                 Regex::new(r"(?m)^(#SBATCH\s+(?:--partition|-p)(?:=|\s+))(\S+)")
                     .expect("sbatch partition regex"),
             ),
             (
-                Some(RedactKind::Qos),
+                SbatchDirectiveAction::Pseudonymize(RedactKind::Qos),
                 Regex::new(r"(?m)^(#SBATCH\s+--qos(?:=|\s+))(\S+)").expect("sbatch qos regex"),
             ),
             (
-                None,
+                SbatchDirectiveAction::Pseudonymize(RedactKind::Reservation),
+                Regex::new(r"(?m)^(#SBATCH\s+--reservation(?:=|\s+))(\S+)")
+                    .expect("sbatch reservation regex"),
+            ),
+            (
+                SbatchDirectiveAction::RedactValue("sbatch_mail_user_scrubbing"),
                 Regex::new(r"(?m)^(#SBATCH\s+--mail-user(?:=|\s+))(\S+)")
                     .expect("sbatch mail-user regex"),
+            ),
+            (
+                SbatchDirectiveAction::RedactPath,
+                Regex::new(r"(?m)^(#SBATCH\s+(?:--chdir|-D|--output|-o|--error|-e)(?:=|\s+))(\S+)")
+                    .expect("sbatch path directive regex"),
+            ),
+            (
+                SbatchDirectiveAction::Nodelist,
+                Regex::new(r"(?m)^(#SBATCH\s+(?:--nodelist|-w|--exclude|-x)(?:=|\s+))(\S+)")
+                    .expect("sbatch nodelist directive regex"),
+            ),
+            (
+                SbatchDirectiveAction::RedactValue("sbatch_constraint_scrubbing"),
+                Regex::new(r"(?m)^(#SBATCH\s+(?:--constraint|-C)(?:=|\s+))(\S+)")
+                    .expect("sbatch constraint directive regex"),
             ),
         ]
     })
@@ -783,17 +1108,61 @@ fn credential_regexes() -> &'static [(&'static str, Regex, &'static str)] {
                 Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}").expect("bearer regex"),
                 "Bearer <redacted>",
             ),
+            (
+                "cli_credential_flag_scrubbing",
+                Regex::new(
+                    r#"(?i)('?--(?:[A-Za-z0-9_.-]*\.)?(?:token|password|passwd|secret|api[-_]?key|access[-_]?key|auth[-_]?token|client[-_]?secret))(=)([^'"\s]+)"#,
+                )
+                .expect("cli eq credential regex"),
+                "$1$2<redacted>",
+            ),
+            (
+                "cli_credential_flag_scrubbing",
+                Regex::new(
+                    r#"(?i)('--(?:[A-Za-z0-9_.-]*\.)?(?:token|password|passwd|secret|api[-_]?key|access[-_]?key|auth[-_]?token|client[-_]?secret)'\s+)'[^']*'"#,
+                )
+                .expect("cli single-quoted pair credential regex"),
+                "$1'<redacted>'",
+            ),
+            (
+                "cli_credential_flag_scrubbing",
+                Regex::new(
+                    r#"(?i)(--(?:[A-Za-z0-9_.-]*\.)?(?:token|password|passwd|secret|api[-_]?key|access[-_]?key|auth[-_]?token|client[-_]?secret)\s+)('[^']*'|"[^"]*"|[^\s"'`]+)"#,
+                )
+                .expect("cli space pair credential regex"),
+                "$1<redacted>",
+            ),
         ]
     })
 }
 
-fn sensitive_env_assignment_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r#"(?m)\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|CREDENTIAL)[A-Za-z0-9_]*)=([^\s"'`]+|'[^']*'|"[^"]*")"#,
-        )
-        .expect("sensitive env assignment regex")
+fn sensitive_env_assignment_regexes() -> &'static [(Regex, &'static str)] {
+    static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    RULES.get_or_init(|| {
+        const NEEDLES: &str = "SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL|AUTH|COOKIE|SESSION|BEARER";
+        vec![
+            (
+                Regex::new(&format!(
+                    r#"(?i)'([A-Za-z0-9_]*(?:{NEEDLES})[A-Za-z0-9_]*)=([^']*)'"#
+                ))
+                .expect("single-quoted sensitive env regex"),
+                "'$1=<redacted>'",
+            ),
+            (
+                Regex::new(&format!(
+                    r#"(?i)"([A-Za-z0-9_]*(?:{NEEDLES})[A-Za-z0-9_]*)=([^"]*)""#
+                ))
+                .expect("double-quoted sensitive env regex"),
+                "\"$1=<redacted>\"",
+            ),
+            (
+                Regex::new(&format!(
+                    r#"(?mi)\b([A-Za-z0-9_]*(?:{NEEDLES})[A-Za-z0-9_]*)=('[^']*'|"[^"]*"|[^\s"'`]+)"#
+                ))
+                .expect("unquoted sensitive env regex"),
+                "$1=<redacted>",
+            ),
+        ]
     })
 }
 
@@ -801,7 +1170,7 @@ fn user_path_prefix_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?:/home/[^/\s'\x22:,;]+|/Users/[^/\s'\x22:,;]+|/pfs/work\d+/workspace/scratch/[^/\s'\x22:,;]+|/scratch/[^/\s'\x22:,;]+)",
+            r#"(^|[\s'"=:,;(])(?:/pfs/work\d+/workspace/scratch/[^/\s'"`:,;)]+|/hkfs/(?:home|work)/(?:workspace/scratch/[^/\s'"`:,;)]+|projects?/[^/\s'"`:,;)]+/[^/\s'"`:,;)]+|[^/\s'"`:,;)]+)|/(?:home|Users|scratch|lustre|gpfs|work|projects?)(?:/(?:workspace/scratch|projects?|users?|work|home))?/[^/\s'"`:,;)]+)"#,
         )
         .expect("user path prefix regex")
     })
@@ -1005,5 +1374,55 @@ mod tests {
         let summary_json = serde_json::to_string(&summary).expect("serialize summary");
         assert!(!summary_json.contains("hkn0101"));
         assert!(!summary_json.contains("hk-project-secret"));
+    }
+
+    #[test]
+    fn publish_redactor_scrubs_cli_tokens_quoted_secrets_hpc_paths_and_avoids_subword_or_collision_corruption()
+     {
+        let mut r = PublishRedactor::new();
+        r.pseudonymize_identifier(RedactKind::User, "batch");
+        // First real node is literally named "node-01", second is "hkn02".
+        let p_first = r.pseudonymize_hostname("node-01");
+        let p_second = r.pseudonymize_hostname("hkn02");
+        assert_ne!(p_first, p_second, "pseudonyms must never collide");
+        assert_ne!(
+            p_first, "node-01",
+            "pseudonym must not collide with raw hostname"
+        );
+
+        let raw = concat!(
+            "#SBATCH --reservation=maint-res-42\n",
+            "#SBATCH --chdir=/lustre/project/ab1234/run\n",
+            "#SBATCH --nodelist=hkn02\n",
+            "jupyter lab --ServerApp.token=super-jupyter-tok --password 'my secret pass'\n",
+            "export SESSION_COOKIE=cookie-val-999\n",
+            "export MINIO_ACCESS_KEY=minio-key-888\n",
+            "db_password=\"pass with spaces\"\n",
+            "echo sbatch batch-worker batch /hkfs/work/workspace/scratch/u1234/data\n",
+        );
+        let (scrubbed, hits) = r.scrub_text(raw, &BTreeSet::new());
+        assert!(hits > 0);
+        for forbidden in [
+            "maint-res-42",
+            "ab1234",
+            "hkn02",
+            "super-jupyter-tok",
+            "my secret pass",
+            "cookie-val-999",
+            "minio-key-888",
+            "pass with spaces",
+            "u1234",
+        ] {
+            assert!(
+                !scrubbed.contains(forbidden),
+                "leaked '{forbidden}' in:\n{scrubbed}"
+            );
+        }
+        // Single-pass token boundary replacement must preserve `sbatch` and `batch-worker`
+        // while still pseudonymizing standalone `batch`.
+        assert!(
+            scrubbed.contains("echo sbatch batch-worker user-01 "),
+            "{scrubbed}"
+        );
     }
 }

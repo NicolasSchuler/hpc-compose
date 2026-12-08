@@ -328,14 +328,23 @@
       "overrides": [
         {
           "flags": [
-            "--diff",
-            "--check"
+            "--diff"
           ],
           "authorization_tier": "automatic-read-only",
           "remove_effects": [
             "local-write"
           ],
           "description": "Compares live probed capabilities against a checked-in cluster profile without writing."
+        },
+        {
+          "flags": [
+            "--check"
+          ],
+          "authorization_tier": "automatic-read-only",
+          "remove_effects": [
+            "local-write"
+          ],
+          "description": "Compares live probed capabilities against a checked-in cluster profile without writing and exits non-zero on drift."
         },
         {
           "flags": [
@@ -536,13 +545,21 @@
       "overrides": [
         {
           "flags": [
-            "--remote",
+            "--remote"
+          ],
+          "add_effects": [
+            "network-or-ssh"
+          ],
+          "description": "Queries tracked jobs on the remote cluster over SSH."
+        },
+        {
+          "flags": [
             "--all-profiles"
           ],
           "add_effects": [
             "network-or-ssh"
           ],
-          "description": "Queries tracked jobs on remote cluster profile(s) over SSH."
+          "description": "Queries tracked jobs across all configured remote cluster profiles over SSH."
         }
       ]
     },

@@ -76,6 +76,15 @@ pub struct MpiInstallationProfile {
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub pmi_library: Option<String>,
+    /// Marks a human-maintained (for example module-only) MPI installation that
+    /// live probing cannot auto-discover. Manual entries are preserved during
+    /// `doctor cluster-report` refreshes and skipped during capability drift checks.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub manual: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Per-partition capability snapshot.

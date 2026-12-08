@@ -400,15 +400,39 @@ fn render_gpu_metrics_collectors(out: &mut String) {
     out.push_str("  script_path=$(write_gpu_sample_node_script)\n");
     out.push_str("  local tick_budget\n");
     out.push_str("  tick_budget=$(metrics_tick_timeout_seconds)\n");
+    out.push_str("  local srun_budget=$(( tick_budget + 2 ))\n");
     out.push_str("  local srun_rc=0\n");
-    out.push_str("  run_with_metrics_timeout srun --nodes=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks-per-node=1 --exact --overlap bash \"$script_path\" \"$sampled_at\" \"$sample_root\" \"$tick_budget\" >/dev/null 2>&1 || srun_rc=$?\n");
+    out.push_str("  run_with_budget_seconds \"$srun_budget\" srun --nodes=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks-per-node=1 --exact --overlap bash \"$script_path\" \"$sampled_at\" \"$sample_root\" \"$tick_budget\" >/dev/null 2>&1 || srun_rc=$?\n");
+    out.push_str("  local shopt_state\n");
+    out.push_str("  shopt_state=$(shopt -p nullglob || true)\n");
+    out.push_str("  shopt -s nullglob\n");
+    out.push_str("  local gpu_files=(\"$sample_root\"/*/gpu.jsonl)\n");
+    out.push_str("  local proc_files=(\"$sample_root\"/*/gpu_processes.jsonl)\n");
+    out.push_str("  local status_files=(\"$sample_root\"/*/status.txt)\n");
+    out.push_str("  eval \"$shopt_state\"\n");
     out.push_str("  if (( srun_rc != 0 )); then\n");
-    // srun fanout failure or timeout does not mean the collector is dead: the
-    // batch node can still sample its own GPUs. Degrade to the single-node path
-    // and record the degradation (warn-once) instead of marking it unavailable.
+    // srun fanout failure or timeout does not mean the collector is dead: if
+    // healthy nodes already wrote per-node samples before a slow node timed out,
+    // keep those partial samples and mark the tick degraded. Otherwise fall back
+    // to sampling the batch node directly.
     out.push_str("    local degrade_reason=\"multi-node GPU fanout failed through srun\"\n");
     out.push_str("    if (( srun_rc == 124 || srun_rc == 137 )); then\n");
     out.push_str("      degrade_reason=\"sampler_timeout\"\n");
+    out.push_str("    fi\n");
+    out.push_str("    if (( ${#gpu_files[@]} > 0 )); then\n");
+    out.push_str("      local partial_observed=${#gpu_files[@]}\n");
+    out.push_str("      local partial_reason=\"GPU fanout partial (${partial_observed}/${GPU_COVERAGE_EXPECTED_NODES} nodes, ${degrade_reason})\"\n");
+    out.push_str("      metrics_warning_once gpu \"$partial_reason\"\n");
+    out.push_str("      cat \"${gpu_files[@]}\" >> \"$GPU_METRICS_FILE\"\n");
+    out.push_str("      if (( ${#proc_files[@]} > 0 )); then cat \"${proc_files[@]}\" >> \"$GPU_PROCESSES_FILE\"; fi\n");
+    out.push_str("      GPU_COLLECTOR_NOTE=\"$partial_reason\"\n");
+    out.push_str(
+        "      record_gpu_coverage_tick allocation \"$partial_observed\" 1 \"$partial_reason\"\n",
+    );
+    out.push_str("      mark_gpu_collector_success \"$sampled_at\"\n");
+    out.push_str("      return 0\n");
+    out.push_str("    fi\n");
+    out.push_str("    if (( srun_rc == 124 || srun_rc == 137 )); then\n");
     out.push_str("      metrics_warning_once gpu \"multi-node GPU fanout timed out (sampler_timeout); sampling the batch node only\"\n");
     out.push_str("    else\n");
     out.push_str("      metrics_warning_once gpu \"multi-node GPU fanout failed through srun; sampling the batch node only\"\n");
@@ -426,13 +450,6 @@ fn render_gpu_metrics_collectors(out: &mut String) {
     out.push_str("    fi\n");
     out.push_str("    return \"$fallback_status\"\n");
     out.push_str("  fi\n");
-    out.push_str("  local shopt_state\n");
-    out.push_str("  shopt_state=$(shopt -p nullglob || true)\n");
-    out.push_str("  shopt -s nullglob\n");
-    out.push_str("  local gpu_files=(\"$sample_root\"/*/gpu.jsonl)\n");
-    out.push_str("  local proc_files=(\"$sample_root\"/*/gpu_processes.jsonl)\n");
-    out.push_str("  local status_files=(\"$sample_root\"/*/status.txt)\n");
-    out.push_str("  eval \"$shopt_state\"\n");
     out.push_str("  if (( ${#gpu_files[@]} == 0 )); then\n");
     out.push_str("    local no_sample_reason=\"no GPU telemetry tool produced GPU samples on allocation nodes\"\n");
     out.push_str("    if (( ${#status_files[@]} > 0 )); then no_sample_reason=\"$(paste -sd '; ' \"${status_files[@]}\" 2>/dev/null || true)\"; fi\n");
@@ -673,14 +690,35 @@ fn render_metrics_diagnostics_collectors(out: &mut String) {
     out.push_str("if [[ -z \"$node\" ]]; then node=$(hostname); fi\n");
     out.push_str("dir=\"$root/nodes/$node\"\n");
     out.push_str("mkdir -p \"$dir\"\n");
+    out.push_str("diag_run() {\n");
+    out.push_str("  local budget=5\n");
+    out.push_str("  if command -v timeout >/dev/null 2>&1; then\n");
+    out.push_str("    timeout \"$budget\" \"$@\"\n");
+    out.push_str("    return $?\n");
+    out.push_str("  fi\n");
+    out.push_str("  \"$@\" &\n");
+    out.push_str("  local child_pid=$!\n");
+    out.push_str("  local deadline=$(( $(date +%s) + budget ))\n");
+    out.push_str("  while kill -0 \"$child_pid\" 2>/dev/null; do\n");
+    out.push_str("    if (( $(date +%s) >= deadline )); then\n");
+    out.push_str("      kill -TERM \"$child_pid\" 2>/dev/null || true\n");
+    out.push_str("      sleep 0.2 2>/dev/null || sleep 1\n");
+    out.push_str("      kill -KILL \"$child_pid\" 2>/dev/null || true\n");
+    out.push_str("      wait \"$child_pid\" 2>/dev/null || true\n");
+    out.push_str("      return 124\n");
+    out.push_str("    fi\n");
+    out.push_str("    sleep 0.1 2>/dev/null || sleep 1\n");
+    out.push_str("  done\n");
+    out.push_str("  wait \"$child_pid\"\n");
+    out.push_str("}\n");
     out.push_str("env | sort | grep -E '^(NCCL|UCX|FI|CUDA|ROCR|HIP|OMPI|PMI|PMIX|I_MPI)_' > \"$dir/env.txt\" 2>/dev/null || true\n");
-    out.push_str("if command -v nvidia-smi >/dev/null 2>&1; then nvidia-smi topo -m > \"$dir/nvidia-smi-topo.txt\" 2>&1 || true; nvidia-smi -q > \"$dir/nvidia-smi-q.txt\" 2>&1 || true; fi\n");
-    out.push_str("if command -v amd-smi >/dev/null 2>&1; then amd-smi topology > \"$dir/amd-smi-topology.txt\" 2>&1 || true; amd-smi static > \"$dir/amd-smi-static.txt\" 2>&1 || true; fi\n");
-    out.push_str("if command -v rocm-smi >/dev/null 2>&1; then rocm-smi --showtopo > \"$dir/rocm-smi-topo.txt\" 2>&1 || true; rocm-smi --showallinfo > \"$dir/rocm-smi-all.txt\" 2>&1 || true; fi\n");
-    out.push_str("if command -v ibstat >/dev/null 2>&1; then ibstat > \"$dir/ibstat.txt\" 2>&1 || true; fi\n");
-    out.push_str("if command -v ibv_devinfo >/dev/null 2>&1; then ibv_devinfo > \"$dir/ibv_devinfo.txt\" 2>&1 || true; fi\n");
-    out.push_str("if command -v ucx_info >/dev/null 2>&1; then ucx_info -v > \"$dir/ucx_info.txt\" 2>&1 || true; fi\n");
-    out.push_str("if command -v fi_info >/dev/null 2>&1; then fi_info > \"$dir/fi_info.txt\" 2>&1 || true; fi\n");
+    out.push_str("if command -v nvidia-smi >/dev/null 2>&1; then diag_run nvidia-smi topo -m > \"$dir/nvidia-smi-topo.txt\" 2>&1 || true; diag_run nvidia-smi -q > \"$dir/nvidia-smi-q.txt\" 2>&1 || true; fi\n");
+    out.push_str("if command -v amd-smi >/dev/null 2>&1; then diag_run amd-smi topology > \"$dir/amd-smi-topology.txt\" 2>&1 || true; diag_run amd-smi static > \"$dir/amd-smi-static.txt\" 2>&1 || true; fi\n");
+    out.push_str("if command -v rocm-smi >/dev/null 2>&1; then diag_run rocm-smi --showtopo > \"$dir/rocm-smi-topo.txt\" 2>&1 || true; diag_run rocm-smi --showallinfo > \"$dir/rocm-smi-all.txt\" 2>&1 || true; fi\n");
+    out.push_str("if command -v ibstat >/dev/null 2>&1; then diag_run ibstat > \"$dir/ibstat.txt\" 2>&1 || true; fi\n");
+    out.push_str("if command -v ibv_devinfo >/dev/null 2>&1; then diag_run ibv_devinfo > \"$dir/ibv_devinfo.txt\" 2>&1 || true; fi\n");
+    out.push_str("if command -v ucx_info >/dev/null 2>&1; then diag_run ucx_info -v > \"$dir/ucx_info.txt\" 2>&1 || true; fi\n");
+    out.push_str("if command -v fi_info >/dev/null 2>&1; then diag_run fi_info > \"$dir/fi_info.txt\" 2>&1 || true; fi\n");
     out.push_str("HPC_COMPOSE_DIAGNOSTICS_NODE\n");
     out.push_str("  chmod +x \"$script_path\"\n");
     out.push_str("  printf '%s' \"$script_path\"\n");
@@ -690,11 +728,12 @@ fn render_metrics_diagnostics_collectors(out: &mut String) {
     out.push_str("  mkdir -p \"$METRICS_DIAGNOSTICS_DIR\"\n");
     out.push_str("  local script_path\n");
     out.push_str("  script_path=$(write_metrics_diagnostics_node_script)\n");
+    out.push_str("  local diag_budget=15\n");
     out.push_str("  if [[ \"${BACKEND:-slurm}\" == \"slurm\" && \"${HPC_COMPOSE_NODE_COUNT:-1}\" -gt 1 ]]; then\n");
-    out.push_str("    srun --nodes=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks-per-node=1 --exact --overlap bash \"$script_path\" \"$METRICS_DIAGNOSTICS_DIR\" >/dev/null 2>&1 || true\n");
+    out.push_str("    run_with_budget_seconds \"$diag_budget\" srun --nodes=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks-per-node=1 --exact --overlap bash \"$script_path\" \"$METRICS_DIAGNOSTICS_DIR\" >/dev/null 2>&1 || true\n");
     out.push_str("  else\n");
     out.push_str(
-        "    bash \"$script_path\" \"$METRICS_DIAGNOSTICS_DIR\" >/dev/null 2>&1 || true\n",
+        "    run_with_budget_seconds \"$diag_budget\" bash \"$script_path\" \"$METRICS_DIAGNOSTICS_DIR\" >/dev/null 2>&1 || true\n",
     );
     out.push_str("  fi\n");
     out.push_str("}\n\n");
@@ -893,14 +932,34 @@ fn metrics_timeout_helpers_body() -> &'static str {
   fi
   printf '%s' "$budget"
 }
+run_with_budget_seconds() {
+  local budget=$1
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$budget" "$@"
+    return $?
+  fi
+  "$@" &
+  local child_pid=$!
+  local deadline=$(( $(date +%s) + budget ))
+  while kill -0 "$child_pid" 2>/dev/null; do
+    if (( $(date +%s) >= deadline )); then
+      kill -TERM "$child_pid" 2>/dev/null || true
+      sleep 0.2 2>/dev/null || sleep 1
+      kill -KILL "$child_pid" 2>/dev/null || true
+      wait "$child_pid" 2>/dev/null || true
+      return 124
+    fi
+    sleep 0.1 2>/dev/null || sleep 1
+  done
+  local child_rc=0
+  wait "$child_pid" || child_rc=$?
+  return "$child_rc"
+}
 run_with_metrics_timeout() {
   local budget
   budget=$(metrics_tick_timeout_seconds)
-  if command -v timeout >/dev/null 2>&1; then
-    timeout "$budget" "$@"
-  else
-    "$@"
-  fi
+  run_with_budget_seconds "$budget" "$@"
 }
 "##
 }
@@ -989,6 +1048,18 @@ collect_node_gpu_metrics_nvidia() {
   local output=""
   local cmd_rc=0
   output=$(run_with_metrics_timeout nvidia-smi --query-gpu=index,uuid,name,utilization.gpu,utilization.memory,memory.used,memory.total,temperature.gpu,power.draw,power.limit,mig.mode.current --format=csv,noheader,nounits 2>&1) || cmd_rc=$?
+  if (( cmd_rc != 0 && cmd_rc != 124 && cmd_rc != 137 )); then
+    # Drivers older than R450 reject `mig.mode.current`; fall back to the 10-column query.
+    local legacy_output=""
+    local legacy_rc=0
+    legacy_output=$(run_with_metrics_timeout nvidia-smi --query-gpu=index,uuid,name,utilization.gpu,utilization.memory,memory.used,memory.total,temperature.gpu,power.draw,power.limit --format=csv,noheader,nounits 2>&1) || legacy_rc=$?
+    if (( legacy_rc == 0 )); then
+      output="$legacy_output"
+      cmd_rc=0
+    elif (( legacy_rc == 124 || legacy_rc == 137 )); then
+      cmd_rc="$legacy_rc"
+    fi
+  fi
   if (( cmd_rc != 0 )); then
     if (( cmd_rc == 124 || cmd_rc == 137 )); then
       printf 'sampler_timeout\n' > "$status_file"
@@ -1079,7 +1150,7 @@ collect_node_gpu_metrics_amd_smi() {
   local static_raw=""
   static_raw=$(run_with_metrics_timeout amd-smi static --json 2>/dev/null) || static_raw=""
   local parsed_rows=""
-  parsed_rows=$(printf '%s' "$metric_raw" | HPC_AMDSMI_STATIC="$static_raw" python3 -c '
+  parsed_rows=$(printf '%s' "$metric_raw" | HPC_SAMPLED_AT="$sampled_at" HPC_NODE="$node" HPC_AMDSMI_STATIC="$static_raw" python3 -c '
 import json, os, sys
 def num_val(x):
     if isinstance(x, dict):
@@ -1101,14 +1172,17 @@ def num_val(x):
     return None, ""
 def to_mib(x):
     v, u = num_val(x)
-    if v is None: return ""
+    if v is None: return None
     if u in ("GB", "GIB"): return str(int(round(v * 1024)))
     if u == "B": return str(int(v // (1024 * 1024)))
     return str(int(round(v)))
 def fmt_num(x):
     v, _ = num_val(x)
-    if v is None: return ""
+    if v is None: return None
     return str(int(v)) if float(v).is_integer() else f"{v:.2f}"
+def opt_str(x):
+    s = str(x).strip() if x is not None else ""
+    return s if s else None
 def extract_list(raw):
     if not raw or not raw.strip(): return []
     try:
@@ -1120,52 +1194,52 @@ def extract_list(raw):
         for k in ("gpu_data", "gpus"):
             if isinstance(d.get(k), list): return d[k]
     return []
+sampled_at = os.environ.get("HPC_SAMPLED_AT", "")
+node = opt_str(os.environ.get("HPC_NODE", ""))
 static_by_idx = {}
 for item in extract_list(os.environ.get("HPC_AMDSMI_STATIC", "")):
     if isinstance(item, dict) and item.get("gpu") is not None:
         static_by_idx[str(item.get("gpu"))] = item
 for item in extract_list(sys.stdin.read()):
     if not isinstance(item, dict): continue
-    idx = str(item.get("gpu", ""))
-    st = static_by_idx.get(idx, {})
+    idx = opt_str(item.get("gpu", ""))
+    st = static_by_idx.get(idx or "", {})
     asic = st.get("asic") if isinstance(st.get("asic"), dict) else {}
-    uuid = str(item.get("uuid") or st.get("uuid") or (f"amd-gpu-{idx}" if idx else "")).strip()
-    name = str(asic.get("market_name") or asic.get("name") or item.get("market_name") or "AMD GPU").strip()
+    uuid = opt_str(item.get("uuid") or st.get("uuid") or (f"amd-gpu-{idx}" if idx else ""))
+    if not idx and not uuid: continue
+    name = opt_str(asic.get("market_name") or asic.get("name") or item.get("market_name") or "AMD GPU")
     usage = item.get("usage") if isinstance(item.get("usage"), dict) else {}
     mem = item.get("mem_usage") if isinstance(item.get("mem_usage"), dict) else {}
     vram_st = st.get("vram") if isinstance(st.get("vram"), dict) else {}
     temp = item.get("temperature") if isinstance(item.get("temperature"), dict) else {}
     pwr = item.get("power") if isinstance(item.get("power"), dict) else {}
-    util_gpu = fmt_num(usage.get("gfx_activity"))
-    util_mem = fmt_num(usage.get("umc_activity"))
-    mem_used = to_mib(mem.get("used_vram"))
-    mem_total = to_mib(mem.get("total_vram") or vram_st.get("size"))
-    temperature = fmt_num(temp.get("edge") or temp.get("hotspot") or temp.get("junction"))
-    power_draw = fmt_num(pwr.get("average_socket_power") or pwr.get("socket_power"))
-    power_limit = fmt_num(pwr.get("power_limit") or pwr.get("max_socket_power"))
-    print("\t".join([x.replace("\t", " ") for x in [idx, uuid, name, util_gpu, util_mem, mem_used, mem_total, temperature, power_draw, power_limit]]))
+    row = {
+        "sampled_at": sampled_at,
+        "node": node,
+        "rank": None,
+        "local_rank": None,
+        "service": None,
+        "collector": "amd-smi",
+        "vendor": "amd",
+        "device_kind": "physical",
+        "index": idx,
+        "uuid": uuid,
+        "name": name,
+        "utilization_gpu": fmt_num(usage.get("gfx_activity")),
+        "utilization_memory": fmt_num(usage.get("umc_activity")),
+        "memory_used_mib": to_mib(mem.get("used_vram")),
+        "memory_total_mib": to_mib(mem.get("total_vram") or vram_st.get("size")),
+        "temperature_c": fmt_num(temp.get("edge") or temp.get("hotspot") or temp.get("junction")),
+        "power_draw_w": fmt_num(pwr.get("average_socket_power") or pwr.get("socket_power")),
+        "power_limit_w": fmt_num(pwr.get("power_limit") or pwr.get("max_socket_power")),
+    }
+    print(json.dumps(row, separators=(",", ":")))
 ' 2>/dev/null) || parsed_rows=""
   if [[ -z "$parsed_rows" ]]; then
     printf 'amd-smi returned no parseable GPU metrics on %s\n' "$node" > "$status_file"
     return 1
   fi
-  local index uuid name util_gpu util_mem mem_used mem_total temperature power_draw power_limit
-  while IFS=$'\t' read -r index uuid name util_gpu util_mem mem_used mem_total temperature power_draw power_limit; do
-    [[ -z "$index" && -z "$uuid" ]] && continue
-    printf '{"sampled_at":"%s","node":%s,"rank":null,"local_rank":null,"service":null,"collector":"amd-smi","vendor":"amd","device_kind":"physical","index":%s,"uuid":%s,"name":%s,"utilization_gpu":%s,"utilization_memory":%s,"memory_used_mib":%s,"memory_total_mib":%s,"temperature_c":%s,"power_draw_w":%s,"power_limit_w":%s}\n' \
-      "$(json_escape "$sampled_at")" \
-      "$(json_string_or_null "$node")" \
-      "$(json_string_or_null "$index")" \
-      "$(json_string_or_null "$uuid")" \
-      "$(json_string_or_null "$name")" \
-      "$(json_string_or_null "$util_gpu")" \
-      "$(json_string_or_null "$util_mem")" \
-      "$(json_string_or_null "$mem_used")" \
-      "$(json_string_or_null "$mem_total")" \
-      "$(json_string_or_null "$temperature")" \
-      "$(json_string_or_null "$power_draw")" \
-      "$(json_string_or_null "$power_limit")" >> "$gpu_out"
-  done <<< "$parsed_rows"
+  printf '%s\n' "$parsed_rows" >> "$gpu_out"
   local proc_raw=""
   if proc_raw=$(run_with_metrics_timeout amd-smi process --json 2>/dev/null); then
     local proc_rows=""
@@ -1196,10 +1270,10 @@ for gpu in items:
             used_mib = str(int(v // (1024 * 1024))) if u == "B" else str(int(round(v)))
         elif isinstance(vram, (int, float)):
             used_mib = str(int(vram // (1024 * 1024))) if vram > 1048576 else str(int(round(vram)))
-        print("\t".join([gpu_uuid.replace("\t", " "), pid, pname.replace("\t", " "), used_mib]))
+        print("\x1f".join([gpu_uuid.replace("\x1f", " "), pid, pname.replace("\x1f", " "), used_mib]))
 ' 2>/dev/null) || proc_rows=""
     local gpu_uuid pid process_name used_memory
-    while IFS=$'\t' read -r gpu_uuid pid process_name used_memory; do
+    while IFS=$'\x1f' read -r gpu_uuid pid process_name used_memory; do
       [[ -z "$pid" ]] && continue
       emit_gpu_process_row_with_proc "$sampled_at" "$node" "amd-smi" "$gpu_uuid" "$pid" "$process_name" "$used_memory" "$proc_out"
     done <<< "$proc_rows"
@@ -1228,30 +1302,35 @@ collect_node_gpu_metrics_rocm_smi() {
     return 1
   fi
   local parsed_rows=""
-  parsed_rows=$(printf '%s' "$metric_raw" | python3 -c '
-import json, re, sys
+  parsed_rows=$(printf '%s' "$metric_raw" | HPC_SAMPLED_AT="$sampled_at" HPC_NODE="$node" python3 -c '
+import json, os, re, sys
 def ci_get(d, *candidates):
     low = {k.lower(): v for k, v in d.items()}
     for c in candidates:
         if c.lower() in low and str(low[c.lower()]).strip():
             return str(low[c.lower()]).strip()
-    return ""
+    return None
 def first_matching(d, substr):
     for k, v in d.items():
         if substr in k.lower() and str(v).strip():
             return str(v).strip()
-    return ""
+    return None
 def bytes_to_mib(raw):
-    if not raw: return ""
+    if not raw: return None
     try:
         return str(int(float(raw)) // (1024 * 1024))
     except Exception:
-        return ""
+        return None
+def opt_str(x):
+    s = str(x).strip() if x is not None else ""
+    return s if s else None
 try:
     data = json.loads(sys.stdin.read())
 except Exception:
     sys.exit(0)
 if not isinstance(data, dict): sys.exit(0)
+sampled_at = os.environ.get("HPC_SAMPLED_AT", "")
+node = opt_str(os.environ.get("HPC_NODE", ""))
 for key in sorted(data.keys()):
     if not key.lower().startswith("card"): continue
     card = data.get(key)
@@ -1259,37 +1338,35 @@ for key in sorted(data.keys()):
     m = re.search(r"(\d+)$", key)
     idx = m.group(1) if m else key
     uuid = ci_get(card, "Unique ID") or key
+    if not idx and not uuid: continue
     name = ci_get(card, "Card Series", "Card Model", "Product Name", "Device Name") or "AMD GPU"
-    util_gpu = ci_get(card, "GPU use (%)")
-    util_mem = ci_get(card, "GPU Memory Allocated (VRAM%)", "GPU memory use (%)")
-    mem_used = bytes_to_mib(ci_get(card, "VRAM Total Used Memory (B)"))
-    mem_total = bytes_to_mib(ci_get(card, "VRAM Total Memory (B)"))
-    temperature = ci_get(card, "Temperature (Sensor edge) (C)", "Temperature (Sensor junction) (C)") or first_matching(card, "temperature")
-    power_draw = ci_get(card, "Current Socket Graphics Package Power (W)", "Average Graphics Package Power (W)") or first_matching(card, "package power (w)")
-    power_limit = ci_get(card, "Max Graphics Package Power (W)")
-    print("\t".join([x.replace("\t", " ") for x in [idx, uuid, name, util_gpu, util_mem, mem_used, mem_total, temperature, power_draw, power_limit]]))
+    row = {
+        "sampled_at": sampled_at,
+        "node": node,
+        "rank": None,
+        "local_rank": None,
+        "service": None,
+        "collector": "rocm-smi",
+        "vendor": "amd",
+        "device_kind": "physical",
+        "index": idx,
+        "uuid": uuid,
+        "name": name,
+        "utilization_gpu": ci_get(card, "GPU use (%)"),
+        "utilization_memory": ci_get(card, "GPU Memory Allocated (VRAM%)", "GPU memory use (%)"),
+        "memory_used_mib": bytes_to_mib(ci_get(card, "VRAM Total Used Memory (B)")),
+        "memory_total_mib": bytes_to_mib(ci_get(card, "VRAM Total Memory (B)")),
+        "temperature_c": ci_get(card, "Temperature (Sensor edge) (C)", "Temperature (Sensor junction) (C)") or first_matching(card, "temperature"),
+        "power_draw_w": ci_get(card, "Current Socket Graphics Package Power (W)", "Average Graphics Package Power (W)") or first_matching(card, "package power (w)"),
+        "power_limit_w": ci_get(card, "Max Graphics Package Power (W)"),
+    }
+    print(json.dumps(row, separators=(",", ":")))
 ' 2>/dev/null) || parsed_rows=""
   if [[ -z "$parsed_rows" ]]; then
     printf 'rocm-smi returned no parseable GPU metrics on %s\n' "$node" > "$status_file"
     return 1
   fi
-  local index uuid name util_gpu util_mem mem_used mem_total temperature power_draw power_limit
-  while IFS=$'\t' read -r index uuid name util_gpu util_mem mem_used mem_total temperature power_draw power_limit; do
-    [[ -z "$index" && -z "$uuid" ]] && continue
-    printf '{"sampled_at":"%s","node":%s,"rank":null,"local_rank":null,"service":null,"collector":"rocm-smi","vendor":"amd","device_kind":"physical","index":%s,"uuid":%s,"name":%s,"utilization_gpu":%s,"utilization_memory":%s,"memory_used_mib":%s,"memory_total_mib":%s,"temperature_c":%s,"power_draw_w":%s,"power_limit_w":%s}\n' \
-      "$(json_escape "$sampled_at")" \
-      "$(json_string_or_null "$node")" \
-      "$(json_string_or_null "$index")" \
-      "$(json_string_or_null "$uuid")" \
-      "$(json_string_or_null "$name")" \
-      "$(json_string_or_null "$util_gpu")" \
-      "$(json_string_or_null "$util_mem")" \
-      "$(json_string_or_null "$mem_used")" \
-      "$(json_string_or_null "$mem_total")" \
-      "$(json_string_or_null "$temperature")" \
-      "$(json_string_or_null "$power_draw")" \
-      "$(json_string_or_null "$power_limit")" >> "$gpu_out"
-  done <<< "$parsed_rows"
+  printf '%s\n' "$parsed_rows" >> "$gpu_out"
   local proc_raw=""
   if proc_raw=$(run_with_metrics_timeout rocm-smi --showpids --json 2>/dev/null); then
     local proc_rows=""
@@ -1315,10 +1392,10 @@ for card_key, block in sorted(data.items()):
                 used_mib = str(int(float(parts[2])) // (1024 * 1024))
             except Exception:
                 used_mib = ""
-        print("\t".join([gpu_id, pid, pname.replace("\t", " "), used_mib]))
+        print("\x1f".join([gpu_id, pid, pname.replace("\x1f", " "), used_mib]))
 ' 2>/dev/null) || proc_rows=""
     local gpu_uuid pid process_name used_memory
-    while IFS=$'\t' read -r gpu_uuid pid process_name used_memory; do
+    while IFS=$'\x1f' read -r gpu_uuid pid process_name used_memory; do
       [[ -z "$pid" ]] && continue
       emit_gpu_process_row_with_proc "$sampled_at" "$node" "rocm-smi" "$gpu_uuid" "$pid" "$process_name" "$used_memory" "$proc_out"
     done <<< "$proc_rows"
@@ -1331,19 +1408,54 @@ collect_node_gpu_metrics() {
   local gpu_out=$3
   local proc_out=$4
   local status_file=$5
+  local tried=0
+  local first_rc=2
+  local first_status=""
+  local rc=0
   if command -v nvidia-smi >/dev/null 2>&1; then
-    collect_node_gpu_metrics_nvidia "$sampled_at" "$node" "$gpu_out" "$proc_out" "$status_file"
-    return $?
-  elif command -v amd-smi >/dev/null 2>&1; then
-    collect_node_gpu_metrics_amd_smi "$sampled_at" "$node" "$gpu_out" "$proc_out" "$status_file"
-    return $?
-  elif command -v rocm-smi >/dev/null 2>&1; then
-    collect_node_gpu_metrics_rocm_smi "$sampled_at" "$node" "$gpu_out" "$proc_out" "$status_file"
-    return $?
-  else
-    printf 'no GPU telemetry tool (nvidia-smi, amd-smi, rocm-smi) is available on %s\n' "$node" > "$status_file"
-    return 2
+    tried=1
+    rc=0
+    collect_node_gpu_metrics_nvidia "$sampled_at" "$node" "$gpu_out" "$proc_out" "$status_file" || rc=$?
+    if (( rc == 0 || rc == 3 )); then
+      return "$rc"
+    fi
+    first_rc=$rc
+    first_status=$(cat "$status_file" 2>/dev/null || true)
   fi
+  if command -v amd-smi >/dev/null 2>&1; then
+    tried=1
+    : > "$status_file"
+    rc=0
+    collect_node_gpu_metrics_amd_smi "$sampled_at" "$node" "$gpu_out" "$proc_out" "$status_file" || rc=$?
+    if (( rc == 0 || rc == 3 )); then
+      return "$rc"
+    fi
+    if (( first_rc == 2 )); then
+      first_rc=$rc
+      first_status=$(cat "$status_file" 2>/dev/null || true)
+    fi
+  fi
+  if command -v rocm-smi >/dev/null 2>&1; then
+    tried=1
+    : > "$status_file"
+    rc=0
+    collect_node_gpu_metrics_rocm_smi "$sampled_at" "$node" "$gpu_out" "$proc_out" "$status_file" || rc=$?
+    if (( rc == 0 || rc == 3 )); then
+      return "$rc"
+    fi
+    if (( first_rc == 2 )); then
+      first_rc=$rc
+      first_status=$(cat "$status_file" 2>/dev/null || true)
+    fi
+  fi
+  if (( tried == 1 )); then
+    if [[ -n "$first_status" ]]; then
+      printf '%s\n' "$first_status" > "$status_file"
+    fi
+    return "$first_rc"
+  fi
+  printf 'no GPU telemetry tool (nvidia-smi, amd-smi, rocm-smi) is available on %s\n' "$node" > "$status_file"
+  return 2
 }
 "##
 }

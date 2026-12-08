@@ -913,6 +913,71 @@ fn resolve_inner(
     })
 }
 
+/// Lightweight settings/profile resolution for `doctor cluster-report`,
+/// avoiding compose parsing, `.env` loading, and workload secret resolution.
+#[derive(Debug, Clone)]
+pub struct ClusterReportContext {
+    /// Effective tool paths.
+    pub binaries: ResolvedBinaries,
+    /// Optional cluster profile path configured on the active profile or defaults.
+    pub cluster_profile: Option<PathBuf>,
+    /// Optional SSH login host configured on the active profile or defaults.
+    pub login_host: Option<String>,
+    /// Optional SSH login user configured on the active profile or defaults.
+    pub login_user: Option<String>,
+    /// Extra SSH flags configured on the active profile or defaults.
+    pub ssh_opts: Vec<String>,
+}
+
+/// Resolves only the settings/profile fields needed by `doctor cluster-report`
+/// (binaries, configured cluster profile path, and SSH transport settings)
+/// without reading compose files, `.env` files, or workload secrets.
+///
+/// # Errors
+///
+/// Returns an error when settings parsing fails, a requested profile is
+/// missing, or a requested settings file path does not exist.
+pub fn resolve_cluster_report_context(request: &ResolveRequest) -> Result<ClusterReportContext> {
+    let selected = select_settings(request)?;
+    let profile_cfg = selected.profile();
+    let defaults_cfg = selected.defaults();
+    let settings_base = selected
+        .path
+        .as_deref()
+        .map(settings_base_dir)
+        .unwrap_or_else(|| request.cwd.clone());
+    let binaries = resolve_binaries(
+        &request.binary_overrides,
+        profile_cfg.map(|profile| &profile.binaries),
+        defaults_cfg.map(|defaults| &defaults.binaries),
+    );
+    let login_host = resolve_optional_setting(
+        profile_cfg.and_then(|profile| profile.login_host.as_deref()),
+        defaults_cfg.and_then(|defaults| defaults.login_host.as_deref()),
+    );
+    let login_user = resolve_optional_setting(
+        profile_cfg.and_then(|profile| profile.login_user.as_deref()),
+        defaults_cfg.and_then(|defaults| defaults.login_user.as_deref()),
+    );
+    let ssh_opts = profile_cfg
+        .filter(|profile| !profile.ssh_opts.is_empty())
+        .map(|profile| profile.ssh_opts.clone())
+        .or_else(|| defaults_cfg.map(|defaults| defaults.ssh_opts.clone()))
+        .unwrap_or_default();
+    let cluster_profile = resolve_optional_setting(
+        profile_cfg.and_then(|profile| profile.cluster_profile.as_deref()),
+        defaults_cfg.and_then(|defaults| defaults.cluster_profile.as_deref()),
+    )
+    .map(|raw| resolve_string_path(&raw, &settings_base));
+    Ok(ClusterReportContext {
+        binaries,
+        cluster_profile,
+        login_host,
+        login_user,
+        ssh_opts,
+    })
+}
+
 /// Resolves only the effective binary paths from settings, profile, and CLI
 /// overrides.
 ///
@@ -1300,7 +1365,13 @@ fn resolve_secret_specs(
     Ok(resolved)
 }
 
-fn settings_base_dir(path: &Path) -> PathBuf {
+/// Returns the project base directory corresponding to a settings file path.
+///
+/// For `<project>/.hpc-compose/settings.toml` this returns `<project>`; for an
+/// explicit settings file outside `.hpc-compose/` this returns its parent
+/// directory.
+#[must_use]
+pub fn settings_base_dir(path: &Path) -> PathBuf {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     if parent.file_name() == Some(OsStr::new(".hpc-compose")) {
         return parent

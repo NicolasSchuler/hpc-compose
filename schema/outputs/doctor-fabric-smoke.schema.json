@@ -76,6 +76,10 @@
             "null"
           ]
         },
+        "manual": {
+          "description": "Marks a human-maintained (for example module-only) MPI installation that\nlive probing cannot auto-discover. Manual entries are preserved during\n`doctor cluster-report` refreshes and skipped during capability drift checks.",
+          "type": "boolean"
+        },
         "mpi_types": {
           "default": [],
           "items": {

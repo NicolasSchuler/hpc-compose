@@ -1147,8 +1147,8 @@ fn write_status_snapshot(
         runtime.push(("resume dir", resume_dir.display().to_string()));
     }
     if let Some(sha) = &snapshot.record.script_sha256 {
-        let short = &sha[..sha.len().min(12)];
-        runtime.push(("script sha256", short.to_string()));
+        let short: String = sha.chars().take(12).collect();
+        runtime.push(("script sha256", short));
     }
     if let Some(lineage) = &snapshot.record.lineage {
         runtime.push((

@@ -2,6 +2,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -13,11 +14,13 @@ use hpc_compose::job::{
     SubmissionRecordBuildOptions, build_submission_record_with_backend_and_options,
     build_submission_record_with_options, find_submission_record_in_repo, jobs_dir_for,
     latest_notebook_record_path_for, latest_record_path_for, latest_run_record_path_for,
-    load_submission_record, scan_job_records, wait_for_job_start, watch_submission,
-    write_submission_record,
+    load_submission_record, scan_job_records, sha256_bytes, wait_for_job_start, watch_submission,
+    write_submission_record_with_script_bytes,
 };
 #[cfg(test)]
-use hpc_compose::job::{build_submission_record_with_backend, state_path_for_record};
+use hpc_compose::job::{
+    build_submission_record_with_backend, state_path_for_record, write_submission_record,
+};
 use hpc_compose::planner::ImageSource;
 use hpc_compose::preflight::Options as PreflightOptions;
 use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
@@ -393,6 +396,13 @@ pub(crate) fn attach_resolved_artifact_provenance(
         }
     }
 
+    let mut repo_counts: std::collections::BTreeMap<&str, usize> =
+        std::collections::BTreeMap::new();
+    for entry in &plan.slurm.stage_in {
+        if let Some(hf) = entry.hf.as_ref() {
+            *repo_counts.entry(hf.repo.as_str()).or_insert(0) += 1;
+        }
+    }
     for entry in &plan.slurm.stage_in {
         let Some(hf) = entry.hf.as_ref() else {
             continue;
@@ -415,7 +425,12 @@ pub(crate) fn attach_resolved_artifact_provenance(
         let dir = hpc_compose::cache::dataset::staged_input_dir(&plan.cache_dir, kind, &key);
         let digest = crate::cache::dataset::read_staged_content_digest(&dir)
             .unwrap_or_else(|| format!("cas:{key}@{}", hf.revision));
-        provenance.staged_inputs.insert(uri, digest);
+        let provenance_key = if repo_counts.get(hf.repo.as_str()).copied().unwrap_or(0) > 1 {
+            format!("{uri}@{}#{}", hf.revision, entry.to)
+        } else {
+            uri
+        };
+        provenance.staged_inputs.insert(provenance_key, digest);
     }
 }
 
@@ -472,7 +487,7 @@ pub(crate) fn resolve_submission_lineage(
     let meta_path = resume_dir
         .join(crate::tracked_paths::RESUME_METADATA_DIR_NAME)
         .join(crate::tracked_paths::LATEST_RECORD_FILE_NAME);
-    let mut parent_id: Option<String> = fs::read_to_string(&meta_path)
+    let meta_parent_id: Option<String> = fs::read_to_string(&meta_path)
         .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
         .and_then(|val| {
@@ -482,15 +497,32 @@ pub(crate) fn resolve_submission_lineage(
         })
         .filter(|id| !id.trim().is_empty());
 
-    if parent_id.is_none()
-        && let Ok(records) = hpc_compose::job::scan_job_records(compose_file)
-    {
-        parent_id = records
-            .into_iter()
-            .filter(|record| record.resume_dir.as_deref() == Some(resume_dir))
-            .max_by_key(|record| record.submitted_at)
-            .map(|record| record.job_id);
-    }
+    let newest_tracked_for_resume = hpc_compose::job::scan_job_records(compose_file)
+        .ok()
+        .and_then(|records| {
+            records
+                .into_iter()
+                .filter(|record| record.resume_dir.as_deref() == Some(resume_dir))
+                .max_by(|left, right| {
+                    left.submitted_at
+                        .cmp(&right.submitted_at)
+                        .then_with(|| left.job_id.cmp(&right.job_id))
+                })
+        });
+
+    let parent_id = match (meta_parent_id, newest_tracked_for_resume) {
+        (Some(meta_id), Some(tracked)) if tracked.job_id != meta_id => {
+            let meta_submitted_at = lookup_parent(&meta_id).map(|r| r.submitted_at).unwrap_or(0);
+            if tracked.submitted_at >= meta_submitted_at {
+                Some(tracked.job_id)
+            } else {
+                Some(meta_id)
+            }
+        }
+        (Some(meta_id), _) => Some(meta_id),
+        (None, Some(tracked)) => Some(tracked.job_id),
+        (None, None) => None,
+    };
 
     let Some(parent_id) = parent_id else {
         return Ok(None);
@@ -805,9 +837,91 @@ struct PreparedSlurmSubmission {
     file: PathBuf,
     submit_dir: PathBuf,
     script_path: PathBuf,
+    script_bytes: Vec<u8>,
     runtime_plan: RuntimePlan,
     record_options: SubmissionRecordBuildOptions,
     output_format: OutputFormat,
+}
+
+static STAGED_SUBMIT_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Private per-invocation `0600` script copy passed directly to `sbatch` so a
+/// concurrent `up --dry-run` or `render` rewriting the public `script_path`
+/// cannot desynchronize what Slurm receives from `script_sha256` and the sealed
+/// per-job archive.
+pub(super) struct StagedSubmitScript {
+    temp_dir: PathBuf,
+    script_path: PathBuf,
+}
+
+impl StagedSubmitScript {
+    pub(super) fn create(
+        compose_file: &Path,
+        public_script_path: &Path,
+        bytes: &[u8],
+    ) -> Result<Self> {
+        let jobs_dir = jobs_dir_for(compose_file);
+        let temp_dir = if fs::create_dir_all(&jobs_dir).is_ok() {
+            Self::create_private_dir(&jobs_dir)
+                .or_else(|_| Self::create_private_dir(&env::temp_dir()))
+        } else {
+            Self::create_private_dir(&env::temp_dir())
+        }
+        .context("failed to create private submission staging directory")?;
+        let file_name = public_script_path
+            .file_name()
+            .unwrap_or_else(|| std::ffi::OsStr::new("hpc-compose.sbatch"));
+        let script_path = temp_dir.join(file_name);
+        crate::secure_io::write_atomic(&script_path, bytes, true).with_context(|| {
+            format!(
+                "failed to stage private submission script {}",
+                script_path.display()
+            )
+        })?;
+        Ok(Self {
+            temp_dir,
+            script_path,
+        })
+    }
+
+    fn create_private_dir(parent: &Path) -> std::io::Result<PathBuf> {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        for _ in 0..32 {
+            let seq = STAGED_SUBMIT_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let candidate = parent.join(format!(
+                ".hpc-compose-submit-{}-{seq}-{nanos}",
+                std::process::id()
+            ));
+            match builder.create(&candidate) {
+                Ok(()) => return Ok(candidate),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "exhausted attempts to create private staging directory",
+        ))
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.script_path
+    }
+}
+
+impl Drop for StagedSubmitScript {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.temp_dir);
+    }
 }
 
 struct SlurmSubmitOutcome {
@@ -1008,11 +1122,16 @@ fn submit_prepared_slurm_submission(
 ) -> Result<SlurmSubmitOutcome> {
     ensure_default_batch_log_dir(&prepared.submit_dir, &prepared.runtime_plan)?;
     ensure_not_interrupted("submit")?;
+    let staged_script = StagedSubmitScript::create(
+        &prepared.file,
+        &prepared.script_path,
+        &prepared.script_bytes,
+    )?;
     let sbatch_bin = &context.binaries.sbatch.value;
     let mut command = Command::new(sbatch_bin);
     command
         .args(sbatch_cli_args(&prepared.runtime_plan))
-        .arg(&prepared.script_path);
+        .arg(staged_script.path());
     // The progress reporter is enabled exactly for text output without --quiet.
     if progress.enabled() {
         output::print_allocation_summary(&prepared.runtime_plan);
@@ -1070,7 +1189,10 @@ fn submit_prepared_slurm_submission(
             job_id,
             &prepared.record_options,
         )?;
-        let persisted = match write_submission_record(&record) {
+        let persisted = match write_submission_record_with_script_bytes(
+            &record,
+            Some(&prepared.script_bytes),
+        ) {
             Ok(()) => true,
             Err(err) => {
                 hpc_compose::diagnostics::warn(format!(
@@ -1422,7 +1544,9 @@ where
         )
     })?;
     let script_path = script_out.unwrap_or_else(|| crate::path_util::default_script_path(&file));
-    crate::secure_io::write(&script_path, script, true).with_context(|| {
+    let script_bytes = script.into_bytes();
+    record_options.script_sha256 = Some(sha256_bytes(&script_bytes));
+    crate::secure_io::write_atomic(&script_path, &script_bytes, true).with_context(|| {
         format!(
             "failed to write rendered script to {}",
             script_path.display()
@@ -1433,6 +1557,7 @@ where
         file,
         submit_dir,
         script_path,
+        script_bytes,
         runtime_plan,
         record_options,
         output_format,
@@ -1641,7 +1766,9 @@ pub(crate) fn launch(
             crate::path_util::default_script_path(&file)
         }
     });
-    crate::secure_io::write(&script_path, script, true).with_context(|| {
+    let script_bytes = script.into_bytes();
+    let script_sha256 = sha256_bytes(&script_bytes);
+    crate::secure_io::write_atomic(&script_path, &script_bytes, true).with_context(|| {
         format!(
             "failed to write rendered script to {}",
             script_path.display()
@@ -1718,7 +1845,7 @@ pub(crate) fn launch(
         config_snapshot_yaml: Some(effective_config_yaml.clone()),
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
         provenance,
-        script_sha256: None,
+        script_sha256: Some(script_sha256),
         lineage,
         cluster_profile: context.selected_profile.clone(),
         overlay_files,
@@ -1737,10 +1864,14 @@ pub(crate) fn launch(
             SubmissionBackend::Local,
             &record_options,
         )?;
-        write_submission_record(&record)
+        write_submission_record_with_script_bytes(&record, Some(&script_bytes))
             .context("failed to persist tracking metadata for local launch")?;
+        let launch_script = record
+            .archived_script_path
+            .as_deref()
+            .unwrap_or(&script_path);
         let supervisor_pid =
-            match spawn_local_supervisor(&submit_dir, &script_path, &record.batch_log) {
+            match spawn_local_supervisor(&submit_dir, launch_script, &record.batch_log) {
                 Ok(pid) => pid,
                 Err(err) => {
                     rollback_local_tracking(&record, None);
@@ -1824,6 +1955,7 @@ pub(crate) fn launch(
         file,
         submit_dir,
         script_path,
+        script_bytes,
         runtime_plan,
         record_options,
         output_format,

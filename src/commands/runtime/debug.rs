@@ -217,7 +217,7 @@ pub(crate) fn debug(
     Ok(())
 }
 
-fn resolve_context_for_tracked_compose(
+pub(super) fn resolve_context_for_tracked_compose(
     context: &ResolvedContext,
     compose_files: Vec<PathBuf>,
 ) -> Result<ResolvedContext> {

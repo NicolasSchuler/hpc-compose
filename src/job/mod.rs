@@ -62,7 +62,7 @@ pub use bundle::{
     BUNDLE_EXPORT_POLICY_VERSION, BUNDLE_RECEIPT_SCHEMA_VERSION, BundleOmission,
     JobBundleReceiptEntry, REDACTION_REPORT_SCHEMA_VERSION, RedactionReport, RedactionSummary,
     RunBundleExportOptions, RunBundleExportReport, RunBundleReceipt, RunBundleVerifyReport,
-    export_run_bundle, verify_run_bundle,
+    build_bundle_tarball_no_clobber, export_run_bundle, verify_run_bundle,
 };
 pub use cleanup::{
     CleanupJobReport, CleanupMode, CleanupReport, DeepCleanupDetails, OrphanRuntimeDirReport,
@@ -76,6 +76,7 @@ pub use diff::{
     build_job_matrix_report_with_archive_mode, build_spec_diff_report,
     build_spec_diff_report_with_options,
 };
+pub use file_digest::sha256_bytes;
 pub use history::submission_history_advice;
 pub use logs::{
     LogPrintOptions, NoopQueueWaitReporter, QueueWaitReporter, QueueWaitUpdate, WatchOutcome,
@@ -108,6 +109,7 @@ pub use record::{
     load_submission_records_from_archive_root, log_dir_for_record, metadata_root_for,
     persist_submission_record, remove_submission_record, runtime_job_root_for_record,
     scan_job_inventory, scan_job_records, state_path_for_record, write_submission_record,
+    write_submission_record_with_script_bytes,
 };
 pub use runtime_state::FirstFailure;
 pub use sampler_protocol::load_collector_coverage_summaries;

@@ -360,6 +360,7 @@ fn preflight_checks_mpi_profiles_and_reports_host_mpi_snippet() {
             bind_paths: vec!["/opt/openmpi:/opt/openmpi:ro".into()],
             env: BTreeMap::from([("MPI_HOME".into(), "/opt/openmpi".into())]),
             pmi_library: None,
+            manual: false,
         }],
         partitions: Vec::new(),
         qos: Vec::new(),

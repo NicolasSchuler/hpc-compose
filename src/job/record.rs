@@ -64,6 +64,8 @@ pub struct JobInventoryEntry {
     #[serde(default)]
     pub disk_usage_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_script_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage: Option<super::model::JobLineage>,
 }
 
@@ -230,8 +232,7 @@ pub fn build_submission_record_with_backend_and_options(
             .then(|| super::file_digest::sha256_file(&script_path).ok())
             .flatten()
     });
-    let archived_script_path = script_path
-        .is_file()
+    let archived_script_path = (options.script_sha256.is_some() || script_path.is_file())
         .then(|| tracked_paths::submitted_script_archive_path_for(&compose_file, job_id));
 
     Ok(SubmissionRecord {
@@ -274,6 +275,17 @@ pub fn build_submission_record_with_backend_and_options(
 
 /// Writes a submission record to the jobs directory and latest pointer.
 pub fn write_submission_record(record: &SubmissionRecord) -> Result<()> {
+    write_submission_record_with_script_bytes(record, None)
+}
+
+/// Writes a submission record to the jobs directory and latest pointer, sealing
+/// the per-job archived `.sbatch` copy from `script_bytes` when supplied (so
+/// concurrent rewrites of `record.script_path` cannot desync the sealed copy
+/// from what was submitted) with owner-only (`0600`) permissions.
+pub fn write_submission_record_with_script_bytes(
+    record: &SubmissionRecord,
+    script_bytes: Option<&[u8]>,
+) -> Result<()> {
     let metadata_root = metadata_root_for(&record.compose_file);
     let record_path = checked_record_path_for_job_id(&record.compose_file, &record.job_id)?;
     validate_submission_record_location(record, &record_path, &metadata_root, true)?;
@@ -306,27 +318,30 @@ pub fn write_submission_record(record: &SubmissionRecord) -> Result<()> {
         }
     }
 
-    if let Some(archive_path) = record.archived_script_path.as_deref() {
-        let expected_archive =
-            tracked_paths::submitted_script_archive_path_for(&record.compose_file, &record.job_id);
-        if normalized(archive_path) == normalized(&expected_archive)
-            && !expected_archive.exists()
-            && record.script_path.is_file()
-        {
-            let bytes = fs::read(&record.script_path).with_context(|| {
+    if let Some(expected_archive) = owned_archived_script_path(record)
+        && !expected_archive.exists()
+    {
+        let owned_bytes;
+        let bytes: Option<&[u8]> = if let Some(explicit) = script_bytes {
+            Some(explicit)
+        } else if record.script_path.is_file() {
+            owned_bytes = fs::read(&record.script_path).with_context(|| {
                 format!(
                     "failed to read submitted script {} for per-job archive",
                     record.script_path.display()
                 )
             })?;
-            crate::secure_io::write_atomic(&expected_archive, &bytes, false).with_context(
-                || {
-                    format!(
-                        "failed to seal per-job submitted script {}",
-                        expected_archive.display()
-                    )
-                },
-            )?;
+            Some(owned_bytes.as_slice())
+        } else {
+            None
+        };
+        if let Some(bytes) = bytes {
+            crate::secure_io::write_atomic(&expected_archive, bytes, true).with_context(|| {
+                format!(
+                    "failed to seal per-job submitted script {}",
+                    expected_archive.display()
+                )
+            })?;
         }
     }
 
@@ -401,8 +416,10 @@ pub fn remove_submission_record(record: &SubmissionRecord) -> Result<()> {
     // removals succeed.
     let latest_path = latest_pointer_path_for_kind(&canonical.compose_file, canonical.kind);
     let _latest_lock = lock_latest_pointer(&latest_path)?;
-    remove_path_if_present(&record_path.with_extension("sbatch"))?;
-    remove_path_if_present(&record_path)?;
+    if let Some(archive_path) = owned_archived_script_path(&canonical) {
+        remove_regular_file_if_present(&archive_path)?;
+    }
+    remove_regular_file_if_present(&record_path)?;
     repair_latest_record_for_kind_locked(&canonical.compose_file, canonical.kind, &latest_path)?;
     Ok(())
 }
@@ -908,6 +925,15 @@ fn validate_submission_record_fields(record: &SubmissionRecord, path: &Path) -> 
             path.display(),
             record.schema_version,
             SUBMISSION_SCHEMA_VERSION
+        );
+    }
+    if let Some(sha) = record.script_sha256.as_deref()
+        && (sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        bail!(
+            "submission record {} has invalid script_sha256 {:?}; expected 64 ASCII hex characters",
+            path.display(),
+            sha
         );
     }
     Ok(())
@@ -1464,8 +1490,10 @@ pub(super) fn build_inventory_entries_for_metadata_root(
         let runtime_cache_dir =
             tracked_paths::enroot_runtime_job_dir(&record.cache_dir, &record.job_id);
         let batch_log = record.batch_log.clone();
+        let archived_script_path = owned_archived_script_path(&record);
         let removable_paths = removable_paths_from_paths(
             &record_path,
+            archived_script_path.as_deref(),
             &runtime_job_root,
             &legacy_runtime_job_root,
             &runtime_cache_dir,
@@ -1503,6 +1531,7 @@ pub(super) fn build_inventory_entries_for_metadata_root(
             batch_log,
             batch_log_managed: record.batch_log_managed,
             disk_usage_bytes,
+            archived_script_path,
             lineage: record.lineage.clone(),
         });
     }
@@ -1606,8 +1635,16 @@ fn compare_submission_records(left: &SubmissionRecord, right: &SubmissionRecord)
         .then_with(|| left.job_id.cmp(&right.job_id))
 }
 
+pub(super) fn owned_archived_script_path(record: &SubmissionRecord) -> Option<PathBuf> {
+    let archive_path = record.archived_script_path.as_deref()?;
+    let expected =
+        tracked_paths::submitted_script_archive_path_for(&record.compose_file, &record.job_id);
+    (normalized(archive_path) == normalized(&expected)).then_some(expected)
+}
+
 pub(super) fn removable_paths_from_paths(
     record_path: &Path,
+    archived_script_path: Option<&Path>,
     runtime_job_root: &Path,
     legacy_runtime_job_root: &Path,
     runtime_cache_dir: &Path,
@@ -1618,6 +1655,7 @@ pub(super) fn removable_paths_from_paths(
     for path in [runtime_job_root, legacy_runtime_job_root, runtime_cache_dir]
         .into_iter()
         .chain(managed_batch_log)
+        .chain(archived_script_path)
         .chain(std::iter::once(record_path))
     {
         // Tolerate an empty path (e.g. the serde default for an inventory entry
@@ -1659,6 +1697,21 @@ pub(super) fn size_of_path(path: &Path) -> Result<u64> {
         total = total.saturating_add(size_of_path(&entry.path())?);
     }
     Ok(total)
+}
+
+pub(super) fn remove_regular_file_if_present(path: &Path) -> Result<()> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err).context(format!("failed to stat {}", path.display())),
+    };
+    let file_type = metadata.file_type();
+    ensure!(
+        file_type.is_file() && !file_type.is_symlink(),
+        "refusing to remove non-regular file {}",
+        path.display()
+    );
+    fs::remove_file(path).context(format!("failed to remove {}", path.display()))
 }
 
 pub(super) fn remove_path_if_present(path: &Path) -> Result<()> {
@@ -1763,7 +1816,8 @@ mod tests {
         let runtime = PathBuf::from("/tmp/job/42");
         let legacy = PathBuf::from("/tmp/job/42");
         let cache = PathBuf::from("/tmp/job/42");
-        let paths = removable_paths_from_paths(&record, &runtime, &legacy, &cache, Some(&cache));
+        let paths =
+            removable_paths_from_paths(&record, None, &runtime, &legacy, &cache, Some(&cache));
         assert_eq!(paths.len(), 2);
     }
 
@@ -1774,7 +1828,8 @@ mod tests {
         let legacy = PathBuf::from("/tmp/c/42");
         let cache = PathBuf::from("/tmp/d/42");
         let batch = PathBuf::from("/tmp/f/42.out");
-        let paths = removable_paths_from_paths(&record, &runtime, &legacy, &cache, Some(&batch));
+        let paths =
+            removable_paths_from_paths(&record, None, &runtime, &legacy, &cache, Some(&batch));
         assert_eq!(paths.len(), 5);
     }
 
@@ -1784,7 +1839,7 @@ mod tests {
         let runtime = PathBuf::from("/tmp/b/42");
         let legacy = PathBuf::from("/tmp/c/42");
         let cache = PathBuf::new();
-        let paths = removable_paths_from_paths(&record, &runtime, &legacy, &cache, None);
+        let paths = removable_paths_from_paths(&record, None, &runtime, &legacy, &cache, None);
         assert_eq!(paths.len(), 3);
     }
 
@@ -2212,5 +2267,47 @@ mod tests {
             "got: {error:#}"
         );
         assert!(!outside_jobs.join("22222.json").exists());
+    }
+
+    #[test]
+    fn write_submission_record_with_script_bytes_seals_0600_and_validates_script_sha256() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let compose = tmpdir.path().join("compose.yaml");
+        fs::write(&compose, "services: {}\n").expect("compose");
+        let mut record = tracked_record(&compose, "33333", 30, "main");
+        let script_bytes = b"#!/bin/bash\nexport SECRET_TOKEN=topsecret\n";
+        record.script_sha256 = Some(super::super::file_digest::sha256_bytes(script_bytes));
+        record.archived_script_path = Some(jobs_dir_for(&compose).join("33333.sbatch"));
+
+        write_submission_record_with_script_bytes(&record, Some(script_bytes))
+            .expect("write record with bytes");
+        let loaded = load_submission_record(&compose, Some("33333")).expect("reload record");
+        let archived = loaded
+            .archived_script_path
+            .as_ref()
+            .expect("archived_script_path populated");
+        assert_eq!(fs::read(archived).expect("read archived"), script_bytes);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(archived).expect("meta").permissions().mode() & 0o777;
+            assert_eq!(
+                mode, 0o600,
+                "archived script must be mode 0600, got {mode:o}"
+            );
+        }
+
+        // Malformed / non-ASCII script_sha256 must be rejected on load.
+        let mut bad = loaded;
+        bad.job_id = "bad-sha".to_string();
+        bad.script_sha256 = Some("éééééééééééé".to_string());
+        let bad_path = jobs_dir_for(&compose).join("bad-sha.json");
+        crate::job::metadata_io::write_json(&bad_path, &bad).expect("write bad json");
+        let err = load_submission_record(&compose, Some("bad-sha"))
+            .expect_err("invalid sha256 must fail");
+        assert!(
+            err.to_string().contains("script_sha256"),
+            "unexpected error: {err:#}"
+        );
     }
 }

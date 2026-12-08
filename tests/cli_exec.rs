@@ -624,3 +624,141 @@ fn multi_file_overlays_persist_on_submission_record_and_reload_in_shell_and_diff
     );
     assert_success(&diff_ok);
 }
+
+#[test]
+fn shell_service_sets_is_resume_zero_on_attempt_zero_detects_backend_drift_and_resolves_overlay_secret()
+ {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let cache_dir = root.join("cache");
+    let resume_dir = root.join("resume");
+    let image = root.join("app.sqsh");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    fs::write(&image, "fake sqsh").expect("image");
+
+    let base = write_compose(
+        root,
+        "base.yaml",
+        &format!(
+            "x-slurm:\n  cache_dir: {}\n  resume:\n    path: {}\nservices:\n  app:\n    image: {}\n    command: ['sleep', '60']\n",
+            cache_dir.display(),
+            resume_dir.display(),
+            image.display()
+        ),
+    );
+    let overlay = write_compose(
+        root,
+        "overlay.yaml",
+        "services:\n  app:\n    environment:\n      OVERLAY_SECRET: ${OVERLAY_SECRET_VAL:?required}\n",
+    );
+    fs::write(
+        root.join(".env"),
+        "OVERLAY_SECRET_VAL=super-overlay-secret\n",
+    )
+    .expect(".env");
+
+    let fake_sbatch = root.join("sbatch");
+    write_script(
+        &fake_sbatch,
+        "#!/bin/sh\necho 'Submitted batch job 66201'\n",
+    );
+    let srun_log = root.join("srun.log");
+    let fake_srun = root.join("srun");
+    write_script(
+        &fake_srun,
+        &format!(
+            "#!/bin/sh\n\
+             {{\n\
+               printf '%s\\n' \"$@\"\n\
+               printf 'ENV:HPC_COMPOSE_IS_RESUME=%s\\n' \"${{HPC_COMPOSE_IS_RESUME:-}}\"\n\
+               printf 'ENV:OVERLAY_SECRET=%s\\n' \"${{OVERLAY_SECRET:-}}\"\n\
+             }} > \"{}\"\n",
+            srun_log.display()
+        ),
+    );
+    let fake_squeue = root.join("squeue");
+    write_script(&fake_squeue, "#!/bin/sh\necho 'RUNNING'\n");
+    let fake_sacct = root.join("sacct");
+    write_script(&fake_sacct, "#!/bin/sh\necho 'RUNNING'\n");
+
+    let up = run_cli(
+        root,
+        &[
+            "up",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            overlay.to_str().expect("overlay"),
+            "--detach",
+            "--no-preflight",
+            "--skip-prepare",
+            "--sbatch-bin",
+            fake_sbatch.to_str().expect("sbatch"),
+        ],
+    );
+    assert_success(&up);
+
+    // 1. `shell --service app --job-id 66201` without repeating `-f overlay.yaml`
+    //    must still resolve overlay secret from `.env` and emit `HPC_COMPOSE_IS_RESUME=0`
+    //    on attempt 0 (no prior `resume/.hpc-compose/latest.json`).
+    let shell_ok = run_cli(
+        root,
+        &[
+            "shell",
+            "-f",
+            base.to_str().expect("base"),
+            "--service",
+            "app",
+            "--job-id",
+            "66201",
+            "--srun-bin",
+            fake_srun.to_str().expect("srun"),
+            "--squeue-bin",
+            fake_squeue.to_str().expect("squeue"),
+            "--sacct-bin",
+            fake_sacct.to_str().expect("sacct"),
+        ],
+    );
+    assert_success(&shell_ok);
+    let args = fs::read_to_string(&srun_log).expect("srun log");
+    assert!(
+        args.contains("HPC_COMPOSE_IS_RESUME=0"),
+        "attempt 0 must export HPC_COMPOSE_IS_RESUME=0:\n{args}"
+    );
+    assert!(
+        args.contains("OVERLAY_SECRET=super-overlay-secret"),
+        "overlay secret must resolve from tracked overlay:\n{args}"
+    );
+
+    // 2. Changing runtime backend in overlay triggers structural drift refusal
+    //    unless `--allow-drift` is supplied.
+    fs::write(
+        &overlay,
+        "runtime:\n  backend: host\nservices:\n  app:\n    environment:\n      OVERLAY_SECRET: ${OVERLAY_SECRET_VAL:?required}\n",
+    )
+    .expect("mutate backend");
+    let shell_drift = run_cli(
+        root,
+        &[
+            "shell",
+            "-f",
+            base.to_str().expect("base"),
+            "--service",
+            "app",
+            "--job-id",
+            "66201",
+            "--srun-bin",
+            fake_srun.to_str().expect("srun"),
+            "--squeue-bin",
+            fake_squeue.to_str().expect("squeue"),
+            "--sacct-bin",
+            fake_sacct.to_str().expect("sacct"),
+        ],
+    );
+    assert_failure(&shell_drift);
+    assert!(
+        stderr_text(&shell_drift).contains("--allow-drift"),
+        "backend drift should require --allow-drift, got: {}",
+        stderr_text(&shell_drift)
+    );
+}

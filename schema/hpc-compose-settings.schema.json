@@ -70,6 +70,17 @@
     "profileDefaults": {
       "type": "object",
       "additionalProperties": false,
+      "not": {
+        "required": [
+          "compose_file",
+          "compose_files"
+        ],
+        "properties": {
+          "compose_files": {
+            "minItems": 1
+          }
+        }
+      },
       "properties": {
         "compose_file": {
           "type": "string",

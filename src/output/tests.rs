@@ -1800,6 +1800,7 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
         age_seconds: 42,
         submit_dir: tmpdir.path().to_path_buf(),
         record_path: tmpdir.path().join(".hpc-compose/jobs/12345.json"),
+        archived_script_path: None,
         runtime_job_root: tmpdir.path().join(".hpc-compose/12345"),
         runtime_job_root_present: true,
         legacy_runtime_job_root: tmpdir.path().join(".hpc-compose/legacy/12345"),

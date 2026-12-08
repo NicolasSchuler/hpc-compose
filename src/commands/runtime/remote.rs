@@ -358,21 +358,50 @@ pub(crate) fn forwarded_up_flags(options: RemoteUpOptions) -> Result<Vec<String>
         flags.push(interval.to_string());
     }
     if let Some(parent_job) = options.parent_job {
+        validate_forwarded_job_id(&parent_job)?;
         flags.push("--parent-job".to_string());
-        flags.push(parent_job);
+        flags.push(shell_quote::quote(&parent_job));
         flags.push("--relation".to_string());
         flags.push(options.relation.as_str().to_string());
     }
     Ok(flags)
 }
 
+fn validate_forwarded_job_id(job_id: &str) -> Result<()> {
+    let trimmed = job_id.trim();
+    if trimmed.is_empty() || trimmed != job_id {
+        return Err(crate::exit::UsageError::new(format!(
+            "--parent-job {job_id:?} must be a non-empty job id without leading or trailing whitespace"
+        ))
+        .into());
+    }
+    let mut components = Path::new(job_id).components();
+    let single_normal = matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(c)), None) if c == std::ffi::OsStr::new(job_id)
+    );
+    if !single_normal
+        || !job_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+    {
+        return Err(crate::exit::UsageError::new(format!(
+            "--parent-job {job_id:?} contains unsupported characters; expected a Slurm or local job id"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
 /// Computes stage-relative paths for every compose file in `compose_files`
-/// (primary + overlays). Any file outside `project_dir` is rejected with a
-/// usage error because `rsync` only mirrors `project_dir`.
+/// (primary + overlays). Any file outside `project_dir` (including symlinks
+/// resolving outside the staged project root) is rejected with a usage error
+/// because `rsync` only mirrors `project_dir`.
 fn stage_relative_compose_files(
     compose_files: &[PathBuf],
     project_dir: &Path,
 ) -> Result<Vec<String>> {
+    let canonical_project = fs::canonicalize(project_dir).ok();
     let mut rels = Vec::with_capacity(compose_files.len());
     for path in compose_files {
         let rel = path
@@ -390,6 +419,26 @@ fn stage_relative_compose_files(
                 "--remote: compose file path has no file name",
             )
             .into());
+        }
+        if let Some(canon_root) = canonical_project.as_deref() {
+            if let Ok(canon_file) = fs::canonicalize(path) {
+                if !canon_file.starts_with(canon_root) {
+                    return Err(crate::exit::UsageError::new(format!(
+                        "--remote: compose file '{}' resolves via symlink to '{}' outside staged project '{}'; copy or move the file inside the project root so rsync stages the exact file",
+                        path.display(),
+                        canon_file.display(),
+                        project_dir.display()
+                    ))
+                    .into());
+                }
+            } else if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                return Err(crate::exit::UsageError::new(format!(
+                    "--remote: compose file '{}' is a broken or unresolvable symlink; replace it with a regular file inside '{}'",
+                    path.display(),
+                    project_dir.display()
+                ))
+                .into());
+            }
         }
         rels.push(rel);
     }
@@ -626,9 +675,11 @@ fn rewrite_followup_args_many(
     env_defaults: FollowupEnvDefaults<'_>,
     adjust: FollowupAdjustments,
 ) -> Vec<String> {
-    // Everything after a `--` separator is positional payload: never rewrite
-    // it, and inject the pinned flags before the separator so they stay flags.
-    let (raw, trailing) = match raw.iter().position(|arg| arg == "--") {
+    // Everything from `--` (or the first positional argument of a subcommand
+    // with `trailing_var_arg`, such as `shell --service app CMD`) onward is
+    // workload payload: never rewrite it, and inject pinned flags before it
+    // separated by `--`.
+    let (raw, trailing) = match hpc_compose::cli::find_trailing_payload_start(raw) {
         Some(index) => (&raw[..index], Some(&raw[index..])),
         None => (raw, None),
     };
@@ -718,6 +769,9 @@ fn rewrite_followup_args_many(
     }
     out.extend(adjust.extra_args);
     if let Some(trailing) = trailing {
+        if trailing.first().map(String::as_str) != Some("--") {
+            out.push("--".to_string());
+        }
         out.extend(trailing.iter().cloned());
     }
     out
@@ -870,7 +924,27 @@ pub(crate) fn run_remote_host_command_capture(
     let base_ssh_args = build_base_ssh_args(&extra_opts);
     let required = parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0));
     let remote_bin = match probe_remote_binary(ssh_bin, &base_ssh_args, host, required) {
-        Ok(Some(binary)) => binary.path,
+        Ok(Some(binary)) => match binary.version {
+            Some(version) if version >= required => binary.path,
+            Some(version) => {
+                return RemoteHostCaptureOutcome::VersionSkew(format!(
+                    "remote hpc-compose at {} is version {}.{}.{}, older than required {}.{}.{}",
+                    binary.path,
+                    version.0,
+                    version.1,
+                    version.2,
+                    required.0,
+                    required.1,
+                    required.2
+                ));
+            }
+            None => {
+                return RemoteHostCaptureOutcome::VersionSkew(format!(
+                    "remote hpc-compose at {} reported an unrecognized version (required >= {}.{}.{})",
+                    binary.path, required.0, required.1, required.2
+                ));
+            }
+        },
         Ok(None) => {
             return RemoteHostCaptureOutcome::Unreachable(format!(
                 "remote hpc-compose was not found on {host}"
@@ -1096,6 +1170,309 @@ pub(crate) fn remote_diff_against_spec(
         );
     }
     Ok(())
+}
+
+/// Delegates `jobs export --remote` to the login node into an isolated remote
+/// temporary directory outside the rsync stage, fetches the exported bundle
+/// back to the laptop's `--out` directory via `rsync` over the same
+/// ControlMaster SSH session, removes the remote temporary directory, verifies
+/// the fetched bundle locally, and optionally builds a deterministic local
+/// tarball.
+pub(crate) fn remote_jobs_export(
+    context: &ResolvedContext,
+    remote_flag: &str,
+    options: super::lifecycle::JobsExportCliOptions,
+    quiet: bool,
+) -> Result<()> {
+    let Some(raw_out) = options.out.as_ref() else {
+        return Err(crate::exit::UsageError::new(
+            "jobs export --remote requires --out <DIR> (or use --verify <DIR> locally to verify an existing bundle)",
+        )
+        .into());
+    };
+    let local_out = crate::path_util::absolute_path(raw_out, &context.cwd);
+    if fs::symlink_metadata(&local_out).is_ok() {
+        bail!(
+            "bundle destination {} already exists; choose a fresh --out directory",
+            local_out.display()
+        );
+    }
+    let out_name = local_out
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| {
+            anyhow!(
+                "bundle destination {} has no file name",
+                local_out.display()
+            )
+        })?;
+    let local_parent = local_out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if options.tarball {
+        let tar_path = local_parent.join(format!("{out_name}.tar.gz"));
+        let sha_path = local_parent.join(format!("{out_name}.tar.gz.sha256"));
+        if fs::symlink_metadata(&tar_path).is_ok() {
+            bail!(
+                "bundle tarball destination {} already exists; remove it or choose a fresh --out path",
+                tar_path.display()
+            );
+        }
+        if fs::symlink_metadata(&sha_path).is_ok() {
+            bail!(
+                "bundle tarball checksum destination {} already exists; remove it or choose a fresh --out path",
+                sha_path.display()
+            );
+        }
+    }
+
+    let target = RemoteFollowupTarget::resolve(context, remote_flag)?;
+    let RemoteFollowupTarget {
+        bare_host,
+        host,
+        spec_rels,
+        staged_settings_rel,
+        stage,
+    } = target;
+    let show_banner = !quiet
+        && crate::diagnostics::current_notice_format() != crate::diagnostics::NoticeFormat::Json;
+    ensure_control_master_dir()?;
+    let extra_opts = effective_remote_ssh_opts_for_context(context)?;
+    let base_ssh_args = build_base_ssh_args(&extra_opts);
+    let ssh_bin = context.binaries.ssh.value.as_str();
+    let required = parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0));
+    let remote_bin = match probe_remote_binary(ssh_bin, &base_ssh_args, &host, required)? {
+        Some(binary) => match binary.version {
+            Some(v) if v >= required => binary.path,
+            Some(v) => bail!(
+                "remote hpc-compose at {} on {host} is version {}.{}.{}, older than required {}.{}.{}",
+                binary.path,
+                v.0,
+                v.1,
+                v.2,
+                required.0,
+                required.1,
+                required.2
+            ),
+            None => bail!(
+                "remote hpc-compose at {} on {host} reported an unrecognized version",
+                binary.path
+            ),
+        },
+        None => bail!(
+            "remote hpc-compose was not found on {host}; run `hpc-compose up --remote={bare_host}` first (it installs it), or {}",
+            manual_install_hint()
+        ),
+    };
+
+    let nonce = format!(
+        "{}-{}",
+        std::process::id(),
+        crate::time_util::unix_timestamp_millis()
+    );
+    let remote_tmp_root = format!(".hpc-compose-export-{nonce}");
+    let remote_out_rel = format!("{remote_tmp_root}/bundle");
+    // Compute a safe remote absolute path under `$HOME` via `export_dir="$HOME/<remote_tmp_root>/<out_name>"`
+    // so it always lives outside the rsync stage dir and never depends on remote `pwd`.
+    let mut export_args: Vec<String> = Vec::new();
+    if let Some(settings_rel) = staged_settings_rel.as_deref() {
+        export_args.push("--settings-file".to_string());
+        export_args.push(shell_quote::quote(settings_rel));
+    }
+    if let Some(profile) = context.selected_profile.as_deref() {
+        export_args.push("--profile".to_string());
+        export_args.push(shell_quote::quote(profile));
+    }
+    export_args.push("jobs".to_string());
+    export_args.push("export".to_string());
+    for spec_rel in &spec_rels {
+        export_args.push("-f".to_string());
+        export_args.push(shell_quote::quote(spec_rel));
+    }
+    if let Some(job_id) = options.job_id.as_deref() {
+        export_args.push("--job-id".to_string());
+        export_args.push(shell_quote::quote(job_id));
+    }
+    if !options.jobs.is_empty() {
+        export_args.push("--jobs".to_string());
+        export_args.push(shell_quote::quote(&options.jobs.join(",")));
+    }
+    if options.include_logs {
+        export_args.push("--include-logs".to_string());
+    }
+    if options.include_artifacts {
+        export_args.push("--include-artifacts".to_string());
+    }
+    if options.ro_crate {
+        export_args.push("--ro-crate".to_string());
+    }
+    export_args.push("--format".to_string());
+    export_args.push("json".to_string());
+    export_args.push("--out".to_string());
+    export_args.push("\"$remote_export_out\"".to_string());
+
+    let remote_cmd = format!(
+        "remote_export_root=\"$HOME/{}\"; remote_export_out=\"$HOME/{}\"; mkdir -p \"$remote_export_root\" && cd {} && {} {}",
+        remote_tmp_root,
+        remote_out_rel,
+        shell_quote::quote(&stage),
+        shell_quote::quote(&remote_bin),
+        export_args.join(" ")
+    );
+
+    if show_banner {
+        let style = StyleContext::stderr();
+        eprintln!("{}", style.heading("Remote jobs export"));
+        eprintln!("  {}  {host}", style.muted("host:"));
+        eprintln!("  {} {host}:{stage}", style.muted("stage:"));
+        eprintln!("  {}  {}", style.muted("dest:"), local_out.display());
+        eprintln!("{}", style.muted(OTP_MULTIPLEX_NOTE));
+    }
+
+    let mut ssh_cmd_args = base_ssh_args.clone();
+    ssh_cmd_args.push("--".to_string());
+    ssh_cmd_args.push(host.clone());
+    ssh_cmd_args.push(posix_sh(&remote_cmd));
+    let remote_output = Command::new(ssh_bin)
+        .args(&ssh_cmd_args)
+        .output()
+        .context("failed to run ssh for remote `jobs export`")?;
+
+    let cleanup_remote = |ssh_bin: &str, base_ssh_args: &[String], host: &str, root: &str| {
+        let mut args = base_ssh_args.to_vec();
+        args.push("--".to_string());
+        args.push(host.to_string());
+        args.push(posix_sh(&format!("rm -rf \"$HOME/{root}\"")));
+        let _ = Command::new(ssh_bin).args(&args).output();
+    };
+
+    if !remote_output.status.success() {
+        cleanup_remote(ssh_bin, &base_ssh_args, &host, &remote_tmp_root);
+        let stderr = String::from_utf8_lossy(&remote_output.stderr);
+        let stdout = String::from_utf8_lossy(&remote_output.stdout);
+        let detail = if !stderr.trim().is_empty() {
+            stderr.trim()
+        } else {
+            stdout.trim()
+        };
+        bail!("remote `jobs export` on {host} failed: {detail}");
+    }
+
+    fs::create_dir_all(local_parent)
+        .with_context(|| format!("failed to create {}", local_parent.display()))?;
+    let local_staging = local_parent.join(format!(".{out_name}.remote-fetch-{nonce}"));
+    fs::create_dir_all(&local_staging)
+        .with_context(|| format!("failed to create {}", local_staging.display()))?;
+
+    let rsync_bin = context.binaries.rsync.value.as_str();
+    let ssh_transport = build_rsync_ssh_transport(ssh_bin, &base_ssh_args);
+    let remote_src = format!("{host}:{remote_out_rel}/");
+    let local_dst = format!("{}/", local_staging.display());
+    let rsync_status = Command::new(rsync_bin)
+        .args([
+            "-a",
+            "-z",
+            "-e",
+            &ssh_transport,
+            "--",
+            &remote_src,
+            &local_dst,
+        ])
+        .status()
+        .with_context(|| format!("failed to run '{rsync_bin}' to fetch exported bundle"))?;
+
+    cleanup_remote(ssh_bin, &base_ssh_args, &host, &remote_tmp_root);
+
+    if !rsync_status.success() {
+        let _ = fs::remove_dir_all(&local_staging);
+        bail!("failed to fetch exported bundle from {host} via {rsync_bin}");
+    }
+
+    let verified = match hpc_compose::job::verify_run_bundle(&local_staging) {
+        Ok(report) => report,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&local_staging);
+            return Err(err).context("fetched remote bundle failed local integrity verification");
+        }
+    };
+
+    if let Err(err) = fs::rename(&local_staging, &local_out) {
+        let _ = fs::remove_dir_all(&local_staging);
+        return Err(err).with_context(|| {
+            format!(
+                "failed to commit fetched bundle {} to {}",
+                local_staging.display(),
+                local_out.display()
+            )
+        });
+    }
+
+    let (tarball_path, tarball_sha256) = if options.tarball {
+        let (path, sha) = hpc_compose::job::build_bundle_tarball_no_clobber(&local_out)?;
+        (Some(path), Some(sha))
+    } else {
+        (None, None)
+    };
+
+    let report = hpc_compose::job::RunBundleExportReport {
+        out_dir: local_out.clone(),
+        receipt_path: local_out.join("bundle-receipt.json"),
+        redaction_report_path: local_out.join("redaction-report.json"),
+        checksums_path: local_out.join("SHA256SUMS"),
+        ro_crate_path: options
+            .ro_crate
+            .then(|| local_out.join("ro-crate-metadata.json")),
+        tarball_path,
+        tarball_sha256,
+        file_count: verified.files_verified,
+        receipt: verified.receipt,
+        redaction: verified.redaction,
+    };
+
+    match crate::output::resolve_output_format(options.format) {
+        OutputFormat::Text => {
+            println!(
+                "Exported publish-safe bundle from {host} to {} ({} files, {} job(s), replay verified)",
+                report.out_dir.display(),
+                report.file_count,
+                report.receipt.jobs.len()
+            );
+            println!("  receipt:    {}", report.receipt_path.display());
+            println!("  redaction:  {}", report.redaction_report_path.display());
+            println!("  checksums:  {}", report.checksums_path.display());
+            if let Some(ro_crate) = &report.ro_crate_path {
+                println!("  ro-crate:   {}", ro_crate.display());
+            }
+            if let Some(tarball) = &report.tarball_path {
+                println!(
+                    "  tarball:    {} (sha256: {})",
+                    tarball.display(),
+                    report.tarball_sha256.as_deref().unwrap_or("")
+                );
+            }
+            println!(
+                "  replay:     hpc-compose status --offline --archive-root {}",
+                report.out_dir.display()
+            );
+        }
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                crate::output::to_pretty_json(
+                    &crate::output::contract::JobsExportOutput::exported(report)
+                )
+                .context("failed to serialize jobs export output")?
+            );
+        }
+    }
+    Ok(())
+}
+
+fn build_rsync_ssh_transport(ssh_bin: &str, base_ssh_args: &[String]) -> String {
+    let mut parts = vec![shell_quote::quote(ssh_bin)];
+    parts.extend(base_ssh_args.iter().map(|arg| shell_quote::quote(arg)));
+    parts.join(" ")
 }
 
 pub(crate) fn remote_followup(
@@ -3739,5 +4116,139 @@ cd+++++++++ src/
         let err = parse_extra_ssh_opts(Some("-i '/unclosed")).unwrap_err();
         assert!(err.to_string().contains("HPC_COMPOSE_REMOTE_SSH_OPTS"));
         assert!(err.downcast_ref::<crate::exit::UsageError>().is_some());
+    }
+
+    #[test]
+    fn forwarded_up_flags_rejects_shell_metacharacters_in_parent_job() {
+        let bad = RemoteUpOptions {
+            parent_job: Some("12345; touch /tmp/pwned".to_string()),
+            detach: true,
+            ..remote_options()
+        };
+        let err =
+            forwarded_up_flags(bad).expect_err("must reject shell metacharacters in --parent-job");
+        assert!(
+            err.to_string().contains("--parent-job") && err.to_string().contains("unsupported"),
+            "got: {err:#}"
+        );
+
+        let ok = RemoteUpOptions {
+            parent_job: Some("12345_0".to_string()),
+            detach: true,
+            ..remote_options()
+        };
+        let flags = forwarded_up_flags(ok).expect("valid array job id");
+        assert!(flags.iter().any(|f| f == "--parent-job"));
+        assert!(flags.iter().any(|f| f == "'12345_0'"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage_relative_compose_files_rejects_symlink_escaping_project_root() {
+        use std::os::unix::fs::symlink;
+
+        let outside = tempfile::tempdir().expect("outside");
+        let secret = outside.path().join("outside.yaml");
+        fs::write(&secret, "services: {}\n").expect("outside yaml");
+        let project = tempfile::tempdir().expect("project");
+        let link = project.path().join("escape.yaml");
+        symlink(&secret, &link).expect("symlink");
+
+        let err = stage_relative_compose_files(&[link], project.path())
+            .expect_err("symlink escaping project root must be rejected");
+        assert!(
+            err.to_string().contains("outside staged project"),
+            "got: {err:#}"
+        );
+    }
+
+    #[test]
+    fn rewrite_followup_args_preserves_bare_shell_trailing_payload_without_separator() {
+        let raw = vec![
+            "shell".to_string(),
+            "--service".to_string(),
+            "app".to_string(),
+            "--remote".to_string(),
+            "hostname".to_string(),
+        ];
+        assert_eq!(
+            rewrite_followup_args(
+                &raw,
+                "compose.yaml",
+                None,
+                FollowupEnvDefaults::default(),
+                FollowupAdjustments::default(),
+            ),
+            vec![
+                "shell",
+                "--service",
+                "app",
+                "-f",
+                "compose.yaml",
+                "--",
+                "hostname"
+            ]
+        );
+
+        let raw_with_dash_f = vec![
+            "shell".to_string(),
+            "--service".to_string(),
+            "app".to_string(),
+            "--remote".to_string(),
+            "curl".to_string(),
+            "-fsSL".to_string(),
+            "https://example.com".to_string(),
+        ];
+        assert_eq!(
+            rewrite_followup_args(
+                &raw_with_dash_f,
+                "compose.yaml",
+                None,
+                FollowupEnvDefaults::default(),
+                FollowupAdjustments::default(),
+            ),
+            vec![
+                "shell",
+                "--service",
+                "app",
+                "-f",
+                "compose.yaml",
+                "--",
+                "curl",
+                "-fsSL",
+                "https://example.com",
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_remote_host_command_capture_flags_older_remote_binary_as_version_skew() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let fake_ssh = dir.path().join("fake-ssh");
+        fs::write(
+            &fake_ssh,
+            "#!/bin/sh\nprintf '/usr/local/bin/hpc-compose\\thpc-compose 0.3.0\\n'\n",
+        )
+        .expect("write fake ssh");
+        let mut perms = fs::metadata(&fake_ssh).expect("meta").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_ssh, perms).expect("chmod");
+
+        let outcome = run_remote_host_command_capture(
+            fake_ssh.to_str().expect("path"),
+            "login.example.edu",
+            None,
+            &[],
+            &["jobs".into(), "list".into()],
+        );
+        match outcome {
+            RemoteHostCaptureOutcome::VersionSkew(msg) => {
+                assert!(msg.contains("0.3.0"), "got: {msg}");
+            }
+            other => panic!("expected VersionSkew, got {other:?}"),
+        }
     }
 }

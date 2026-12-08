@@ -442,8 +442,11 @@ pub(super) fn smoke_test_via_dev_cluster(
 ) -> Result<()> {
     let checkout_root = find_dev_cluster_checkout(&context.cwd)?;
     let project_dir = crate::path_util::repo_root_or_cwd(&context.cwd);
-    let compose_file =
-        dev_cluster_container_path(&project_dir, &context.compose_file.value, "compose file")?;
+    let compose_files = context
+        .effective_compose_files()
+        .iter()
+        .map(|path| dev_cluster_container_path(&project_dir, path, "compose file"))
+        .collect::<Result<Vec<_>>>()?;
     let script_out = script_out
         .map(|path| {
             let absolute = crate::path_util::absolute_path(&path, &context.cwd);
@@ -490,9 +493,10 @@ pub(super) fn smoke_test_via_dev_cluster(
         OsString::from(time),
         OsString::from("--timeout"),
         OsString::from(timeout),
-        OsString::from("-f"),
-        OsString::from(compose_file),
     ]);
+    for compose_file in &compose_files {
+        args.extend([OsString::from("-f"), OsString::from(compose_file)]);
+    }
     if let Some(path) = script_out {
         args.extend([OsString::from("--script-out"), OsString::from(path)]);
     }
