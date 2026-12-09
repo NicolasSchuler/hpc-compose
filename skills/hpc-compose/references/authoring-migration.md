@@ -32,11 +32,13 @@ Translate deliberately:
 | Source | hpc-compose treatment |
 | --- | --- |
 | `build:` | Immutable `image:` plus backend-neutral `x-runtime.prepare.commands` when preparation is needed. |
-| `ports:` | Remove; services share allocation networking. Derive user access separately. |
+| `ports:` | Remove; services share allocation networking. Derive user access separately (`reach`). |
 | service-name DNS | Use `127.0.0.1` only for same-node helpers; use allocation metadata for distributed peers. |
-| `healthcheck:` | Use supported `readiness` when downstream startup truly depends on health. |
-| `restart:` | Model finite completion or explicit service failure policy. |
+| `healthcheck:` | Use supported `readiness` when downstream startup truly depends on health (note: `healthcheck.timeout` becomes the total readiness budget). |
+| `restart:` | Model finite completion (`x-slurm.complete_on` for `--abort-on-container-exit` behavior) or explicit `services.<name>.x-slurm.failure_policy`. |
 | `deploy:` resources | Use first-class top-level or service-level `x-slurm` fields. |
+| `secrets:` | Resolve top-level `secrets:` (`file:` or `env:`) into redacted interpolation and pass via service `environment:` (`$$VAR` in exec-form commands). |
+| multi-file / `extends` | Layer site overrides with repeatable `-f base.yaml -f site.yaml` or `extends:` (both support `!reset` and `!override` tags). |
 | networks/network_mode | Remove unsupported container-orchestration networking. |
 
 Prefer first-class Slurm fields over `submit_args` and `extra_srun_args`. Raw flags require a verified site-specific gap.

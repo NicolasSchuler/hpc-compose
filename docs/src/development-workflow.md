@@ -16,6 +16,7 @@ hpc-compose test --submit --format json -f compose.smoke.yaml
 
 - `--local` runs the rendered local supervisor on the current host.
 - `--submit` calls `sbatch`; it defaults to `--time 00:01:00` and `--timeout 180s`. This is a real-scheduler operation that consumes an allocation, so it needs explicit user approval before running.
+- `--preemption` submits a resume-configured smoke spec, sends the configured early-warning signal, requeues the job via `scontrol requeue`, and verifies attempt-two completion.
 
 A smoke test passes only when every service:
 
@@ -94,6 +95,7 @@ The `=` prefix makes tmux match the session name exactly, so `hpc-compose-12` ne
 - Pyxis-compatible Enroot tooling on the host for Pyxis, or `apptainer` for Apptainer
 - single-host specs only
 - no distributed or partitioned placement
+- no service-level `x-slurm.extra_srun_args`
 - no service-level MPI
 - no Slurm arrays or scheduler dependencies
 

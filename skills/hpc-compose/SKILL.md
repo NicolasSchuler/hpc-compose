@@ -40,9 +40,9 @@ Read [command-safety.md](references/command-safety.md) before invoking hpc-compo
 
 - Read [authoring-migration.md](references/authoring-migration.md) for new specs, repository adaptation, Docker Compose/sbatch migration, topology, readiness, and the static repair loop.
 - Read [cluster-setup.md](references/cluster-setup.md) for installation, execution context, site facts, profiles, shared storage, workspace provisioning, runtime backends, or remote submission.
-- Read [operations-recovery.md](references/operations-recovery.md) for a tracked failure, observation, artifacts, resume, preemption, sweeps, right-sizing, or cleanup.
+- Read [operations-recovery.md](references/operations-recovery.md) for a tracked failure, observation, live restarts, artifacts, resume, preemption, publish-safe bundles, or cleanup.
 
-For site-specific facts, use the published `/raw/*.md` site guides matched to the binary or release archive when possible, and label current-`main` guidance if it may be newer than the installed release rather than treating it as version-matched guidance.
+For site-specific facts, check the published `/raw/*.md` site guides on the docs site; they reflect the latest published `main` snapshot, so always cross-check command syntax against the installed binary's `--help` and `--offline schema` if versions differ.
 
 ## 4. Gather repository evidence
 
@@ -81,7 +81,7 @@ Do not use `plan --show-script`, `render` to stdout, `--show-values`, verbose pl
 
 ## 6. Stop and hand off
 
-Before any allocation-consuming preflight probe such as `preflight --fs-probes`, preparation, local runtime, SSH, workspace lifecycle, submission, allocation, cancellation, cleanup, or deletion, resolve the exact flags through the policy and stop if its tier lacks authorization. Ordinary non-submitting `preflight` is a scheduler-read action and follows its base policy classification.
+Before any allocation-consuming preflight probe such as `preflight --fs-probes`, preparation, local runtime, SSH (note: read-only `--remote` commands are Tier 1 `automatic-read-only` in the policy, but they open SSH and can trigger interactive OTP/2FA prompts on OTP-gated sites — confirm before invoking `--remote` on OTP sites), workspace lifecycle, submission, allocation, cancellation, cleanup, or deletion, resolve the exact flags through the policy and stop if its tier lacks authorization. Ordinary non-submitting `preflight` is a scheduler-read action and follows its base policy classification.
 
 Report:
 

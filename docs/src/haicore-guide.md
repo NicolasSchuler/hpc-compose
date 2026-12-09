@@ -69,7 +69,7 @@ ssh <username>@haicore.scc.kit.edu
 | --- | --- | --- | --- |
 | Pyxis / Enroot | `runtime.backend: pyxis` | `srun --help` must list `--container-image`; re-check the current site-required mounts. | Documented on the legacy container page. |
 | Apptainer | `runtime.backend: apptainer` | Run `command -v apptainer` on the login node and verify it inside a small allocation. | Documented as supported; Singularity was replaced by Apptainer in the legacy environment. |
-| Host modules | `runtime.backend: host plus x-slurm.setup` | Use `module spider`, `module show`, and a finite allocation-backed smoke test. | Available for software provided through modules; exact names are site state. |
+| Host modules | `runtime.backend: host plus x-env.modules (and optional x-slurm.setup)` | Use `module spider`, `module show`, and a finite allocation-backed smoke test. | Available for software provided through modules; exact names are site state. |
 
 ### Module discovery
 
@@ -90,7 +90,7 @@ x-slurm:
     - module list
 ```
 
-- Put required loads in `x-slurm.setup` so the batch environment is reproducible.
+- Prefer declarative `x-env.modules` (with optional `purge: true` and `load: [...]`) so `hpc-compose` initializes the site module system and checks module availability during preflight; use `x-slurm.setup` only for extra shell steps.
 - The HoreKa 2 transition page says the software environment moves to EasyBuild and module names differ; discover names on the actual target login node instead of copying legacy examples.
 - Do not leave a noisy `module avail` in production job scripts.
 
@@ -114,7 +114,7 @@ hpc-compose workspace allocate --duration-days 30
 hpc-compose workspace extend --days 30
 ```
 
-- Configure the workspace name and site tools in `.hpc-compose/settings.toml` first.
+- Configure the workspace name in `.hpc-compose/settings.toml` first (the `ws_*` tool paths can be overridden per command via `--ws-allocate-bin`, `--ws-find-bin`, etc.).
 - `workspace release` is destructive and deliberately omitted from setup steps.
 
 ### 2. Use the site tools directly when hpc-compose is not configured
@@ -177,10 +177,10 @@ Expected signal: valid spec, understood lint findings, and the intended partitio
 ```bash
 scontrol show partition normal
 srun --help | grep container-image
-hpc-compose doctor cluster-report --out .hpc-compose/haicore-cluster.toml
+hpc-compose doctor cluster-report
 ```
 
-Expected signal: the target partition is visible and the selected backend is discoverable.
+Expected signal: the target partition is visible, the selected backend is discoverable, and .hpc-compose/cluster.toml is written where preflight loads it automatically.
 
 ### 3. Strict preflight
 
@@ -200,7 +200,7 @@ Expected signal: no blocking backend, mount, cache, or profile mismatch.
 hpc-compose preflight --strict --fs-probes -f compose.yaml
 ```
 
-Expected signal: the compute-node probe can see and safely rename data on cache/runtime/resume/artifact paths.
+Expected signal: the compute-node probe can see and safely rename data on cache, runtime, and resume paths.
 
 ### 5. Finite GPU smoke job
 

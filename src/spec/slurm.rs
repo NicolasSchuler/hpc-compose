@@ -758,7 +758,7 @@ impl Default for ServiceFailurePolicy {
 /// where `nodes` defaults to 1 when unset at this scope. The product is widened
 /// to `u64` to guard against `u32` overflow. This is descriptive-only: it emits
 /// no Slurm flags and never changes the allocation.
-fn validate_parallelism(
+pub(crate) fn validate_parallelism(
     parallelism: Option<&ParallelismConfig>,
     nodes: Option<u32>,
     gpus_per_node: Option<u32>,
@@ -1343,10 +1343,19 @@ impl ServiceSlurmConfig {
         for (index, hook) in self.hooks.iter().enumerate() {
             hook.validate(&format!("service '{service_name}' x-slurm.hooks[{index}]"))?;
         }
+        // When a service omits explicit `nodes` but specifies `placement`, its
+        // effective node count depends on placement resolution; validate axis
+        // positivity here and let `planner::placement` cross-check against
+        // resolved placement nodes.
+        let defer_gpu_count_check = self.nodes.is_none() && self.placement.is_some();
         validate_parallelism(
             self.parallelism.as_ref(),
             self.nodes,
-            self.gpus_per_node,
+            if defer_gpu_count_check {
+                None
+            } else {
+                self.gpus_per_node
+            },
             &format!("service '{service_name}' x-slurm"),
         )?;
         Ok(())

@@ -69,7 +69,7 @@ Skip interactive confirmation prompts (e.g. \-\-remote sync deletions on the log
 Delegate this submission to a login node over SSH: rsync the project there and run `hpc\-compose up` remotely, streaming output back. With no value, uses the configured login_host. Accepts user@host; otherwise the user comes from HPC_COMPOSE_REMOTE_USER / login_user / your ~/.ssh/config. Port and identity come from ~/.ssh/config (or set HPC_COMPOSE_REMOTE_SSH_OPTS for ad\-hoc ssh flags).
 .TP
 \fB--remote\-install\fR \fIMODE\fR
-With \-\-remote, bootstrap/upgrade hpc\-compose on the login node before delegating: auto installs the newest release when it is missing or older than the local version, force always reinstalls, never only probes and errors (override with HPC_COMPOSE_REMOTE_INSTALL). Default: auto. Possible values: auto, never, force.
+With \-\-remote, bootstrap/upgrade hpc\-compose on the login node before delegating: auto installs the matching release version (v<local>) when it is missing or older than the local version (or latest for dirty dev builds), force always reinstalls, never only probes and errors (override with HPC_COMPOSE_REMOTE_INSTALL). Default: auto. Possible values: auto, never, force.
 .TP
 \fB--keep\-failed\-prep\fR
 Keep failed preparation state on disk for later inspection.

@@ -23,7 +23,7 @@
       "type": "object"
     },
     "JobLineage": {
-      "description": "Parent-child lineage edge stored on a tracked submission record (`RW-05`).",
+      "description": "Parent-child lineage edge stored on a tracked submission record.",
       "properties": {
         "parent_compose_file": {
           "type": [
@@ -65,7 +65,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/ResolvedImageDigest"
           },
-          "description": "Per-service resolved container image digests captured during `prepare`\nor loaded from committed cache sidecar manifests (`RW-09`).",
+          "description": "Per-service resolved container image digests captured during `prepare`\nor loaded from committed cache sidecar manifests.",
           "type": "object"
         },
         "image_refs": {
@@ -98,7 +98,7 @@
       "type": "object"
     },
     "LineageRelation": {
-      "description": "Relationship between a tracked job and its recorded parent job (`RW-05`).",
+      "description": "Relationship between a tracked job and its recorded parent job.",
       "oneOf": [
         {
           "const": "resume",
@@ -410,7 +410,7 @@
       "type": "object"
     },
     "ResolvedImageDigest": {
-      "description": "Content-addressed digests captured for one service's container image at\nprepare/submit time (`RW-09`).",
+      "description": "Content-addressed digests captured for one service's container image at\nprepare/submit time.",
       "properties": {
         "artifact_sha256": {
           "description": "Lowercase hex SHA-256 of the materialized runtime image artifact\n(`.sqsh` or `.sif`) on disk.",
@@ -607,7 +607,7 @@
           "type": "array"
         },
         "cluster_profile": {
-          "description": "Selected settings/cluster profile name when the job was submitted (`OP-07`).",
+          "description": "Selected settings/cluster profile name when the job was submitted.",
           "type": [
             "string",
             "null"
@@ -649,10 +649,10 @@
               "type": "null"
             }
           ],
-          "description": "Optional parent-child lineage linking a resumed, rerun, or derived job\nto its predecessor (`RW-05`)."
+          "description": "Optional parent-child lineage linking a resumed, rerun, or derived job\nto its predecessor."
         },
         "overlay_files": {
-          "description": "Ordered overlay Compose files merged on top of `compose_file` (`DX-05`).",
+          "description": "Ordered overlay Compose files merged on top of `compose_file`.",
           "items": {
             "type": "string"
           },

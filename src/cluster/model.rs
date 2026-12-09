@@ -24,7 +24,7 @@ pub struct ClusterProfile {
     pub slurm_version: Option<String>,
     #[serde(default)]
     pub mpi_types: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mpi_installations: Vec<MpiInstallationProfile>,
     #[serde(default)]
     pub partitions: Vec<PartitionProfile>,
@@ -42,7 +42,7 @@ pub struct ClusterProfile {
     pub site: SiteProfile,
     #[serde(default)]
     pub software: SoftwareProfile,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filesystems: Vec<FilesystemProfile>,
     #[serde(default)]
     pub gpu: GpuProfile,
@@ -170,7 +170,7 @@ pub struct SiteProfile {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SoftwareProfile {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<SoftwareModuleProfile>,
 }
 

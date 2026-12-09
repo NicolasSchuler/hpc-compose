@@ -130,7 +130,6 @@
           }
         },
         "filesystems": {
-          "default": [],
           "items": {
             "$ref": "#/$defs/FilesystemProfile"
           },
@@ -163,7 +162,6 @@
           "type": "array"
         },
         "mpi_installations": {
-          "default": [],
           "items": {
             "$ref": "#/$defs/MpiInstallationProfile"
           },
@@ -249,9 +247,7 @@
         },
         "software": {
           "$ref": "#/$defs/SoftwareProfile",
-          "default": {
-            "modules": []
-          }
+          "default": {}
         }
       },
       "type": "object"
@@ -1037,7 +1033,6 @@
       "description": "Site software stacks that can be loaded through modules or path views.",
       "properties": {
         "modules": {
-          "default": [],
           "items": {
             "$ref": "#/$defs/SoftwareModuleProfile"
           },

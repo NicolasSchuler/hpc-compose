@@ -1119,6 +1119,9 @@ fn local_watch_cancel_and_rollback_helpers_cover_terminal_paths() {
     // A recycled PID that now runs an unrelated program is never signaled.
     let mut unrelated = Command::new("sleep")
         .arg("30")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .expect("spawn unrelated sleep");
     write_running_state(unrelated.id(), "RUNNING");
@@ -1140,6 +1143,9 @@ fn local_watch_cancel_and_rollback_helpers_cover_terminal_paths() {
     fs::write(&script_path, "while :; do sleep 1; done\n").expect("launcher script");
     let mut supervisor = Command::new("bash")
         .arg(&script_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .expect("spawn supervisor");
     // A terminal runtime state means the supervisor already finished: even a

@@ -45,7 +45,7 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | Global | `--debug` | unchanged | adds `sensitive-output` | Debug diagnostics may reveal resolved paths, runtime details, or command material. |
 | `artifacts` | `--remote` | `explicit-runtime-or-external-mutation` | adds `network-or-ssh` | Delegates tracked artifact export to the login node over SSH. |
 | `cache prune` | `--dry-run` | `automatic-read-only` | removes `local-write`, `local-delete` | Previews the cache entries that would be pruned without deleting anything. |
-| `cancel` | `--graceful` | unchanged | adds `local-write`; removes `scheduler-cancel` | Writes a shared-storage stop.request control file and waits for the in-allocation supervisor to stop services and collect artifacts without calling scancel. |
+| `cancel` | `--graceful` | unchanged | adds `local-write`, `polls`; removes `scheduler-cancel` | Writes a shared-storage stop.request control file and waits for the in-allocation supervisor to stop services and collect artifacts without calling scancel. |
 | `cancel` | `--remote` | unchanged | adds `network-or-ssh` | Confirms locally, then delegates the cancel to the login node over SSH with --yes. |
 | `clean` | `--dry-run` | `automatic-read-only` | removes `local-write`, `local-delete` | Preview the cleanup plan without deleting files. |
 | `config` | `--show-values` | unchanged | adds `sensitive-output` | Disables redaction of sensitive-looking values. Agents must not use or ingest this output. |
@@ -60,7 +60,7 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `doctor mpi-smoke` | `--script-out` | `scoped-local-mutation` | adds `local-write` | Writes the rendered probe script to the requested path. |
 | `doctor mpi-smoke` | `--submit` | `explicit-quota` | adds `local-write`, `executes-user-code`, `scheduler-read`, `scheduler-submit`, `polls` | Submits and waits for the MPI probe. |
 | `doctor readiness` | `--run` | `explicit-runtime-or-external-mutation` | adds `executes-user-code`, `network-or-ssh` | Runs the spec-defined readiness probe from the current host. |
-| `down` | `--graceful` | unchanged | removes `scheduler-cancel` | Writes a shared-storage stop.request control file, waits for supervisor teardown and artifact collection, exports artifacts, and reaps tracked metadata without calling scancel. |
+| `down` | `--graceful` | unchanged | adds `polls`; removes `scheduler-cancel` | Writes a shared-storage stop.request control file, waits for supervisor teardown and artifact collection, exports artifacts, and reaps tracked metadata without calling scancel. |
 | `down` | `--remote` | unchanged | adds `network-or-ssh` | Confirms locally, then delegates the teardown to the login node over SSH with --yes. |
 | `jobs export` | `--verify` | `automatic-read-only` | removes `local-write` | Verifies checksums, receipt bindings, and archive replay of an existing bundle without writing. |
 | `jobs export` | `--remote` | `explicit-runtime-or-external-mutation` | adds `network-or-ssh` | Delegates publish-safe bundle export to the login node over SSH. |
@@ -73,7 +73,6 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `logs` | `--tmux` | `scoped-local-mutation` | adds `local-write`, `polls` | Creates or attaches a local tmux session tailing tracked service logs. |
 | `notebook` | `--dry-run` | `scoped-local-mutation` | removes `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls` | Skips preparation and submission but writes an owner-only notebook script to the explicit or default path. |
 | `notebook` | `--local` | `explicit-runtime-or-external-mutation` | removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel` | Runs the interactive service through the local supervisor instead of Slurm. |
-| `notebook` | `--script-out` | `scoped-local-mutation` | adds `local-write` | Writes the rendered script to the requested path. |
 | `plan` | `--show-script` | unchanged | adds `sensitive-output` | Prints the generated script, which can contain commands, paths, and expanded values. Prefer explain; do not ingest unredacted script output. |
 | `preflight` | `--fs-probes` | `explicit-quota` | adds `local-write`, `executes-user-code`, `scheduler-submit`, `scheduler-cancel`, `polls` | Submits a tiny Slurm job to probe shared filesystem behavior. |
 | `ps` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the read over SSH. |
@@ -83,7 +82,7 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `render` | `--output` | `scoped-local-mutation` | adds `local-write` | Writes the generated script to the requested path. The caller must request an owner-only destination and must not read it back into the conversation. |
 | `restart` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the live service restart to the login node over SSH. |
 | `run` | `--local` | `explicit-runtime-or-external-mutation` | removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel` | Runs workload code through the local launcher instead of Slurm. |
-| `run` | `--script-out` | `scoped-local-mutation` | adds `local-write` | Writes the rendered script to the requested path. |
+| `shell` | `--image` | unchanged | adds `network-or-ssh` | May import or pull a remote container image reference (for example docker://...) before launching the interactive container. |
 | `shell` | `--remote` | unchanged | adds `network-or-ssh` | Opens an interactive PTY session for `shell --service` on the login node over the active ControlMaster SSH connection. |
 | `stats` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the read over SSH. |
 | `status` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the read over SSH. |
@@ -93,7 +92,6 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `up` | `--dry-run` | `scoped-local-mutation` | removes `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls` | Skips preparation and submission but writes an owner-only launcher script to the explicit or default path. |
 | `up` | `--resume-diff-only` | `automatic-read-only` | removes `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls` | Prints only the resume-sensitive diff and exits. |
 | `up` | `--local` | `explicit-runtime-or-external-mutation` | removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel` | Runs workload code through the local launcher instead of Slurm. |
-| `up` | `--script-out` | `scoped-local-mutation` | adds `local-write` | Writes the rendered script to the requested path. |
 | `watch` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the watch over SSH in line mode. |
 
 ## Sensitive-output rule

@@ -267,8 +267,9 @@ Everything the wrapper does is a thin shell over `docker/podman compose` and
 
 A cluster created before the cluster user existed ran everything as root, and
 may have left root-owned `.hpc-compose/` directories in your project on engines
-that keep container ownership on the host. Remove them if `up` reports that
-`researcher` cannot write the project.
+that keep container ownership on the host. Remove them if `scripts/devcluster.sh`
+or `up` fails because `researcher` cannot write the project or `.hpc-compose/`
+metadata.
 
 ## What this validates — and what it doesn't
 
@@ -339,7 +340,8 @@ part):
   also proves that no SSH session or remote stage is created
 - the **one-OTP-per-session** property of the laptop thin client: the login
   node is flipped into an OTP/2FA-requiring sshd, and a multi-command session
-  (`up --remote`, a remote `status`, and a `pull`-style transfer)
+  (`up --remote`, remote `status`/`stats`/`logs`/`diff`/`pull`/`jobs list`
+  follow-ups, and remote cleanup)
   is shown to authenticate **exactly once** via SSH ControlMaster multiplexing
 - read-side affordances over the live scheduler: `diff` (pairwise + N-way
   comparison of two real runs), and the
@@ -359,9 +361,9 @@ part):
 - MPI launch across nodes and high-speed interconnects: the image carries no MPI
   library.
 - allocations larger than two nodes.
-- `stats` live step sampling (`sstat`) — it applies only to a running job, and
-  on this Slurm build emits an `Invalid field requested: AllocTRES` notice for a
-  completed one. Post-run accounting via `sacct` works.
+- `stats` live step sampling (`sstat`) applies only while a job is running;
+  once a job completes, `stats --accounting` reads post-run accounting from
+  `sacct`.
 
 ## Automated end-to-end check
 
@@ -445,7 +447,8 @@ and hpc-compose copes via SSH ControlMaster multiplexing so a whole session
 authenticates **once**. The harness flips the login node into an OTP-requiring
 sshd (publickey **plus** an interactive second factor counted by a `pam_exec`
 hook — see `otp-sim.sh`), verifies a key-only login is now *rejected*, then
-drives a multi-command laptop session (`up --remote`, a remote `status`, and a
+drives a multi-command laptop session (`up --remote`, remote
+`status`/`stats`/`logs`/`diff`/`pull`/`jobs list` follow-ups, and a
 `pull`-style `rsync`) and asserts **exactly one**
 authentication occurred — corroborated by the live ControlMaster socket and `ssh
 -O check`. It restores the key-only sshd and removes the control socket on exit.
@@ -479,7 +482,7 @@ COMPLETED, reads `stats --remote --format json` (asserting `sampler.cpu`, gpu
 utilization/memory and non-null CPU utilization rows. Every later
 `ssh`/`rsync`/`--remote` reuses the one master, so the whole run costs one OTP.
 
-Run it by hand (defaults `HPC_REMOTE_HOST=haicore`, `HPC_SLURM_ACCOUNT=kastel`,
+Run it by hand (requires `jq` locally; defaults `HPC_REMOTE_HOST=haicore`, `HPC_SLURM_ACCOUNT=kastel`,
 `HPC_SLURM_PARTITION=normal`, `HPC_SLURM_GRES=gpu:1` — HAICORE has `gpu:1`, not
 `gpu:full`):
 
@@ -490,8 +493,8 @@ HPC_REMOTE_HOST=haicore just remote-gpu-e2e
 
 Safety and cleanup (EXIT trap, safe to re-run): it cancels **only** the job id
 this run submitted — never a blanket `scancel`, since a real cluster may hold
-unrelated production jobs — removes this run's remote stage dir
-(`~/.hpc-compose-remote/remote-gpu-e2e`), and closes the ControlMaster.
+unrelated production jobs — removes this run's per-run remote stage dir
+(`~/.hpc-compose-remote/remote-gpu-e2e-<hash>`), and closes the ControlMaster.
 
 ## Files
 
@@ -542,7 +545,7 @@ unrelated production jobs — removes this run's remote stage dir
 | `../scripts/devcluster_case.sh` | Selectable local-only case dispatcher (`preemption`, `partition-preemption`, `node-failure`, `fs-probes`, `remote-reads`); not run in CI |
 | `../scripts/devcluster_local_case.sh` | Shared lifecycle, scoped cleanup, and failure diagnostics for the local cases that run on the cluster |
 | `../scripts/devcluster_case_assert.py` | Stable JSON contract assertions used by the selectable local cases |
-| `../scripts/devcluster_e2e.sh` | UC1 end-to-end harness (generic loop + dedicated blocks for `_extra/` and `_policy/`; checks `sacct`/`status`/`ps`/`stats`/`pull`, multi-node placement, degraded telemetry, simulated GPUs, the bundle replay, and the site policy) |
-| `../scripts/devcluster_remote_e2e.sh` | UC2 end-to-end harness: drives `up --remote` from the host against the login node over SSH (`sshd` + `rsync` in the image; port `2222`); also asserts remote `--dry-run` is a local static preview with no remote stage or submission |
-| `../scripts/devcluster_otp_e2e.sh` | UC3 end-to-end harness: flips the login node into an OTP/2FA-requiring sshd and proves a multi-command laptop session authenticates exactly once via SSH ControlMaster multiplexing |
+| `../scripts/devcluster_e2e.sh` | In-container end-to-end harness (generic loop + dedicated blocks for `_extra/` and `_policy/`; checks `sacct`/`status`/`ps`/`stats`/`pull`, multi-node placement, degraded telemetry, simulated GPUs, the bundle replay, and the site policy) |
+| `../scripts/devcluster_remote_e2e.sh` | Remote-submit end-to-end harness: drives `up --remote` from the host against the login node over SSH (`sshd` + `rsync` in the image; port `2222`); also asserts remote `--dry-run` is a local static preview with no remote stage or submission |
+| `../scripts/devcluster_otp_e2e.sh` | One-OTP end-to-end harness: flips the login node into an OTP/2FA-requiring sshd and proves a multi-command laptop session authenticates exactly once via SSH ControlMaster multiplexing |
 | `../scripts/remote_gpu_e2e.sh` | Opt-in **real-GPU** manual check (`just remote-gpu-e2e`, HAICORE by default; **not** in CI): one-OTP session that `up --remote`s a 1-GPU job and asserts the metrics pipeline (`gpu.jsonl`, `cpu.jsonl`, `stats --format json` sampler nodes + `gpu_count`) against real hardware |

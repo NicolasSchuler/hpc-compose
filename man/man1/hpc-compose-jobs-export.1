@@ -72,9 +72,10 @@ Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations
 Print help (see a summary with '\-h').
 .SH EXAMPLES
 .nf
-hpc\-compose jobs
-hpc\-compose jobs list \-\-disk\-usage
-hpc\-compose jobs list \-\-format json
+hpc\-compose jobs export \-\-out ./artifact\-bundle
+hpc\-compose jobs export \-\-job\-id 123456 \-\-out ./run\-123456 \-\-tarball
+hpc\-compose jobs export \-\-jobs 123456,123457 \-\-out ./comparison\-bundle \-\-include\-logs
+hpc\-compose jobs export \-\-verify ./artifact\-bundle
 .fi
 .SH SEE ALSO
 hpc\-compose(1), hpc\-compose\-jobs(1), hpc\-compose\-jobs\-list(1)

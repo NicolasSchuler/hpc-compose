@@ -250,6 +250,7 @@ impl ComposeSpec {
 
     pub(super) fn interpolate_with_vars(&mut self, vars: &BTreeMap<String, String>) -> Result<()> {
         interpolate_optional_string(&mut self.name, vars)?;
+        self.software_env.reject_job_time_variables("x-env.env")?;
         self.software_env.interpolate(vars)?;
         self.slurm.interpolate(vars)?;
         for (name, service) in &mut self.services {

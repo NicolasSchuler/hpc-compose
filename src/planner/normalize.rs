@@ -199,7 +199,7 @@ pub(super) fn normalize_image_with_home(
 
     if looks_like_explicit_local_path(image) {
         bail!(
-            "local image path '{image}' must point to a .sqsh/.squashfs or .sif file; Dockerfiles and build contexts are not supported in v1"
+            "local image path '{image}' must point to a .sqsh/.squashfs or .sif file; Dockerfiles and build contexts are not supported"
         );
     }
 

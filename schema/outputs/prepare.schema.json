@@ -27,7 +27,7 @@
           "$ref": "#/$defs/ArtifactAction"
         },
         "artifact_sha256": {
-          "description": "Lowercase hex SHA-256 of the materialized artifact file on disk (`RW-09`).",
+          "description": "Lowercase hex SHA-256 of the materialized artifact file on disk.",
           "type": [
             "string",
             "null"
@@ -43,7 +43,7 @@
           "type": "string"
         },
         "registry_digest": {
-          "description": "Upstream OCI registry manifest digest (`sha256:...`) when known (`RW-09`).",
+          "description": "Upstream OCI registry manifest digest (`sha256:...`) when known.",
           "type": [
             "string",
             "null"

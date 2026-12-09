@@ -67,7 +67,7 @@ impl<'a> DoctorTarget<'a> {
     }
 }
 
-/// Options for `doctor cluster-report` (`OP-03`).
+/// Options for `doctor cluster-report`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ClusterReportOptions {
     pub out: Option<PathBuf>,
@@ -85,8 +85,6 @@ pub(crate) struct ClusterReportOptions {
 
 /// How `doctor` runs and reports.
 pub(crate) struct DoctorOptions {
-    pub cluster_report: bool,
-    pub cluster_report_out: Option<PathBuf>,
     pub quiet: bool,
     /// List passed checks (`-v`) instead of only counting them.
     pub verbose: bool,
@@ -378,16 +376,6 @@ pub(crate) fn doctor(
     options: DoctorOptions,
 ) -> Result<()> {
     let output_format = output::resolve_output_format(format);
-    if options.cluster_report {
-        return doctor_cluster_report_with_options(
-            Some(output_format),
-            target.binaries,
-            ClusterReportOptions {
-                out: options.cluster_report_out,
-                ..ClusterReportOptions::default()
-            },
-        );
-    }
     let outcome = run_doctor(
         &target,
         !options.quiet && output_format == OutputFormat::Text,

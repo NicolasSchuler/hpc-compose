@@ -181,8 +181,10 @@ and the idle-GPU accounting in `stats`.
 and it reads as busy only while a live process claims it:
 
 ```bash
-echo "<gpu index> <memory MiB> <utilization %>" > /run/simgpu/claims/$$
+echo "<gpu index> [<memory MiB> [<utilization %>]]" > /run/simgpu/claims/$$
 ```
+
+(Defaults are `4096` MiB and `90` % when omitted.)
 
 Do not use dev-cluster GPU output as evidence about a workload. Real
 utilization, per-process attribution by Slurm, MIG devices, and AMD GPUs need a
@@ -260,7 +262,8 @@ just dev-cluster-otp-e2e      # scripts/devcluster_otp_e2e.sh
   baked into the image.
 - **One OTP per session** (`devcluster_otp_e2e.sh`) flips the login node into an
   OTP/2FA-requiring sshd, then runs a multi-command laptop session
-  (`up --remote`, a remote `status` follow-up, and a `pull`-style transfer)
+  (`up --remote`, remote `status`/`stats`/`logs`/`diff`/`pull`/`jobs list`
+  follow-ups, and remote cleanup)
   and asserts it authenticates **exactly once** — the SSH ControlMaster
   multiplexing hpc-compose relies on so a real login node prompts only on the
   first connection.
@@ -284,7 +287,7 @@ Validated locally:
 - expected failure propagation for negative smoke specs
 - `sbatch --array` fan-out with per-task accounting and `status --array`
 - the `restart_on_failure` supervisor draining to COMPLETED through real restarts
-- `cancel` driving a running job to the CANCELLED terminal state, with tracked-state teardown
+- `cancel` driving a running job to the CANCELLED terminal state while preserving tracked metadata/logs, and `down` performing tracked-state teardown
 - artifact teardown collection resolved by `pull`/`artifacts` against a real manifest
 - scheduler inter-job dependencies (`after_job` holds a consumer until the producer ends)
 - `failure_policy: ignore` and `depends_on: service_completed_successfully` ordering

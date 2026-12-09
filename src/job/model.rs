@@ -19,7 +19,7 @@ pub struct SubmissionRecord {
     pub job_id: String,
     pub submitted_at: u64,
     pub compose_file: PathBuf,
-    /// Ordered overlay Compose files merged on top of `compose_file` (`DX-05`).
+    /// Ordered overlay Compose files merged on top of `compose_file`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlay_files: Vec<PathBuf>,
     pub submit_dir: PathBuf,
@@ -68,10 +68,10 @@ pub struct SubmissionRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_script_path: Option<PathBuf>,
     /// Optional parent-child lineage linking a resumed, rerun, or derived job
-    /// to its predecessor (`RW-05`).
+    /// to its predecessor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage: Option<JobLineage>,
-    /// Selected settings/cluster profile name when the job was submitted (`OP-07`).
+    /// Selected settings/cluster profile name when the job was submitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster_profile: Option<String>,
 }
@@ -88,7 +88,7 @@ impl SubmissionRecord {
     }
 }
 
-/// Relationship between a tracked job and its recorded parent job (`RW-05`).
+/// Relationship between a tracked job and its recorded parent job.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]
@@ -103,7 +103,7 @@ pub enum LineageRelation {
     Derived,
 }
 
-/// Parent-child lineage edge stored on a tracked submission record (`RW-05`).
+/// Parent-child lineage edge stored on a tracked submission record.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct JobLineage {
@@ -176,7 +176,7 @@ pub struct SubmissionRecordBuildOptions {
     pub lineage: Option<JobLineage>,
     /// Selected settings/cluster profile name when the job was submitted.
     pub cluster_profile: Option<String>,
-    /// Ordered overlay Compose files merged on top of `spec_path` (`DX-05`).
+    /// Ordered overlay Compose files merged on top of `spec_path`.
     pub overlay_files: Vec<PathBuf>,
 }
 

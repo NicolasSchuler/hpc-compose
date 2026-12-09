@@ -40,6 +40,7 @@ pub use service::{
     CommandSpec, DependencyCondition, DependsOnConditionSpec, DependsOnSpec, PrepareSpec,
     ServiceAssertSpec, ServiceDependency, ServiceEnrootConfig, ServiceRuntimeConfig, ServiceSpec,
 };
+pub(crate) use slurm::validate_parallelism;
 pub use slurm::{
     JobDependency, JobDependencyCondition, JobDependencyMode, JobDependencySpec, ParallelismConfig,
     ResourceProfile, ServiceEventHookSpec, ServiceFailureMode, ServiceFailurePolicy,

@@ -23,7 +23,7 @@ pub struct GitProvenance {
 }
 
 /// Content-addressed digests captured for one service's container image at
-/// prepare/submit time (`RW-09`).
+/// prepare/submit time.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct ResolvedImageDigest {
@@ -47,7 +47,7 @@ pub struct JobProvenance {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub image_refs: BTreeMap<String, String>,
     /// Per-service resolved container image digests captured during `prepare`
-    /// or loaded from committed cache sidecar manifests (`RW-09`).
+    /// or loaded from committed cache sidecar manifests.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub image_digests: BTreeMap<String, ResolvedImageDigest>,
     /// Staged dataset/model input provenance keyed by URI (`hf://...` or path)

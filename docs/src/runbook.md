@@ -123,8 +123,16 @@ submission-host paths.
 Remote mode probes the login node for `hpc-compose`. `--remote-install
 auto|never|force` controls whether a missing/older binary is installed into
 `~/.local/bin`; choose `never` on locked-down or air-gapped hosts. Auto/force
-installation contacts the release source before staging and should match site
-policy.
+installs the same version as your local `hpc-compose` (`v<local>`, or latest for
+dirty dev builds) from the release source before staging; if your local version
+has no published release yet, copy a matching Linux binary to `~/.local/bin` on
+the login node and pass `--remote-install never`.
+
+For multi-cluster workflows from one repository, configure named profiles in
+`.hpc-compose/settings.toml` with per-profile `login_host`, `remote_dir`,
+`ssh_opts`, and `cluster_profile`, then pass `--profile <name>` (or use
+`hpc-compose jobs list --all-profiles` to inspect jobs across all configured
+clusters).
 
 Put ports, identities, and jump hosts in `~/.ssh/config`. Remote commands reuse
 an SSH ControlMaster so an OTP/2FA login can be authenticated once during the
@@ -144,7 +152,8 @@ re-staging the project:
 hpc-compose status --remote=alice@login01 --format json -f compose.yaml
 hpc-compose logs --remote=alice@login01 --lines 100 -f compose.yaml
 hpc-compose stats --remote=alice@login01 --format json -f compose.yaml
-hpc-compose stats --remote=alice@login01 --format json -f compose.yaml
+hpc-compose restart worker --wait --remote=alice@login01 -f compose.yaml
+hpc-compose shell --service api --remote=alice@login01 -f compose.yaml
 hpc-compose pull --remote=alice@login01 --format json -f compose.yaml
 ```
 
@@ -158,16 +167,19 @@ settings and perform an explicitly authorized remote stage/submission flow.
 Prefer bounded, machine-readable snapshots before interactive views:
 
 ```bash
-hpc-compose jobs list --format json
+hpc-compose jobs list --lineage --format json
 hpc-compose status --format json -f compose.yaml
 hpc-compose ps -f compose.yaml
 hpc-compose logs --lines 100 -f compose.yaml
-hpc-compose stats --format json -f compose.yaml
+hpc-compose stats --summary --format json -f compose.yaml
+hpc-compose restart worker --wait -f compose.yaml
+hpc-compose shell --service api -f compose.yaml
 ```
 
 Use `watch --watch-mode line` for an ongoing text stream or ordinary `watch` for
 the TUI. A pending reason is scheduler evidence; it is not proof that the spec
-is invalid.
+is invalid. For moved or published archives on a machine without Slurm, pass
+`--offline --archive-root <DIR>` to `status`, `ps`, `stats`, `logs`, or `diff`.
 
 Telemetry warnings are part of the result. A batch-node-only or unknown
 multi-node collector may display partial measurements, but it cannot support an
@@ -211,6 +223,8 @@ are exported copies and must not become the implicit source of the next attempt.
 ```bash
 hpc-compose up --resume-diff-only -f compose.yaml
 hpc-compose artifacts --tarball -f compose.yaml
+hpc-compose jobs export --job-id <job-id> --out ./publish-bundle --ro-crate --tarball
+hpc-compose jobs export --verify ./publish-bundle
 ```
 
 Review resume-sensitive changes before using `--allow-resume-changes`. For
@@ -223,10 +237,15 @@ together.
 Preview before deleting:
 
 ```bash
+hpc-compose cancel --graceful -f compose.yaml
+hpc-compose down --graceful -f compose.yaml
 hpc-compose cache prune --age 14 --cache-dir <shared-cache-dir> --dry-run
 hpc-compose clean --age 14 --deep --dry-run --disk-usage -f compose.yaml
 ```
 
+Use `--graceful` on `cancel` or `down` when you want the in-allocation supervisor
+to finish bounded teardown, flush final metrics, and collect artifacts via
+`<job>/control/stop.request` before exiting instead of calling `scancel` immediately.
 Actual cache pruning, `clean`, `down`, cancellation, and
 `workspace release` are destructive or externally mutating operations. Confirm
 the exact scope separately, preserve canonical checkpoints and evidence, and do

@@ -558,7 +558,15 @@ pub(super) const JOBS_HELP: &str = "\
 Examples:
   hpc-compose jobs
   hpc-compose jobs list --disk-usage
+  hpc-compose jobs list --lineage
   hpc-compose jobs list --format json";
+
+pub(super) const JOBS_EXPORT_HELP: &str = "\
+Examples:
+  hpc-compose jobs export --out ./artifact-bundle
+  hpc-compose jobs export --job-id 123456 --out ./run-123456 --tarball
+  hpc-compose jobs export --jobs 123456,123457 --out ./comparison-bundle --include-logs
+  hpc-compose jobs export --verify ./artifact-bundle";
 
 pub(super) const CLEAN_HELP: &str = "\
 Examples:

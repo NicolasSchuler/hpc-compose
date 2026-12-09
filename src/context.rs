@@ -157,25 +157,22 @@ pub struct WorkspaceSettings {
     /// `ws_extend` default. Defaults to 30 at use sites when unset.
     #[serde(default)]
     pub duration_days: Option<u32>,
-    /// Allocate a missing workspace automatically at submit time. Defined now
-    /// so the settings surface is stable; used from Phase 2 (up/preflight
-    /// integration).
+    /// Allocate a missing workspace automatically at submit time. Reserved for
+    /// future submit-time workspace automation.
     #[serde(default)]
     pub auto_allocate: Option<bool>,
     /// Extend the workspace automatically at submit time when it would expire
-    /// too soon. Defined now so the settings surface is stable; used from
-    /// Phase 2 (auto-extend at submit).
+    /// too soon. Reserved for future submit-time workspace automation.
     #[serde(default)]
     pub auto_extend: Option<bool>,
     /// Warn when fewer than this many days of workspace lifetime remain
-    /// (default 7 at use sites). Defined now so the settings surface is
-    /// stable; used from Phase 2.
+    /// (default 7 at use sites). Reserved for future submit-time workspace
+    /// automation.
     #[serde(default)]
     pub warn_days_left: Option<u32>,
     /// Extra buffer in days added on top of a job's expected queue+run time
-    /// when Phase 2 decides whether the workspace outlives the job (default 2
-    /// at use sites). Defined now so the settings surface is stable; used
-    /// from Phase 2.
+    /// when deciding whether the workspace outlives the job (default 2 at use
+    /// sites). Reserved for future submit-time workspace automation.
     #[serde(default)]
     pub queue_buffer_days: Option<u32>,
 }
@@ -428,16 +425,16 @@ pub struct ResolvedWorkspaceSettings {
     /// Allocation/renewal duration in days (default 30 at use sites).
     #[serde(default)]
     pub duration_days: Option<u32>,
-    /// Auto-allocate at submit time (used from Phase 2).
+    /// Auto-allocate at submit time (reserved for future submit-time automation).
     #[serde(default)]
     pub auto_allocate: Option<bool>,
-    /// Auto-extend at submit time (used from Phase 2).
+    /// Auto-extend at submit time (reserved for future submit-time automation).
     #[serde(default)]
     pub auto_extend: Option<bool>,
-    /// Remaining-lifetime warning threshold in days (used from Phase 2).
+    /// Remaining-lifetime warning threshold in days (reserved for future submit-time automation).
     #[serde(default)]
     pub warn_days_left: Option<u32>,
-    /// Queue-time buffer in days for expiry checks (used from Phase 2).
+    /// Queue-time buffer in days for expiry checks (reserved for future submit-time automation).
     #[serde(default)]
     pub queue_buffer_days: Option<u32>,
 }

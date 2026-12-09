@@ -106,7 +106,7 @@
       "type": "object"
     },
     "JobLineage": {
-      "description": "Parent-child lineage edge stored on a tracked submission record (`RW-05`).",
+      "description": "Parent-child lineage edge stored on a tracked submission record.",
       "properties": {
         "parent_compose_file": {
           "type": [
@@ -132,7 +132,7 @@
       "type": "object"
     },
     "LineageRelation": {
-      "description": "Relationship between a tracked job and its recorded parent job (`RW-05`).",
+      "description": "Relationship between a tracked job and its recorded parent job.",
       "oneOf": [
         {
           "const": "resume",

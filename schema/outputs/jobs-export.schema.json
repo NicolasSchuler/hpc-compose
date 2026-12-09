@@ -26,7 +26,7 @@
       "type": "object"
     },
     "JobBundleReceiptEntry": {
-      "description": "Cryptographic binding for one job inside `bundle-receipt.json` (`OP-11`).",
+      "description": "Cryptographic binding for one job inside `bundle-receipt.json`.",
       "properties": {
         "artifact_manifest_sha256": {
           "description": "SHA-256 of the exported `artifacts/manifest.json`, when artifacts were included.",
@@ -237,7 +237,7 @@
       "type": "object"
     },
     "RunBundleReceipt": {
-      "description": "Top-level `bundle-receipt.json` sealing a publish-safe run bundle (`OP-11`).",
+      "description": "Top-level `bundle-receipt.json` sealing a publish-safe run bundle.",
       "properties": {
         "export_policy_version": {
           "description": "Allowlist and redaction policy version (`1`).",

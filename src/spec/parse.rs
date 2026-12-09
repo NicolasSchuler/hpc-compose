@@ -1121,6 +1121,16 @@ fn env_file_to_sequence(value: Value) -> Vec<Value> {
 }
 
 fn merge_values(base: Value, child: Value, scope: MergeScope, key: Option<&str>) -> Result<Value> {
+    if scope == MergeScope::Service
+        && key == Some("environment")
+        && matches!(base, Value::Mapping(_) | Value::Sequence(_))
+        && matches!(child, Value::Mapping(_) | Value::Sequence(_))
+    {
+        let mut base_map = env_value_to_mapping(base, "environment", Path::new("<extends>"))?;
+        let child_map = env_value_to_mapping(child, "environment", Path::new("<extends>"))?;
+        merge_mappings(&mut base_map, child_map, MergeScope::Generic)?;
+        return Ok(Value::Mapping(base_map));
+    }
     match (base, child) {
         (Value::Mapping(mut base), Value::Mapping(child)) => {
             merge_mappings(&mut base, child, scope)?;

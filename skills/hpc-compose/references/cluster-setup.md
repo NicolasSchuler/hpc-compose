@@ -38,11 +38,11 @@ If no verified guide exists, keep settings as labelled hypotheses and do not inv
 
 Workspace lifecycle is explicit external mutation:
 
-- `workspace status` reads site workspace state but may execute site tools.
+- `workspace status` reads site workspace state, may execute site `ws_*` tools, and writes/updates the local `.hpc-compose/workspace-state.toml` record (Tier 2 `scoped-local-mutation`).
 - `workspace allocate` and `workspace extend` require the runtime/external-mutation tier.
 - `workspace release` is destructive.
 
-`x-slurm.setup` runs inside an allocation. It is not a login-node provisioning mechanism. `up` and `up --remote` deliberately do not provision workspaces, accounts, partitions/QOS, container runtimes, modules outside the job, or durable project storage.
+Prefer declarative `x-env` (`modules`, `spack`, `env`) for loading site software modules and Spack views (validated by `preflight`); use `x-slurm.setup` only for extra in-allocation shell steps. Neither is a login-node provisioning mechanism. `up` and `up --remote` deliberately do not provision workspaces, accounts, partitions/QOS, container runtimes, modules outside the job, or durable project storage.
 
 ## Shared storage contract
 

@@ -23,10 +23,19 @@ This page separates what `hpc-compose` can build, what CI currently exercises, a
 
 | Platform | What is tested today |
 | --- | --- |
-| Ubuntu 24.04 `x86_64` | formatting, clippy, unit/integration tests, docs build, link checks, installer smoke tests, and coverage |
+| Ubuntu 24.04 `x86_64` | formatting, clippy, unit/integration fake-tool tests, docs build, link/accessibility checks, installer smoke tests, coverage, and the three-node local Slurm dev-cluster suites (real Slurm 25.11, `runtime.backend: host` only, simulated GPUs, no container backend or MPI) |
 | Ubuntu 24.04 `arm64` | native arm64 authoring-focused tests plus validate, render, and schema command smoke tests |
 | macOS `arm64` | authoring-focused tests, validate/render/schema smoke tests, installer smoke tests, and Homebrew smoke tests |
 | macOS `x86_64` | authoring-focused tests, validate/render/schema smoke tests, and Homebrew smoke tests |
+| Windows `x86_64` | `cargo check` compile check (`--lib --bin hpc-compose`); no runtime tests |
+
+## GPU and MPI support
+
+| Capability | Support level | Notes |
+| --- | --- | --- |
+| NVIDIA GPUs (standard & MIG) | Officially supported (fake-tool + simulated-GPU CI) | Scheduling via `gpus`/`gpus_per_node`/`gpus_per_task`/`gres`, telemetry via `nvidia-smi` (including MIG enumeration, `[N/A]` memory tolerance, and physical-board power deduplication; per-process MIG attribution is out of scope). |
+| AMD ROCm GPUs | Officially supported (fake-tool CI) | Host facts (`host.json`), `doctor`, `preflight`, and the runtime GPU collector support `amd-smi` with `rocm-smi` fallback into the same normalized `gpu.jsonl` schema. |
+| MPI (`srun --mpi`, OpenMPI / MPICH / Intel MPI) | Officially supported (fake-tool CI; no real multi-node MPI CI lane) | `x-slurm.mpi` validates launch settings, host-MPI bind paths, and expected ranks; verify on the target cluster with `doctor mpi-smoke --submit` and `doctor fabric-smoke --submit`. |
 
 ### Linux arm64 evidence limits
 
@@ -39,10 +48,12 @@ the local Slurm dev-cluster lane runs on Linux x86_64. Do not cite
 the authoring job or release archive as evidence of real arm64 cluster runtime
 coverage.
 
-Current CI validates full runtime-facing behavior on Ubuntu x86_64,
-authoring-focused behavior on Linux arm64, and authoring/distribution behavior
-on macOS. Other published builds should be treated as lower-confidence until
-corresponding CI coverage exists.
+Current CI validates fake-tool runtime paths plus real-Slurm `host`-backend
+dev-cluster workflows (with simulated GPUs, no container backend or MPI) on
+Ubuntu x86_64, authoring-focused behavior on Linux arm64, authoring/distribution
+behavior on macOS, and compilation on Windows. Container backends
+(Pyxis/Enroot, Apptainer, Singularity), real hardware GPUs, and MPI fabrics are
+verified on real clusters rather than GitHub-hosted runners.
 
 ## Release-built
 

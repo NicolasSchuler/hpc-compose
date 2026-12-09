@@ -29,15 +29,20 @@ For `restart_on_failure`, the batch script enforces two limits during one live e
 
 If a service omits the rolling-window fields, `hpc-compose` still enables crash-loop protection with `window_seconds: 60` and `max_restarts_in_window: <resolved max_restarts>`.
 
-Use `status` to inspect the tracked policy state after submission. The text view reports:
-
-```text
-state service 'worker': failure_policy=restart_on_failure restarts=1/5 window=1/3@60s last_exit=42 completed=no
-```
+Use `status` to inspect the tracked policy state after submission. The text view includes a `RESTARTS` column (`1/5`) and a per-service failure-policy detail line (for example `failure policy: restart_on_failure, 1/3 failures in 60s window`).
 
 Use `logs` to inspect the corresponding restart messages from the batch script when you need to distinguish lifetime-cap exhaustion from rolling-window exhaustion.
 
 Use per-service `x-slurm.hooks` when you want host-side notifications around those policy transitions. `on: restart` runs before a granted relaunch; `on: window_exhausted` runs when the rolling-window guard blocks another restart. These hooks are best-effort and do not change the service policy outcome.
+
+## Service teardown and `complete_on`
+
+When a job finishes, fails, or receives `SIGTERM`/`SIGINT` (or a file-based `<job>/control/stop.request` from `cancel --graceful` / `down --graceful`), the in-allocation supervisor runs bounded teardown:
+
+- **`x-slurm.complete_on`:** names one or more driver services. Once all driver services exit `0`, the supervisor stops remaining live companion services (for example an inference server) cleanly with `stop_reason: "completed_trigger"`, without marking them as failed.
+- **`x-slurm.teardown_grace_seconds`** (default `15`, range `1`–`600`): seconds the supervisor waits after sending `SIGTERM` to each live service before escalating remaining processes to `SIGKILL`.
+- **`stop_reason` values** recorded per service in `state.json`: `"completed_trigger"` (`complete_on` finished), `"graceful_stop"` (`control/stop.request`), or `"cleanup"` (supervisor shutdown/signal teardown). Services carrying a `stop_reason` are never reported as failed by `status`, `ps`, `watch`, `debug`, or `diff`.
+- **Cleanup sequence:** the supervisor stops remaining services, flushes a final bounded metrics sample, runs artifact collection (`x-slurm.artifacts`) and `stage_out`, applies `x-slurm.cleanup.runtime_cache` if opted in, and writes `<job>/control/stopped` on graceful stop.
 
 ## Which paths must be shared
 
@@ -45,7 +50,7 @@ Use per-service `x-slurm.hooks` when you want host-side notifications around tho
 - Relative host paths in `volumes`, local image paths, and `x-runtime.prepare.mounts` resolve against the compose file directory.
 - Each submitted job writes per-job runtime state under `<runtime-root>/<job-id>` on the host. `<runtime-root>` defaults to `<submit-dir>/.hpc-compose` and can be overridden with `x-slurm.runtime_root`.
 - The active job workspace is mounted into containerized services at `/hpc-compose/job`. For ordinary runs that workspace is `<runtime-root>/<job-id>`; for resume-aware attempts it is `<runtime-root>/<job-id>/attempts/<attempt>`, with top-level paths kept as the latest view.
-- Multi-node jobs also populate `/hpc-compose/job/allocation/{primary_node,nodes.txt}` and export allocation-wide `HPC_COMPOSE_NODE...` variables plus service-scoped `HPC_COMPOSE_SERVICE_NODE...` variables.
+- Both single-node and multi-node jobs populate `/hpc-compose/job/allocation/{primary_node,nodes.txt}` and export allocation-wide `HPC_COMPOSE_NODE...` variables plus service-scoped `HPC_COMPOSE_SERVICE_NODE...` variables.
 
 Use `/hpc-compose/job` for small shared state inside the allocation, such as ready files, request payloads, logs, metrics, or teardown signals.
 

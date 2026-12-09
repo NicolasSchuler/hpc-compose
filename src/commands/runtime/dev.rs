@@ -1063,6 +1063,9 @@ mod tests {
         write(&launcher, "while :; do sleep 1; done\n");
         std::process::Command::new("bash")
             .arg(&launcher)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
             .expect("spawn supervisor")
     }

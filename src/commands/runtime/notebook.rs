@@ -443,10 +443,21 @@ fn strip_segment_controls(line: &str) -> String {
     out
 }
 
-/// Generates an opaque random-looking hex token. Not cryptographically strong;
-/// its job is only to keep an interactive notebook URL unguessable.
+/// Generates an opaque 192-bit (48 hex char) random token for an interactive
+/// notebook URL. Reads OS entropy from `/dev/urandom` on Unix, falling back to
+/// SHA-256 over process/time entropy when unavailable.
 #[must_use]
 pub(crate) fn generate_token() -> String {
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
+            let mut raw = [0u8; 24];
+            if file.read_exact(&mut raw).is_ok() {
+                return hex::encode(raw);
+            }
+        }
+    }
     let mut digest = Sha256::new();
     digest.update(
         SystemTime::now()

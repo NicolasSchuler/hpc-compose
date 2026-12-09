@@ -194,7 +194,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/ResolvedImageDigest"
           },
-          "description": "Per-service resolved container image digests captured during `prepare`\nor loaded from committed cache sidecar manifests (`RW-09`).",
+          "description": "Per-service resolved container image digests captured during `prepare`\nor loaded from committed cache sidecar manifests.",
           "type": "object"
         },
         "image_refs": {
@@ -227,7 +227,7 @@
       "type": "object"
     },
     "ResolvedImageDigest": {
-      "description": "Content-addressed digests captured for one service's container image at\nprepare/submit time (`RW-09`).",
+      "description": "Content-addressed digests captured for one service's container image at\nprepare/submit time.",
       "properties": {
         "artifact_sha256": {
           "description": "Lowercase hex SHA-256 of the materialized runtime image artifact\n(`.sqsh` or `.sif`) on disk.",

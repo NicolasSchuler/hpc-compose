@@ -551,15 +551,6 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
         Commands::Doctor {
             command,
             format,
-            cluster_report,
-            cluster_report_out,
-            mpi_smoke,
-            fabric_smoke,
-            checks,
-            service,
-            submit,
-            script_out,
-            timeout,
             sbatch_bin,
             srun_bin,
             scontrol_bin,
@@ -581,89 +572,33 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             if let Some(command) = command {
                 return run_doctor_subcommand(command, options, binary_overrides, format);
             }
-            if cluster_report || mpi_smoke || fabric_smoke {
-                hpc_compose::diagnostics::warn(
-                    "doctor flag-based interface is deprecated and will not be removed before v0.3.0; use 'doctor cluster-report', 'doctor mpi-smoke', 'doctor fabric-smoke', or 'doctor readiness' subcommands instead",
-                );
-            }
-            if mpi_smoke && fabric_smoke {
-                return usage_error("doctor --mpi-smoke cannot be combined with --fabric-smoke");
-            }
-            let timeout_seconds = parse_doctor_timeout(&timeout)?;
-            if mpi_smoke {
-                if cluster_report {
-                    return usage_error(
-                        "doctor --mpi-smoke cannot be combined with --cluster-report",
-                    );
-                }
-                if checks.is_some() {
-                    return usage_error("doctor --checks requires --fabric-smoke");
-                }
+            let doctor_options = doctor::DoctorOptions {
+                quiet: options.quiet,
+                verbose: options.verbose > 0,
+            };
+            if !file.is_empty() {
                 let context = resolve_command_context(options, file, binary_overrides, None)?;
-                doctor::doctor_mpi_smoke(
-                    context,
+                let runtime_plan =
+                    load::load_runtime_plan(load::LoadRequest::from_context(&context))?;
+                let command_context =
+                    crate::output::command_context_args(&context, &context.compose_file.value);
+                doctor::doctor(
                     format,
-                    service,
-                    submit,
-                    script_out,
-                    timeout_seconds,
-                    options.quiet,
-                )
-            } else if fabric_smoke {
-                if cluster_report {
-                    return usage_error(
-                        "doctor --fabric-smoke cannot be combined with --cluster-report",
-                    );
-                }
-                let context = resolve_command_context(options, file, binary_overrides, None)?;
-                doctor::doctor_fabric_smoke(
-                    context,
-                    doctor::FabricSmokeOptions {
-                        format,
-                        service_name: service,
-                        checks,
-                        submit,
-                        script_out,
-                        timeout_seconds,
-                        quiet: options.quiet,
+                    doctor::DoctorTarget {
+                        binaries: &context.binaries,
+                        cache_dir: Some(&runtime_plan.cache_dir),
+                        backend: Some(runtime_plan.runtime.backend),
+                        command_context: Some(command_context),
                     },
+                    doctor_options,
                 )
             } else {
-                if submit || service.is_some() || script_out.is_some() || checks.is_some() {
-                    return usage_error(
-                        "doctor --submit, --service, --script-out, and --checks require --mpi-smoke or --fabric-smoke",
-                    );
-                }
-                let doctor_options = doctor::DoctorOptions {
-                    cluster_report,
-                    cluster_report_out,
-                    quiet: options.quiet,
-                    verbose: options.verbose > 0,
-                };
-                if !cluster_report && !file.is_empty() {
-                    let context = resolve_command_context(options, file, binary_overrides, None)?;
-                    let runtime_plan =
-                        load::load_runtime_plan(load::LoadRequest::from_context(&context))?;
-                    let command_context =
-                        crate::output::command_context_args(&context, &context.compose_file.value);
-                    doctor::doctor(
-                        format,
-                        doctor::DoctorTarget {
-                            binaries: &context.binaries,
-                            cache_dir: Some(&runtime_plan.cache_dir),
-                            backend: Some(runtime_plan.runtime.backend),
-                            command_context: Some(command_context),
-                        },
-                        doctor_options,
-                    )
-                } else {
-                    let binaries = resolve_command_binaries(options, binary_overrides)?;
-                    doctor::doctor(
-                        format,
-                        doctor::DoctorTarget::binaries_only(&binaries),
-                        doctor_options,
-                    )
-                }
+                let binaries = resolve_command_binaries(options, binary_overrides)?;
+                doctor::doctor(
+                    format,
+                    doctor::DoctorTarget::binaries_only(&binaries),
+                    doctor_options,
+                )
             }
         }
         Commands::Up {
@@ -2280,7 +2215,7 @@ fn run_doctor_subcommand(
                     against,
                     include_volatile,
                     replace_policy,
-                    remote: remote.remote,
+                    remote,
                     configured_cluster_profile: report_ctx.cluster_profile,
                     login_host: report_ctx.login_host,
                     login_user: report_ctx.login_user,

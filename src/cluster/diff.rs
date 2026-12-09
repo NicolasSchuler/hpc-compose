@@ -1,4 +1,4 @@
-//! Layer-1 cluster capability profile diffing and policy-preserving merge (`OP-03`).
+//! Layer-1 cluster capability profile diffing and policy-preserving merge.
 //!
 //! Strictly classifies fields into three groups:
 //! - **Volatile** (ignored unless `include_volatile` is set): `generated_at_unix`,

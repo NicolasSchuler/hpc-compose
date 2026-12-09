@@ -8,7 +8,7 @@ local-read = "Reads local files or process metadata without changing them."
 local-write = "Creates or changes local files, tracked records, caches, or generated artifacts."
 local-delete = "Deletes local files, cache entries, tracked state, or workspace data."
 executes-user-code = "Runs workload commands, preparation commands, probes, or an interactive runtime."
-network-or-ssh = "Uses the network, pulls remote content, opens a tunnel, or delegates over SSH."
+network-or-ssh = "Uses the network, pulls remote content, opens a tunnel, or delegates over SSH (note: read-only --remote commands open SSH and can trigger interactive OTP/2FA prompts on OTP-gated clusters)."
 scheduler-read = "Queries Slurm or another external scheduler without changing scheduler state."
 scheduler-submit = "Submits a job or opens an allocation and may consume quota."
 scheduler-cancel = "Cancels, signals, requeues, or otherwise destructively changes a scheduled job."
@@ -78,7 +78,7 @@ summary = "Command group; a subcommand is required."
 path = "cache inspect"
 authorization_tier = "automatic-read-only"
 effects = ["local-read"]
-summary = "Inspect one cache entry."
+summary = "Inspect cache reuse expectations for the current compose plan."
 
 [[commands]]
 path = "cache list"
@@ -106,7 +106,7 @@ summary = "Stop a job but keep its tracked metadata and logs."
 
 [[commands.overrides]]
 flags = ["--graceful"]
-add_effects = ["local-write"]
+add_effects = ["local-write", "polls"]
 remove_effects = ["scheduler-cancel"]
 description = "Writes a shared-storage stop.request control file and waits for the in-allocation supervisor to stop services and collect artifacts without calling scancel."
 
@@ -269,6 +269,7 @@ summary = "Cancel a tracked job, export by default, and reap tracked state."
 
 [[commands.overrides]]
 flags = ["--graceful"]
+add_effects = ["polls"]
 remove_effects = ["scheduler-cancel"]
 description = "Writes a shared-storage stop.request control file, waits for supervisor teardown and artifact collection, exports artifacts, and reaps tracked metadata without calling scancel."
 
@@ -388,12 +389,6 @@ authorization_tier = "explicit-runtime-or-external-mutation"
 remove_effects = ["scheduler-read", "scheduler-submit", "scheduler-cancel"]
 description = "Runs the interactive service through the local supervisor instead of Slurm."
 
-[[commands.overrides]]
-flags = ["--script-out"]
-authorization_tier = "scoped-local-mutation"
-add_effects = ["local-write"]
-description = "Writes the rendered script to the requested path."
-
 [[commands]]
 path = "notebook promote"
 authorization_tier = "scoped-local-mutation"
@@ -483,7 +478,7 @@ description = "Writes the generated script to the requested path. The caller mus
 [[commands]]
 path = "restart"
 authorization_tier = "explicit-runtime-or-external-mutation"
-effects = ["local-read", "local-write", "scheduler-read", "polls"]
+effects = ["local-read", "local-write", "executes-user-code", "scheduler-read", "polls"]
 summary = "Restart one or more running services inside an active allocation via the file-based <job>/control/restart/ protocol."
 
 [[commands.overrides]]
@@ -503,12 +498,6 @@ authorization_tier = "explicit-runtime-or-external-mutation"
 remove_effects = ["scheduler-read", "scheduler-submit", "scheduler-cancel"]
 description = "Runs workload code through the local launcher instead of Slurm."
 
-[[commands.overrides]]
-flags = ["--script-out"]
-authorization_tier = "scoped-local-mutation"
-add_effects = ["local-write"]
-description = "Writes the rendered script to the requested path."
-
 [[commands]]
 path = "schema"
 authorization_tier = "automatic-read-only"
@@ -520,6 +509,11 @@ path = "shell"
 authorization_tier = "explicit-quota"
 effects = ["local-read", "executes-user-code", "scheduler-read", "scheduler-submit", "polls", "sensitive-output"]
 summary = "Open an interactive container through srun, either standalone (--image) or as a sibling step alongside a running service (--service)."
+
+[[commands.overrides]]
+flags = ["--image"]
+add_effects = ["network-or-ssh"]
+description = "May import or pull a remote container image reference (for example docker://...) before launching the interactive container."
 
 [[commands.overrides]]
 flags = ["--remote"]
@@ -595,12 +589,6 @@ authorization_tier = "explicit-runtime-or-external-mutation"
 remove_effects = ["scheduler-read", "scheduler-submit", "scheduler-cancel"]
 description = "Runs workload code through the local launcher instead of Slurm."
 
-[[commands.overrides]]
-flags = ["--script-out"]
-authorization_tier = "scoped-local-mutation"
-add_effects = ["local-write"]
-description = "Writes the rendered script to the requested path."
-
 [[commands]]
 path = "validate"
 authorization_tier = "automatic-read-only"
@@ -611,7 +599,7 @@ summary = "Parse, normalize, and validate a spec without cluster contact."
 path = "watch"
 authorization_tier = "automatic-read-only"
 effects = ["local-read", "scheduler-read", "polls", "sensitive-output"]
-summary = "Continuously display scheduler state and logs for a tracked run."
+summary = "Continuously display scheduler state and logs for a tracked run (note: in interactive TUI mode, pressing `r` writes a restart request under <job>/control/restart/)."
 
 [[commands.overrides]]
 flags = ["--remote"]

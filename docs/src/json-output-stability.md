@@ -1,6 +1,6 @@
 # JSON Output Stability
 
-Every hpc-compose command that supports `--format json` (or `--json`) emits a
+Every hpc-compose command that supports `--format json` emits a
 **versioned, documented contract** rather than an incidental serialization of an
 internal struct. Scripts and CI can depend on these outputs across releases
 under the policy below.
@@ -34,6 +34,13 @@ if you consume that nested object directly.
 Because additions are always allowed, pin your parsing to the fields you read and
 tolerate extras.
 
+> **One-time pre-1.0 cleanup note (`v0.3.0`):** While `OUTPUT_SCHEMA_VERSION`
+> remained `1`, the `v0.3.0` scope streamlining removed deprecated fields
+> tied to removed commands (`context.binaries.sprio`, `context.binaries.sshare`,
+> `tags` / `note_count` on `jobs-list` and `clean`, and `sweep` on `spec-config`
+> and tracked records). From `v0.3.0` onward, any further field removal or rename
+> bumps `schema_version`.
+
 ## Published schemas
 
 The JSON Schema for a command's output is served by the CLI and checked into the
@@ -50,6 +57,29 @@ output schema carries a canonical `$id` URI under
 is generated from the same Rust types that produce the output, and is guarded
 by an automated drift check in CI. Use the published schema for the selected
 command; similarly named commands can expose different structures.
+
+Where a CLI command or flag selects a schema name that differs from the bare
+command name:
+
+| Command / mode | Output schema name |
+| --- | --- |
+| `down` | `cancel` |
+| `config` | `spec-config` |
+| `config --variables` | `vars` |
+| `inspect` | `spec-inspect` |
+| `inspect --dependencies` | `dependencies` |
+| `diff <id1> <id2>` | `diff` |
+| `diff --jobs a,b,...` | `diff-matrix` |
+| `diff --against-spec` | `diff-spec` |
+| `notebook --dry-run` | `notebook-dry-run` |
+| `jobs export` / `jobs export --verify` | `jobs-export` |
+| `doctor cluster-report` / `mpi-smoke` / `fabric-smoke` / `readiness` | `doctor-cluster-report` / `doctor-mpi-smoke` / `doctor-fabric-smoke` / `doctor-readiness` |
+| stderr warnings & errors (`--format json`) | `diagnostic-notice` |
+
+Non-JSON tabular/streaming outputs (`stats --format csv`, `stats --format jsonl`,
+and `diff --jobs --format csv`) do not carry a `schema_version` envelope or JSON
+Schema; their columns/fields are documented in [Monitor a Run](runtime-observability.md)
+and evolve additively (new columns or fields may be appended).
 
 On-disk tracked state (such as `.hpc-compose/jobs/<job-id>.json`, `state.json`,
 `host.json`, and `artifacts/manifest.json`) evolves under additive

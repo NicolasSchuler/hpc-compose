@@ -505,21 +505,15 @@ pub(super) fn stop_local_supervisor(record: &SubmissionRecord, json: bool) -> Re
 /// How long a signalled supervisor is watched for an immediate exit.
 const SUPERVISOR_SETTLE_WINDOW: Duration = Duration::from_millis(500);
 
-/// Returns whether `pid` is still a live (non-zombie) process. When `pid` is a
-/// direct child of the current process (for example from `up --local` or
-/// `dev`), a non-blocking `waitpid(WNOHANG)` reaps it immediately instead of
-/// leaving a zombie that `kill(pid, 0)` would keep reporting as running.
+/// Returns whether `pid` is still a live (non-zombie) process. Checks zombie
+/// state without calling `waitpid`, so callers holding a `Child` handle to
+/// `pid` never have its exit status stolen out from under them while exited
+/// direct children (zombies that `kill(pid, 0)` would still report as running)
+/// are still treated as exited.
 fn local_supervisor_still_alive(pid: u32) -> bool {
     #[cfg(unix)]
-    if pid > 0 && pid <= i32::MAX as u32 {
-        let mut status: libc::c_int = 0;
-        let reaped = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG) };
-        if reaped == pid as libc::pid_t {
-            return false;
-        }
-        if process_is_zombie(pid) {
-            return false;
-        }
+    if pid > 0 && pid <= i32::MAX as u32 && process_is_zombie(pid) {
+        return false;
     }
     crate::job::pid_is_running(pid)
 }
@@ -1046,5 +1040,10 @@ mod tests {
         assert_eq!(state["job_status"], "CANCELLED");
         assert_eq!(state["job_exit_code"], 143);
         assert!(local_runtime_state_is_terminal(&record).expect("terminal check"));
+        // Clean up the exited direct child zombie we spawned in this test.
+        let mut status: libc::c_int = 0;
+        unsafe {
+            libc::waitpid(pid as libc::pid_t, &mut status, 0);
+        }
     }
 }

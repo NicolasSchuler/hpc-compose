@@ -37,10 +37,25 @@ pub(super) fn assign_service_placements(
 
     validate_rank_count_ranges(services)?;
     validate_service_resource_fit(slurm, services)?;
+    validate_service_parallelism(services)?;
     validate_service_placement_readiness(allocation_nodes, services)?;
     validate_service_placement_overlaps(allocation_nodes, services)?;
     validate_mpi_expected_ranks(services)?;
 
+    Ok(())
+}
+
+fn validate_service_parallelism(services: &BTreeMap<String, PlannedService>) -> Result<()> {
+    for (name, service) in services {
+        if service.slurm.nodes.is_none() && service.slurm.placement.is_some() {
+            crate::spec::validate_parallelism(
+                service.slurm.parallelism.as_ref(),
+                Some(service.placement.nodes),
+                service.slurm.gpus_per_node,
+                &format!("service '{name}' x-slurm"),
+            )?;
+        }
+    }
     Ok(())
 }
 

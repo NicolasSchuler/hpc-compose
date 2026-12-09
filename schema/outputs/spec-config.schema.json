@@ -1479,7 +1479,7 @@
           "description": "Wait until a pattern appears in the service log.",
           "properties": {
             "pattern": {
-              "description": "Literal pattern to look for in the log.",
+              "description": "Extended regular expression (POSIX ERE, matched with `grep -E`) to look for in the log.",
               "type": "string"
             },
             "timeout_seconds": {

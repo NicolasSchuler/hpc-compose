@@ -102,7 +102,7 @@ services:
 }
 
 #[test]
-fn deprecated_doctor_cluster_report_ignores_file_argument() {
+fn doctor_cluster_report_ignores_file_argument() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let missing = tmpdir.path().join("missing-compose.yaml");
 
@@ -110,10 +110,10 @@ fn deprecated_doctor_cluster_report_ignores_file_argument() {
         tmpdir.path(),
         &[
             "doctor",
+            "cluster-report",
             "-f",
             missing.to_str().expect("path"),
-            "--cluster-report",
-            "--cluster-report-out",
+            "--out",
             "-",
             "--format",
             "json",

@@ -1,4 +1,4 @@
-//! Publish-safe run-bundle export and offline verification (`RW-11`, `OP-11`).
+//! Publish-safe run-bundle export and offline verification.
 //!
 //! Exports one or more tracked jobs into a self-contained, `--archive-root`-
 //! replayable directory sealed with `bundle-receipt.json`, `redaction-report.json`,
@@ -44,7 +44,7 @@ use super::telemetry::{
 };
 use super::telemetry_summary::summarize_run_telemetry_bounded;
 
-/// Schema version of `bundle-receipt.json` (`OP-11`).
+/// Schema version of `bundle-receipt.json`.
 pub const BUNDLE_RECEIPT_SCHEMA_VERSION: u32 = 1;
 /// Allowlist & redaction policy version recorded in exported receipts.
 pub const BUNDLE_EXPORT_POLICY_VERSION: u32 = 1;
@@ -98,7 +98,7 @@ pub struct BundleOmission {
     pub reason: String,
 }
 
-/// Cryptographic binding for one job inside `bundle-receipt.json` (`OP-11`).
+/// Cryptographic binding for one job inside `bundle-receipt.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 pub struct JobBundleReceiptEntry {
     /// Tracked job identifier.
@@ -135,7 +135,7 @@ pub struct JobBundleReceiptEntry {
     pub included_logs: Vec<String>,
 }
 
-/// Top-level `bundle-receipt.json` sealing a publish-safe run bundle (`OP-11`).
+/// Top-level `bundle-receipt.json` sealing a publish-safe run bundle.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 pub struct RunBundleReceipt {
     /// Receipt format version (`1`).

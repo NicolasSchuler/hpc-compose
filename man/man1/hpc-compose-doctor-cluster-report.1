@@ -33,7 +33,7 @@ Include volatile fields (generated_at_unix, partitions[].state, shared_cache_pat
 Overwrite human\-maintained policy sections instead of preserving them when updating an existing cluster profile.
 .TP
 \fB--remote\fR \fIHOST\fR
-Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
+Probe cluster capabilities from the login node over SSH without needing a staged checkout. Requires a matching hpc\-compose binary on the login node (does not support \-\-remote\-install). With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
 .TP
 \fB--sbatch\-bin\fR \fIPATH\fR
 Path to the sbatch executable. Default: sbatch.

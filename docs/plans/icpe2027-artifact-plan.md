@@ -72,7 +72,7 @@ ICPE is a **Performance Engineering** venue, not a generic DevOps conference. Ra
    - Advisory `watchdog` warnings distinguish `resident_idle` vs. `idle` and `io_wait_like` vs. `wrapper_stuck` over sustained history windows.
 5. **Formal Extension & Maintainability Contracts (ACM `Reusable` Hook):**
    - Single static Rust binary (no Python/venv cliffs on login nodes), strict acyclic module DAG enforced by `tests/architecture_contracts.rs`, ~1,800+ unit/integration tests, and 92% line / 91% region / 88% function core coverage gates (`justfile`).
-   - **43 versioned JSON output schemas** (`schema/outputs/`, validating CLI `--format json` command outputs — not raw on-disk runtime files), documented [JSON Output Stability Policy](../src/json-output-stability.md), typed exit-code catalog (`docs/src/exit-codes.md`), JSON Schema for specs (`schema/hpc-compose.schema.json`), and `ClusterProfile` portability.
+   - **45 versioned JSON output schemas** (`schema/outputs/`, validating CLI `--format json` command outputs — not raw on-disk runtime files), documented [JSON Output Stability Policy](../src/json-output-stability.md), typed exit-code catalog (`docs/src/exit-codes.md`), JSON Schema for specs (`schema/hpc-compose.schema.json`), and `ClusterProfile` portability.
 6. **Explicit Non-Goals, Management-Layer Boundary & Terminology Discipline:**
    - Explicitly state non-goals in the paper: single allocation only, **no persistent cluster/login-node Kubernetes-style control plane or cross-allocation scheduler** (login nodes kill long-running user daemons and rotate across login hosts; keeping zero external daemon is a core clarity advantage over `Theodolite`/`DMBench`), no custom container networking, no built-in statistical sweep/plotting engine, and no code-level tracing or hardware counter profiling.
    - Note the lifecycle command boundary clearly: `cancel` sends `scancel` and keeps tracked metadata; `down` cancels/reaps tracked state (auto-exporting collected artifacts unless `--no-export` is set); `down --graceful` (and `cancel --graceful`) writes a shared-storage control request so the in-allocation supervisor stops services cleanly, saves state/artifacts, and exits before cleanup.
@@ -84,10 +84,10 @@ ICPE is a **Performance Engineering** venue, not a generic DevOps conference. Ra
 
 ---
 
-## 3. Pre-Freeze `v0.3.0` Additive Improvements & Release Hygiene
+## 3. Pre-Freeze `v0.4.0` Additive Improvements & Release Hygiene
 
 > [!IMPORTANT]
-> **Golden Rule:** Complete all additive improvements, fix doc/version drift, and **tag `v0.3.0` BEFORE running the final GPU cluster campaigns**, so every number in the paper and every archive file comes from the exact published release binary.
+> **Golden Rule:** Complete all additive improvements, fix doc/version drift, and **tag `v0.4.0` BEFORE running the final GPU cluster campaigns**, so every number in the paper and every archive file comes from the exact published release binary. (Milestones `M0`–`M6` shipped across `v0.3.0` and `v0.4.0` on `main`.)
 
 ### 3.1 Milestone-Gated `v0.3.0` Improvements (`M0`–`M6`)
 
@@ -116,13 +116,13 @@ ICPE is a **Performance Engineering** venue, not a generic DevOps conference. Ra
    - Upgrade `dev-cluster/specs/multi-service.yaml` (`complete_on: [client]`, `x-slurm.metrics: [cpu]`), `scripts/devcluster_e2e.sh`, and `scripts/devcluster_otp_e2e.sh` (end-to-end single-OTP proof including `artifacts --remote --tarball`, `diff --remote`, `reach --remote`, `pull --remote --exported`, `rsync`, and `sha256sum -c`).
    - Add `tests/archive_replay.rs` verifying `--archive-root` replay and mutation rejection; digest-pin `dev-cluster/Dockerfile` and benchmark examples; prepare and verify `v0.3.0`.
 
-### 3.2 Release Hygiene & Drift Cleanup Checklist (Before Tagging `v0.3.0`)
+### 3.2 Release Hygiene & Drift Cleanup Checklist (Before Tagging `v0.4.0`)
 
-- [ ] Bump versions consistently across `Cargo.toml`, `CITATION.cff` (add reserved Zenodo DOI), `README.md` citation block, `CHANGELOG.md`, and `Formula/hpc-compose.rb` (currently stale at `0.1.52`).
-- [ ] Add `.zenodo.json` and `codemeta.json` to the repository root.
-- [ ] Purge references to deleted commands (`new`, `setup`) and the non-existent Language Server from `docs/src/support-matrix.md`, `docs/src/installation.md`, `docs/src/spec-reference.md`, and `docs/src/lint-rules.md`; add a `project_contracts` test verifying every documented CLI subcommand exists in Clap help output.
-- [ ] Pin all benchmark/artifact example image references by `@sha256:` digest (audit the 12 floating tags in `examples/*.yaml`).
-- [ ] Run `just ci`, `just docs-check`, `just examples-check`, `just dev-cluster-e2e`, and tag **`v0.3.0`**.
+- [x] Bump versions consistently across `Cargo.toml`, `CITATION.cff`, `README.md` citation block, `CHANGELOG.md`, `.zenodo.json`, and `codemeta.json` (currently `0.4.0`; `Formula/hpc-compose.rb` updates via the release workflow's automated formula PR once `v0.4.0` is tagged).
+- [x] Add `.zenodo.json` and `codemeta.json` to the repository root.
+- [x] Purge references to deleted commands (`new`, `setup`) and the non-existent Language Server from `docs/src/`; add a `project_contracts` test verifying every documented CLI subcommand exists in Clap help output.
+- [x] Pin all benchmark/artifact example image references by `@sha256:` digest (`vllm-openai`, `eval-harness`, `dev-cluster/Dockerfile`).
+- [ ] Add reserved Zenodo DOI to `CITATION.cff`, confirm `just ci` / `just docs-check` / `just examples-check` / `just dev-cluster-e2e` pass, tag **`v0.4.0`**, and merge the automated Homebrew formula PR.
 
 ---
 
@@ -199,7 +199,7 @@ hpc-compose-icpe27-artifact/
 5. **Step-by-Step Evaluation:** Commands, input/output dirs, measured durations, expected terminal lines.
 6. **Claims → Commands → Expected Outputs Matrix:** One row per paper claim, checked automatically by `check.sh`.
 7. **Regenerating Figures & Tables:** Exact script, input dir, output file, and expected comparison file for Figure 2, Table 1, Table 2.
-8. **Tracked Layout, Schemas & Archive Redaction:** `.hpc-compose/` structure, 43 JSON schemas, `redact.py` rules.
+8. **Tracked Layout, Schemas & Archive Redaction:** `.hpc-compose/` structure, 45 JSON schemas, `jobs export` / `redact.py` rules.
 9. **Reusing & Repurposing `hpc-compose`:** 10-minute hands-on extension walkthrough + links to spec reference, JSON stability policy, exit codes, and `ClusterProfile`.
 10. **Scope & Limitations (Non-Claims):** Explicitly list what the container cannot validate (Pyxis/Enroot/Apptainer nesting, physical GPUs — the container cluster's two GPUs are simulated and their numbers are not measurements —, cgroup-enforced CPU/memory limits, >2 nodes, absolute timing inside virtualized containers).
 11. **Troubleshooting Table:** `Symptom | Cause | Fix` (e.g., port 2222 clash, Podman machine RAM, project directory not writable by the cluster user).
@@ -232,7 +232,7 @@ Modeled on the measured page budgets of the two `Reusable` ICPE standalone artif
 | **2. `hpc-compose` by Example** | **0.75** | **Listing 1** (~20-line runnable GPU serving + `x-slurm.metrics` + declarative teardown spec) + **Figure 1** (clean 1-col pipeline: spec → inspectable `#SBATCH` → supervisor/sampler → run record; *no Rust module dump*). | Clarity & utility: what the user writes vs. gets. |
 | **3. Measurement, Artifacts & Interaction Model** | **0.45** | Collectors, tick interval, `srun` fan-out, `CollectorCoverage` degradation, "null, never guess" GPU attribution, declarative `x-slurm.artifacts` SHA-256 bundles, `SubmissionRecord` + `diff` scope, and dual-role cluster/one-OTP thin-client workflow. | Defines the measurement, artifact, and interaction model honestly. |
 | **4. Evaluation** | **1.20** | **Table 1** (Sampler overhead & fidelity at `1s`/`5s`/`30s`, 95% CIs); **Figure 2** (LLM-serving lifecycle timeline with GPU util, idle GPU-s, and declarative-teardown savings); **Table 2** (Functionally equivalent hand-written `sbatch` baseline + cold/warm cache savings). | Quantified benefits, negligible overhead, trust in telemetry. |
-| **5. Usage, Reusability & Artifact** | **0.40** | Usage record / independent clean-machine replication, 3-sentence bundle summary, maintainability contracts (static binary, 43 JSON schemas, 92% coverage, MIT), SPEC RG maintenance horizon. | Success stories & `Reusable` / SPEC RG criteria. |
+| **5. Usage, Reusability & Artifact** | **0.40** | Usage record / independent clean-machine replication, 3-sentence bundle summary, maintainability contracts (static binary, 45 JSON schemas, 92% coverage, MIT), SPEC RG maintenance horizon. | Success stories & `Reusable` / SPEC RG criteria. |
 | **6. Related Work & Limitations** | **0.40** | Positioned vs. `benchkit`, `KLUE`, `AutoBench`, `Theodolite`, `Continuum`, `Kieker`, `LIKWID`, `PARAGRAPH`, `ReFrame`, `JUBE`, `Singularity Compose`; explicit **Limitations** paragraph (single allocation, job-level granularity, dev-cluster non-claims, single-site evaluation). | ICPE community grounding & candor. |
 | **7. Conclusion** | **0.05** | 2 crisp takeaway sentences (+ ACM AI-use disclosure note). | Clean close. |
 | **References** | **<=1.00** | ~28–35 references (matching `Reusable` exemplars: 22–48 refs). | — |
@@ -270,24 +270,24 @@ Bundle all four process questions into one short email to **Lishan Yang** and **
 
 ### 7.2 Execution Schedule (`M0`–`M8`, Dec 7, 2026 → Mar 12, 2027)
 
-- [ ] **M0 (Dec 7–10, 2026) — Hygiene, Doc Contracts & Logistics Kickoff**
+- [x] **M0 (Dec 7–10, 2026) — Hygiene, Doc Contracts & Logistics Kickoff**
   - Sync plan/docs, remove stale command/LSP references, add `documented_cli_subcommands_exist_in_clap`, add `.zenodo.json` + `codemeta.json`.
-  - User-handled external logistics: send chair email (Section 7.1), confirm cluster data-publication policy, and reserve Zenodo DOI.
-- [ ] **M1 (Dec 10–12, 2026) — Artifact Integrity, `.sha256` Sidecars & Compute-Node Digests**
+  - User-handled external logistics still pending: send chair email (Section 7.1), confirm cluster data-publication policy, and reserve Zenodo DOI.
+- [x] **M1 (Dec 10–12, 2026) — Artifact Integrity, `.sha256` Sidecars & Compute-Node Digests**
   - Fix stale-file bleed and tar symlink dereferencing, emit `.sha256` sidecars + `tarball_sha256`, and add opt-in `x-slurm.artifacts.digests: true` (`ArtifactManifest` v4).
-- [ ] **M2 (Dec 12–14, 2026) — Bounded Readiness, `ready_at` & `x-slurm.complete_on`**
+- [x] **M2 (Dec 12–14, 2026) — Bounded Readiness, `ready_at` & `x-slurm.complete_on`**
   - Bound `wait_for_http` `curl` timeout, persist `ready_at`, implement `x-slurm.complete_on` + bounded `SIGTERM`→`SIGKILL` + stop-reason bookkeeping, and simplify `examples/eval-harness.yaml`.
-- [ ] **M3 (Dec 15–17, 2026) — `host.json`, Per-Interval Coverage, `stats --summary`, Measured `diff --jobs` & `--archive-root`**
+- [x] **M3 (Dec 15–17, 2026) — `host.json`, Per-Interval Coverage, `stats --summary`, Measured `diff --jobs` & `--archive-root`**
   - Emit always-on allowlisted `host.json`, per-interval `coverage.jsonl` + sticky degradation, `src/job/telemetry_summary.rs` (`stats --summary` & `diff --jobs --format csv`), and read-only `--archive-root`.
-- [ ] **M4 (Dec 18–20, 2026) — Full Laptop Thin-Client Loop & `reach --remote`**
+- [x] **M4 (Dec 18–20, 2026) — Full Laptop Thin-Client Loop & `reach --remote`**
   - Ship `artifacts --remote`, `diff --remote` (including laptop-side `--against-spec`), `pull --remote --exported` with SSH host/mux preservation, `reach --remote` (resolve remotely, tunnel locally), and version-pinned `--remote-install`.
-- [ ] **M5 (Dec 21–23, 2026) — File-Based Live Slurm Control & `shell --service`**
+- [x] **M5 (Dec 21–23, 2026) — File-Based Live Slurm Control & `shell --service`**
   - Unify shared-storage `$JOB_RUNTIME_DIR/control` for running Slurm jobs (service `restart` + `down --graceful` / `cancel --graceful`) and ship `shell --service <name>` (honest interactive sibling `srun` step).
-- [ ] **M6 (Dec 24–27, 2026) — Dev-Cluster E2E, Archive Replay & `v0.3.0` Freeze**
-  - Upgrade `dev-cluster/specs/multi-service.yaml`, `scripts/devcluster_e2e.sh`, `scripts/devcluster_otp_e2e.sh`, add `tests/archive_replay.rs`, digest-pin Dockerfile/examples, bump to `v0.3.0`, pass `just ci` / `just dev-cluster-e2e` / `just dev-cluster-otp-e2e`, and tag **`v0.3.0`** before M7.
+- [x] **M6 (Dec 24–27, 2026) — Dev-Cluster E2E, Archive Replay & `v0.4.0` Feature Freeze**
+  - Upgraded `dev-cluster/` to three unprivileged Slurm 25.11 nodes, shipped `jobs export` + overlays + multi-cluster profiles + `restart` in `0.4.0`, added `tests/archive_replay.rs`, and digest-pinned Dockerfile/examples. *(Remaining before M7: get CI green and tag **`v0.4.0`**.)*
 - [ ] **M7 (Dec 28, 2026 – Jan 6, 2027) — Real GPU Cluster Campaigns & Redaction**
-  - Execute 1-rep pilot then full repeated campaigns strictly with tagged `v0.3.0` on pinned GPU node(s): Sampler Overhead & Fidelity (Study 1), LLM-Serving Lifecycle + Coverage Honesty (Study 2), Hand-Written `sbatch` Equivalence Baseline + Cold/Warm Cache (Study 3).
-  - Run `redact.py` + verify `REDACTION.md` and `--archive-root` replay.
+  - Execute 1-rep pilot then full repeated campaigns strictly with tagged `v0.4.0` on pinned GPU node(s): Sampler Overhead & Fidelity (Study 1), LLM-Serving Lifecycle + Coverage Honesty (Study 2), Hand-Written `sbatch` Equivalence Baseline + Cold/Warm Cache (Study 3).
+  - Run `jobs export` / `redact.py` + verify `REDACTION.md` and `--archive-root` replay.
 - [ ] **M8 (Jan 7 – Feb 4, 2027; Camera-Ready Mar 12) — Dedicated Reviewer Bundle, 4-Page Paper, Demo Video & Submission**
   - **Jan 7–14:** Assemble `hpc-compose-icpe27-artifact/` (`ARTIFACT_README.md`, `check.sh`, `claims/`, `analysis/`, `baseline/`, `archive/`), build/publish digest-pinned `linux/amd64` + `linux/arm64` images + offline tarballs to Zenodo draft.
   - **Jan 15–19:** Clean-machine verification (Apple Silicon macOS, x86_64 Linux, cloud VM) + **1 external non-author tester** running `./check.sh all` from scratch.
@@ -297,7 +297,7 @@ Bundle all four process questions into one short email to **Lishan Yang** and **
 
 ### 7.3 Scope Guardrails (If Schedule Compresses)
 
-- **Order of cuts:** (1) Second cluster / Apptainer cross-backend check → (2) Separate compute-node containers (fallback: both `slurmd` daemons in the login container, which then share hostname, network, and `/tmp`) → (3) Client-concurrency sweep → (4) Thin-client `preflight`/`cluster-report --remote` (keep `diff` & `artifacts --remote`) → (5) OVA VM fallback.
+- **Order of cuts:** (1) Second cluster / Apptainer cross-backend check → (2) Client-concurrency sweep → (3) OVA VM fallback. *(Separate compute-node containers and `doctor cluster-report --remote` are already shipped.)*
 - **Never cut:** Sampler overhead & fidelity study, `x-slurm.metrics` live check in Slurm container, archive-replay test, external clean-machine test, pre-submission Zenodo DOI reservation.
 
 ### 7.4 Open Logistics to Resolve Early

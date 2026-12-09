@@ -37,7 +37,7 @@ Check [Runtime Backends](runtime-backends.md) and [Support Matrix](support-matri
 
 ## Can hpc-compose run multi-node jobs?
 
-Yes, for constrained Slurm jobs where the allocation is still one application and one generated script. This fits cases such as one distributed service spanning the allocation with explicit placement. It does not try to provide dynamic scheduler-style placement across arbitrary nodes.
+Yes, for constrained Slurm jobs where the allocation is still one application and one generated script. This fits single-allocation multi-node patterns such as a distributed service spanning the whole allocation, primary-node helper services alongside distributed workers, or explicit node-index partitioning via `x-slurm.placement`. It does not try to provide dynamic scheduler-style bin packing across arbitrary nodes.
 
 For the supported model, start with [Execution Model](execution-model.md), [Slurm Capability Scope](slurm-capability-scope.md), and [Spec Reference](spec-reference.md).
 

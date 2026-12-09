@@ -364,6 +364,44 @@ fn write_and_remote_overrides_preserve_their_real_effects() {
     assert!(!remote.effects.contains("scheduler-submit"));
     assert!(!remote.effects.contains("scheduler-cancel"));
 
+    // `--script-out` on submitting commands must never downgrade quota or
+    // destructive authorization tiers because the submission still runs.
+    for path in ["up", "run", "notebook"] {
+        let with_script_out = decide(&policy, path, &["--script-out"]);
+        assert_eq!(
+            with_script_out.tier, "explicit-quota",
+            "{path} --script-out must stay explicit-quota"
+        );
+        assert!(with_script_out.effects.contains("local-write"));
+        assert!(with_script_out.effects.contains("scheduler-submit"));
+    }
+    let remote_yes_script_out = decide(&policy, "up", &["--remote", "--yes", "--script-out"]);
+    assert_eq!(
+        remote_yes_script_out.tier, "explicit-destructive",
+        "up --remote --yes --script-out must stay explicit-destructive"
+    );
+
+    // Graceful teardown polls until the supervisor completes shutdown.
+    for path in ["cancel", "down"] {
+        let graceful = decide(&policy, path, &["--graceful"]);
+        assert!(
+            graceful.effects.contains("polls"),
+            "{path} --graceful must include polls"
+        );
+    }
+    // `restart` relaunches user service code inside the allocation.
+    assert!(
+        decide(&policy, "restart", &[])
+            .effects
+            .contains("executes-user-code")
+    );
+    // `shell --image` may pull from a remote registry.
+    assert!(
+        decide(&policy, "shell", &["--image"])
+            .effects
+            .contains("network-or-ssh")
+    );
+
     let report_out = decide(&policy, "doctor cluster-report", &["--out"]);
     assert_eq!(report_out.tier, "scoped-local-mutation");
     assert!(report_out.effects.contains("local-write"));

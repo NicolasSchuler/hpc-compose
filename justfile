@@ -41,16 +41,20 @@ bootstrap: bootstrap-docs-tools
     @echo "  macOS:  brew install actionlint shellcheck"
     @echo "  Linux:  see https://github.com/rhysd/actionlint and https://www.shellcheck.net"
 
-# Bump the project version in Cargo.toml and CITATION.cff and regenerate man
-# pages. Finish by hand (release-metadata guards check these too): update the
-# README citation version field and add a CHANGELOG section for the new version.
-# Usage: just bump-version 0.1.51
+# Bump the project version in Cargo.toml and CITATION.cff (including
+# date-released), refresh Cargo.lock, and regenerate man pages and agent assets.
+# Finish by hand (release-metadata guards check these too): update the README
+# citation version field, .zenodo.json, codemeta.json, and add a CHANGELOG
+# section for the new version.
+# Usage: just bump-version 0.4.0
 bump-version VERSION:
     sed -i.bak -E 's/^version = "[0-9]+\.[0-9]+\.[0-9]+"$/version = "{{VERSION}}"/' Cargo.toml && rm -f Cargo.toml.bak
     sed -i.bak -E 's/^version: "[0-9]+\.[0-9]+\.[0-9]+"$/version: "{{VERSION}}"/' CITATION.cff && rm -f CITATION.cff.bak
+    sed -i.bak -E "s/^date-released: \"[0-9]{4}-[0-9]{2}-[0-9]{2}\"$/date-released: \"$(date +%Y-%m-%d)\"/" CITATION.cff && rm -f CITATION.cff.bak
+    cargo update --workspace --offline
     cargo run --locked --features manpage-bin --bin gen-manpages
     python3 scripts/generate_agent_assets.py
-    @echo "Bumped Cargo.toml + CITATION.cff to {{VERSION}} and regenerated man pages + agent assets."
+    @echo "Bumped Cargo.toml + CITATION.cff to {{VERSION}}, refreshed Cargo.lock, and regenerated man pages + agent assets."
     @echo "Now update the README citation version field, .zenodo.json, codemeta.json, and add a CHANGELOG entry for {{VERSION}}."
 
 clean:
@@ -107,9 +111,9 @@ docs-check: (_require-tools "mdbook" "lychee" "pa11y-ci" "typos" "markdownlint-c
 
 examples-check: (_require-tools "shellcheck")
     cargo build --locked --bin hpc-compose
-    printf '%s\0' examples/*.yaml | xargs -0 -n 1 -P 8 bash -euo pipefail -c 'echo "Validating $1"; env -u CACHE_DIR ./target/debug/hpc-compose validate -f "$1"' _
+    printf '%s\0' examples/*.yaml | xargs -0 -n 1 -P 8 bash -euo pipefail -c 'echo "Validating $1"; env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" ./target/debug/hpc-compose validate -f "$1"' _
     shellcheck install.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_engine.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh scripts/test_linux.sh dev-cluster/otp-sim.sh dev-cluster/entrypoint.sh dev-cluster/simgpu/nvidia-smi
-    tmpdir="$(mktemp -d)"; trap 'rm -rf "$tmpdir"' EXIT; printf '%s\0' examples/*.yaml | xargs -0 -n 1 -P 8 bash -euo pipefail -c 'out="$1/$(basename "$2" .yaml).sbatch"; echo "Rendering $2"; env -u CACHE_DIR ./target/debug/hpc-compose render -f "$2" --output "$out"' _ "$tmpdir"; printf '%s\0' "$tmpdir"/*.sbatch | xargs -0 -n 4 -P 8 shellcheck -e SC2034 -x -s bash
+    tmpdir="$(mktemp -d)"; trap 'rm -rf "$tmpdir"' EXIT; printf '%s\0' examples/*.yaml | xargs -0 -n 1 -P 8 bash -euo pipefail -c 'out="$1/$(basename "$2" .yaml).sbatch"; echo "Rendering $2"; env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" ./target/debug/hpc-compose render -f "$2" --output "$out"' _ "$tmpdir"; printf '%s\0' "$tmpdir"/*.sbatch | xargs -0 -n 4 -P 8 shellcheck -e SC2034 -x -s bash
 
 # Boot the local Slurm dev cluster (a login node and two compute nodes) and run
 # the real up -> sbatch -> slurmd -> sacct path end to end against every spec

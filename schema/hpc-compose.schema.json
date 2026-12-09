@@ -540,6 +540,7 @@
     "artifacts": {
       "type": "object",
       "additionalProperties": false,
+      "required": ["export_dir"],
       "properties": {
         "collect": {
           "type": "string",
@@ -726,7 +727,12 @@
           "required": ["type", "pattern"],
           "properties": {
             "type": { "const": "log" },
-            "pattern": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "pattern": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S",
+              "description": "POSIX extended regular expression (matched with grep -E) to look for in the service log. Escape literal regex metacharacters such as (, ), +, ?, [, ], ., and |."
+            },
             "timeout_seconds": { "$ref": "#/definitions/positiveInteger" }
           }
         },
@@ -995,8 +1001,13 @@
     "prepare": {
       "type": "object",
       "additionalProperties": false,
+      "required": ["commands"],
       "properties": {
-        "commands": { "$ref": "#/definitions/stringList" },
+        "commands": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
         "mounts": { "$ref": "#/definitions/stringList" },
         "env": { "$ref": "#/definitions/environment" },
         "root": { "type": "boolean" }

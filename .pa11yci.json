@@ -1,8 +1,8 @@
 {
   "defaults": {
     "standard": "WCAG2AA",
-    "concurrency": 6,
-    "timeout": 30000,
+    "concurrency": 2,
+    "timeout": 60000,
     "wait": 50,
     "chromeLaunchConfig": {
       "args": [

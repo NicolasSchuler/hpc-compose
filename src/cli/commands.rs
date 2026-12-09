@@ -584,71 +584,6 @@ pub enum Commands {
         format: Option<OutputFormat>,
         #[arg(
             long,
-            help = "Generate a best-effort cluster capability profile",
-            hide = true,
-            conflicts_with_all = ["mpi_smoke", "fabric_smoke"]
-        )]
-        cluster_report: bool,
-        #[arg(
-            long = "cluster-report-out",
-            value_name = "PATH",
-            help = "Write the cluster profile to this path; use '-' to print TOML",
-            hide = true,
-            requires = "cluster_report"
-        )]
-        cluster_report_out: Option<PathBuf>,
-        #[arg(
-            long,
-            help = "Render or run an MPI smoke probe for a compose service with x-slurm.mpi",
-            hide = true,
-            conflicts_with_all = ["cluster_report", "fabric_smoke"]
-        )]
-        mpi_smoke: bool,
-        #[arg(
-            long,
-            help = "Render or run MPI and fabric smoke probes for a compose service with x-slurm.mpi",
-            hide = true,
-            conflicts_with_all = ["cluster_report", "mpi_smoke"]
-        )]
-        fabric_smoke: bool,
-        #[arg(
-            long,
-            value_name = "CHECKS",
-            help = "Fabric smoke checks: auto, mpi, nccl, ucx, ofi, or a comma-separated list",
-            hide = true,
-            requires = "fabric_smoke"
-        )]
-        checks: Option<String>,
-        #[arg(
-            long,
-            value_name = "SERVICE",
-            help = "MPI service to smoke-test; inferred when exactly one MPI service exists",
-            hide = true
-        )]
-        service: Option<String>,
-        #[arg(
-            long,
-            help = "Submit the MPI smoke probe to Slurm; without this, only render/explain it",
-            hide = true
-        )]
-        submit: bool,
-        #[arg(
-            long,
-            value_name = "OUTPUT",
-            help = "Write the rendered MPI smoke batch script to this path",
-            hide = true
-        )]
-        script_out: Option<PathBuf>,
-        #[arg(
-            long,
-            value_name = "DURATION",
-            default_value = "5m",
-            help = "Timeout for a submitted MPI smoke job",
-            hide = true
-        )]
-        timeout: String,
-        #[arg(
-            long,
             global = true,
             value_name = "PATH",
             default_value = "sbatch",
@@ -863,7 +798,7 @@ pub enum Commands {
             default_value = "auto",
             help_heading = REMOTE_HEADING,
             help = "With --remote, install or upgrade hpc-compose on the login node first",
-            long_help = "With --remote, bootstrap/upgrade hpc-compose on the login node before delegating: auto installs the newest release when it is missing or older than the local version, force always reinstalls, never only probes and errors (override with HPC_COMPOSE_REMOTE_INSTALL)."
+            long_help = "With --remote, bootstrap/upgrade hpc-compose on the login node before delegating: auto installs the matching release version (v<local>) when it is missing or older than the local version (or latest for dirty dev builds), force always reinstalls, never only probes and errors (override with HPC_COMPOSE_REMOTE_INSTALL)."
         )]
         remote_install: RemoteInstallMode,
         #[command(flatten)]
@@ -2409,8 +2344,17 @@ pub enum DoctorCommands {
             help = "Overwrite human-maintained policy sections instead of preserving them when updating an existing cluster profile"
         )]
         replace_policy: bool,
-        #[command(flatten)]
-        remote: RemoteArgs,
+        #[arg(
+            long,
+            value_name = "HOST",
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "",
+            help_heading = REMOTE_HEADING,
+            help = "Probe cluster capabilities on the login node over SSH",
+            long_help = "Probe cluster capabilities from the login node over SSH without needing a staged checkout. Requires a matching hpc-compose binary on the login node (does not support --remote-install). With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config)."
+        )]
+        remote: Option<String>,
     },
     #[command(
         about = "Render or run an MPI smoke probe for one service",
@@ -2724,7 +2668,7 @@ pub enum JobsCommands {
     #[command(
         about = "Export one or more tracked jobs into a publish-safe, --archive-root-replayable bundle",
         long_about = "Export allowlisted job metadata, redacted effective config snapshots, sealed #SBATCH scripts, hardware facts, runtime state, and metrics into a self-contained directory replayable offline via --archive-root. Strictly excludes raw cluster diagnostics, gpu_processes.jsonl, control directories, and .env files, sealing bundle-receipt.json, redaction-report.json, and SHA256SUMS. Pass --verify <DIR> to verify an existing bundle offline.",
-        after_help = JOBS_HELP
+        after_help = JOBS_EXPORT_HELP
     )]
     Export {
         #[arg(

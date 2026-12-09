@@ -12,7 +12,7 @@ Generate a best-effort profile on the target login node:
 hpc-compose doctor cluster-report
 ```
 
-This writes `.hpc-compose/cluster.toml` by default. Use `--out -` to print TOML instead.
+This writes `.hpc-compose/cluster.toml` by default (or the active settings profile's `cluster_profile` path when `--profile <name>` is selected). Use `--out -` to print TOML instead.
 
 ## What Gets Discovered
 
@@ -22,9 +22,10 @@ The profile generator uses available local tools and environment hints:
 - selected runtime binaries
 - shared-path environment hints
 - loaded MPI stack hints from `PATH`, `MPI_HOME`, `MPI_DIR`, `I_MPI_ROOT`, `EBROOTOPENMPI`, and `EBROOTMPICH`
-- editable distributed defaults such as rendezvous port and `[distributed.env]`
 
-It does not run `module avail`. Module-only MPI installations can be added manually to the generated `mpi_installations` list with `manual = true` so subsequent profile refreshes preserve them and drift checks skip them.
+`[distributed]` is **not** auto-discovered; it is a hand-maintained section whose defaults (`rdzv_port`, `rdzv_port_base`, `rdzv_port_span`, and `[distributed.env]`) are injected into multi-node distributed services.
+
+It does not run `module avail`. Module-only MPI installations can be added manually as `[[mpi_installations]]` entries with `manual = true` so subsequent profile refreshes preserve them and drift checks skip them.
 
 ## Site Policy Packs
 
@@ -39,7 +40,37 @@ Support teams can edit optional sections such as:
 - `[slurm.defaults]`
 - `[slurm.required]`
 
-Policy sections warn and suggest snippets. They do not silently add modules, bind mounts, environment variables, or SBATCH directives to user specs.
+Newly generated profiles omit empty table arrays (`filesystems`, `mpi_installations`, `software.modules`). If you are editing an older profile that still contains `filesystems = []`, `mpi_installations = []`, or `modules = []`, delete the `= []` line before appending `[[filesystems]]`, `[[mpi_installations]]`, or `[[software.modules]]` — TOML rejects defining the same key twice. Note also that `doctor cluster-report` refreshes rewrite the file through `toml::to_string_pretty`, so inline `#` comments are not preserved.
+
+Example hand-maintained policy additions:
+
+```toml
+[distributed]
+rdzv_port_base = 29500
+rdzv_port_span = 1000
+
+[distributed.env]
+NCCL_DEBUG = "WARN"
+
+[[filesystems]]
+path = "/pfs/work7/workspace/scratch"
+kind = "lustre"
+description = "Shared scratch workspace visible on login and compute nodes"
+
+[[software.modules]]
+name = "compiler/gnu/12.1"
+
+[containers]
+approved_backends = ["pyxis", "apptainer"]
+
+[slurm.defaults]
+partition = "normal"
+
+[slurm.required]
+account = "my-project"
+```
+
+During `preflight`, `[containers].approved_backends`, `[slurm.defaults]`, and `[slurm.required]` emit advisory warnings when a spec disagrees (`validate` checks capability facts only, not policy packs; `[site]`, `[[software.modules]]`, `[[filesystems]]`, `[gpu]`, and `[network]` are recorded advisory facts). Policy sections never silently add modules, bind mounts, environment variables, or `#SBATCH` directives to user specs.
 
 ## Drift Checks and Multi-Cluster Profiles
 
@@ -71,7 +102,7 @@ login_host = "juwels"
 cluster_profile = ".hpc-compose/juwels.toml"
 ```
 
-Pass `--profile <name>` to bind that cluster's capability profile and remote staging settings, or run `hpc-compose jobs list --all-profiles` to inspect tracked jobs across every configured remote profile with explicit `ok` / `unreachable` / `version_skew` status.
+Pass `--profile <name>` to bind that cluster's capability profile and remote staging settings — make sure each referenced `cluster_profile` file (such as `.hpc-compose/haicore.toml` and `.hpc-compose/juwels.toml`) exists before running spec commands under that profile (for example with `hpc-compose --profile juwels doctor cluster-report --remote`). Run `hpc-compose jobs list --all-profiles` to inspect tracked jobs across every configured remote profile with explicit `ok` / `unreachable` / `version_skew` status. Note that `doctor cluster-report --remote` runs on the login node directly (without a staged checkout), requires a matching `hpc-compose` binary on that host, and does not accept `--remote-install`.
 
 ## Policy, Provisioning, and In-Allocation Setup
 
@@ -81,7 +112,8 @@ Keep these boundaries separate:
 | --- | --- | --- |
 | `.hpc-compose/cluster.toml` | Gives validation/preflight advisory facts and site hints | Grant account/QOS access, allocate storage, or alter the spec |
 | `hpc-compose workspace status/allocate/extend/release` | Drives a configured site's shipped `ws_*` lifecycle and records observed path/expiry | Create cache/checkpoint/artifact subdirectories or move durable data before release |
-| `x-slurm.setup` | Runs explicit module/environment commands inside the started allocation | Repair missing submission-host paths or provision resources before `sbatch` |
+| `x-env` (`modules`, `spack`, `env`) | Declaratively loads site modules / Spack views inside the allocation and validates module availability in `preflight` | Provision missing software stacks or install packages |
+| `x-slurm.setup` | Runs explicit shell setup commands inside the started allocation | Repair missing submission-host paths or provision resources before `sbatch` |
 
 `hpc-compose up` and `up --remote` deliberately do not provision accounts,
 partitions, reservations, workspaces, or host directories. Remote mode stages
@@ -123,7 +155,8 @@ The [Local Slurm Dev Cluster](local-slurm-dev-cluster.md) has partitions with
 different nodes and time limits, an account, and QOS limits. From a source
 checkout, `dev-cluster/cluster-profile.toml` is the profile generated from that
 cluster, and `dev-cluster/specs/_policy/` holds a request that fits it plus
-overlays that each break one rule. Use them to see profile warnings, drift
+overlays exercising policy and scheduler checks (including rule-breaking
+cases). Use them to see profile warnings, drift
 checks, and the scheduler's own answer side by side before you onboard a real
 site.
 

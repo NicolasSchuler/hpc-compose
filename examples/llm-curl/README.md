@@ -25,7 +25,7 @@ cp /path/to/your/model.gguf "$HOME/models/model.gguf"
 hpc-compose up -f examples/llm-curl-workflow-workdir.yaml
 ```
 
-This is the lowest-overhead path because it does not require `HPC_COMPOSE_HOME`, a helper script, or a separate request file.
+This is the lowest-overhead path because it requires no extra helper scripts or separate request files.
 
 ## Repo-local variant
 
@@ -52,17 +52,15 @@ If you are using the home-directory variant, replace `examples/llm-curl-workflow
 
 - `llm.log` shows `llama-server` starting and serving the request.
 - `curl_client.log` contains the JSON response from `/v1/chat/completions`.
-- If the job fails before either service starts, check Slurm's batch log such as `slurm-<jobid>.out`.
+- If the job fails before either service starts, check the managed batch log at `.hpc-compose/logs/hpc-compose-<job-id>.out` (or your `x-slurm.output` path).
 
-## Built-in job scratch
+## Clean shutdown with `complete_on`
 
-Every service automatically sees the per-job directory at `/hpc-compose/job`.
+Both specs set `x-slurm.complete_on: [curl_client]`:
 
-The example uses that shared mount to:
-
-- wait for `curl_client` to finish,
-- signal the `llm` service to stop,
-- and avoid any extra host-side workflow directory.
+- `curl_client` runs once `llm` passes its log readiness check,
+- as soon as `curl_client` exits `0`, the supervisor sends `SIGTERM` to `llm` and shuts down cleanly (`stop_reason: "completed_trigger"`) without marking `llm` as failed,
+- and no manual sentinel file or hand-written stop loop is needed.
 
 ## Startup gating
 
@@ -91,7 +89,7 @@ The home-directory variant:
 
 - uses `$HOME/models:/models`,
 - defaults `x-slurm.cache_dir` to `/cluster/shared/hpc-compose-cache` and still lets you override it with `CACHE_DIR`,
-- and no longer needs `HPC_COMPOSE_HOME`, `run-request.sh`, or `request.json`.
+- and is self-contained (all request configuration is inline in the YAML).
 
 Logs land under:
 

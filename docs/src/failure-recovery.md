@@ -38,8 +38,8 @@ services:
         python --version > /hpc-compose/job/diagnostics/python.txt 2>&1
         exec python -m http.server 8000
     readiness:
-      tcp:
-        port: 8000
+      type: tcp
+      port: 8000
       timeout_seconds: 30
 ```
 
@@ -99,8 +99,8 @@ hpc-compose status --format json -f compose.yaml
 | --- | --- |
 | Symptom | The tracked job remains `PENDING`; no service log exists yet. |
 | Evidence | Status JSON includes the scheduler reason. |
-| Interpretation | A reason such as `Priority` or `Resources` means the scheduler accepted the job but has not started it. Queue observations are not reservations or start-time guarantees. |
-| Fix | Usually wait. If policy permits, deliberately reduce geometry/walltime; do not submit duplicate copies to “try again.” |
+| Interpretation | A reason such as `Priority` or `Resources` means the scheduler accepted the job and is waiting for capacity. However, never-start reasons such as `PartitionTimeLimit`, `BadConstraints`, or `DependencyNeverSatisfied` mean the job will not start as submitted — `hpc-compose status` and `hpc-compose debug` print a `Diagnosis:` block advising you to cancel and fix the spec. Queue observations are not reservations or start-time guarantees. |
+| Fix | For `Priority`/`Resources`, wait (or deliberately reduce geometry/walltime if policy permits; do not submit duplicate copies). For a never-start `Diagnosis:`, cancel the job, fix the offending spec field, and resubmit. |
 | Expected next signal | The same job id moves to `RUNNING`, then service state and logs appear. |
 
 `status` reads scheduler state and does not create another allocation.
@@ -114,8 +114,8 @@ Suppose the command accidentally serves on `8001` while readiness still checks
 ```yaml
 command: /bin/sh -lc 'mkdir -p /hpc-compose/job/diagnostics; python --version > /hpc-compose/job/diagnostics/python.txt 2>&1; exec python -m http.server 8001'
 readiness:
-  tcp:
-    port: 8000
+  type: tcp
+  port: 8000
   timeout_seconds: 30
 ```
 

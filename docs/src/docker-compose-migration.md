@@ -169,8 +169,11 @@ Supported `healthcheck` migration patterns:
 
 - `["CMD", "nc", "-z", HOST, PORT]`
 - `["CMD-SHELL", "nc -z HOST PORT"]`
+- plain string form `"nc -z HOST PORT"` (treated like `CMD-SHELL`)
 - recognized `curl` probes against `http://` or `https://` URLs
 - recognized `wget --spider` probes against `http://` or `https://` URLs
+
+> **Watch out for `healthcheck.timeout`:** Docker Compose treats `timeout` as a per-probe timeout across `retries`, whereas `hpc-compose` translates `healthcheck.timeout` into the **total** readiness wait budget (`timeout_seconds`). A Docker `timeout: 3s` becomes a 3-second total readiness timeout — raise it (for example `timeout: 60s`) or switch to an explicit `readiness:` block.
 
 Still unsupported:
 
@@ -178,6 +181,22 @@ Still unsupported:
 - `interval`
 - `retries`
 - `start_period`
+
+### String-form vs. exec-form `command`
+
+- **String-form `command:`** (for example `command: "echo $SLURM_PROCID"`) is **not** interpolated on the submit host and runs inside `/bin/sh -lc`, so `$VAR` expands at job runtime.
+- **Exec-form `command:`** (`command: ["/bin/sh", "-lc", "..."]`) **is** interpolated on the submit host before submission; escape runtime shell variables with `$$VAR`.
+
+### Multi-file overlays, `extends`, secrets, and `complete_on`
+
+- **Multi-file `-f` overlays & `extends`:** Layer site overrides with `-f compose.yaml -f site.yaml` (or `extends:` for base templates). Both support `!reset` and `!override` YAML tags, merge `environment` and `depends_on` across list and map forms, and deduplicate `volumes` by target path.
+- **Secrets:** Docker Compose mounts secrets under `/run/secrets/<name>`. `hpc-compose` resolves top-level `secrets:` (`file:` or `env:`) into the redacted interpolation map, and you inject them into services via `environment:` (`HF_TOKEN: ${hf_token}`). See [Use Secrets](secrets.md).
+- **`--abort-on-container-exit` equivalent (`x-slurm.complete_on`):** To stop long-running companion servers once a driver/client service exits `0`, declare `x-slurm.complete_on: [client]` instead of hand-writing sentinel files.
+
+### `volumes` and `env_file` forms
+
+- Long-form object syntax for `volumes:` and `env_file:` is rejected; use short-form `host:container[:ro|rw]` bind-mount strings and string/list paths for `env_file:`.
+- Top-level `volumes:` (named volumes) are not supported; map every mount to an explicit shared host path.
 
 ### Resource allocation
 
@@ -248,12 +267,17 @@ Unlike the `.env` loader, `env_file:` values are per-service and do **not** feed
 | Feature | Alternative |
 | --- | --- |
 | `build` | Use `image` + `x-runtime.prepare.commands`. Mount build context files with `x-runtime.prepare.mounts` if needed. |
-| `ports` | Not needed. Services share `127.0.0.1` on one node. |
-| `networks` / `network_mode` | Not needed. All services are on the same host network. |
+| `ports` / `expose` | Not needed. Services share `127.0.0.1` on one node; use `hpc-compose reach` for SSH port forwarding. |
+| `networks` / `network_mode` / `links` / `hostname` / `container_name` / `extra_hosts` | Not needed. All same-node services share host networking; use `127.0.0.1` locally or `HPC_COMPOSE_PRIMARY_NODE` / `HPC_COMPOSE_SERVICE_PRIMARY_NODE` across nodes. |
 | `restart` | Use `services.<name>.x-slurm.failure_policy` (`fail_job`, `ignore`, `restart_on_failure`). |
-| `deploy` | Use `x-slurm` for resources. |
-| Service DNS names | Use `127.0.0.1` for same-node helpers, or explicit host metadata such as `HPC_COMPOSE_PRIMARY_NODE` for distributed runs. |
-| Named volumes | Use host-path bind mounts in `volumes`. |
+| `deploy` / `mem_limit` / `cpus` | Use `x-slurm` (`mem`, `cpus_per_task`, `gpus`, `nodes`, etc.) for allocation and step resources. |
+| `shm_size` / `ulimits` / `devices` | Controlled by the cluster Slurm/Pyxis/Apptainer configuration and `x-slurm` GPU/GRES requests. |
+| `user` / `privileged` / `cap_add` / `cap_drop` / `security_opt` | HPC containers run unprivileged as your Slurm user; remove privilege escalation keys. |
+| `profiles` | Use multi-file `-f` overlays or `.hpc-compose/settings.toml` profiles (`--profile`). |
+| `configs` | Bind-mount configuration files directly via `volumes:`. |
+| `logging` / `labels` / `tty` / `stdin_open` | Service stdout/stderr are captured automatically under `<runtime-root>/<job-id>/logs/`; use `shell` or `alloc` for interactive TTYs. |
+| `stop_signal` / `stop_grace_period` | Use `x-slurm.signal` (Slurm pre-walltime signal) and `x-slurm.teardown_grace_seconds` (supervisor `SIGTERM`→`SIGKILL` grace period). |
+| Named volumes / long-form `volumes` | Use short-form `host:container[:ro\|rw]` bind mounts on shared storage. |
 | `.env` file | Supported. `.env` in the compose file directory is loaded automatically. |
 
 ## Migration checklist
@@ -267,7 +291,7 @@ Unlike the `.env` loader, `env_file:` values are per-service and do **not** feed
 7. **Replace service hostnames** — Change any service-name references (e.g. `redis`, `postgres`) to `127.0.0.1` for same-node helpers, or to explicit allocation metadata for distributed runs.
 8. **Replace `healthcheck:`** — Convert to `readiness:` with `type: tcp`, `type: http`, `type: log`, or `type: sleep`.
 9. **Add `x-slurm:`** — Set `time`, `mem`, `cpus_per_task`, and optionally `gpus`, `partition`, `account`.
-10. **Set cache storage** — Point `x-slurm.cache_dir` or `.hpc-compose/settings.toml` `cache_dir` to shared storage visible from login and compute nodes.
+10. **Set cache storage** — Point `x-slurm.cache_dir` or `.hpc-compose/settings.toml` `[profiles.<name>.cache]` (`dir = "..."`) to shared storage visible from login and compute nodes.
 11. **Validate** — Run `hpc-compose validate -f compose.yaml` to check the converted spec.
 12. **Inspect** — Run `hpc-compose inspect --verbose -f compose.yaml` to confirm the planner understood your intent.
 

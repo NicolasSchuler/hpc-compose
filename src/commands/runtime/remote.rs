@@ -1965,7 +1965,11 @@ fn fmt_ver(version: (u64, u64, u64)) -> String {
 
 /// One-line manual install hint shown when auto-install is disabled or fails.
 fn manual_install_hint() -> String {
-    format!("on the login node run: curl -fsSL {DEFAULT_INSTALL_URL} | sh")
+    let install_cmd = build_install_command(DEFAULT_INSTALL_URL);
+    format!(
+        "on the login node run: {install_cmd} (or if v{} has no published release yet, copy a matching Linux binary to ~/.local/bin/hpc-compose)",
+        env!("CARGO_PKG_VERSION")
+    )
 }
 
 /// Resolves the effective remote-install mode: the `HPC_COMPOSE_REMOTE_INSTALL`

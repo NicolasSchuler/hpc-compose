@@ -127,7 +127,7 @@
           ]
         },
         "registry_digest": {
-          "description": "Upstream OCI registry manifest digest (`sha256:...`) when pinned in the\nspec reference or resolved from the backend during import (`RW-09`).",
+          "description": "Upstream OCI registry manifest digest (`sha256:...`) when pinned in the\nspec reference or resolved from the backend during import.",
           "type": [
             "string",
             "null"

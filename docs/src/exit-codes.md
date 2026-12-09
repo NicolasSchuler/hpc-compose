@@ -25,20 +25,22 @@ Codes `1`–`4` are what `hpc-compose` emits for its *own* failures; `130` follo
 Most `1` exits are unexpected failures, but a few commands use it as a deliberate, scriptable "check failed" signal:
 
 - `diff --against-spec --fail-on-change` exits `1` when the current compose file's effective config differs from the tracked run's recorded snapshot, and `0` when there is no drift — so `hpc-compose diff --against-spec --fail-on-change && hpc-compose up` submits only an unchanged spec.
+- `doctor cluster-report --check` exits `1` when live cluster capabilities have drifted from the baseline cluster profile, and `0` when there is no non-volatile drift.
 - `up` exits `1` when resume config drift is detected without `--allow-resume-changes`.
 
 ### Code 2 — usage and validation
 
 - Parse-level usage errors — an unknown flag, a missing argument — are reported by the argument parser, which exits `2` before any command runs.
-- Command-level usage errors — semantic flag or argument combinations that must be checked after parsing — also exit `2`.
+- Command-level usage errors — semantic flag or argument combinations that must be checked after parsing, missing interactive confirmation without `--yes`, and `--offline` refusals of network/scheduler/SSH operations — also exit `2`.
 - `validate`, and any command that loads a malformed `compose.yaml`, exits `2`. This covers semantic planning failures too — an undefined `depends_on` target, a service without an `image`, or an unsatisfiable allocation geometry all exit `2`.
 
 ### Code 3 — preflight and environment
 
 - `preflight` exits `3` when it finds errors, or warnings under `--strict`.
-- The inline preflight gate that `up`, `alloc`, `run`, `shell`, `notebook`, `dev`, and `debug` run before launching also exits `3` on errors, matching the standalone command.
+- The inline preflight gate that `up`, `alloc`, `run`, `test`, `notebook`, `dev`, and `debug --preflight` run before launching also exits `3` on errors, matching the standalone command (`shell` does not run inline preflight).
+- `prepare` (and the prepare step inside `up`/`run`/`notebook`/`alloc`/`dev`/`test`) exits `3` when the selected container runtime binary (`enroot`, `apptainer`, or `singularity`) is missing.
 - `doctor` exits `3` when its host checks find blockers, for example a missing `sbatch`/`srun`, no usable container runtime, the backend the compose file selects being unavailable, or a cache directory that cannot be written. The JSON report is still printed in full on stdout. It also exits `3` when a smoke or readiness probe fails.
-- `up --remote` and the remote follow-up commands (`status`/`stats`/`logs`/`pull --remote`) exit `3` when the login node is unreachable — the `ssh`, `rsync`, or version probe connection fails.
+- `up --remote` and remote follow-up commands exit `3` when the login node is unreachable — the `ssh`, `rsync`, or version probe connection fails.
 
 ### Code 4 — lint findings
 
@@ -56,7 +58,7 @@ A second Ctrl-C terminates immediately without cleanup.
 
 ### Child process status
 
-Direct-execution commands — `run`, `alloc`, `shell`, `notebook`, and `reach` — execute a child process on your behalf and propagate its exit status verbatim, so a test runner's `2` stays distinguishable from its `5`. A propagated status can coincide with a reserved code above; that is expected, and matches how `env(1)`, `timeout(1)`, and shells behave. A child that "failed" while reporting `0` is surfaced as `1`, so a failure never exits `0`.
+Direct-execution and delegated commands — `run`, `alloc`, `shell`, `notebook`, `reach`, `--remote` delegations, and `test --dev-cluster` — execute a child or remote process on your behalf and propagate its exit status verbatim (for example, `255` from `ssh`), so a test runner's `2` stays distinguishable from its `5`. A propagated status can coincide with a reserved code above; that is expected, and matches how `env(1)`, `timeout(1)`, and shells behave. A child that "failed" while reporting `0` is surfaced as `1`, so a failure never exits `0`.
 
 ## Branch on the code in CI
 

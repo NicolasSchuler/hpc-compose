@@ -42,17 +42,17 @@ When `x-slurm.resume` is enabled, `hpc-compose`:
 - mounts the shared resume path into every service at `/hpc-compose/resume`
 - injects `HPC_COMPOSE_RESUME_DIR`, `HPC_COMPOSE_ATTEMPT`, and `HPC_COMPOSE_IS_RESUME`
 - writes attempt-specific runtime outputs under `<runtime-root>/<job-id>/attempts/<attempt>/`
-- keeps `<runtime-root>/<job-id>/{logs,metrics,artifacts,state.json}` pointed at the latest attempt for compatibility
+- keeps `<runtime-root>/<job-id>/{logs,metrics,artifacts,allocation,state.json,host.json}` pointed at the latest attempt via relative symlinks for compatibility
 
 Use the shared resume directory for the canonical checkpoint a restarted run should load next. Treat exported artifacts as retrieval and provenance output after the attempt finishes, not as the primary live resume source.
 
 ## Requeue and the Resume Attempt Counter
 
-`HPC_COMPOSE_ATTEMPT` and `HPC_COMPOSE_IS_RESUME` derive from Slurm's `SLURM_RESTART_COUNT`, which counts **both** in-allocation restart loops and real scheduler requeues. That means [`x-slurm.requeue`](spec-reference.md#x-slurmrequeue) and [`x-slurm.signal`](spec-reference.md#x-slurmsignal) compose with resume with **zero** code changes:
+When `x-slurm.resume` is configured, `HPC_COMPOSE_ATTEMPT` tracks the attempt number derived from Slurm's `SLURM_RESTART_COUNT` (scheduler requeues, **not** in-allocation per-service `failure_policy` restarts, which increment `HPC_COMPOSE_RESTART_COUNT` instead), and `HPC_COMPOSE_IS_RESUME` is set to `1` whenever a prior attempt or `_hpc-compose/latest.json` resume state already exists. That means [`x-slurm.requeue`](spec-reference.md#x-slurmrequeue) and [`x-slurm.signal`](spec-reference.md#x-slurmsignal) compose with resume with **zero** code changes:
 
 - Enable `x-slurm.requeue: true` so Slurm re-queues the whole job after a node failure or preemption instead of killing it.
 - Add `x-slurm.signal` (for example `name: USR1`, `at_seconds: 60`) so the job receives an early-warning signal before its time limit and can checkpoint into the shared resume path.
-- On the requeued attempt, `SLURM_RESTART_COUNT` is one higher, `HPC_COMPOSE_IS_RESUME` is `1`, and the service reloads the latest checkpoint exactly as it would after any restart.
+- On the requeued attempt, `SLURM_RESTART_COUNT` is one higher, `HPC_COMPOSE_IS_RESUME` is `1`, and the service reloads the latest checkpoint.
 
 Pair `requeue` with `resume` (and usually `signal`) whenever a run may be preempted; requeue alone re-runs the batch script but a run without a resume path starts from scratch each time.
 
@@ -60,10 +60,10 @@ Pair `requeue` with `resume` (and usually `signal`) whenever a run may be preemp
 
 Every tracked submission seals additional provenance metadata so results can be audited, linked across reruns, and shared safely:
 
-- **Sealed submitted scripts:** each `up` submission copies the exact submitted batch script to `.hpc-compose/jobs/<job-id>.sbatch` and records its lowercase SHA-256 digest (`script_sha256`) on the `SubmissionRecord`, preserving the exact scheduler-consumed bytes even when later runs overwrite the working `.sbatch` file.
-- **Container image digests (`RW-09`):** `prepare` and `up` record content-addressed SHA-256 digests (`content_digest`, plus `registry_digest` when reported) on `.sqsh`/`.sif` cache manifests and snapshot them onto `SubmissionRecord.provenance.image_digests`.
-- **Parent-child job lineage (`RW-05`):** resume-aware runs automatically link to the predecessor job sharing the same `x-slurm.resume` directory (`relation: resume`), and `up --parent-job <job-id> --relation rerun|derived` records explicit edges. Inspect lineage chains with `hpc-compose jobs list --lineage`.
-- **Publish-safe run-bundle export (`hpc-compose jobs export`, `RW-11` / `OP-11`):** packages one or more tracked jobs into an `--archive-root`-replayable directory with deterministic pseudonymization (`node-01`, `gpu-01`/`mig-01`, `user-01`, `account-01`), strict allowlist exclusions (never copying `metrics/diagnostics/**`, `gpu_processes.jsonl`, `control/`, or `.env`), a sealed `bundle-receipt.json`, a `redaction-report.json`, and a standard `SHA256SUMS` manifest. Pass `--ro-crate` for Workflow Run RO-Crate 0.5 JSON-LD (`ro-crate-metadata.json`), `--tarball` for a deterministic `.tar.gz` + `.tar.gz.sha256`, or `--verify <DIR>` for standalone offline verification.
+- **Sealed submitted scripts:** every tracked submission (`up`, `run`, and `notebook`) copies the exact submitted batch script to `.hpc-compose/jobs/<job-id>.sbatch` and records its lowercase SHA-256 digest (`script_sha256`) on the `SubmissionRecord`, preserving the exact scheduler-consumed bytes even when later runs overwrite the working `.sbatch` file.
+- **Container image digests:** `prepare` and `up` record content-addressed SHA-256 digests (`content_digest`, plus `registry_digest` when reported) on `.sqsh`/`.sif` cache manifests, and snapshot them onto `SubmissionRecord.provenance.image_digests` as `artifact_sha256` and `registry_digest`.
+- **Parent-child job lineage:** resume-aware runs automatically link to the predecessor job sharing the same `x-slurm.resume` directory (`relation: resume`), and `up --parent-job <job-id> --relation resume|rerun|derived` (default `rerun`) records explicit edges. Inspect lineage chains with `hpc-compose jobs list --lineage`.
+- **Publish-safe run-bundle export (`hpc-compose jobs export`):** packages one or more tracked jobs into an `--archive-root`-replayable directory with deterministic pseudonymization (`node-01`, `gpu-01`/`mig-01`, `user-01`, `account-01`), strict allowlist exclusions (never copying `metrics/diagnostics/**`, `gpu_processes.jsonl`, `control/`, or `.env`), a sealed `bundle-receipt.json`, a `redaction-report.json`, and a standard `SHA256SUMS` manifest. Pass `--ro-crate` for Workflow Run RO-Crate 0.5 JSON-LD (`ro-crate-metadata.json`), `--tarball` for a deterministic `.tar.gz` + `.tar.gz.sha256`, or `--verify <DIR>` for standalone offline verification.
 
 ## Useful Commands
 

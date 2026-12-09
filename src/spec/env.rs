@@ -218,6 +218,17 @@ impl SoftwareEnvConfig {
         Ok(())
     }
 
+    pub(super) fn reject_job_time_variables(&self, prefix: &str) -> Result<()> {
+        for (key, value) in &self.env {
+            if let Some(name) = super::interpolate::job_time_variable_reference(value) {
+                bail!(
+                    "{prefix}.{key} references ${name}, which is set only inside the running job, but this field is interpolated on the submission host when the spec is loaded and passed to the job literally; read ${name} at run time in a string-form command or script (for example `python train.py --rank ${name}`) or in the program itself"
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
         interpolate_vec_strings(&mut self.modules.load, vars)?;
         if let Some(spack) = &mut self.spack {

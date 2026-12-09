@@ -6,7 +6,7 @@
 
 | Root | Default location | Set with | Scope | Holds |
 | --- | --- | --- | --- | --- |
-| Metadata directory | `<compose-file-dir>/.hpc-compose/` | (always next to the compose file) | Per compose file | Tracked job records and latest pointers |
+| Metadata directory | `<compose-file-dir>/.hpc-compose/` | (always next to the compose file) | Per compose-file directory | Tracked job records, locks, and latest pointers |
 | Per-job runtime root | `<submit-dir>/.hpc-compose/<job-id>/` | `x-slurm.runtime_root` | Per job | Logs, metrics, artifacts, allocation files, state |
 | Cache directory | `$HOME/.cache/hpc-compose/` | `x-slurm.cache_dir` | Shared across jobs | Content-addressed images, enroot caches |
 
@@ -22,6 +22,8 @@ The metadata directory sits next to the compose file (`metadata_root_for` joins 
 ├── latest-run.json          # most recent `run` submission record
 ├── latest-notebook.json     # most recent `notebook` server record
 ├── latest*.json.lock        # persistent per-kind pointer coordination locks
+├── locks/
+│   └── *.up.lock            # spec-scoped invocation lock preventing concurrent `up` races
 └── jobs/
     ├── <job-id>.json        # one tracked SubmissionRecord per submitted job
     ├── <job-id>.sbatch      # immutable sealed copy of exact submitted script bytes
@@ -56,18 +58,26 @@ Each job gets its own runtime root: `<runtime-root>/<job-id>/`, where `<runtime-
 ```text
 <runtime-root>/
 ├── logs/
-│   ├── hpc-compose-%j.out        # default batch log (job-id, Slurm-expanded)
-│   └── <service-token>.log       # one log per service (see Log lifecycle)
+│   └── hpc-compose-%j.out        # default batch log (job-id, Slurm-expanded)
 └── <job-id>/
-    ├── state.json                # job state snapshot (latest view)
+    ├── state.json                # latest-view job state (symlink to attempts/<n>/state.json on resume runs)
+    ├── host.json                 # always-on allowlisted hardware/GPU/node facts snapshot
+    ├── control/                  # file-based live job control (no daemon or socket)
+    │   ├── stop.request          # written by `cancel --graceful` / `down --graceful`
+    │   ├── stopped               # written by supervisor `cleanup()` on graceful shutdown
+    │   └── restart/              # written by `restart` / `watch` `r` / `dev` + `ack-*` files
     ├── logs/
     │   └── <service-token>.log   # per-service logs, latest attempt
     ├── metrics/
-    │   ├── meta.json
-    │   ├── gpu.jsonl
-    │   ├── gpu_processes.jsonl
-    │   ├── slurm.jsonl
-    │   ├── diagnostics/
+    │   ├── meta.json             # sampler config, schema version, sticky degradation counters
+    │   ├── coverage.jsonl        # per-interval sampler health & timeout degradation events
+    │   ├── gpu.jsonl             # NVIDIA (incl. MIG) or AMD ROCm GPU telemetry
+    │   ├── gpu_processes.jsonl   # per-sample GPU process attribution (excluded from publish bundles)
+    │   ├── cpu.jsonl             # per-node host CPU utilization and load
+    │   ├── slurm.jsonl           # sstat job-step telemetry
+    │   ├── steps.jsonl           # per-step timing & exit rollups
+    │   ├── diagnostics/          # raw cluster/GPU/fabric diagnostics (nodes/<node>/, excluded from publish bundles)
+    │   │   └── nodes/<node>/
     │   └── gpu-node-samples/
     ├── artifacts/
     │   ├── manifest.json
@@ -80,22 +90,28 @@ Each job gets its own runtime root: `<runtime-root>/<job-id>/`, where `<runtime-
     │   └── distributed-hostfiles/
     ├── service-exits/
     ├── hooks/
-    └── attempts/                 # resume-aware runs only
-        └── <n>/                  # logs/, metrics/, artifacts/, state.json per attempt
+    ├── .local-bin/               # local-mode helper shims (when applicable)
+    └── attempts/                 # resume-aware runs: real directories; top-level entries are relative symlinks to latest attempt
+        └── <n>/                  # logs/, metrics/, artifacts/, state.json, host.json, allocation/ per attempt
 ```
 
 | Leaf (under `<job-id>/`) | Kind | Contents |
 | --- | --- | --- |
-| `state.json` | file | Latest-view job state snapshot used by `status` and friends. |
+| `state.json` | file / symlink | Latest-view job state snapshot (`job_status`, `job_exit_code`, `supervisor_pid`, `attempt`, `is_resume`, `services[]` with `healthy`, `ready_at`, `finished_at`, `stop_reason`, `restart_count`, `last_exit_code`). |
+| `host.json` | file / symlink | Always-on redaction-safe hardware snapshot (node count, CPU model/cores, RAM, NVIDIA/AMD GPU inventory, driver/CUDA/ROCm versions, Slurm version). |
+| `control/` | dir | File-based live control protocol: `stop.request` (graceful stop trigger), `stopped` (teardown completion marker), and `restart/` (per-service restart requests and `ack-<id>` responses). |
 | `logs/<service-token>.log` | file | One log per service for the latest attempt; the filename is encoded (see below). |
-| `metrics/meta.json` | file | Metrics collection metadata. |
-| `metrics/gpu.jsonl` | file | Per-sample GPU metrics. |
-| `metrics/gpu_processes.jsonl` | file | Per-sample GPU process attribution. |
-| `metrics/slurm.jsonl` | file | Slurm step statistics samples. |
-| `metrics/diagnostics/` | dir | Collected diagnostic artifacts. |
-| `metrics/gpu-node-samples/` | dir | Per-node GPU sample files. |
-| `artifacts/manifest.json` | file | Manifest describing exported artifacts. |
-| `artifacts/payload/` | dir | The exported artifact payload tree. |
+| `metrics/meta.json` | file | Metrics collection metadata (`enabled`, `interval_seconds`, `collectors`, sticky `degraded` / `degraded_ticks` counters). |
+| `metrics/coverage.jsonl` | file | Per-interval sampler coverage and `"sampler_timeout"` / fallback degradation events. |
+| `metrics/gpu.jsonl` | file | Per-sample GPU metrics (NVIDIA `nvidia-smi` including MIG, or AMD `amd-smi` / `rocm-smi`). |
+| `metrics/gpu_processes.jsonl` | file | Per-sample GPU process attribution (excluded from publish-safe `jobs export` bundles). |
+| `metrics/cpu.jsonl` | file | Per-node host CPU utilization, core count, and load averages. |
+| `metrics/slurm.jsonl` | file | Slurm `sstat` job-step statistics samples. |
+| `metrics/steps.jsonl` | file | Step timing and accounting rows when recorded. |
+| `metrics/diagnostics/` | dir | Best-effort raw node diagnostics (`nodes/<node>/`: `nvidia-smi topo -m`, `nvidia-smi -q`, `ibstat`, `ucx_info`, fabric env). May include site-specific host/device details and is strictly excluded from `jobs export` bundles. |
+| `metrics/gpu-node-samples/` | dir | Per-node GPU sample staging files. |
+| `artifacts/manifest.json` | file | Manifest describing collected artifacts and optional SHA-256 digests. |
+| `artifacts/payload/` | dir | The collected artifact payload tree. |
 | `allocation/primary_node` | file | Hostname of the primary allocation node. |
 | `allocation/nodes.txt` | file | The full allocation node list. |
 | `allocation/service-nodelists/` | dir | Per-service node lists. |
@@ -103,7 +119,7 @@ Each job gets its own runtime root: `<runtime-root>/<job-id>/`, where `<runtime-
 | `allocation/distributed-hostfiles/` | dir | Generated distributed (torchrun-style) hostfiles. |
 | `service-exits/` | dir | Per-service exit markers (`<service>.jsonl`). |
 | `hooks/` | dir | Materialized prologue/epilogue/event hook scripts and their manifest. |
-| `attempts/<n>/` | dir | Per-attempt copies of `logs/`, `metrics/`, `artifacts/`, and `state.json` for resume-aware runs. |
+| `attempts/<n>/` | dir | Real per-attempt directories (`logs/`, `metrics/`, `artifacts/`, `state.json`, `host.json`, `allocation/`) for resume-aware runs; top-level entries are relative symlinks pointing to the latest attempt. |
 
 The batch script keeps the root-level `logs/`, `metrics/`, `artifacts/`, and `state.json` as the "latest" view (it updates them to point at the most recent attempt) so status and export commands read the latest attempt without reconstructing shell logic.
 
@@ -160,7 +176,7 @@ The three roots above are written by `hpc-compose` itself. They are **not** the 
 When you submit from a laptop with `hpc-compose up --remote`, the project is first staged to a per-project directory on the login node:
 
 ```text
-~/.hpc-compose-remote/<project>-<hash>/   # rsync'd copy of your settings base on the login node
+~/.hpc-compose-remote/<project>-<hash>/   # default remote stage (or <remote_dir>/<project>-<hash>/ when settings `remote_dir` is set)
 ```
 
 `<hash>` is a short digest of the local project path, so two local projects with the same directory name never share (or delete each other's) remote stage. The staged root is the **settings base**: the directory that contains `.hpc-compose/settings.toml`. Keep that file at the repo root so your whole source tree is staged. If your compose file sits in a subdirectory with no repo-root settings file, only that subdirectory is staged and the rest of your tree is hidden from the job (`hpc-compose` warns when it stages only a subdir). The stage includes project settings (`.hpc-compose/settings.toml`, `.hpc-compose/cluster.toml`) but excludes tracked job/runtime state. See [Submit From Your Laptop With `up --remote`](runbook.md#5b-submit-from-your-laptop-with-up---remote).
@@ -213,16 +229,16 @@ A repo-root `.hpcignore` adds extra excludes on top of `.gitignore` when the sou
 | `HPC_COMPOSE_REMOTE_USER` | Read from environment | SSH username for `up --remote` when the destination does not already include `user@`; lower precedence than inline `user@`, higher precedence than settings and `~/.ssh/config`. |
 | `HPC_COMPOSE_REMOTE_INSTALL` | Read from environment | Overrides `--remote-install` for `up --remote` (`auto`, `never`, or `force`). |
 | `HPC_COMPOSE_REMOTE_INSTALL_URL` | Read from environment | Points remote auto-install at a custom installer or mirror URL. |
-| `HPC_COMPOSE_REMOTE_SSH_OPTS` | Read from environment | Whitespace-split extra SSH flags for `up --remote`, such as a one-off port or identity file. Prefer `~/.ssh/config` for persistent settings. |
+| `HPC_COMPOSE_REMOTE_SSH_OPTS` | Read from environment | POSIX shell-word-split extra SSH flags for `up --remote` and `--remote` follow-ups (quotes preserved, e.g. `-i "/path with spaces/id_ed25519"`). Prefer `~/.ssh/config` for persistent settings. |
 | `HPC_COMPOSE_SCHEDULER_COMMAND_TIMEOUT_MS` | Read from environment | Timeout for Slurm scheduler helper commands such as queue/status probes. |
 | `HPC_COMPOSE_FS_PROBE_TIMEOUT_MS` | Read from environment | Client-side deadline for the opt-in `preflight --fs-probes` Slurm allocation (default 120000 ms; valid range 1-86400000 ms). On timeout a published job ID is canceled with `scancel`, a stalled local submit process group is terminated, and the probe evidence directory is retained. |
-| `HPC_COMPOSE_WATCH_REFRESH_MS` | Read from environment | Scheduler/log refresh cadence for the watch UI (default 1000 ms, clamped). |
-| `HPC_COMPOSE_WATCH_METRICS_REFRESH_MS` | Read from environment | Metrics refresh cadence for the watch UI (default 5000 ms, clamped). |
+| `HPC_COMPOSE_WATCH_REFRESH_MS` | Read from environment | Fixed scheduler/runtime-state refresh cadence for the watch UI (overrides adaptive 1 s state / 5–30 s scheduler cadence; clamped to 100–60000 ms). |
+| `HPC_COMPOSE_WATCH_METRICS_REFRESH_MS` | Read from environment | Metrics refresh cadence for the watch UI (default 5000 ms, clamped to 500–600000 ms). |
 | `HPC_COMPOSE_WATCH_MOUSE` | Read from environment | Enables watch UI mouse capture when set to a non-zero value. |
 | `HPC_COMPOSE_FORCE_WATCH_UI` | Read from environment | Forces the alternate-screen watch UI even when terminal detection would normally fall back to line mode; intended for debugging terminal detection. |
 | `HPC_COMPOSE_DISABLE_WATCH_UI` | Read from environment | Disables alternate-screen watch UI initialization even on a terminal. This takes precedence over `HPC_COMPOSE_FORCE_WATCH_UI` and makes line fallback deterministic in automation. |
-| `HPC_COMPOSE_BACKEND_OVERRIDE` | Read from environment | Selects the runtime backend used by the batch script (defaults to `slurm`). |
-| `HPC_COMPOSE_DEV_CONTROL_DIR` | Read from environment | When set, enables the dev control directory used for live restart requests during local smoke-tests. |
+| `HPC_COMPOSE_BACKEND_OVERRIDE` | Read from environment | Overrides `runtime.backend` (`pyxis`, `apptainer`, `singularity`, or `host`) without editing the compose file. |
+| `HPC_COMPOSE_DEV_CONTROL_DIR` | Read from environment | Legacy fallback for the `<job-root>/control` directory used for live restart and graceful-stop requests (`CONTROL_DIR` is used automatically for all jobs). |
 | `HPC_COMPOSE_DEBUG_STAGING` | Read from environment | When truthy, lists every path excluded from the source snapshot by `.hpcignore` during staging (a staged-file manifest aid for debugging ignore rules). |
 | `HPC_COMPOSE_DEBUG_LOCKS` | Read from environment | When set, prints a one-line note whenever a state-file lock could not be acquired and the operation degraded to lock-free execution (diagnostic aid; normal runs stay silent). |
 | `HPC_COMPOSE_SERVICE_LOG` | Set by hpc-compose | Points each service and its hooks at the in-container path of that service's log file. |
@@ -236,11 +252,12 @@ Different commands reap different subsets of these roots. The table is precise a
 
 | Command / mechanism | Deletes | Preserves |
 | --- | --- | --- |
-| `down` (a.k.a. `cancel`) | The job's tracked record `jobs/<job-id>.json`, per-job runtime root `<runtime-root>/<job-id>/`, hpc-compose-managed default batch log when `x-slurm.output` was not set, and per-job enroot dir `<cache_dir>/runtime/<job-id>/`. Repairs the latest pointers afterward. | Other jobs' records and runtime roots; user-pinned `x-slurm.output` files; the shared cache root; and `base/`/`prepared/` artifacts. |
-| `clean` | The same per-job state as `down` for each reaped record (tracked record, per-job runtime root, managed default batch log, per-job enroot dir), selected by `--age DAYS` or `--all` (all except the latest). | The retained records and runtime roots; user-pinned `x-slurm.output` files; the shared cache root; and content-addressed artifacts. |
+| `cancel` | Nothing — stops the running Slurm or local job (`scancel` or `--graceful` stop request) and leaves all tracked metadata, sealed scripts, runtime roots, and logs intact for post-mortem inspection (`logs`, `debug`, `stats`, `artifacts`). | Everything on disk. Use `down` afterward when you want to remove tracked state. |
+| `down` | Cancels the job if still active, exports configured artifacts by default, and deletes the job's tracked record `jobs/<job-id>.json`, sealed script `jobs/<job-id>.sbatch`, per-job runtime root `<runtime-root>/<job-id>/`, hpc-compose-managed default batch log when `x-slurm.output` was not set, and per-job enroot dir `<cache_dir>/runtime/<job-id>/`. Repairs the latest pointers afterward. | Other jobs' records and runtime roots; user-pinned `x-slurm.output` files; the shared cache root; and `base/`/`prepared/` artifacts. |
+| `clean` | The same per-job state as `down` for each reaped record (tracked record, sealed `jobs/<job-id>.sbatch`, per-job runtime root, managed default batch log, per-job enroot dir, and legacy pre-v0.2 layout files if present), selected by `--age DAYS` or `--all` (all except the newest record per submission kind). | The retained records and runtime roots; user-pinned `x-slurm.output` files; the shared cache root; and content-addressed artifacts. |
 | `clean --deep` | Everything ordinary `clean` selects, plus unreferenced per-job enroot runtime dirs under `<cache_dir>/runtime/<job-id>`. Use `--dry-run` to inspect the unified report before deletion. | The retained records and their runtime roots, user-pinned `x-slurm.output` files, the shared cache root, content-addressed artifacts, and per-job enroot runtime dirs still referenced by tracked records. |
-| Batch teardown trap (`x-slurm.cleanup.runtime_cache`) | Only the per-job enroot runtime cache (`ENROOT_CACHE_PATH`/`DATA_PATH`/`TEMP_PATH` under `runtime/<job-id>/`), and only when the policy opts in. Default is `never`; `on_success` runs only on exit code 0; `always` runs on every clean exit. | Everything else. Because cancelled or crashed jobs never run the trap, host-side `down`/`clean` are the reliable reapers of `runtime/<job-id>`. |
-| `cache prune` (`--age DAYS` or `--all-unused`) | Content-addressed artifacts (`base/` and `prepared/` entries plus their manifest/lock sidecars) that are expired or no longer referenced, and now-empty parent directories left behind. | The cache root itself (never removed), still-referenced artifacts, and non-empty parent directories. |
+| Batch teardown trap (`x-slurm.cleanup.runtime_cache`) | Only the per-job enroot runtime cache (`ENROOT_CACHE_PATH`/`DATA_PATH`/`TEMP_PATH` under `runtime/<job-id>/`), and only when the policy opts in. Default is `never`; `on_success` runs only on exit code 0; `always` runs on every clean exit and on `SIGTERM`/`SIGINT` cleanup traps. | Everything else. Because hard-killed (`SIGKILL`) or node-failed jobs cannot run the trap, host-side `down`/`clean` remain the reliable reapers of `runtime/<job-id>`. |
+| `cache prune` (`--age DAYS` or `--all-unused`) | Content-addressed artifacts (`base/`, `prepared/`, `datasets/`, `models/`, and `source/` entries plus their manifest/lock sidecars) that are expired or no longer referenced, and now-empty parent directories left behind. | The cache root itself (never removed), still-referenced artifacts, and non-empty parent directories. |
 | `down --purge-cache` | In addition to the per-job teardown above, the cached artifacts attributed to this submission. | The shared cache root and artifacts belonging to other jobs. |
 
 Two things to keep in mind: tracked metadata records live next to the compose file while the managed default batch log lives under `<runtime-root>/logs/`, so cleanup uses the persisted record to remove only the log hpc-compose owns; and the per-job enroot dir is namespaced by job id, so reaping it can never touch the shared cache root or another job's runtime cache.

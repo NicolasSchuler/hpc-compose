@@ -29,7 +29,7 @@ pub enum ReadinessSpec {
     },
     /// Wait until a pattern appears in the service log.
     Log {
-        /// Literal pattern to look for in the log.
+        /// Extended regular expression (POSIX ERE, matched with `grep -E`) to look for in the log.
         pattern: String,
         /// Optional readiness timeout.
         #[serde(default)]

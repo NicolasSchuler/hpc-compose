@@ -13,12 +13,12 @@ The `workspace` command group makes that lifecycle a first-class part of
 hpc-compose. Configure the workspace name once in settings, then let
 `hpc-compose workspace ...` drive the site tools for you.
 
-> **Phase 1 scope.** These commands run the `ws_*` tools locally — on the
-> login node, or on a dev machine with fake tools. Deeper integration
-> (up/preflight expiry checks, auto-allocate/auto-extend at submit time,
-> and `--remote` support from a laptop) is planned as a
-> follow-up; the `auto_allocate`, `auto_extend`, `warn_days_left`, and
-> `queue_buffer_days` settings below are already defined for that phase.
+> **Current scope.** These commands run the `ws_*` tools locally — on the
+> login node, or on a dev machine with fake tools. Deeper submit-time
+> integration (up/preflight expiry checks, auto-allocate/auto-extend at submit
+> time, and `--remote` support from a laptop) is planned as a follow-up; the
+> `auto_allocate`, `auto_extend`, `warn_days_left`, and `queue_buffer_days`
+> settings below are reserved for that future integration.
 
 ## Configure the workspace
 

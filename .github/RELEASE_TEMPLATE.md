@@ -15,6 +15,7 @@ curl -fsSL "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/${RELEA
 Homebrew:
 
 ```bash
+brew tap NicolasSchuler/hpc-compose https://github.com/NicolasSchuler/hpc-compose
 brew install NicolasSchuler/hpc-compose/hpc-compose
 ```
 

@@ -77,8 +77,8 @@ Replace `vX.Y.Z` with the release tag shown on the [GitHub Releases](https://git
 Other install paths:
 
 - Linux `.deb` or `.rpm` assets from the release page
-- macOS Homebrew tap: `brew install NicolasSchuler/hpc-compose/hpc-compose`
-- source checkout for development: `cargo build --release`
+- macOS Homebrew tap: `brew tap NicolasSchuler/hpc-compose https://github.com/NicolasSchuler/hpc-compose && brew install NicolasSchuler/hpc-compose/hpc-compose`
+- source checkout for development: `cargo build --release --locked`
 
 Installer availability is not the same as full runtime support. Check the [Support Matrix](docs/src/support-matrix.md) before assuming a platform or cluster can run submission workflows end to end.
 

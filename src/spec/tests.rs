@@ -7262,3 +7262,118 @@ services:
         );
     }
 }
+
+#[test]
+fn extends_merges_mixed_list_and_map_environment() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let base = tmpdir.path().join("base.yaml");
+    fs::write(
+        &base,
+        r#"
+services:
+  api:
+    image: python:3.12-slim
+    environment:
+      - A=1
+      - B=2
+"#,
+    )
+    .expect("write base");
+
+    let child = tmpdir.path().join("compose.yaml");
+    fs::write(
+        &child,
+        r#"
+extends: ./base.yaml
+services:
+  api:
+    environment:
+      B: "3"
+      C: "4"
+"#,
+    )
+    .expect("write child");
+
+    let spec = ComposeSpec::load(&child).expect("load extended spec");
+    let api = spec.services.get("api").expect("api service");
+    let env: BTreeMap<String, String> = api
+        .environment
+        .to_pairs()
+        .expect("env pairs")
+        .into_iter()
+        .collect();
+    assert_eq!(env.get("A").map(String::as_str), Some("1"));
+    assert_eq!(env.get("B").map(String::as_str), Some("3"));
+    assert_eq!(env.get("C").map(String::as_str), Some("4"));
+}
+
+#[test]
+fn top_level_x_env_rejects_job_time_variables() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let path = write_spec(
+        tmpdir.path(),
+        r#"
+x-env:
+  env:
+    RANK: "${SLURM_PROCID}"
+services:
+  app:
+    image: alpine:3.20
+    command: ["echo", "hi"]
+"#,
+    );
+    let err = ComposeSpec::load(&path).expect_err("top-level x-env.env must reject SLURM_PROCID");
+    assert!(
+        format!("{err:#}").contains("SLURM_PROCID"),
+        "unexpected error: {err:#}"
+    );
+}
+
+#[test]
+fn parallelism_respects_service_placement_node_count() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let ok_path = write_spec(
+        tmpdir.path(),
+        r#"
+x-slurm:
+  nodes: 4
+services:
+  trainer:
+    image: python:3.12-slim
+    x-slurm:
+      placement:
+        node_count: 2
+      gpus_per_node: 4
+      parallelism:
+        tensor: 4
+        pipeline: 2
+"#,
+    );
+    let spec = ComposeSpec::load(&ok_path).expect("load placement parallelism spec");
+    crate::planner::build_plan(&ok_path, spec).expect("2 nodes * 4 gpus == 4 * 2");
+
+    let bad_path = write_spec(
+        tmpdir.path(),
+        r#"
+x-slurm:
+  nodes: 4
+services:
+  trainer:
+    image: python:3.12-slim
+    x-slurm:
+      placement:
+        node_count: 2
+      gpus_per_node: 4
+      parallelism:
+        tensor: 2
+        pipeline: 2
+"#,
+    );
+    let bad_spec = ComposeSpec::load(&bad_path).expect("load mismatched placement spec");
+    let err =
+        crate::planner::build_plan(&bad_path, bad_spec).expect_err("2 nodes * 4 gpus != 2 * 2");
+    assert!(
+        format!("{err:#}").contains("parallelism"),
+        "unexpected error: {err:#}"
+    );
+}

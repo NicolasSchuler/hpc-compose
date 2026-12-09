@@ -66,7 +66,7 @@ pub struct CacheEntryManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_digest: Option<String>,
     /// Upstream OCI registry manifest digest (`sha256:...`) when pinned in the
-    /// spec reference or resolved from the backend during import (`RW-09`).
+    /// spec reference or resolved from the backend during import.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_digest: Option<String>,
 }

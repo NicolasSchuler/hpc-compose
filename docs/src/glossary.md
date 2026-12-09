@@ -9,6 +9,9 @@ One-line definitions; follow the link for the owning reference section.
 <dt id="allocation">allocation</dt>
 <dd>The single Slurm job where all of an application's services run; one spec compiles to one allocation. See <a href="execution-model.md">Execution Model</a>.</dd>
 
+<dt id="archive-root">archive root</dt>
+<dd>A moved or exported run directory passed to <code>--archive-root &lt;DIR&gt;</code> on read-only inspection commands (<code>status</code>, <code>ps</code>, <code>stats</code>, <code>logs</code>, <code>diff</code>) for offline replay without live Slurm access. See <a href="runtime-observability.md#offline-archive-replay---archive-root">Offline Archive Replay</a>.</dd>
+
 <dt id="artifact-bundle">artifact bundle</dt>
 <dd>A named group of output paths declared under <code>x-slurm.artifacts</code> and exported with <code>hpc-compose artifacts</code>. See <a href="spec-reference.md#x-slurmartifacts"><code>x-slurm.artifacts</code></a>.</dd>
 
@@ -16,7 +19,7 @@ One-line definitions; follow the link for the owning reference section.
 <dd>Shared storage for imported and prepared images, visible from both the submission host and the compute nodes. See <a href="spec-reference.md#x-slurmcache_dir"><code>x-slurm.cache_dir</code></a>.</dd>
 
 <dt id="checkpoint">checkpoint (attempt state)</dt>
-<dd>Per-attempt run state recorded under <code>.hpc-compose/&lt;job-id&gt;/attempts/&lt;n&gt;/</code> for resume-aware runs, surfaced by <code>status --verify</code> and distinct from any model checkpoints your training code writes. See <a href="failure-recovery.md">Recover From Failures</a>.</dd>
+<dd>Per-attempt run state recorded under <code>&lt;runtime-root&gt;/&lt;job-id&gt;/attempts/&lt;n&gt;/</code> for resume-aware runs, surfaced by <code>status --verify</code> and distinct from any model checkpoints your training code writes. See <a href="failure-recovery.md">Recover From Failures</a>.</dd>
 
 <dt id="compose-file">compose file / spec</dt>
 <dd>The YAML file describing services, runtime backend, and Slurm settings; "spec" and "compose file" are the same thing. See <a href="spec-reference.md">Spec Reference</a>.</dd>
@@ -24,8 +27,20 @@ One-line definitions; follow the link for the owning reference section.
 <dt id="context">context</dt>
 <dd>The resolved view of settings, profile, binaries, interpolation variables, and runtime paths for an invocation. See <a href="cli-reference.md#authoring-and-setup"><code>context</code></a>.</dd>
 
+<dt id="control-dir">control dir</dt>
+<dd>The shared-storage directory <code>&lt;runtime-root&gt;/&lt;job-id&gt;/control/</code> polled by the in-allocation supervisor for live service restarts (<code>restart/</code>) and graceful shutdown (<code>stop.request</code> / <code>stopped</code>) without any daemon or socket. See <a href="runtime-observability.md#live-slurm-control--interactive-inspection">Live Slurm Control</a>.</dd>
+
+<dt id="coverage">coverage (telemetry coverage)</dt>
+<dd>Per-interval sampler health recorded in <code>metrics/coverage.jsonl</code> and summarized in <code>stats --summary</code> (<code>observed_s</code>, <code>uncovered_s</code>, <code>degraded</code>), distinguishing genuine idle GPUs from sampler timeouts or unreachable nodes. See <a href="runtime-observability.md">Monitor a Run</a>.</dd>
+
 <dt id="failure-policy">failure policy</dt>
 <dd>Per-service restart behavior under <code>services.&lt;name&gt;.x-slurm.failure_policy</code>. See <a href="spec-reference.md#servicesnamex-slurmfailure_policy"><code>failure_policy</code></a>.</dd>
+
+<dt id="host-facts">host facts</dt>
+<dd>The always-on, redaction-safe hardware snapshot captured in <code>&lt;runtime-root&gt;/&lt;job-id&gt;/host.json</code> (CPU, memory, NVIDIA/AMD GPU inventory, driver/CUDA/ROCm versions, Slurm version). See <a href="files-and-directories.md#per-job-runtime-root">Per-job runtime root</a>.</dd>
+
+<dt id="lineage">lineage</dt>
+<dd>Parent-child links (<code>resume</code>, <code>rerun</code>, <code>derived</code>) persisted on tracked submission records and displayed by <code>hpc-compose jobs list --lineage</code>. See <a href="artifacts-and-resume.md#provenance-lineage-and-publish-safe-run-bundles">Provenance and Lineage</a>.</dd>
 
 <dt id="local-mode">local mode</dt>
 <dd>Running a plan on the current Linux host through the local supervisor instead of submitting to Slurm; single-host and limited to Pyxis/Enroot or Apptainer. See <a href="cli-reference.md#up---local"><code>up --local</code></a>.</dd>
@@ -48,8 +63,14 @@ One-line definitions; follow the link for the owning reference section.
 <dt id="resume">resume</dt>
 <dd>Resume-aware reruns backed by a shared <code>x-slurm.resume.path</code> and attempt-aware state. See <a href="spec-reference.md#x-slurmresume"><code>x-slurm.resume</code></a>.</dd>
 
+<dt id="run-bundle">run bundle</dt>
+<dd>A publish-safe, pseudonymized, <code>--archive-root</code>-replayable directory exported by <code>hpc-compose jobs export --out &lt;DIR&gt;</code> with <code>bundle-receipt.json</code>, <code>redaction-report.json</code>, and <code>SHA256SUMS</code> (verified offline with <code>jobs export --verify</code>). See <a href="artifacts-and-resume.md#provenance-lineage-and-publish-safe-run-bundles">Publish-Safe Run Bundles</a>.</dd>
+
 <dt id="runtime-backend">runtime backend</dt>
 <dd>The mechanism used to launch services: Pyxis/Enroot, Apptainer, Singularity, or host software, selected with <code>runtime.backend</code>. See <a href="spec-reference.md#runtime"><code>runtime</code></a>.</dd>
+
+<dt id="sealed-script">sealed script</dt>
+<dd>The immutable copy of the exact rendered <code>#SBATCH</code> script archived at <code>.hpc-compose/jobs/&lt;job-id&gt;.sbatch</code> (hashed as <code>script_sha256</code> on the submission record) so later runs never overwrite a past job's submitted script. See <a href="files-and-directories.md#metadata-directory">Metadata directory</a>.</dd>
 
 <dt id="service">service</dt>
 <dd>One container or host process in the allocation, defined under <code>services.&lt;name&gt;</code> (<code>steps</code> is an accepted alias). See <a href="spec-reference.md#service-fields">Service fields</a>.</dd>
@@ -58,7 +79,7 @@ One-line definitions; follow the link for the owning reference section.
 <dd>A finite end-to-end run (<code>hpc-compose test</code>) where every service must start, pass readiness, and complete successfully. See <a href="cli-reference.md#development-workflow"><code>test</code></a>.</dd>
 
 <dt id="tracked-job">tracked job / tracked run</dt>
-<dd>Metadata under <code>.hpc-compose/&lt;job-id&gt;/</code> that lets <code>status</code>, <code>ps</code>, <code>watch</code>, <code>logs</code>, <code>stats</code>, and <code>artifacts</code> reconnect to a run later; "tracked job" and "tracked run" are the same thing. See <a href="cli-reference.md#tracked-runtime">Tracked Runtime</a>.</dd>
+<dd>A submission record at <code>.hpc-compose/jobs/&lt;job-id&gt;.json</code> paired with per-job runtime state under <code>&lt;runtime-root&gt;/&lt;job-id&gt;/</code> that lets <code>status</code>, <code>ps</code>, <code>watch</code>, <code>logs</code>, <code>stats</code>, <code>diff</code>, and <code>artifacts</code> reconnect to a run later; "tracked job" and "tracked run" are the same thing. See <a href="cli-reference.md#tracked-runtime">Tracked Runtime</a>.</dd>
 
 <dt id="workspace">workspace</dt>
 <dd>Site-managed storage with an expiry date, allocated through the <code>ws_*</code> tools and managed with <code>hpc-compose workspace status/allocate/extend/release</code>; a common home for the shared cache directory. See <a href="workspaces.md">Manage Cluster Workspaces</a>.</dd>

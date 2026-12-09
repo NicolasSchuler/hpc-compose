@@ -14,7 +14,7 @@ Install the latest hpc-compose release for the current platform.
 Environment overrides:
   HPC_COMPOSE_INSTALL_DIR  Install destination (default: ~/.local/bin)
   HPC_COMPOSE_MAN_DIR      Manpage root (default: <prefix>/share/man when install dir ends in /bin, otherwise ~/.local/share/man)
-  HPC_COMPOSE_VERSION      Release tag to install, for example v0.1.12
+  HPC_COMPOSE_VERSION      Release tag to install, for example v0.4.0
   HPC_COMPOSE_REPO         Alternate GitHub repo in owner/name form
   HPC_COMPOSE_BASE_URL     Alternate base URL serving release assets directly
 EOF

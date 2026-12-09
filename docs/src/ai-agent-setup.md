@@ -81,7 +81,7 @@ Stop with the exact next command, its execution location, effects, and tier.
 
 ## Authorization model
 
-The policy orders actions from automatic read-only through scoped local mutation, explicit runtime or external mutation, explicit quota, and explicit destructive action. Flag overrides matter: for example, `preflight --fs-probes`, smoke-probe `--submit`, preemption drills, local-runtime modes, and workspace lifecycle commands do not share the base command's effects.
+The policy orders actions from automatic read-only through scoped local mutation, explicit runtime or external mutation, explicit quota, and explicit destructive action. Flag overrides matter: for example, `preflight --fs-probes`, smoke-probe `--submit`, preemption drills, local-runtime modes, and workspace lifecycle commands do not share the base command's effects. Note that read-only `--remote` commands (`status --remote`, `logs --remote`, `stats --remote`, `diff --remote`, `jobs list --remote`, etc.) remain `automatic-read-only` with the `network-or-ssh` effect tag: on OTP/2FA-gated login nodes they open SSH and can trigger interactive 2FA prompts if no ControlMaster session is active, so confirm before running `--remote` against OTP clusters.
 
 Sensitive output is independent of authorization tier. An agent must not echo or ingest unredacted `plan --show-script`, `render`, `plan --verbose`, `--show-values`, logs, or debug output. Prefer:
 
@@ -100,7 +100,7 @@ A good agent run should leave you with:
 
 - the installed binary version and skill version comparison;
 - the execution context and repository evidence paths;
-- a spec chosen through the shipped example recommender;
+- a spec adapted from a curated example under `examples/` matched to the repository's entrypoints and topology;
 - redacted machine-readable validation, lint, plan, inspect, and provenance checks;
 - confirmed cluster facts separated from assumptions;
 - the exact next command, where it runs, whether it contacts Slurm or consumes quota, and its authorization tier;

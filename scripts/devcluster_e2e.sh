@@ -791,7 +791,7 @@ grep -q "$hello_jobid -> $hello_jobid2" <<< "$diff_text" \
 grep -qE '^(Outcome|Resources|Config):' <<< "$diff_text" \
   || fail "diff did not render the comparison sections"
 pass "diff renders a pairwise comparison of two real runs ($hello_jobid -> $hello_jobid2)"
-diff_json="$(inctr hpc-compose diff --jobs "$hello_jobid,$hello_jobid2" --matrix-format json -f "$hello_rel" 2>&1)" \
+diff_json="$(inctr hpc-compose diff --jobs "$hello_jobid,$hello_jobid2" --format json -f "$hello_rel" 2>&1)" \
   || fail "diff (N-way matrix json) failed"
 grep -q '"runs"' <<< "$diff_json" || fail "diff matrix json missing the runs[] array"
 pass "diff renders an N-way matrix (json)"

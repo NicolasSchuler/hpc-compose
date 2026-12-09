@@ -15,10 +15,17 @@ Labels state the operational boundary in text as well as color:
 - [ ] <span class="risk-label safe">NO ALLOCATION</span> Pin immutable image
   digests or release tags. Run `hpc-compose lint -f compose.yaml` and resolve
   `HPC007` rather than treating a mutable tag as reproducible provenance.
-- [ ] <span class="risk-label safe">NO ALLOCATION</span> Record the exact
-  `hpc-compose --version`, effective config, source revision, and dirty-tree
-  state needed to explain the run. Prefer tracked submit-time snapshots over a
-  later copy of the working file.
+- [ ] <span class="risk-label safe">NO ALLOCATION</span> Verify automatic
+  submit-time provenance: every tracked submission seals the exact submitted
+  script to `.hpc-compose/jobs/<job-id>.sbatch`, records `script_sha256` and
+  `provenance.image_digests` (`artifact_sha256` / `registry_digest`), and
+  snapshots `hpc-compose --version`, effective redacted config, and git
+  revision/dirty state. Prefer tracked submit-time snapshots over a later copy
+  of the working file.
+- [ ] <span class="risk-label safe">NO ALLOCATION</span> Check cluster capability
+  drift before a campaign with `hpc-compose doctor cluster-report --check`
+  (exits `1` if partitions, Slurm version, runtimes, or MPI/GPU capabilities
+  changed since the checked-in profile).
 - [ ] <span class="risk-label safe">NO ALLOCATION</span> Review generated
   script provenance through `explain` or a trusted local owner-only script file;
   do not paste unredacted scripts or verbose plans into tickets or chats.
@@ -72,7 +79,10 @@ Labels state the operational boundary in text as well as color:
   copy-out workflow; it is not the resume source.
 - [ ] <span class="risk-label safe">NO ALLOCATION</span> Rehearse recovery from
   a prior small failed run with `hpc-compose artifacts` and verify the resulting
-  manifest and payload before trusting the production failure path.
+  manifest and payload before trusting the production failure path. For
+  publication or external sharing, export a pseudonymized, self-verifying bundle
+  with `hpc-compose jobs export --out <DIR> --ro-crate --tarball` and verify it
+  offline with `hpc-compose jobs export --verify <DIR>`.
 
 ## Resume and Preemption
 

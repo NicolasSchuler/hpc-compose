@@ -891,7 +891,7 @@ fn validate_mapping_keys(scope: &str, mapping: &Mapping, allowed: &[&str]) -> Re
 fn compose_migration_hint(key: &str) -> Option<&'static str> {
     let hint = match key {
         "build" => {
-            "build is not supported in v1; use image: plus x-runtime.prepare to customize an image before submission"
+            "build is not supported; use image: plus x-runtime.prepare to customize an image before submission"
         }
         "ports" | "expose" => {
             "ports do not need publishing: services share the node's host network, so a listening port is reachable directly; wait for it with readiness (tcp or http)"

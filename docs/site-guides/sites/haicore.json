@@ -147,7 +147,7 @@
     },
     {
       "name": "Host modules",
-      "hpc_compose": "runtime.backend: host plus x-slurm.setup",
+      "hpc_compose": "runtime.backend: host plus x-env.modules (and optional x-slurm.setup)",
       "verification": "Use `module spider`, `module show`, and a finite allocation-backed smoke test.",
       "status": "Available for software provided through modules; exact names are site state."
     }
@@ -165,7 +165,7 @@
       "module list"
     ],
     "notes": [
-      "Put required loads in `x-slurm.setup` so the batch environment is reproducible.",
+      "Prefer declarative `x-env.modules` (with optional `purge: true` and `load: [...]`) so `hpc-compose` initializes the site module system and checks module availability during preflight; use `x-slurm.setup` only for extra shell steps.",
       "The HoreKa 2 transition page says the software environment moves to EasyBuild and module names differ; discover names on the actual target login node instead of copying legacy examples.",
       "Do not leave a noisy `module avail` in production job scripts."
     ]
@@ -216,7 +216,7 @@
         "hpc-compose workspace extend --days 30"
       ],
       "notes": [
-        "Configure the workspace name and site tools in `.hpc-compose/settings.toml` first.",
+        "Configure the workspace name in `.hpc-compose/settings.toml` first (the `ws_*` tool paths can be overridden per command via `--ws-allocate-bin`, `--ws-find-bin`, etc.).",
         "`workspace release` is destructive and deliberately omitted from setup steps."
       ]
     },
@@ -267,9 +267,9 @@
       "commands": [
         "scontrol show partition normal",
         "srun --help | grep container-image",
-        "hpc-compose doctor cluster-report --out .hpc-compose/haicore-cluster.toml"
+        "hpc-compose doctor cluster-report"
       ],
-      "expected": "the target partition is visible and the selected backend is discoverable"
+      "expected": "the target partition is visible, the selected backend is discoverable, and .hpc-compose/cluster.toml is written where preflight loads it automatically"
     },
     {
       "name": "Strict preflight",
@@ -285,7 +285,7 @@
       "commands": [
         "hpc-compose preflight --strict --fs-probes -f compose.yaml"
       ],
-      "expected": "the compute-node probe can see and safely rename data on cache/runtime/resume/artifact paths"
+      "expected": "the compute-node probe can see and safely rename data on cache, runtime, and resume paths"
     },
     {
       "name": "Finite GPU smoke job",

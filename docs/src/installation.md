@@ -34,14 +34,22 @@ command -v hpc-compose
 hpc-compose --version
 ```
 
-Useful overrides:
+Useful overrides (use `sudo` when targeting a system directory such as `/usr/local/bin`):
 
 ```bash
 RELEASE_TAG=vX.Y.Z
 
 curl -fsSL "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/${RELEASE_TAG}/install.sh" \
-  | env HPC_COMPOSE_INSTALL_DIR=/usr/local/bin HPC_COMPOSE_VERSION="$RELEASE_TAG" sh
+  | sudo env HPC_COMPOSE_INSTALL_DIR=/usr/local/bin HPC_COMPOSE_VERSION="$RELEASE_TAG" sh
 ```
+
+Supported installer environment overrides:
+
+- `HPC_COMPOSE_INSTALL_DIR`: binary destination directory (default `~/.local/bin`).
+- `HPC_COMPOSE_MAN_DIR`: manpage root (default `<prefix>/share/man` when `HPC_COMPOSE_INSTALL_DIR` ends in `/bin`, otherwise `~/.local/share/man`).
+- `HPC_COMPOSE_VERSION`: exact release tag to install (for example `v0.4.0`).
+- `HPC_COMPOSE_REPO`: alternate GitHub repository in `owner/name` form (default `NicolasSchuler/hpc-compose`).
+- `HPC_COMPOSE_BASE_URL`: alternate base URL serving release assets directly (requires `HPC_COMPOSE_VERSION`).
 
 Installer availability does not imply full runtime support. Check the [Support Matrix](support-matrix.md) before assuming a platform can run submission, prepare, or watch workflows end to end.
 
@@ -88,13 +96,14 @@ Package availability does not change runtime support policy. Linux cluster workf
 
 ## Homebrew On macOS
 
-The repository exposes a same-repo Homebrew tap:
+The repository exposes a same-repo Homebrew formula. Tap the repository URL explicitly first, then install:
 
 ```bash
+brew tap NicolasSchuler/hpc-compose https://github.com/NicolasSchuler/hpc-compose
 brew install NicolasSchuler/hpc-compose/hpc-compose
 ```
 
-The formula is refreshed by release automation when a Homebrew-published release is cut. Check `brew info NicolasSchuler/hpc-compose/hpc-compose` when you need to confirm the formula version before installing.
+Release automation opens a formula-update pull request when a Homebrew-published release is cut; the formula updates on `main` once that PR is merged. Check `brew info NicolasSchuler/hpc-compose/hpc-compose` when you need to confirm the formula version before installing.
 
 macOS support is for authoring and local non-runtime commands such as `context`, `plan`, `validate`, `lint`, `inspect`, `render`, and `completions` (plus `--remote` thin-client delegation to a Linux Slurm login node); it is not a supported local Slurm runtime target.
 
@@ -155,7 +164,7 @@ Use this path for development, unreleased testing, or local inspection. Building
 ```bash
 git clone https://github.com/NicolasSchuler/hpc-compose.git
 cd hpc-compose
-cargo build --release
+cargo build --release --locked
 ./target/release/hpc-compose --help
 ```
 
@@ -166,7 +175,7 @@ target/release/hpc-compose validate -f examples/minimal-batch.yaml
 target/release/hpc-compose plan --verbose -f examples/minimal-batch.yaml
 ```
 
-To point the binary at a shared cache when you do run a job, set `HPC_COMPOSE_CACHE_DIR`, pass `--cache-dir`, or set `x-slurm.cache_dir` in the spec.
+To point the binary at a shared cache when you run a job, set `x-slurm.cache_dir` in the spec or configure `[profiles.<name>.cache]` (`dir = "..."`) in `.hpc-compose/settings.toml`. (`--cache-dir` is only accepted by `cache list` and `cache prune`.)
 
 ## Local Docs Commands
 

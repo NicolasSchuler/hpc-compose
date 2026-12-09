@@ -18,6 +18,8 @@ evidence.
 | Is the environment ready? | `preflight` / `doctor` | Backend, Slurm, storage, profile, readiness, MPI, or fabric evidence | Application correctness; active probes may need an allocation |
 | Does the finite workflow work end to end? | `test --local` / `test --submit` | Service start, readiness, completion, and assertion result | Long-run performance or convergence |
 | Why did the tracked run fail? | `debug` | Scheduler, batch log, service state, log tails, and next-command evidence | A generic classification of arbitrary application logs |
+| What changed between runs or since the last run? | `diff` (`--jobs`, `--against-spec`) | Pairwise/matrix outcome, resource, config, and telemetry diffs | Live cluster state beyond tracked snapshots |
+| How do I package a run for publication or offline replay? | `jobs export` / `--archive-root` | Publish-safe pseudonymized bundle + `SHA256SUMS` + offline replay | Live Slurm execution |
 
 ## Static Authoring
 
@@ -50,9 +52,7 @@ compute resources. `preflight --fs-probes`, `doctor mpi-smoke --submit`, and
 `doctor fabric-smoke --submit` do submit work and consume quota; the render-only
 doctor forms do not.
 
-`doctor cluster-report` records a best-effort capability snapshot. It does not
-grant access, provision storage, load modules, or guarantee that a volatile
-partition remains unchanged.
+`doctor cluster-report` records a best-effort capability snapshot (and `--diff` / `--check` compare live capabilities against a checked-in profile without writing). It does not grant access, provision storage, load modules, or guarantee that a volatile partition remains unchanged.
 
 ## Execution and Finite Tests
 
@@ -60,8 +60,7 @@ partition remains unchanged.
 - `test --submit` spends a finite Slurm allocation to check behavior.
 - `test --preemption` additionally signals and requeues a deliberately prepared
   resume contract.
-- `alloc`, `run`, `shell`, and `notebook` are interactive or one-off runtime
-  paths with their own quota lifetime.
+- `alloc`, `run`, `shell` (both standalone `--image` and sibling `--service [--remote]`), and `notebook` are interactive or one-off runtime paths with their own quota lifetime.
 
 Dry-run and offline behavior do not authorize the corresponding real command.
 Read the [CLI Reference](cli-reference.md) for exact flags and the generated
@@ -71,15 +70,13 @@ agent command-safety page for authorization tiers.
 
 After submission, use the least expensive evidence first:
 
-1. `status --format json` for scheduler and service summary.
+1. `status --format json` (or `jobs list --lineage`) for scheduler, lineage, and service summary.
 2. `logs --lines <N>` for a bounded tail.
 3. `status --verify` for contradictions across tracked evidence.
 4. `debug` for a joined failure report and next command.
-5. `stats` and `artifacts` only when those records are relevant.
+5. `stats --summary`, `diff`, `reach`, `pull`, `artifacts`, and `jobs export --out <DIR>` (plus `--archive-root <DIR>` for read-only offline replay) when telemetry, tunnels, transfers, or publish-safe bundles are needed.
 
-`cancel`, `down`, `clean`, cache pruning, and workspace
-release mutate or delete state. Their read-only previews or list commands are
-separate decisions from executing the mutation.
+`restart`, `cancel` (including `--graceful`), `down` (including `--graceful`), `clean`, cache pruning, and workspace release mutate, signal, or delete state. Their read-only previews or list commands are separate decisions from executing the mutation.
 
 ## Related Docs
 

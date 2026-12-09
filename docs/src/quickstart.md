@@ -96,8 +96,10 @@ Failure fork:
 
 - Invalid YAML or field: fix the named field, then rerun `validate`; do not move
   on to planning.
-- Missing interpolation variable: set it explicitly or intentionally encode a
-  default; rerun `validate --strict-env`.
+- Missing interpolation variable: set it explicitly or encode a default with
+  `${VAR:-default}`, then rerun `validate`. Use `validate --strict-env` when
+  you want CI or a release check to fail whenever an unset variable falls back
+  to its default.
 - Lint finding: run `hpc-compose --offline lint -f compose.yaml` for the human
   explanation. Preview auto-fixes with `lint --fix --dry-run`; do not apply a
   rewrite you have not reviewed.
@@ -163,7 +165,9 @@ default_profile = "cluster"
 
 [profiles.cluster]
 compose_file = "compose.yaml"
-cache_dir = "$CACHE_DIR"
+
+[profiles.cluster.cache]
+dir = "$CACHE_DIR"
 EOF
 hpc-compose context --format json
 ```
@@ -237,9 +241,7 @@ as equivalent evidence.
 hpc-compose up --detach --format json -f compose.yaml
 ```
 
-Expected signals: one JSON object with a tracked Slurm job id and next-command
-context. First use of an image may spend several minutes importing and preparing
-it before submission; later runs can reuse the cache.
+Expected signals: one JSON object with a tracked Slurm job id (add `--print-endpoints` if you also want populated `endpoints` and `next_commands` arrays in the JSON output). First use of an image may spend several minutes importing and preparing it before submission; later runs can reuse the cache.
 
 Failure fork:
 

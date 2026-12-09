@@ -1489,9 +1489,17 @@ fn exit_code_cell(code: Option<i32>) -> Cell {
 }
 
 /// `count/max` when a restart budget exists, otherwise the bare count.
+/// When manual restarts push the total above the automatic failure-restart
+/// limit, displays `count (max auto max)` instead of a misleading `4/3`.
 fn restarts_cell(service: &hpc_compose::job::PsServiceRow) -> Cell {
     match (service.restart_count, service.max_restarts) {
-        (Some(count), Some(max)) if max > 0 => Cell::plain(format!("{count}/{max}")),
+        (Some(count), Some(max)) if max > 0 => {
+            if count > max {
+                Cell::plain(format!("{count} (max auto {max})"))
+            } else {
+                Cell::plain(format!("{count}/{max}"))
+            }
+        }
         (Some(count), _) => Cell::plain(count.to_string()),
         (None, _) => Cell::placeholder(),
     }

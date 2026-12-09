@@ -14,9 +14,13 @@ This guide is for working **inside this repository** — contributors and coding
 - `cargo run --locked -- inspect --verbose -f examples/dev-python-app.yaml`: inspect a sample spec without producing a release build.
 - `just check`: run the fast Rust and workflow gate (workflow lint, formatting, Clippy, and Rust tests).
 - `just docs-check`: verify documentation, generated agent assets, manpages, links, spelling, and accessibility.
-- `just examples-check`: validate shipped examples and shellcheck rendered scripts.
+- `just examples-check`: validate shipped examples and shellcheck rendered batch scripts plus 15 repository shell scripts.
 - `just release-check`: verify release metadata, dependency policy, and coverage thresholds.
-- `just ci`: run the full local CI mirror.
+- `just ci`: run the local CI gates above (skips the container-backed dev-cluster suites that CI runs in `dev-cluster-e2e`).
+- `just dev-cluster-e2e`, `just dev-cluster-remote-e2e`, `just dev-cluster-otp-e2e`, `just dev-cluster-cases`, `just dev-cluster-case <name>`, `just dev-cluster-profile`: run the real three-node Slurm dev-cluster suites (requires Docker or Podman).
+- `just test-linux`: run the Rust test suite on Linux inside the dev-cluster toolchain image (exercises Linux-only tests compiled out on macOS).
+
+Local development and tests (`cargo test` / `just docs-check`) require **Python 3.11+** (for `tomllib` in `scripts/generate_agent_assets.py` and `tests/agent_policy.rs`).
 
 ## Coding Style & Naming Conventions
 
@@ -38,10 +42,10 @@ Preserve the project’s intended scope: one Slurm allocation per application, s
 
 Use the following status when orienting in this repository for future sessions:
 
-- **Background:** `hpc-compose` started as a core tool for running reproducible, multi-service containerized workloads inside a single Slurm allocation. An earlier Slurm anti-patterns SLR, mining/pilot scripts, and temporary static-analysis/scan modules (`src/shell_scan/`, `src/rules/`, `src/static_analysis/`) were archived at git tag `archive/slr-2026` and removed from `main`. The CLI was streamlined to 36 visible core commands and the core library was refactored into strict acyclic module DAGs (enforced by `tests/architecture_contracts.rs`).
+- **Background:** `hpc-compose` started as a core tool for running reproducible, multi-service containerized workloads inside a single Slurm allocation. An earlier Slurm anti-patterns SLR, mining/pilot scripts, and temporary static-analysis/scan modules (`src/shell_scan/`, `src/rules/`, `src/static_analysis/`) were archived at git tag `archive/slr-2026` and removed from `main`. The CLI was streamlined to 37 visible core commands and the core library was refactored into strict acyclic module DAGs (enforced by `tests/architecture_contracts.rs`).
 - **Committed target:** **ICPE 2027 Artifact Evaluation Track — Standalone Tool Artifact** (`https://icpe2027.spec.org/tracks-and-submissions/artifact-evaluation-track/`), targeting the **Artifacts Available** and **Artifacts Evaluated – Reusable** ACM badges plus the **SPEC Research Group (SPEC RG) Fast-Track** option.
   - **Submission deadline:** Thursday, February 4, 2027 (`https://icpe2027artifact.hotcrp.com/`)
   - **Notification:** Friday, March 5, 2027
   - **Camera-ready (with permanent archival DOI, e.g., Zenodo):** Friday, March 12, 2027
   - **Format:** Up to 4 pages in ACM Proceedings format (+ 1 page references) published in the ICPE 2027 Companion Proceedings, plus an optional <=5-minute demo video and a self-contained reviewer artifact package.
-- **Current priority:** Execute the ICPE 2027 Tool Artifact plan in [`docs/plans/icpe2027-artifact-plan.md`](docs/plans/icpe2027-artifact-plan.md): finalize `v0.3.0`, package a fast reviewer-verifiable artifact (using `dev-cluster/`, `--local`, fake-Slurm tests, and a bundled real Pyxis/Enroot GPU run archive), record 1–2 real multi-service LLM performance-experiment case studies on Slurm, and write the 4-page ACM Tool Artifact paper framed around reproducible, instrumented multi-service performance experimentation on HPC clusters.
+- **Current priority:** Execute the ICPE 2027 Tool Artifact plan in [`docs/plans/icpe2027-artifact-plan.md`](docs/plans/icpe2027-artifact-plan.md): release `v0.4.0` once CI is green, package a fast reviewer-verifiable artifact (using `dev-cluster/`, fake-Slurm tests, and a bundled real Pyxis/Enroot GPU run archive replayed offline via `--archive-root`), record the three real multi-service performance-experiment case studies on Slurm, and write the 4-page ACM Tool Artifact paper framed around reproducible, instrumented multi-service performance experimentation on HPC clusters.

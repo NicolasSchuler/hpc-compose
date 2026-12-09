@@ -72,6 +72,7 @@ services:
 - Pyxis-compatible Enroot tooling on the host for Pyxis, or `apptainer` for Apptainer
 - single-host specs only
 - no distributed or partitioned placement
+- no service-level `x-slurm.extra_srun_args`
 - no service-level MPI
 - no Slurm arrays or scheduler dependencies
 

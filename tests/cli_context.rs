@@ -1436,15 +1436,9 @@ fn doctor_cluster_report_diff_check_and_policy_preservation() {
     let bad_volatile = run_cli(root, &["doctor", "cluster-report", "--include-volatile"]);
     assert_eq!(bad_volatile.status.code(), Some(2));
 
-    // 7. Deprecated `doctor --cluster-report` alias also preserves policy on refresh.
-    let current = fs::read_to_string(&profile_path).expect("read profile");
-    let seeded_policy = if current.contains("[site]") {
-        current.replacen("[site]", "[site]\nname = \"Alias-Policy-Keep\"", 1)
-    } else {
-        format!("{current}\n[site]\nname = \"Alias-Policy-Keep\"\n")
-    };
-    fs::write(&profile_path, seeded_policy).expect("seed policy");
-    let alias_refresh = run_cli(
+    // 7. Legacy `doctor --cluster-report` flag was removed; users must use
+    //    the `doctor cluster-report` subcommand (which is policy-classified).
+    let removed_flag = run_cli(
         root,
         &[
             "doctor",
@@ -1453,12 +1447,7 @@ fn doctor_cluster_report_diff_check_and_policy_preservation() {
             profile_path.to_str().expect("out"),
         ],
     );
-    assert_success(&alias_refresh);
-    let alias_text = fs::read_to_string(&profile_path).expect("alias refreshed");
-    assert!(
-        alias_text.contains("Alias-Policy-Keep"),
-        "deprecated doctor --cluster-report must preserve site policy:\n{alias_text}"
-    );
+    assert_eq!(removed_flag.status.code(), Some(2));
 
     // 8. `doctor cluster-report` works even when a compose file in cwd references
     //    an unset secret variable (it does not resolve compose secrets).

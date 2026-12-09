@@ -9,10 +9,10 @@ These capabilities are modeled, validated, and intentionally supported by the pl
 | Area | Support |
 | --- | --- |
 | Allocation model | One Slurm allocation per application |
-| Submission flow | `plan`, `validate`, `config`, `inspect`, `preflight`, `prepare`, `render`, `up`, `alloc`, `run`, `debug` |
-| Tracked job workflow | `status`, `ps`, `watch`, `stats`, `logs`, `down`, `cancel`, `artifacts`, `clean`, cache inspection/pruning |
-| Top-level Slurm fields | `job_name`, `partition`, `account`, `qos`, `reservation`, `licenses`, `time`, `nodes`, `ntasks`, `ntasks_per_node`, `cpus_per_task`, `mem`, `gres`, `gpus`, GPU/CPU binding fields, `constraint`, `output`, `error`, `chdir` |
-| Service step fields | `nodes`, `placement`, `ntasks`, `ntasks_per_node`, `cpus_per_task`, `gres`, `gpus`, GPU/CPU binding fields, `mpi` |
+| Submission flow | `plan`, `validate`, `config`, `inspect`, `preflight`, `prepare`, `render`, `explain`, `up`, `test`, `dev`, `alloc`, `run`, `shell` (`--image` and `--service`), `notebook`, `doctor` (including `cluster-report --diff/--check`), `debug` |
+| Tracked job workflow | `jobs list` (including `--lineage`, `--all-profiles`), `jobs export`, `status`, `ps`, `watch`, `stats`, `logs`, `diff`, `reach`, `pull`, `restart`, `down` (`--graceful`), `cancel` (`--graceful`), `artifacts`, `clean`, `--archive-root` offline replay, cache inspection/pruning |
+| Top-level Slurm fields | `job_name`, `partition`, `account`, `qos`, `reservation`, `licenses`, `time`, `nodes`, `ntasks`, `ntasks_per_node`, `cpus_per_task`, `mem`, `gres`, `gpus`, GPU/CPU binding fields, `constraint`, `output`, `error`, `chdir`, `array`, `after_job`, `dependency`, `requeue`, `signal`, `complete_on`, `teardown_grace_seconds`, `parallelism`, `cache_dir`, `enroot_temp_dir`, `runtime_root`, `cleanup`, `metrics`, `watchdog`, `artifacts`, `resume`, `notify` |
+| Service step fields | `nodes`, `placement`, `ntasks`, `ntasks_per_node`, `cpus_per_task`, `gres`, `gpus`, GPU/CPU binding fields, `parallelism`, `time_limit`, `failure_policy`, `mpi` |
 | Multi-node model | Single-node jobs, full-allocation distributed steps, and explicit node-index partitioning within one allocation |
 | Runtime orchestration | `depends_on`, readiness checks, one-shot completion dependencies, service failure policies, primary-node helper placement, explicit co-location through `placement.share_with` |
 | Service hooks | Per-service `prologue` and `epilogue` lifecycle hooks, plus host-side `restart` and `window_exhausted` event hooks |
@@ -40,7 +40,7 @@ These capabilities are intentionally outside the product seam.
 | Admin-plane Slurm management | Out of scope |
 | `sacctmgr` account administration | Out of scope |
 | Reservation creation or lifecycle management | Out of scope |
-| Federation / multi-cluster control | Out of scope |
+| Slurm federation / cross-cluster job scheduling | Out of scope (note: targeting separate clusters via named `--profile` settings and `jobs list --all-profiles` *is* supported) |
 | Generic `scontrol` mutation | Out of scope |
 | Broad cluster inspection tools such as a full `sinfo` / `sprio` / `sreport` frontend | Out of scope |
 | Background submit daemons or reservations | Out of scope |

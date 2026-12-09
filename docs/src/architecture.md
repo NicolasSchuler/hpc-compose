@@ -49,7 +49,7 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 - `manpages`: own generated section-1 manpage rendering and checks
 - `commands::load`: provide `LoadRequest`, single-pass `load_submission_inputs`, `prepare_options`, and compose-parent cluster-profile discovery shared across command families
 - `commands/spec`: own spec-rooted schema, validation, planning, rendering, explanation, inspection, config/context, prepare, and preflight handlers
-- `commands/runtime`: submission, tracked-run, and local-development commands (`up`, `run`, `alloc`, `debug`, `status`, `ps`, `watch`, `stats`, `logs`, `artifacts`, `down`, `cancel`, `clean`, `dev`, `test`, `notebook`, `pull`, `reach`) organized into focused submodules including `local`, `lock`, `smoke_test`, and `tmux`
+- `commands/runtime`: submission, tracked-run, and local-development commands (`up`, `run`, `alloc`, `shell`, `restart`, `debug`, `status`, `ps`, `watch`, `stats`, `logs`, `artifacts`, `down`, `cancel`, `clean`, `dev`, `test`, `notebook`, `pull`, `reach`) organized into focused submodules including `local`, `lock`, `smoke_test`, and `tmux`
 - `commands/cache`: cache inspection and pruning; private `commands::cache::inspect_report` owns fallible cache-inspect filesystem queries and report assembly
 - `commands/doctor`, `commands/workspace`: the `doctor` and `workspace` command families
 - `commands/completions`: dynamic and static shell completion generation
@@ -77,7 +77,7 @@ A typical spec-rooted submission follows this order; commands that do not need a
 3. `ComposeSpec::load` parses YAML, resolves authoring `extends`, validates supported keys, interpolates variables, and applies semantic validation.
 4. `planner::build_plan` resolves paths, command shapes, dependencies, and prepare blocks into a normalized plan.
 5. `runtime_plan::build_runtime_plan` fingerprints each prepared local image immediately before pure service and cache-path derivation, then computes concrete cache artifact locations.
-6. Submission-oriented handlers call `preflight::run` to check login-node prerequisites and cluster policy before mutation.
+6. Submission-oriented handlers call `preflight::run_with_fs_probe_reporter` to check login-node prerequisites and cluster policy before mutation.
 7. `prepare::prepare_runtime_plan` imports or rebuilds artifacts when needed.
 8. `render::render_script` emits the batch script consumed by `sbatch`; runtime handlers submit it or adapt the rendered body for an already active or local execution environment.
 9. `job` persists tracked metadata under `.hpc-compose/` and powers `status`, `ps`, `watch`, `stats`, `logs`, `cancel`, and artifact export.

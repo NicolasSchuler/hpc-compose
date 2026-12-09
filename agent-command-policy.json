@@ -9,7 +9,7 @@
     "local-write": "Creates or changes local files, tracked records, caches, or generated artifacts.",
     "local-delete": "Deletes local files, cache entries, tracked state, or workspace data.",
     "executes-user-code": "Runs workload commands, preparation commands, probes, or an interactive runtime.",
-    "network-or-ssh": "Uses the network, pulls remote content, opens a tunnel, or delegates over SSH.",
+    "network-or-ssh": "Uses the network, pulls remote content, opens a tunnel, or delegates over SSH (note: read-only --remote commands open SSH and can trigger interactive OTP/2FA prompts on OTP-gated clusters).",
     "scheduler-read": "Queries Slurm or another external scheduler without changing scheduler state.",
     "scheduler-submit": "Submits a job or opens an allocation and may consume quota.",
     "scheduler-cancel": "Cancels, signals, requeues, or otherwise destructively changes a scheduled job.",
@@ -119,7 +119,7 @@
       "effects": [
         "local-read"
       ],
-      "summary": "Inspect one cache entry."
+      "summary": "Inspect cache reuse expectations for the current compose plan."
     },
     {
       "path": "cache list",
@@ -166,7 +166,8 @@
             "--graceful"
           ],
           "add_effects": [
-            "local-write"
+            "local-write",
+            "polls"
           ],
           "remove_effects": [
             "scheduler-cancel"
@@ -464,6 +465,9 @@
           "flags": [
             "--graceful"
           ],
+          "add_effects": [
+            "polls"
+          ],
           "remove_effects": [
             "scheduler-cancel"
           ],
@@ -677,16 +681,6 @@
             "scheduler-cancel"
           ],
           "description": "Runs the interactive service through the local supervisor instead of Slurm."
-        },
-        {
-          "flags": [
-            "--script-out"
-          ],
-          "authorization_tier": "scoped-local-mutation",
-          "add_effects": [
-            "local-write"
-          ],
-          "description": "Writes the rendered script to the requested path."
         }
       ]
     },
@@ -854,6 +848,7 @@
       "effects": [
         "local-read",
         "local-write",
+        "executes-user-code",
         "scheduler-read",
         "polls"
       ],
@@ -896,16 +891,6 @@
             "scheduler-cancel"
           ],
           "description": "Runs workload code through the local launcher instead of Slurm."
-        },
-        {
-          "flags": [
-            "--script-out"
-          ],
-          "authorization_tier": "scoped-local-mutation",
-          "add_effects": [
-            "local-write"
-          ],
-          "description": "Writes the rendered script to the requested path."
         }
       ]
     },
@@ -930,6 +915,15 @@
       ],
       "summary": "Open an interactive container through srun, either standalone (--image) or as a sibling step alongside a running service (--service).",
       "overrides": [
+        {
+          "flags": [
+            "--image"
+          ],
+          "add_effects": [
+            "network-or-ssh"
+          ],
+          "description": "May import or pull a remote container image reference (for example docker://...) before launching the interactive container."
+        },
         {
           "flags": [
             "--remote"
@@ -1084,16 +1078,6 @@
             "scheduler-cancel"
           ],
           "description": "Runs workload code through the local launcher instead of Slurm."
-        },
-        {
-          "flags": [
-            "--script-out"
-          ],
-          "authorization_tier": "scoped-local-mutation",
-          "add_effects": [
-            "local-write"
-          ],
-          "description": "Writes the rendered script to the requested path."
         }
       ]
     },
@@ -1114,7 +1098,7 @@
         "polls",
         "sensitive-output"
       ],
-      "summary": "Continuously display scheduler state and logs for a tracked run.",
+      "summary": "Continuously display scheduler state and logs for a tracked run (note: in interactive TUI mode, pressing `r` writes a restart request under <job>/control/restart/).",
       "overrides": [
         {
           "flags": [

@@ -1002,3 +1002,21 @@ fn pmi_library_search_dirs_preserves_srun_adjacent_precedence_over_system_paths(
         "srun-adjacent library path must precede system defaults: {dirs:?}"
     );
 }
+
+#[test]
+fn generated_cluster_profile_omits_empty_table_arrays_so_hand_appends_parse() {
+    let profile = ClusterProfile::default();
+    let rendered = toml::to_string_pretty(&profile).expect("serialize default profile");
+    assert!(!rendered.contains("filesystems = []"), "{rendered}");
+    assert!(!rendered.contains("mpi_installations = []"), "{rendered}");
+    assert!(!rendered.contains("modules = []"), "{rendered}");
+
+    let hand_edited = format!(
+        "{rendered}\n[[filesystems]]\npath = \"/scratch\"\nkind = \"lustre\"\n\n[[mpi_installations]]\nname = \"openmpi-module\"\nimplementation = \"openmpi\"\nmanual = true\n\n[[software.modules]]\nname = \"cuda/12.4\"\n"
+    );
+    let parsed: ClusterProfile = toml::from_str(&hand_edited)
+        .expect("hand-appended table arrays must parse without duplicate key error");
+    assert_eq!(parsed.filesystems.len(), 1);
+    assert_eq!(parsed.mpi_installations.len(), 1);
+    assert_eq!(parsed.software.modules.len(), 1);
+}

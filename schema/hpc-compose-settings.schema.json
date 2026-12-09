@@ -223,21 +223,21 @@
         },
         "auto_allocate": {
           "type": "boolean",
-          "description": "Allocate a missing workspace automatically at submit time. Reserved: used from Phase 2 (up/preflight integration)."
+          "description": "Allocate a missing workspace automatically at submit time. Reserved for future submit-time workspace automation."
         },
         "auto_extend": {
           "type": "boolean",
-          "description": "Extend the workspace automatically at submit time when it would expire too soon. Reserved: used from Phase 2."
+          "description": "Extend the workspace automatically at submit time when it would expire too soon. Reserved for future submit-time workspace automation."
         },
         "warn_days_left": {
           "type": "integer",
           "minimum": 0,
-          "description": "Warn when fewer than this many days of workspace lifetime remain (default 7; 0 disables the warning). Reserved: used from Phase 2."
+          "description": "Warn when fewer than this many days of workspace lifetime remain (default 7; 0 disables the warning). Reserved for future submit-time workspace automation."
         },
         "queue_buffer_days": {
           "type": "integer",
           "minimum": 0,
-          "description": "Extra buffer in days on top of a job's expected queue+run time for expiry checks (default 2; 0 disables the buffer). Reserved: used from Phase 2."
+          "description": "Extra buffer in days on top of a job's expected queue+run time for expiry checks (default 2; 0 disables the buffer). Reserved for future submit-time workspace automation."
         }
       }
     },

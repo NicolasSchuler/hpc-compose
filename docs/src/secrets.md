@@ -34,6 +34,8 @@ services:
 
 The resolved value flows through the normal `environment:` render path (`--container-env=` + the launcher env array) into the container. No new mount machinery is required.
 
+> **Important (exec-form commands and `$$` escaping):** Exec-form `command:` and `entrypoint:` list items are interpolated on the **submit host** before the script is rendered (unlike string-form `command:`, which is passed literally to `/bin/sh -lc`). If an exec-form shell snippet references an environment variable injected at runtime — such as `HF_TOKEN` — double the dollar sign (`$$HF_TOKEN`) so the submit host does not try to expand `$HF_TOKEN` from your local shell or bake a host value into the script and `config` output. See `examples/secrets-hf-token.yaml`.
+
 ## Redaction
 
 A value resolved through `secrets:` is tagged as a secret source. It is **always redacted** in diagnostic output regardless of its name:
@@ -58,7 +60,8 @@ Matching is a case-insensitive substring test, so names such as `SESSION_DIR`, `
 
 ```bash
 hpc-compose config -f compose.yaml --show-values
-hpc-compose context   # table of interpolation vars; secret-sourced values show SOURCE 'secret' and are redacted
+hpc-compose config -f compose.yaml --variables   # table of interpolation vars; secret-sourced values show SOURCE 'secret' and are redacted
+hpc-compose context                              # shows resolved settings, env files, and redacted interpolation values
 ```
 
 The raw secret value never appears in `config`, `context`, or `inspect` output by default. `inspect` does not expose a `--show-values` escape hatch; use `config --show-values` or `context --show-values` for trusted local diagnostics.

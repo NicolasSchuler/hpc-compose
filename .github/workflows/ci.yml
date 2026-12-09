@@ -246,7 +246,7 @@ jobs:
           cargo build --locked --bin hpc-compose
           for f in examples/*.yaml; do
             echo "Validating $f"
-            env -u CACHE_DIR ./target/debug/hpc-compose validate -f "$f"
+            env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" ./target/debug/hpc-compose validate -f "$f"
           done
 
   shellcheck:
@@ -285,7 +285,7 @@ jobs:
           for f in examples/*.yaml; do
             echo "Rendering $f"
             out="$tmpdir/$(basename "$f" .yaml).sbatch"
-            env -u CACHE_DIR ./target/debug/hpc-compose render -f "$f" --output "$out"
+            env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" ./target/debug/hpc-compose render -f "$f" --output "$out"
           done
           printf '%s\0' "$tmpdir"/*.sbatch | xargs -0 -n 4 -P 4 shellcheck -e SC2034 -x -s bash
 

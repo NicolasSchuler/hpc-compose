@@ -898,3 +898,277 @@ fn documented_cli_subcommands_exist_in_clap() {
         "expected documented_cli_subcommands_exist_in_clap to verify at least 50 references, checked {checked}"
     );
 }
+
+#[test]
+fn documented_toml_snippets_parse_against_settings_and_cluster_profile() {
+    let mut settings_checked = 0usize;
+    let mut profile_checked = 0usize;
+
+    for (file_name, content) in docs_src_markdown_files() {
+        let mut in_toml = false;
+        let mut snippet = String::new();
+        let mut start_line = 0usize;
+
+        for (idx, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("```") {
+                if !in_toml {
+                    let lang = rest
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if lang == "toml" {
+                        in_toml = true;
+                        snippet.clear();
+                        start_line = idx + 1;
+                    }
+                } else {
+                    in_toml = false;
+                    // Skip placeholder-only ellipses blocks.
+                    if snippet.contains("...") || snippet.contains('…') {
+                        continue;
+                    }
+                    let is_cluster_profile = snippet.contains("[[filesystems]]")
+                        || snippet.contains("[[software.modules]]")
+                        || snippet.contains("[[mpi_installations]]")
+                        || snippet.contains("[slurm.defaults]")
+                        || snippet.contains("[slurm.required]")
+                        || snippet.contains("[distributed]")
+                        || snippet.contains("[containers]");
+                    let is_workspace_state = snippet.contains("expiry_epoch")
+                        || snippet.contains("extensions_remaining");
+                    let is_settings = !is_cluster_profile
+                        && !is_workspace_state
+                        && (snippet.contains("default_profile")
+                            || snippet.contains("[profiles.")
+                            || snippet.contains("[defaults]")
+                            || snippet.contains("[resource_profiles.")
+                            || snippet.contains("[watch]"));
+
+                    if is_settings {
+                        settings_checked += 1;
+                        let parsed: Result<hpc_compose::context::Settings, _> =
+                            toml::from_str(&snippet);
+                        assert!(
+                            parsed.is_ok(),
+                            "docs/src/{file_name}:{start_line} has invalid settings.toml snippet: {}\n---\n{snippet}",
+                            parsed.unwrap_err()
+                        );
+                    } else if is_cluster_profile || is_workspace_state {
+                        if is_cluster_profile {
+                            profile_checked += 1;
+                        }
+                        let parsed: Result<toml::Table, _> = toml::from_str(&snippet);
+                        assert!(
+                            parsed.is_ok(),
+                            "docs/src/{file_name}:{start_line} has invalid TOML snippet: {}\n---\n{snippet}",
+                            parsed.unwrap_err()
+                        );
+                    }
+                }
+                continue;
+            }
+            if in_toml {
+                snippet.push_str(line);
+                snippet.push('\n');
+            }
+        }
+    }
+
+    assert!(
+        settings_checked >= 5,
+        "expected to validate at least 5 settings.toml snippets, checked {settings_checked}"
+    );
+    assert!(
+        profile_checked >= 1,
+        "expected to validate at least 1 cluster.toml snippet, checked {profile_checked}"
+    );
+}
+
+#[test]
+fn documented_shorthand_commands_do_not_reference_removed_commands_or_flags() {
+    let cli = build_cli_command_for_test();
+    let global_flags: BTreeSet<String> = collect_global_long_flags(&cli).into_iter().collect();
+
+    let mut flags_by_cmd: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for sub in cli.get_subcommands() {
+        if sub.is_hide_set() {
+            continue;
+        }
+        let mut set = global_flags.clone();
+        for arg in sub.get_arguments() {
+            if !arg.is_hide_set()
+                && let Some(long) = arg.get_long()
+            {
+                set.insert(format!("--{long}"));
+            }
+        }
+        for child in sub.get_subcommands() {
+            if child.is_hide_set() {
+                continue;
+            }
+            for arg in child.get_arguments() {
+                if !arg.is_hide_set()
+                    && let Some(long) = arg.get_long()
+                {
+                    set.insert(format!("--{long}"));
+                }
+            }
+        }
+        flags_by_cmd.insert(sub.get_name().to_string(), set);
+    }
+
+    // Commands removed in v0.3.0 must not reappear as shorthand invocations
+    // (`setup --cache-dir`, `new --template`, etc.).
+    let removed_cmds = [
+        "setup",
+        "germinate",
+        "sweep",
+        "evolve",
+        "rendezvous",
+        "weather",
+        "lsp",
+    ];
+    let backtick_cmd =
+        Regex::new(r"`([a-z][a-z0-9_-]*)\s+(--[a-z][a-z0-9-]*)").expect("backtick cmd regex");
+
+    let mut files = docs_src_markdown_files();
+    for entry in fs::read_dir(repo_root().join("examples")).expect("read examples") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            let readme = path.join("README.md");
+            if readme.is_file() {
+                let rel = readme
+                    .strip_prefix(repo_root())
+                    .expect("rel")
+                    .display()
+                    .to_string();
+                files.push((
+                    rel,
+                    fs::read_to_string(&readme).expect("read example readme"),
+                ));
+            }
+        }
+    }
+
+    let mut checked = 0usize;
+    for (file_name, content) in files {
+        let mut in_fence = false;
+        for (line_idx, line) in content.lines().enumerate() {
+            if line.trim().starts_with("```") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if in_fence {
+                continue;
+            }
+            for cap in backtick_cmd.captures_iter(line) {
+                let cmd = &cap[1];
+                let flag = &cap[2];
+                assert!(
+                    !removed_cmds.contains(&cmd),
+                    "{file_name}:{} references removed CLI command shorthand `{cmd} {flag}`",
+                    line_idx + 1
+                );
+                if let Some(valid_flags) = flags_by_cmd.get(cmd) {
+                    checked += 1;
+                    assert!(
+                        valid_flags.contains(flag),
+                        "{file_name}:{} references unknown flag `{flag}` on shorthand command `{cmd}`",
+                        line_idx + 1
+                    );
+                }
+            }
+        }
+    }
+
+    assert!(
+        checked >= 30,
+        "expected shorthand command check to verify at least 30 references, checked {checked}"
+    );
+}
+
+#[test]
+fn documented_full_yaml_worked_specs_parse_cleanly() {
+    // Worked full-spec examples in operational guides (such as failure-recovery.md)
+    // must parse cleanly under ComposeSpec so broken readiness/schema blocks are caught.
+    let target_files = [
+        "failure-recovery.md",
+        "quickstart.md",
+        "secrets.md",
+        "spec-reference.md",
+    ];
+    let mut vars = BTreeMap::new();
+    vars.insert("CACHE_DIR".to_string(), "/cluster/shared/cache".to_string());
+    vars.insert("USER".to_string(), "alice".to_string());
+    vars.insert("HOME".to_string(), "/home/alice".to_string());
+    vars.insert("RUN_ID".to_string(), "run-1".to_string());
+    vars.insert("STAGE".to_string(), "prod".to_string());
+    vars.insert("MODEL".to_string(), "llama".to_string());
+    vars.insert("DB_PASSWORD".to_string(), "secret".to_string());
+
+    let mut validated = 0usize;
+    for file_name in target_files {
+        let path = repo_root().join("docs/src").join(file_name);
+        let content = fs::read_to_string(&path).expect("read doc");
+        let mut in_yaml = false;
+        let mut snippet = String::new();
+        let mut start_line = 0usize;
+
+        for (idx, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("```") {
+                if !in_yaml {
+                    let lang = rest
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if lang == "yaml" {
+                        in_yaml = true;
+                        snippet.clear();
+                        start_line = idx + 1;
+                    }
+                } else {
+                    in_yaml = false;
+                    // Validate self-contained worked specs (skip fragments, ellipses,
+                    // extends/secrets-file snippets, and intentionally invalid demos).
+                    let is_full_worked = snippet.contains("services:")
+                        && snippet.contains("x-slurm:")
+                        && snippet.contains("image:")
+                        && !snippet.contains("...")
+                        && !snippet.contains("extends:")
+                        && !snippet.contains("secrets:")
+                        && !snippet.contains("env_file:")
+                        && !snippet.contains("<")
+                        && !snippet.contains("ports:")
+                        && !snippet.contains("/tmp/hpc-compose-cache");
+                    if is_full_worked {
+                        validated += 1;
+                        let fake_path = repo_root().join("docs/src/compose.yaml");
+                        let res =
+                            hpc_compose::spec::ComposeSpec::load_with_interpolation_vars_from_str(
+                                &fake_path, &snippet, &vars,
+                            );
+                        assert!(
+                            res.is_ok(),
+                            "docs/src/{file_name}:{start_line} worked YAML spec failed to parse: {:#}\n---\n{snippet}",
+                            res.unwrap_err()
+                        );
+                    }
+                }
+                continue;
+            }
+            if in_yaml {
+                snippet.push_str(line);
+                snippet.push('\n');
+            }
+        }
+    }
+
+    assert!(
+        validated >= 3,
+        "expected to validate at least 3 worked YAML specs in docs, validated {validated}"
+    );
+}
