@@ -75,7 +75,7 @@ jobs:
           cache-bin: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "20"
 
@@ -224,7 +224,7 @@ jobs:
       # The browser-parity tests run the JavaScript of the HTML report in
       # Node.js and fail without it.
       - name: Set up Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "20"
 
@@ -318,7 +318,7 @@ jobs:
       # Every job that runs tests has Node.js: a browser-parity test fails
       # without it, whichever harness it is in.
       - name: Set up Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "20"
 
@@ -359,7 +359,7 @@ jobs:
       # Every job that runs tests has Node.js: a browser-parity test fails
       # without it, whichever harness it is in.
       - name: Set up Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "20"
 
@@ -708,7 +708,7 @@ jobs:
       # The browser-parity tests run the JavaScript of the HTML report in
       # Node.js and fail without it.
       - name: Set up Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "20"
 
