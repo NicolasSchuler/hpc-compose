@@ -28,6 +28,32 @@ pub(crate) fn is_sensitive_name(name: &str) -> bool {
     crate::domain::is_sensitive_name(name)
 }
 
+/// Shortest value of a credential-named variable that is also hidden *by
+/// value* wherever it appears (bundle export). Such variables come from
+/// settings, profiles and the whole process environment, where names match
+/// the heuristic without holding credentials: a login node's
+/// `XDG_SESSION_ID=3`, `XDG_SESSION_TYPE=tty` or `XDG_SESSION_CLASS=user`
+/// would otherwise blank every `"3"`, `"tty"` or `"user"` in an exported
+/// spec. Values declared through `secrets:` are hidden by value at any length,
+/// and a credential-named key is always hidden by name.
+pub(crate) const MIN_NAME_MATCHED_SECRET_VALUE_LEN: usize = 8;
+
+/// The values of credential-named variables in `vars` that are long enough to
+/// be credentials (see [`MIN_NAME_MATCHED_SECRET_VALUE_LEN`]), for
+/// value-based redaction.
+#[must_use]
+pub(crate) fn name_matched_secret_values<'a>(
+    vars: impl IntoIterator<Item = (&'a String, &'a String)>,
+) -> BTreeSet<String> {
+    vars.into_iter()
+        .filter(|(name, value)| {
+            is_sensitive_name(name)
+                && value.trim().chars().count() >= MIN_NAME_MATCHED_SECRET_VALUE_LEN
+        })
+        .map(|(_, value)| value.clone())
+        .collect()
+}
+
 /// Returns `true` when a value with *name* and optional *source* must be
 /// redacted. A [`ValueSource::Secret`] is always sensitive regardless of name.
 #[must_use]
@@ -346,17 +372,62 @@ fn redact_secret_value(value: &str, secret_values: &BTreeSet<String>) -> String 
 /// redacted regardless of length (that path does not call this function).
 const MIN_SUBSTRING_REDACTION_LEN: usize = 4;
 
-fn redact_secret_substrings(value: &str, secret_values: &BTreeSet<String>) -> String {
-    let mut redacted = value.to_string();
-    let mut secrets = secret_values
+fn replace_secret_substrings_single_pass(
+    text: &str,
+    secret_values: &BTreeSet<String>,
+) -> (String, usize) {
+    let mut secrets: Vec<&str> = secret_values
         .iter()
-        .filter(|secret| secret.len() >= MIN_SUBSTRING_REDACTION_LEN)
-        .collect::<Vec<_>>();
-    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-    for secret in secrets {
-        redacted = redacted.replace(secret.as_str(), REDACTED_PLACEHOLDER);
+        .map(String::as_str)
+        .filter(|secret| {
+            secret.len() >= MIN_SUBSTRING_REDACTION_LEN && *secret != REDACTED_PLACEHOLDER
+        })
+        .collect();
+    if secrets.is_empty() {
+        return (text.to_string(), 0);
     }
-    redacted
+    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+
+    let mut out = String::with_capacity(text.len());
+    let mut hits = 0usize;
+    let mut i = 0usize;
+    let bytes = text.as_bytes();
+    while i < bytes.len() {
+        let rest = &text[i..];
+        // Never re-redact an existing redaction placeholder even when a
+        // declared secret happens to be `"redacted"` or another substring of it.
+        if rest.starts_with(REDACTED_PLACEHOLDER) {
+            out.push_str(REDACTED_PLACEHOLDER);
+            i += REDACTED_PLACEHOLDER.len();
+            continue;
+        }
+        if rest.starts_with("<redacted-path>") {
+            out.push_str("<redacted-path>");
+            i += "<redacted-path>".len();
+            continue;
+        }
+        let mut matched_len = None;
+        for &secret in &secrets {
+            if rest.starts_with(secret) {
+                matched_len = Some(secret.len());
+                break;
+            }
+        }
+        if let Some(len) = matched_len {
+            out.push_str(REDACTED_PLACEHOLDER);
+            hits += 1;
+            i += len;
+        } else {
+            let ch = rest.chars().next().expect("valid char boundary");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    (out, hits)
+}
+
+fn redact_secret_substrings(value: &str, secret_values: &BTreeSet<String>) -> String {
+    replace_secret_substrings_single_pass(value, secret_values).0
 }
 
 /// Identifier category for deterministic pseudonymization inside publish-safe
@@ -640,23 +711,25 @@ impl PublishRedactor {
         text: &str,
         known_secrets: &BTreeSet<String>,
     ) -> (String, usize) {
+        // 1a. Exact whole-string match against known secrets (catches 1..3 char
+        //     declared `secrets:` values on exact values and argv tokens).
+        if !text.is_empty() && text != REDACTED_PLACEHOLDER && known_secrets.contains(text) {
+            self.secret_values_scrubbed += 1;
+            self.rules_applied.insert("known_secret_scrubbing");
+            return (REDACTED_PLACEHOLDER.to_string(), 1);
+        }
+
         let mut out = text.to_string();
         let mut changes = 0usize;
 
-        // 1. Known secret values (longest-first).
-        let mut secrets: Vec<&String> = known_secrets
-            .iter()
-            .filter(|s| s.len() >= MIN_SUBSTRING_REDACTION_LEN)
-            .collect();
-        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        for secret in secrets {
-            let count = out.matches(secret.as_str()).count();
-            if count > 0 {
-                out = out.replace(secret.as_str(), REDACTED_PLACEHOLDER);
-                self.secret_values_scrubbed += count;
-                self.rules_applied.insert("known_secret_scrubbing");
-                changes += count;
-            }
+        // 1b. Known secret substrings (single-pass longest-first, never
+        //     re-redacting existing `<redacted>` placeholders).
+        let (replaced, secret_hits) = replace_secret_substrings_single_pass(&out, known_secrets);
+        if secret_hits > 0 {
+            out = replaced;
+            self.secret_values_scrubbed += secret_hits;
+            self.rules_applied.insert("known_secret_scrubbing");
+            changes += secret_hits;
         }
 
         // 2. #SBATCH site directives (account, partition, qos, reservation, mail-user,
@@ -1109,6 +1182,12 @@ fn credential_regexes() -> &'static [(&'static str, Regex, &'static str)] {
                 "Bearer <redacted>",
             ),
             (
+                "url_credential_scrubbing",
+                Regex::new(r#"([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@"'`<>]+:)([^/\s@"'`<>]+)(@)"#)
+                    .expect("url credential regex"),
+                "${1}<redacted>${3}",
+            ),
+            (
                 "cli_credential_flag_scrubbing",
                 Regex::new(
                     r#"(?i)('?--(?:[A-Za-z0-9_.-]*\.)?(?:token|password|passwd|secret|api[-_]?key|access[-_]?key|auth[-_]?token|client[-_]?secret))(=)([^'"\s]+)"#,
@@ -1230,6 +1309,42 @@ mod tests {
             redact_secret_substrings("token=supersecret", &secret_values),
             "token=<redacted>"
         );
+    }
+
+    #[test]
+    fn only_credential_length_values_of_credential_named_variables_are_hidden_by_value() {
+        let vars: BTreeMap<String, String> = [
+            // A login node's session variables match the name heuristic but
+            // hold everyday words and numbers.
+            ("XDG_SESSION_ID", "3"),
+            ("XDG_SESSION_TYPE", "tty"),
+            ("XDG_SESSION_CLASS", "user"),
+            ("CLAUDE_CODE_SESSION_ATTENDED", "1"),
+            ("AUTH_MODE", "  basic  "),
+            // Credentials are long.
+            ("HF_TOKEN", "hf_aBcDeFgHiJkLmNoPqRsTuVwXyZ012345"),
+            ("DB_PASSWORD", "s3cret-pw"),
+            // Not credential-named: never collected, however long.
+            ("MODEL_PATH", "/hkfs/work/models/llama-3-70b"),
+            ("EMPTY_TOKEN", "   "),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+
+        let collected = name_matched_secret_values(&vars);
+        assert_eq!(
+            collected,
+            BTreeSet::from([
+                "hf_aBcDeFgHiJkLmNoPqRsTuVwXyZ012345".to_string(),
+                "s3cret-pw".to_string(),
+            ])
+        );
+        // The boundary: eight characters are a credential, seven are not.
+        let at = BTreeMap::from([("API_TOKEN".to_string(), "12345678".to_string())]);
+        let below = BTreeMap::from([("API_TOKEN".to_string(), "1234567".to_string())]);
+        assert_eq!(name_matched_secret_values(&at).len(), 1);
+        assert!(name_matched_secret_values(&below).is_empty());
     }
 
     #[test]
@@ -1424,5 +1539,41 @@ mod tests {
             scrubbed.contains("echo sbatch batch-worker user-01 "),
             "{scrubbed}"
         );
+    }
+
+    #[test]
+    fn publish_redactor_redacts_short_exact_secrets_and_never_corrupts_placeholder() {
+        let mut r = PublishRedactor::new();
+        let secrets = BTreeSet::from([
+            "123".to_string(),
+            "supersecret".to_string(),
+            "redacted".to_string(),
+            "acted".to_string(),
+            REDACTED_PLACEHOLDER.to_string(),
+        ]);
+
+        // Exact 1..3 char secret matches on whole string and argv tokens.
+        assert_eq!(r.scrub_text("123", &secrets), ("<redacted>".to_string(), 1));
+        assert_eq!(
+            r.scrub_text("pin=123", &secrets),
+            ("pin=123".to_string(), 0),
+            "short secrets must not blindly substring-redact freeform text"
+        );
+        let argv = vec!["unlock".to_string(), "123".to_string(), "ok".to_string()];
+        assert_eq!(
+            r.scrub_command_argv(&argv, &secrets),
+            vec!["unlock", "<redacted>", "ok"]
+        );
+
+        // Single-pass replacement never turns `<redacted>` into `<<redacted>>`
+        // even when `"redacted"` or `"acted"` is in `known_secrets`.
+        let (scrubbed, hits) = r.scrub_text("a=supersecret b=redacted c=<redacted>", &secrets);
+        assert_eq!(scrubbed, "a=<redacted> b=<redacted> c=<redacted>");
+        assert_eq!(hits, 2);
+
+        // Idempotent on already-redacted output.
+        let (again, again_hits) = r.scrub_text(&scrubbed, &secrets);
+        assert_eq!(again, scrubbed);
+        assert_eq!(again_hits, 0);
     }
 }

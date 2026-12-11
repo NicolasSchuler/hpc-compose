@@ -32,6 +32,9 @@ x-node-environment: &node-environment
   # uid of the cluster user `researcher`. Empty: the uid that owns the project
   # directory, or 1000 where the engine presents the mount as owned by root.
   DEVCLUSTER_USER_UID: ${DEVCLUSTER_USER_UID:-}
+  # Simulated GPU node topology: `node2` (default, keeps `short` CPU-only) or
+  # `all` (enables 2-node simulated GPU drills on both `node1` and `node2`).
+  DEVCLUSTER_SIMGPU_NODES: ${DEVCLUSTER_SIMGPU_NODES:-node2}
 
 # What the two compute nodes add to the shared settings.
 x-compute-node: &compute-node

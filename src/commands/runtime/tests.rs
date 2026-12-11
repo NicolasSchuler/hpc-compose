@@ -324,6 +324,10 @@ fn smoke_evaluation_rejects_missing_readiness_and_completion() {
         attempt: None,
         is_resume: None,
         resume_dir: None,
+        attention: Default::default(),
+        freshness: Default::default(),
+        phase_strip: None,
+        job_started_at_unix: None,
     };
     let evaluation = evaluate_smoke_snapshot(&snapshot);
     assert!(!evaluation.ok);
@@ -473,6 +477,10 @@ fn completed_preemption_snapshot(
         attempt,
         is_resume,
         resume_dir,
+        attention: Default::default(),
+        freshness: Default::default(),
+        phase_strip: None,
+        job_started_at_unix: None,
     }
 }
 
@@ -584,6 +592,11 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
         Some(StatsOutputFormat::Json),
         false,
         false,
+        false,
+        None,
+        None,
+        None,
+        false,
     )
     .expect("stats should degrade when scheduler commands are unavailable");
 
@@ -620,7 +633,14 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
             .contains("no tracked submission metadata exists")
     );
 
-    jobs_list(false, false, Some(OutputFormat::Json)).expect("jobs list");
+    jobs_list(
+        false,
+        false,
+        false,
+        &SchedulerOptions::default(),
+        Some(OutputFormat::Json),
+    )
+    .expect("jobs list");
     clean(
         context,
         Some(7),
@@ -1306,6 +1326,11 @@ fn runtime_wrappers_cover_success_paths_with_local_tracking() {
         Some(StatsOutputFormat::Json),
         false,
         false,
+        false,
+        None,
+        None,
+        None,
+        false,
     )
     .expect("stats");
     ps(
@@ -1335,6 +1360,7 @@ fn runtime_wrappers_cover_success_paths_with_local_tracking() {
         10,
         WatchMode::Line,
         HoldOnExit::Failure,
+        WatchCommandOptions::default(),
     )
     .expect("watch");
     cancel(
@@ -1367,7 +1393,14 @@ fn runtime_wrappers_cover_success_paths_with_local_tracking() {
             .exists(),
         "down must remove the tracked record"
     );
-    jobs_list(true, false, Some(OutputFormat::Json)).expect("jobs list");
+    jobs_list(
+        true,
+        false,
+        false,
+        &SchedulerOptions::default(),
+        Some(OutputFormat::Json),
+    )
+    .expect("jobs list");
     clean(
         context,
         Some(0),
@@ -1937,4 +1970,125 @@ fn maybe_check_resume_diff_ignores_latest_submission_from_other_compose_file() {
     )
     .expect_err("changed resume config must be rejected");
     assert!(err.to_string().contains("resume config drift detected"));
+}
+
+#[test]
+fn collect_publish_secrets_harvests_context_name_matched_and_tracked_secrets() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let base_compose = write_compose(tmpdir.path());
+    let mut ctx = context_for(&base_compose, tmpdir.path());
+    ctx.interpolation_vars
+        .insert("EXPLICIT_SECRET".to_string(), "pin".to_string());
+    ctx.interpolation_var_sources
+        .insert("EXPLICIT_SECRET".to_string(), ValueSource::Secret);
+    ctx.interpolation_vars.insert(
+        "MY_API_TOKEN".to_string(),
+        "live_token_value_12345".to_string(),
+    );
+    ctx.interpolation_var_sources
+        .insert("MY_API_TOKEN".to_string(), ValueSource::Compose);
+    // Short non-secret name-matched var (e.g. XDG_SESSION_ID=3) is not harvested by value.
+    ctx.interpolation_vars
+        .insert("XDG_SESSION_ID".to_string(), "3".to_string());
+    ctx.interpolation_var_sources
+        .insert("XDG_SESSION_ID".to_string(), ValueSource::ProcessEnv);
+
+    let secret_file = tmpdir.path().join("tracked.secret");
+    fs::write(&secret_file, "tracked_overlay_secret_xyz\n").expect("secret file");
+    let tracked_compose = tmpdir.path().join("tracked-compose.yaml");
+    fs::write(
+        &tracked_compose,
+        format!(
+            "name: tracked\nsecrets:\n  overlay_tok:\n    file: {}\nservices:\n  app:\n    image: docker://redis:7\nx-slurm:\n  cache_dir: {}\n",
+            secret_file.display(),
+            tmpdir.path().join("cache").display()
+        ),
+    )
+    .expect("tracked compose");
+    let record = SubmissionRecord {
+        schema_version: 2,
+        backend: SubmissionBackend::Slurm,
+        kind: SubmissionKind::Main,
+        job_id: "9001".into(),
+        submitted_at: 1_700_000_000,
+        compose_file: tracked_compose,
+        submit_dir: tmpdir.path().to_path_buf(),
+        script_path: tmpdir.path().join("job.sbatch"),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime_root: None,
+        batch_log: tmpdir.path().join("slurm-9001.out"),
+        batch_log_managed: false,
+        service_logs: BTreeMap::new(),
+        artifact_export_dir: None,
+        resume_dir: None,
+        service_name: None,
+        command_override: None,
+        requested_walltime: None,
+        slurm_array: None,
+        config_snapshot_yaml: None,
+        cached_artifacts: Vec::new(),
+        provenance: None,
+        script_sha256: None,
+        archived_script_path: None,
+        lineage: None,
+        cluster_profile: None,
+        overlay_files: Vec::new(),
+    };
+
+    let live_secrets =
+        super::lifecycle::collect_publish_secrets(Some(&ctx), std::slice::from_ref(&record), false);
+    assert!(live_secrets.contains("pin"), "{live_secrets:?}");
+    assert!(
+        live_secrets.contains("live_token_value_12345"),
+        "{live_secrets:?}"
+    );
+    assert!(!live_secrets.contains("3"), "{live_secrets:?}");
+    assert!(
+        live_secrets.contains("tracked_overlay_secret_xyz"),
+        "tracked compose secret must be harvested in live mode: {live_secrets:?}"
+    );
+
+    let archive_secrets =
+        super::lifecycle::collect_publish_secrets(Some(&ctx), std::slice::from_ref(&record), true);
+    assert!(archive_secrets.contains("pin"));
+    assert!(archive_secrets.contains("live_token_value_12345"));
+    assert!(
+        !archive_secrets.contains("tracked_overlay_secret_xyz"),
+        "archive mode must not read host compose files outside the archive"
+    );
+}
+
+#[test]
+fn jobs_export_verify_error_mentions_include_annotations_and_job_list_quoting_is_safe() {
+    let err = jobs_export(
+        None,
+        JobsExportCliOptions {
+            job_id: None,
+            jobs: Vec::new(),
+            out: None,
+            tarball: false,
+            include_logs: false,
+            include_artifacts: false,
+            include_annotations: true,
+            ro_crate: false,
+            report: false,
+            verify: Some(PathBuf::from("/tmp/some-bundle")),
+            archive_root: None,
+            format: None,
+        },
+    )
+    .expect_err("verify + include-annotations must fail");
+    assert!(
+        err.to_string().contains("--include-annotations"),
+        "conflict error must list --include-annotations: {err}"
+    );
+
+    assert_eq!(
+        super::inspect::quote_job_list_for_display("101,102,103"),
+        "101,102,103"
+    );
+    assert_eq!(
+        super::inspect::quote_job_list_for_display("101;rm -rf /,102"),
+        "'101;rm -rf /,102'"
+    );
 }

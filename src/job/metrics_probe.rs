@@ -106,6 +106,8 @@ pub struct NvmlDeviceMeasurement {
     pub memory_used_bytes: Option<u64>,
     pub memory_total_bytes: Option<u64>,
     pub power_draw_mw: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_energy_consumption_mj: Option<u64>,
     pub process_count: Option<u32>,
     pub note: Option<String>,
 }
@@ -592,6 +594,8 @@ type NvmlDeviceGetHandleByIndex = unsafe extern "C" fn(libc::c_uint, *mut NvmlDe
 type NvmlDeviceGetUtilizationRates = unsafe extern "C" fn(NvmlDevice, *mut NvmlUtilization) -> i32;
 type NvmlDeviceGetMemoryInfo = unsafe extern "C" fn(NvmlDevice, *mut NvmlMemory) -> i32;
 type NvmlDeviceGetPowerUsage = unsafe extern "C" fn(NvmlDevice, *mut libc::c_uint) -> i32;
+type NvmlDeviceGetTotalEnergyConsumption =
+    unsafe extern "C" fn(NvmlDevice, *mut libc::c_ulonglong) -> i32;
 type NvmlDeviceGetComputeRunningProcesses =
     unsafe extern "C" fn(NvmlDevice, *mut libc::c_uint, *mut NvmlProcessInfo) -> i32;
 type NvmlEventSetCreate = unsafe extern "C" fn(*mut NvmlEventSet) -> i32;
@@ -629,6 +633,7 @@ struct NvmlSymbols {
     device_get_utilization_rates: Option<NvmlDeviceGetUtilizationRates>,
     device_get_memory_info: Option<NvmlDeviceGetMemoryInfo>,
     device_get_power_usage: Option<NvmlDeviceGetPowerUsage>,
+    device_get_total_energy_consumption: Option<NvmlDeviceGetTotalEnergyConsumption>,
     device_get_compute_running_processes: Option<NvmlDeviceGetComputeRunningProcesses>,
     event_set_create: Option<NvmlEventSetCreate>,
     device_register_events: Option<NvmlDeviceRegisterEvents>,
@@ -706,6 +711,10 @@ fn load_nvml_symbols(library: &dyn DynamicLibrary) -> std::result::Result<NvmlSy
         ),
         device_get_memory_info: load_optional_symbol(library, "nvmlDeviceGetMemoryInfo"),
         device_get_power_usage: load_optional_symbol(library, "nvmlDeviceGetPowerUsage"),
+        device_get_total_energy_consumption: load_optional_symbol(
+            library,
+            "nvmlDeviceGetTotalEnergyConsumption",
+        ),
         device_get_compute_running_processes: load_optional_symbol(
             library,
             "nvmlDeviceGetComputeRunningProcesses_v3",
@@ -755,6 +764,7 @@ fn probe_initialized_nvml(symbols: &NvmlSymbols) -> (NvmlCapability, Option<Nvml
                 memory_used_bytes: None,
                 memory_total_bytes: None,
                 power_draw_mw: None,
+                total_energy_consumption_mj: None,
                 process_count: None,
                 note: Some(format!(
                     "nvmlDeviceGetHandleByIndex_v2 returned {handle_rc}"
@@ -831,6 +841,17 @@ fn probe_nvml_device(
         }
     }
 
+    let mut total_energy_consumption_mj = None;
+    if let Some(get_energy) = symbols.device_get_total_energy_consumption {
+        let mut energy = 0_u64;
+        let rc = unsafe { get_energy(handle, &mut energy) };
+        if rc == NVML_SUCCESS {
+            total_energy_consumption_mj = Some(energy);
+        } else {
+            note.push(format!("nvmlDeviceGetTotalEnergyConsumption returned {rc}"));
+        }
+    }
+
     let process_count = symbols
         .device_get_compute_running_processes
         .and_then(|get_processes| probe_nvml_process_count(get_processes, handle, &mut note));
@@ -842,6 +863,7 @@ fn probe_nvml_device(
         memory_used_bytes,
         memory_total_bytes,
         power_draw_mw,
+        total_energy_consumption_mj,
         process_count,
         note: (!note.is_empty()).then(|| note.join("; ")),
     }
@@ -1241,6 +1263,10 @@ mod tests {
                     "nvmlDeviceGetPowerUsage" => {
                         Ok(mock_nvml_device_get_power_usage as *const () as *mut libc::c_void)
                     }
+                    "nvmlDeviceGetTotalEnergyConsumption" => {
+                        Ok(mock_nvml_device_get_total_energy_consumption as *const ()
+                            as *mut libc::c_void)
+                    }
                     "nvmlDeviceGetComputeRunningProcesses_v3" => {
                         Ok(mock_nvml_device_get_compute_running_processes as *const ()
                             as *mut libc::c_void)
@@ -1279,6 +1305,7 @@ mod tests {
         assert_eq!(devices[0].memory_used_bytes, Some(256));
         assert_eq!(devices[0].memory_total_bytes, Some(1024));
         assert_eq!(devices[0].power_draw_mw, Some(55_000));
+        assert_eq!(devices[0].total_energy_consumption_mj, Some(987_654_321));
         assert_eq!(devices[0].process_count, Some(2));
         assert!(devices[0].note.is_none());
         assert_eq!(devices[1].index, 1);
@@ -1491,6 +1518,16 @@ mod tests {
     ) -> i32 {
         unsafe {
             *power = 55_000;
+        }
+        NVML_SUCCESS
+    }
+
+    unsafe extern "C" fn mock_nvml_device_get_total_energy_consumption(
+        _handle: NvmlDevice,
+        energy: *mut libc::c_ulonglong,
+    ) -> i32 {
+        unsafe {
+            *energy = 987_654_321;
         }
         NVML_SUCCESS
     }

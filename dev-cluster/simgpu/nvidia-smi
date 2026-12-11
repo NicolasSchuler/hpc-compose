@@ -41,35 +41,42 @@ gpu_uuid() { printf 'GPU-SIMULATED-%s-%s' "$host" "$1"; }
 
 # Live claims: used memory and utilization per GPU, and one row per process.
 declare -a gpu_memory=() gpu_utilization=() claim_rows=()
-for ((gpu = 0; gpu < gpu_count; gpu++)); do
-  gpu_memory[gpu]=0
-  gpu_utilization[gpu]=0
-done
-if [[ -d "$claims_dir" ]]; then
-  for claim in "$claims_dir"/*; do
-    [[ -f "$claim" ]] || continue
-    pid="${claim##*/}"
-    [[ "$pid" =~ ^[0-9]+$ && -d "/proc/$pid" ]] || continue
-    gpu="" memory="" utilization=""
-    read -r gpu memory utilization _ <"$claim" 2>/dev/null || true
-    if ! [[ "$gpu" =~ ^[0-9]+$ ]] || ((gpu >= gpu_count)); then
-      continue
-    fi
-    [[ "$memory" =~ ^[0-9]+$ ]] || memory=4096
-    [[ "$utilization" =~ ^[0-9]+$ ]] || utilization=90
-    gpu_memory[gpu]=$((gpu_memory[gpu] + memory))
-    ((gpu_memory[gpu] <= memory_total_mib)) || gpu_memory[gpu]=$memory_total_mib
-    gpu_utilization[gpu]=$((gpu_utilization[gpu] + utilization))
-    ((gpu_utilization[gpu] <= 100)) || gpu_utilization[gpu]=100
-    claim_rows+=("$gpu $pid $memory")
+refresh_claims() {
+  gpu_memory=()
+  gpu_utilization=()
+  claim_rows=()
+  local gpu claim pid memory utilization
+  for ((gpu = 0; gpu < gpu_count; gpu++)); do
+    gpu_memory[gpu]=0
+    gpu_utilization[gpu]=0
   done
-fi
+  if [[ -d "$claims_dir" ]]; then
+    for claim in "$claims_dir"/*; do
+      [[ -f "$claim" ]] || continue
+      pid="${claim##*/}"
+      [[ "$pid" =~ ^[0-9]+$ && -d "/proc/$pid" ]] || continue
+      gpu="" memory="" utilization=""
+      read -r gpu memory utilization _ <"$claim" 2>/dev/null || true
+      if ! [[ "$gpu" =~ ^[0-9]+$ ]] || ((gpu >= gpu_count)); then
+        continue
+      fi
+      [[ "$memory" =~ ^[0-9]+$ ]] || memory=4096
+      [[ "$utilization" =~ ^[0-9]+$ ]] || utilization=90
+      gpu_memory[gpu]=$((gpu_memory[gpu] + memory))
+      ((gpu_memory[gpu] <= memory_total_mib)) || gpu_memory[gpu]=$memory_total_mib
+      gpu_utilization[gpu]=$((gpu_utilization[gpu] + utilization))
+      ((gpu_utilization[gpu] <= 100)) || gpu_utilization[gpu]=100
+      claim_rows+=("$gpu $pid $memory")
+    done
+  fi
+}
 
 # gpu_field and process_field are called by name through print_row.
 # shellcheck disable=SC2329
 gpu_field() {
   local gpu="$1" field="$2"
   case "$field" in
+    timestamp) date -u '+%Y/%m/%d %H:%M:%S.000' ;;
     index) printf '%s' "$gpu" ;;
     uuid | gpu_uuid) gpu_uuid "$gpu" ;;
     name | gpu_name) printf '%s' "$gpu_name" ;;
@@ -116,33 +123,60 @@ print_row() {
   printf '%s\n' "$row"
 }
 
-gpu_fields="" process_fields="" list=0 header=1
-for argument in "$@"; do
+gpu_fields="" process_fields="" list=0 header=1 loop_seconds=0
+while (($# > 0)); do
+  argument="$1"
+  shift
   case "$argument" in
     --query-gpu=*) gpu_fields="${argument#*=}" ;;
     --query-compute-apps=*) process_fields="${argument#*=}" ;;
     -L | --list-gpus) list=1 ;;
     --format=*) [[ "$argument" == *noheader* ]] && header=0 ;;
+    -l)
+      if (($# > 0)) && [[ "$1" =~ ^[0-9]+$ ]]; then
+        loop_seconds="$1"
+        shift
+      fi
+      ;;
+    --loop=*)
+      val="${argument#*=}"
+      [[ "$val" =~ ^[0-9]+$ ]] && loop_seconds="$val"
+      ;;
   esac
 done
 
-if ((list)); then
-  for ((gpu = 0; gpu < gpu_count; gpu++)); do
-    printf 'GPU %s: %s (UUID: %s)\n' "$gpu" "$gpu_name" "$(gpu_uuid "$gpu")"
-  done
-elif [[ -n "$gpu_fields" ]]; then
-  ((header)) && printf '%s\n' "${gpu_fields//,/, }"
-  for ((gpu = 0; gpu < gpu_count; gpu++)); do
-    print_row gpu_field "$gpu_fields" "$gpu"
-  done
-elif [[ -n "$process_fields" ]]; then
-  ((header)) && printf '%s\n' "${process_fields//,/, }"
-  for claim_row in ${claim_rows[@]+"${claim_rows[@]}"}; do
-    read -r gpu pid memory <<<"$claim_row"
-    print_row process_field "$process_fields" "$gpu" "$pid" "$memory"
+emit_once() {
+  local show_header="$1" gpu claim_row pid memory
+  refresh_claims
+  if ((list)); then
+    for ((gpu = 0; gpu < gpu_count; gpu++)); do
+      printf 'GPU %s: %s (UUID: %s)\n' "$gpu" "$gpu_name" "$(gpu_uuid "$gpu")"
+    done
+  elif [[ -n "$gpu_fields" ]]; then
+    ((show_header)) && printf '%s\n' "${gpu_fields//,/, }"
+    for ((gpu = 0; gpu < gpu_count; gpu++)); do
+      print_row gpu_field "$gpu_fields" "$gpu"
+    done
+  elif [[ -n "$process_fields" ]]; then
+    ((show_header)) && printf '%s\n' "${process_fields//,/, }"
+    for claim_row in ${claim_rows[@]+"${claim_rows[@]}"}; do
+      read -r gpu pid memory <<<"$claim_row"
+      print_row process_field "$process_fields" "$gpu" "$pid" "$memory"
+    done
+  else
+    printf 'simulated nvidia-smi of the hpc-compose dev cluster: %s simulated GPU(s) on %s, no measurements (see %s)\n' \
+      "$gpu_count" "$host" "$0"
+  fi
+}
+
+if ((loop_seconds > 0)); then
+  first=1
+  while :; do
+    emit_once "$((first && header))"
+    first=0
+    sleep "$loop_seconds"
   done
 else
-  printf 'simulated nvidia-smi of the hpc-compose dev cluster: %s simulated GPU(s) on %s, no measurements (see %s)\n' \
-    "$gpu_count" "$host" "$0"
+  emit_once "$header"
 fi
 exit 0

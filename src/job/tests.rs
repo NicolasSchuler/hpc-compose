@@ -8,7 +8,7 @@ use super::metadata_io::{read_json, write_json};
 use super::runtime_state::{ServiceRuntimeStateFile, load_runtime_state};
 use super::sampler_protocol::SlurmSampleRow;
 use super::scheduler::{
-    build_batch_log_status, is_terminal_state, is_transitional_local_only,
+    build_batch_log_status, build_scheduler_status, is_terminal_state, is_transitional_local_only,
     reconcile_scheduler_status, stats_unavailable_reason,
 };
 use super::*;
@@ -717,6 +717,342 @@ fi
 }
 
 #[test]
+fn status_attention_counts_walltime_from_the_scheduler_start_only_once_running() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let compose = tmpdir.path().join("compose.yaml");
+    fs::write(&compose, "services:\n  app:\n    image: redis:7\n").expect("compose");
+    let plan = runtime_plan(tmpdir.path());
+    persist_submission_record(
+        &compose,
+        tmpdir.path(),
+        &tmpdir.path().join("job.sbatch"),
+        &plan,
+        "12345",
+    )
+    .expect("record");
+    let mut record = load_submission_record(&compose, Some("12345")).expect("load record");
+    record.requested_walltime = Some(RequestedWalltime {
+        original: "01:00:00".into(),
+        seconds: 3_600,
+    });
+    let scheduler_start = "2026-04-10T12:00:00Z";
+    let queue_diagnostics = QueueDiagnostics {
+        pending_reason: None,
+        eligible_time: None,
+        start_time: Some(scheduler_start.into()),
+    };
+    let options = SchedulerOptions {
+        squeue_bin: tmpdir.path().join("missing-squeue").display().to_string(),
+        sacct_bin: tmpdir.path().join("missing-sacct").display().to_string(),
+    };
+    let snapshot_in_state = |state: &str| {
+        build_status_snapshot_from_record(
+            record.clone(),
+            &options,
+            false,
+            Some((
+                build_scheduler_status(state.into(), SchedulerSource::Squeue),
+                Some(queue_diagnostics.clone()),
+            )),
+            false,
+            false,
+        )
+        .expect("status snapshot")
+    };
+
+    // No supervisor state exists, so the running job's walltime clock can
+    // only come from the scheduler start, which lies long in the past.
+    let running = snapshot_in_state("RUNNING");
+    let walltime = running
+        .attention
+        .reasons
+        .iter()
+        .find(|reason| reason.kind == "walltime_imminent")
+        .expect("walltime reason counted from the scheduler start");
+    let started_at = parse_scheduler_timestamp(scheduler_start).expect("start");
+    assert_eq!(walltime.actionable_until_unix, Some(started_at + 3_600));
+    assert_eq!(running.attention.level, AttentionLevel::ActionRequired);
+
+    let pending = snapshot_in_state("PENDING");
+    assert!(
+        pending
+            .attention
+            .reasons
+            .iter()
+            .all(|reason| reason.kind != "walltime_imminent"),
+        "a queued job's estimated start never starts the walltime clock"
+    );
+}
+
+#[test]
+fn status_snapshot_resolves_the_job_start_by_scheduler_state_and_never_from_submission() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let compose = tmpdir.path().join("compose.yaml");
+    fs::write(&compose, "services:\n  app:\n    image: redis:7\n").expect("compose");
+    let plan = runtime_plan(tmpdir.path());
+    persist_submission_record(
+        &compose,
+        tmpdir.path(),
+        &tmpdir.path().join("job.sbatch"),
+        &plan,
+        "12345",
+    )
+    .expect("record");
+    let scheduler_start = "2026-04-10T12:00:00Z";
+    let scheduler_start_unix = parse_scheduler_timestamp(scheduler_start).expect("start");
+    let supervisor_start_unix = scheduler_start_unix + 7;
+    let mut record = load_submission_record(&compose, Some("12345")).expect("load record");
+    record.requested_walltime = Some(RequestedWalltime {
+        original: "01:00:00".into(),
+        seconds: 3_600,
+    });
+    // Submitted ten minutes before the scheduler started the job, and long
+    // enough ago that counting from it would exhaust the walltime.
+    record.submitted_at = scheduler_start_unix - 600;
+    let options = SchedulerOptions {
+        squeue_bin: tmpdir.path().join("missing-squeue").display().to_string(),
+        sacct_bin: tmpdir.path().join("missing-sacct").display().to_string(),
+    };
+    let snapshot = |state: &str, source: SchedulerSource, start_time: Option<&str>| {
+        build_status_snapshot_from_record(
+            record.clone(),
+            &options,
+            false,
+            Some((
+                build_scheduler_status(state.into(), source),
+                start_time.map(|start_time| QueueDiagnostics {
+                    pending_reason: None,
+                    eligible_time: None,
+                    start_time: Some(start_time.into()),
+                }),
+            )),
+            false,
+            false,
+        )
+        .expect("status snapshot")
+    };
+    let has_walltime_reason = |snapshot: &StatusSnapshot| {
+        snapshot
+            .attention
+            .reasons
+            .iter()
+            .any(|reason| reason.kind == "walltime_imminent")
+    };
+
+    // Before the supervisor recorded anything, only the scheduler knows.
+    let running = snapshot("RUNNING", SchedulerSource::Squeue, Some(scheduler_start));
+    assert_eq!(running.job_started_at_unix, Some(scheduler_start_unix));
+    assert_eq!(
+        ps_snapshot_from_status(&running).job_started_at_unix,
+        Some(scheduler_start_unix),
+        "`ps` and `watch` read the same start"
+    );
+    let start_unknown = snapshot("RUNNING", SchedulerSource::Squeue, Some("N/A"));
+    assert_eq!(
+        start_unknown.job_started_at_unix, None,
+        "the submission time never stands in for the start"
+    );
+    assert!(!has_walltime_reason(&start_unknown));
+    let json = serde_json::to_value(&start_unknown).expect("status json");
+    assert!(
+        json.get("job_started_at_unix").is_none(),
+        "an unknown start is omitted from the JSON output"
+    );
+
+    let state_path = state_path_for_record(&record);
+    fs::create_dir_all(state_path.parent().expect("parent")).expect("state dir");
+    fs::write(
+        &state_path,
+        format!(r#"{{"job_started_at": {supervisor_start_unix}, "services": []}}"#),
+    )
+    .expect("write state");
+
+    // Running: the scheduler start wins; the supervisor start is the fallback.
+    let running = snapshot("RUNNING", SchedulerSource::Squeue, Some(scheduler_start));
+    assert_eq!(running.job_started_at_unix, Some(scheduler_start_unix));
+    for unparsable in ["N/A", "Unknown"] {
+        let running = snapshot("RUNNING", SchedulerSource::Squeue, Some(unparsable));
+        assert_eq!(running.job_started_at_unix, Some(supervisor_start_unix));
+        assert!(has_walltime_reason(&running));
+    }
+    let running = snapshot("RUNNING", SchedulerSource::Squeue, None);
+    assert_eq!(running.job_started_at_unix, Some(supervisor_start_unix));
+
+    // Queued again after a requeue: squeue's start is an estimate and the
+    // supervisor start is left over from the earlier attempt.
+    for queued in ["PENDING", "CONFIGURING"] {
+        let queued = snapshot(queued, SchedulerSource::Squeue, Some(scheduler_start));
+        assert_eq!(queued.job_started_at_unix, None);
+        assert!(!has_walltime_reason(&queued));
+    }
+
+    // Finished: the supervisor's recorded start.
+    let completed = snapshot("COMPLETED", SchedulerSource::Sacct, Some(scheduler_start));
+    assert_eq!(completed.job_started_at_unix, Some(supervisor_start_unix));
+    let json = serde_json::to_value(&completed).expect("status json");
+    assert_eq!(
+        json["job_started_at_unix"],
+        serde_json::json!(supervisor_start_unix)
+    );
+}
+
+/// Builds the status of a two-node job in scheduler `state` whose `cpu`
+/// collector metadata carries the sampler's sticky run-wide `degraded` flag.
+/// `ticks` lists the per-tick coverage events in file order (`true` means
+/// both nodes reported); `None` leaves out `coverage.jsonl`, as for a run
+/// recorded before per-tick events existed.
+fn status_with_cpu_telemetry_history(state: &str, ticks: Option<&[bool]>) -> StatusSnapshot {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let compose = tmpdir.path().join("compose.yaml");
+    fs::write(&compose, "services:\n  app:\n    image: redis:7\n").expect("compose");
+    let plan = runtime_plan(tmpdir.path());
+    let record = persist_submission_record(
+        &compose,
+        tmpdir.path(),
+        &tmpdir.path().join("job.sbatch"),
+        &plan,
+        "12345",
+    )
+    .expect("record");
+    let metrics_dir = metrics_dir_for_record(&record);
+    fs::create_dir_all(&metrics_dir).expect("metrics dir");
+    fs::write(
+        metrics_dir.join("meta.json"),
+        r#"{
+  "sampler_pid": 123,
+  "interval_seconds": 5,
+  "collectors": [
+    {"name":"cpu","enabled":true,"available":true,"note":null,"last_sampled_at":"2026-04-05T10:00:10Z",
+     "coverage":{"scope":"allocation","expected_nodes":2,"observed_nodes":2,"degraded":true,"degraded_ticks":1,"reason":"sampler_timeout"}}
+  ]
+}"#,
+    )
+    .expect("meta");
+    if let Some(ticks) = ticks {
+        let events = ticks
+            .iter()
+            .enumerate()
+            .map(|(index, complete)| {
+                serde_json::json!({
+                    "ts": 1_775_822_400_u64 + 5 * index as u64,
+                    "collector": "cpu",
+                    "scope": "allocation",
+                    "expected_nodes": 2,
+                    "observed_nodes": if *complete { 2 } else { 1 },
+                    "degraded": !*complete,
+                    "reason": (!*complete).then_some("sampler_timeout"),
+                })
+                .to_string()
+                    + "\n"
+            })
+            .collect::<String>();
+        fs::write(
+            crate::tracked_paths::coverage_metrics_path(&metrics_dir),
+            events,
+        )
+        .expect("coverage events");
+    }
+    let source = if state == "RUNNING" {
+        SchedulerSource::Squeue
+    } else {
+        SchedulerSource::Sacct
+    };
+    build_status_snapshot_from_record(
+        record,
+        &SchedulerOptions {
+            squeue_bin: tmpdir.path().join("missing-squeue").display().to_string(),
+            sacct_bin: tmpdir.path().join("missing-sacct").display().to_string(),
+        },
+        false,
+        Some((build_scheduler_status(state.into(), source), None)),
+        true,
+        false,
+    )
+    .expect("status snapshot")
+}
+
+fn attention_reason_kinds(snapshot: &StatusSnapshot) -> Vec<&str> {
+    snapshot
+        .attention
+        .reasons
+        .iter()
+        .map(|reason| reason.kind.as_str())
+        .collect()
+}
+
+#[test]
+fn status_of_a_finished_job_with_an_earlier_telemetry_gap_is_completed() {
+    // The gap is recent enough that a running job would still be degraded;
+    // a finished job has no "now" to be degraded in.
+    for ticks in [Some(&[true, false, true][..]), None] {
+        let finished = status_with_cpu_telemetry_history("COMPLETED", ticks);
+        assert_eq!(finished.attention.level, AttentionLevel::Completed);
+        assert_eq!(finished.attention.headline, "COMPLETED cleanly");
+        assert_eq!(
+            attention_reason_kinds(&finished),
+            vec!["coverage_interrupted_earlier"]
+        );
+        assert_eq!(
+            finished.attention.reasons[0].summary,
+            "cpu telemetry was interrupted earlier (2/2 nodes reporting)"
+        );
+    }
+}
+
+#[test]
+fn status_of_a_running_job_is_degraded_until_three_clean_telemetry_ticks() {
+    let degraded_now = status_with_cpu_telemetry_history("RUNNING", Some(&[true, true, false]));
+    assert_eq!(degraded_now.attention.level, AttentionLevel::Degraded);
+    assert_eq!(
+        attention_reason_kinds(&degraded_now),
+        vec!["coverage_degraded"]
+    );
+
+    let two_clean_ticks = status_with_cpu_telemetry_history("RUNNING", Some(&[false, true, true]));
+    assert_eq!(two_clean_ticks.attention.level, AttentionLevel::Degraded);
+    assert_eq!(
+        attention_reason_kinds(&two_clean_ticks),
+        vec!["coverage_degraded"]
+    );
+    assert_eq!(
+        two_clean_ticks.telemetry_coverage[0]
+            .coverage
+            .currently_degraded,
+        Some(true)
+    );
+
+    let recovered = status_with_cpu_telemetry_history("RUNNING", Some(&[false, true, true, true]));
+    assert_ne!(recovered.attention.level, AttentionLevel::Degraded);
+    assert!(
+        !recovered
+            .attention
+            .headline
+            .to_ascii_lowercase()
+            .contains("degraded"),
+        "{}",
+        recovered.attention.headline
+    );
+    assert_eq!(
+        attention_reason_kinds(&recovered),
+        vec!["coverage_interrupted_earlier"]
+    );
+    let coverage = &recovered.telemetry_coverage[0].coverage;
+    assert!(coverage.degraded, "the run-wide flag stays set");
+    assert_eq!(coverage.currently_degraded, Some(false));
+}
+
+#[test]
+fn status_of_a_running_job_without_coverage_events_keeps_the_run_wide_flag() {
+    let legacy = status_with_cpu_telemetry_history("RUNNING", None);
+    assert_eq!(
+        legacy.telemetry_coverage[0].coverage.currently_degraded,
+        None
+    );
+    assert_eq!(legacy.attention.level, AttentionLevel::Degraded);
+    assert_eq!(attention_reason_kinds(&legacy), vec!["coverage_degraded"]);
+}
+
+#[test]
 fn build_status_snapshot_waiting_for_scheduler_omits_queue_diagnostics() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let compose = tmpdir.path().join("compose.yaml");
@@ -1231,6 +1567,8 @@ fn build_stats_snapshot_falls_back_when_sampler_data_is_malformed() {
             sstat_bin: sstat.display().to_string(),
             accounting: false,
             summary: false,
+            by_phase: false,
+            window: None,
         },
     )
     .expect("snapshot");
@@ -1310,6 +1648,8 @@ fn build_stats_snapshot_uses_tracked_sampler_for_explicit_job_id() {
             sstat_bin: sstat.display().to_string(),
             accounting: false,
             summary: false,
+            by_phase: false,
+            window: None,
         },
     )
     .expect("snapshot");
@@ -2416,12 +2756,8 @@ fn local_scheduler_status_marks_dead_supervisor_as_failed() {
     let state = ServiceRuntimeStateFile {
         backend: Some(SubmissionBackend::Local),
         job_status: Some("RUNNING".into()),
-        job_exit_code: None,
         supervisor_pid: Some(u32::MAX),
-        attempt: None,
-        is_resume: None,
-        resume_dir: None,
-        services: Vec::new(),
+        ..ServiceRuntimeStateFile::default()
     };
 
     let status = scheduler::build_local_scheduler_status(Some(&state));
@@ -2557,4 +2893,232 @@ fn explicit_runtime_root_with_precreated_batch_logs_dir_stays_per_job_while_queu
     );
     write_submission_record(&record)
         .expect("write_submission_record must succeed when <runtime_root>/logs pre-exists");
+}
+
+#[test]
+fn status_preserves_terminal_healthy_and_reconciles_stale_slurm_pid() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = fs::canonicalize(tmpdir.path()).expect("canonical tmpdir");
+    let compose = root.join("compose.yaml");
+    fs::write(&compose, "services:\n  api:\n    image: alpine:3.20\n").expect("compose");
+    let mut record = checkpoint_record(&root);
+    record.compose_file = compose.clone();
+    record.job_id = "88802".to_string();
+    record.batch_log = root.join(".hpc-compose/logs/hpc-compose-88802.out");
+    record.service_logs = BTreeMap::from([(
+        "api".to_string(),
+        root.join(".hpc-compose/88802/logs/api.log"),
+    )]);
+    write_submission_record(&record).expect("write record");
+    let state_path = state_path_for_record(&record);
+    fs::create_dir_all(state_path.parent().expect("parent")).expect("state dir");
+    fs::write(
+        &state_path,
+        r#"{
+  "backend": "slurm",
+  "job_status": "RUNNING",
+  "job_started_at": 1700000100,
+  "services": [
+    {
+      "service_name": "api",
+      "launcher_pid": 424242,
+      "healthy": true,
+      "completed_successfully": false,
+      "readiness_configured": true,
+      "started_at": 1700000101
+    }
+  ]
+}"#,
+    )
+    .expect("write state");
+
+    let timeout_scheduler = SchedulerStatus {
+        state: "TIMEOUT".to_string(),
+        source: SchedulerSource::Sacct,
+        terminal: true,
+        failed: true,
+        detail: None,
+    };
+    let live_snapshot = build_status_snapshot_from_record(
+        record.clone(),
+        &SchedulerOptions::default(),
+        false,
+        Some((timeout_scheduler.clone(), None)),
+        false,
+        false,
+    )
+    .expect("live terminal snapshot");
+    let live_api = &live_snapshot.services[0];
+    assert_eq!(live_api.launcher_pid, None);
+    assert_eq!(live_api.healthy, Some(true));
+    assert_eq!(live_api.status.as_deref(), Some("failed"));
+
+    // Verify status --verify warns rather than failing on abrupt TIMEOUT kill.
+    let verify = build_status_verification_report(&record, &live_snapshot);
+    assert!(
+        verify.ok,
+        "TIMEOUT abrupt kill must not fail verify: {verify:?}"
+    );
+    assert!(verify.warnings >= 1);
+
+    // Verify --archive-root retains healthy=Some(true) identically.
+    let archive_snapshot = build_status_snapshot_from_record(
+        record,
+        &SchedulerOptions::default(),
+        false,
+        None,
+        false,
+        true,
+    )
+    .expect("archive snapshot");
+    assert_eq!(archive_snapshot.services[0].healthy, Some(true));
+}
+
+#[test]
+fn watchdog_started_at_prefers_job_started_at_for_status_and_stats_parity() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let mut record = checkpoint_record(tmpdir.path());
+    record.submitted_at = 1_000;
+    let queue = QueueDiagnostics {
+        pending_reason: None,
+        eligible_time: None,
+        start_time: Some("1970-01-01T00:33:20Z".to_string()), // 2000
+    };
+    let state = ServiceRuntimeStateFile {
+        job_started_at: Some(2_500),
+        services: vec![ServiceRuntimeStateEntry {
+            service_name: "app".into(),
+            started_at: Some(2_505),
+            ..ServiceRuntimeStateEntry::default()
+        }],
+        ..ServiceRuntimeStateFile::default()
+    };
+    assert_eq!(
+        watchdog::resolve_watchdog_started_at(&record, Some(&queue), Some(&state)),
+        Some(2_500)
+    );
+    assert_eq!(
+        watchdog::resolve_watchdog_started_at(&record, None, Some(&state)),
+        Some(2_500)
+    );
+    let legacy_state = ServiceRuntimeStateFile {
+        services: vec![ServiceRuntimeStateEntry {
+            service_name: "app".into(),
+            started_at: Some(2_505),
+            ..ServiceRuntimeStateEntry::default()
+        }],
+        ..ServiceRuntimeStateFile::default()
+    };
+    assert_eq!(
+        watchdog::resolve_watchdog_started_at(&record, None, Some(&legacy_state)),
+        Some(2_505)
+    );
+}
+
+#[test]
+fn runtime_state_enums_and_loader_cover_all_variants() {
+    for raw in [
+        "starting",
+        "ready",
+        "running",
+        "restarting",
+        "exited",
+        "stopped",
+        "failed",
+        "unknown",
+        "custom_status",
+    ] {
+        let parsed = ServiceStatus::parse(raw);
+        assert_eq!(parsed.as_str(), raw);
+        assert_eq!(parsed.to_string(), raw);
+        let serialized = serde_json::to_string(&parsed).expect("serialize ServiceStatus");
+        let roundtrip: ServiceStatus =
+            serde_json::from_str(&serialized).expect("deserialize ServiceStatus");
+        assert_eq!(roundtrip, parsed);
+    }
+    assert!(ServiceStatus::Restarting.is_active());
+    assert!(!ServiceStatus::Restarting.is_terminal());
+    assert!(ServiceStatus::Exited.is_terminal());
+    assert!(ServiceStatus::Stopped.is_terminal());
+    assert!(ServiceStatus::Failed.is_terminal());
+    assert!(!ServiceStatus::Unknown.is_terminal());
+
+    for (raw, canonical, is_terminal) in [
+        ("bootstrapping", "bootstrapping", false),
+        ("setup", "setup", false),
+        ("stage_in", "stage_in", false),
+        ("running", "running", false),
+        ("stopping", "stopping", false),
+        ("draining", "stopping", false),
+        ("tearing_down", "stopping", false),
+        ("collecting_artifacts", "collecting_artifacts", false),
+        ("staging_out", "staging_out", false),
+        ("terminal", "terminal", true),
+        ("future_stage", "future_stage", false),
+    ] {
+        let parsed = LifecycleStage::parse(raw);
+        assert_eq!(parsed.as_str(), canonical);
+        assert_eq!(parsed.to_string(), canonical);
+        assert_eq!(parsed.is_terminal(), is_terminal);
+        let serialized = serde_json::to_string(&parsed).expect("serialize LifecycleStage");
+        let roundtrip: LifecycleStage =
+            serde_json::from_str(&serialized).expect("deserialize LifecycleStage");
+        assert_eq!(roundtrip, parsed);
+    }
+
+    for raw in [
+        "cleanup",
+        "completed_trigger",
+        "graceful_stop",
+        "other_stop",
+    ] {
+        let parsed = StopReason::parse(raw);
+        assert_eq!(parsed.as_str(), raw);
+        assert_eq!(parsed.to_string(), raw);
+        let serialized = serde_json::to_string(&parsed).expect("serialize StopReason");
+        let roundtrip: StopReason =
+            serde_json::from_str(&serialized).expect("deserialize StopReason");
+        assert_eq!(roundtrip, parsed);
+    }
+
+    for raw in ["fail_job", "restart_on_failure", "ignore", "custom_policy"] {
+        let parsed = FailurePolicyMode::parse(raw);
+        assert_eq!(parsed.as_str(), raw);
+        assert_eq!(parsed.to_string(), raw);
+        let serialized = serde_json::to_string(&parsed).expect("serialize FailurePolicyMode");
+        let roundtrip: FailurePolicyMode =
+            serde_json::from_str(&serialized).expect("deserialize FailurePolicyMode");
+        assert_eq!(roundtrip, parsed);
+    }
+
+    for raw in ["none", "passed", "failed", "skipped", "custom_assert"] {
+        let parsed = AssertionStatus::parse(raw);
+        assert_eq!(parsed.as_str(), raw);
+        assert_eq!(parsed.to_string(), raw);
+        let serialized = serde_json::to_string(&parsed).expect("serialize AssertionStatus");
+        let roundtrip: AssertionStatus =
+            serde_json::from_str(&serialized).expect("deserialize AssertionStatus");
+        assert_eq!(roundtrip, parsed);
+    }
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let record = checkpoint_record(tmpdir.path());
+    assert!(
+        try_load_runtime_state(&record)
+            .expect("missing ok")
+            .is_none()
+    );
+    let state_path = state_path_for_record(&record);
+    fs::create_dir_all(state_path.parent().expect("parent")).expect("dir");
+    fs::write(&state_path, "{not valid json").expect("write bad json");
+    assert!(try_load_runtime_state(&record).is_err());
+    fs::write(
+        &state_path,
+        r#"{"job_status":"COMPLETED","lifecycle":"terminal","services":[]}"#,
+    )
+    .expect("write good json");
+    let loaded = try_load_runtime_state(&record)
+        .expect("valid ok")
+        .expect("some state");
+    assert_eq!(loaded.lifecycle, Some(LifecycleStage::Terminal));
 }

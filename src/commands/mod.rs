@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use clap::ValueEnum;
 use hpc_compose::cli::{
     CacheCommands, Cli, Commands, CompletionValueKind, CsvOutputFormat, DoctorCommands,
-    JobsCommands, NotebookCommands, OutputFormat, WatchMode,
+    JobsCommands, NotebookCommands, OutputFormat, RemoteCommands, WatchMode,
 };
 use hpc_compose::context::{
     BinaryOverrides, ResolveRequest, ResolvedContext, ValueSource, resolve_binaries_only,
@@ -273,6 +273,10 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
     match command {
         Commands::Prepare { .. } => Some("image preparation and runtime artifact writes"),
         Commands::Preflight { .. } => Some("preflight runtime and scheduler probing"),
+        Commands::Doctor {
+            command: Some(DoctorCommands::Phases { .. }),
+            ..
+        } => None,
         Commands::Doctor { .. } => Some("doctor runtime and cluster probes"),
         Commands::Up { dry_run, .. } => (!*dry_run).then_some("real up submission or local launch"),
         Commands::Test { .. } => Some("test launches and submissions"),
@@ -281,6 +285,10 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         Commands::Status { archive_root, .. } => archive_root
             .is_none()
             .then_some("Slurm scheduler status queries"),
+        Commands::Events { remote, .. } => remote
+            .remote
+            .is_some()
+            .then_some("remote follow-up over SSH"),
         Commands::Stats { archive_root, .. } => archive_root
             .is_none()
             .then_some("Slurm scheduler/accounting statistics queries"),
@@ -316,11 +324,19 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         Commands::Watch { remote, .. } if remote.remote.is_some() => {
             Some("remote follow-up over SSH")
         }
-        Commands::Watch { .. } => Some("live scheduler watching"),
+        Commands::Watch { archive_root, .. } => {
+            archive_root.is_none().then_some("live scheduler watching")
+        }
         Commands::Debug { remote, .. } if remote.remote.is_some() => {
             Some("remote follow-up over SSH")
         }
-        Commands::Debug { .. } => Some("debug scheduler/preflight probes"),
+        Commands::Debug { archive_root, .. } => archive_root
+            .is_none()
+            .then_some("debug scheduler/preflight probes"),
+        Commands::Remote { command } => match command {
+            RemoteCommands::Login { .. } => Some("interactive SSH ControlMaster login"),
+            RemoteCommands::Status { .. } | RemoteCommands::Logout { .. } => None,
+        },
         Commands::Cancel { remote, .. }
         | Commands::Down { remote, .. }
         | Commands::Restart { remote, .. }
@@ -353,11 +369,14 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
                 Some(JobsCommands::List {
                     remote,
                     all_profiles,
+                    with_status,
                     ..
                 }),
         } => {
             if remote.remote.is_some() || *all_profiles {
                 Some("remote follow-up over SSH")
+            } else if *with_status {
+                Some("Slurm scheduler status queries")
             } else {
                 None
             }
@@ -939,6 +958,39 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 )
             }
         }
+        Commands::Events {
+            job_id,
+            archive_root,
+            since,
+            service,
+            kind,
+            attempt,
+            limit,
+            remote,
+            format,
+        } => {
+            let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
+            if let Some(result) = runtime::maybe_remote_followup(
+                &context,
+                remote.remote.as_deref(),
+                runtime::FollowupAdjustments::default(),
+                options.quiet,
+            ) {
+                result
+            } else {
+                runtime::events(
+                    context,
+                    job_id,
+                    archive_root,
+                    since,
+                    service,
+                    kind,
+                    attempt,
+                    limit,
+                    format,
+                )
+            }
+        }
         Commands::Stats {
             job_id,
             archive_root,
@@ -946,6 +998,11 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             format,
             accounting,
             summary,
+            by_phase,
+            window,
+            html,
+            svg,
+            include_annotations,
             sstat_bin,
             squeue_bin,
             sacct_bin,
@@ -967,7 +1024,19 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             ) {
                 result
             } else {
-                runtime::stats(context, job_id, archive_root, format, accounting, summary)
+                runtime::stats(
+                    context,
+                    job_id,
+                    archive_root,
+                    format,
+                    accounting,
+                    summary,
+                    by_phase,
+                    window,
+                    html,
+                    svg,
+                    include_annotations,
+                )
             }
         }
         Commands::MetricsProbe {
@@ -979,6 +1048,10 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             job_id_1,
             job_id_2,
             jobs,
+            by_phase,
+            factor,
+            html,
+            svg,
             against_spec,
             job_id,
             archive_root,
@@ -1018,13 +1091,31 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 );
             }
             if !jobs.is_empty() {
-                return runtime::diff_matrix(context, jobs, archive_root, format);
+                return runtime::diff_matrix(
+                    context,
+                    jobs,
+                    archive_root,
+                    by_phase,
+                    factor,
+                    html,
+                    svg,
+                    format,
+                );
             }
             let format = pairwise_diff_format(format, against_spec)?;
             if against_spec {
                 runtime::diff_against_spec(context, job_id, archive_root, fail_on_change, format)
             } else {
-                runtime::diff(context, job_id_1, job_id_2, archive_root, format)
+                runtime::diff(
+                    context,
+                    job_id_1,
+                    job_id_2,
+                    archive_root,
+                    factor,
+                    html,
+                    svg,
+                    format,
+                )
             }
         }
         Commands::Artifacts {
@@ -1162,6 +1253,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
         }
         Commands::Watch {
             job_id,
+            archive_root,
             service,
             lines,
             remote,
@@ -1169,32 +1261,106 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             sacct_bin,
             watch_mode,
             hold_on_exit,
+            readonly,
+            glyphs,
+            hint_remote,
+            hint_file,
+            hint_profile,
         } => {
-            if remote.remote.is_some() && watch_mode == WatchMode::Tui {
-                return usage_error(
-                    "watch --remote cannot use --watch-mode tui: the remote watch streams line output over SSH; drop --watch-mode or pass --watch-mode line",
-                );
+            let remote_tui = remote.remote.is_some() && watch_mode == WatchMode::Tui;
+            if remote_tui {
+                use std::io::IsTerminal as _;
+                let interactive_tty = (std::io::stdin().is_terminal()
+                    && std::io::stdout().is_terminal())
+                    || std::env::var_os("HPC_COMPOSE_FORCE_WATCH_UI")
+                        .is_some_and(|value| value != "0");
+                if !interactive_tty {
+                    return usage_error(
+                        "watch --remote --watch-mode tui requires an interactive terminal (stdin and stdout must be a TTY); drop --watch-mode or pass --watch-mode line",
+                    );
+                }
             }
             let context = resolve_ctx(
                 options,
                 file,
                 &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
             )?;
-            if let Some(result) = runtime::maybe_remote_followup(
-                &context,
-                remote.remote.as_deref(),
+            let watch_adjust = if remote_tui {
+                let local_files = context
+                    .effective_compose_files()
+                    .iter()
+                    .map(|path| {
+                        std::env::current_dir()
+                            .ok()
+                            .and_then(|cwd| {
+                                path.strip_prefix(&cwd)
+                                    .ok()
+                                    .map(std::path::Path::to_path_buf)
+                            })
+                            .unwrap_or_else(|| path.clone())
+                            .display()
+                            .to_string()
+                    })
+                    .collect::<Vec<_>>();
+                let env_args: Vec<String> = std::env::args().skip(1).collect();
+                let explicit_glyphs = env_args
+                    .iter()
+                    .any(|arg| arg == "--glyphs" || arg.starts_with("--glyphs="));
+                let explicit_color = env_args
+                    .iter()
+                    .any(|arg| arg == "--color" || arg.starts_with("--color="));
+                runtime::FollowupAdjustments {
+                    force_line_watch: false,
+                    tty: true,
+                    watch_tui: Some(runtime::WatchRemoteForwarding {
+                        remote_hint: remote
+                            .remote
+                            .as_deref()
+                            .filter(|v| !v.is_empty())
+                            .map(ToOwned::to_owned),
+                        local_files,
+                        profile: context.selected_profile.clone(),
+                        local_unicode: crate::term::StyleContext::stdout().unicode(),
+                        explicit_glyphs,
+                        forward_no_color: std::env::var_os("NO_COLOR").is_some(),
+                        explicit_color,
+                    }),
+                    ..runtime::FollowupAdjustments::default()
+                }
+            } else {
                 runtime::FollowupAdjustments {
                     force_line_watch: true,
                     ..runtime::FollowupAdjustments::default()
-                },
+                }
+            };
+            if let Some(result) = runtime::maybe_remote_followup(
+                &context,
+                remote.remote.as_deref(),
+                watch_adjust,
                 options.quiet,
             ) {
                 return result;
             }
-            runtime::watch(context, job_id, service, lines, watch_mode, hold_on_exit)
+            runtime::watch(
+                context,
+                job_id,
+                service,
+                lines,
+                watch_mode,
+                hold_on_exit,
+                runtime::WatchCommandOptions {
+                    archive_root,
+                    readonly,
+                    glyphs,
+                    hint_remote,
+                    hint_files: hint_file,
+                    hint_profile,
+                },
+            )
         }
         Commands::Debug {
             job_id,
+            archive_root,
             service,
             lines,
             preflight,
@@ -1234,6 +1400,7 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             runtime::debug(
                 context,
                 job_id,
+                archive_root,
                 service,
                 lines,
                 preflight,
@@ -1285,20 +1452,31 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     scancel_bin,
                     remote,
                     graceful,
+                    timeout,
                     yes,
                     format,
-                } => (
-                    runtime::CancelMode::StopOnly,
-                    job_id,
-                    scancel_bin,
-                    remote,
-                    runtime::TeardownOptions {
-                        graceful,
-                        ..runtime::TeardownOptions::default()
-                    },
-                    yes,
-                    format,
-                ),
+                } => {
+                    let graceful_timeout = timeout
+                        .as_deref()
+                        .map(|raw| {
+                            hpc_compose::job::parse_compact_duration_for_flag(raw, "--timeout")
+                                .map(std::time::Duration::from_secs)
+                        })
+                        .transpose()?;
+                    (
+                        runtime::CancelMode::StopOnly,
+                        job_id,
+                        scancel_bin,
+                        remote,
+                        runtime::TeardownOptions {
+                            graceful,
+                            graceful_timeout,
+                            ..runtime::TeardownOptions::default()
+                        },
+                        yes,
+                        format,
+                    )
+                }
                 Commands::Down {
                     job_id,
                     scancel_bin,
@@ -1306,21 +1484,32 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                     purge_cache,
                     no_export,
                     graceful,
+                    timeout,
                     yes,
                     format,
-                } => (
-                    runtime::CancelMode::Teardown,
-                    job_id,
-                    scancel_bin,
-                    remote,
-                    runtime::TeardownOptions {
-                        purge_cache,
-                        no_export,
-                        graceful,
-                    },
-                    yes,
-                    format,
-                ),
+                } => {
+                    let graceful_timeout = timeout
+                        .as_deref()
+                        .map(|raw| {
+                            hpc_compose::job::parse_compact_duration_for_flag(raw, "--timeout")
+                                .map(std::time::Duration::from_secs)
+                        })
+                        .transpose()?;
+                    (
+                        runtime::CancelMode::Teardown,
+                        job_id,
+                        scancel_bin,
+                        remote,
+                        runtime::TeardownOptions {
+                            purge_cache,
+                            no_export,
+                            graceful,
+                            graceful_timeout,
+                        },
+                        yes,
+                        format,
+                    )
+                }
                 _ => unreachable!(),
             };
             let binary_overrides =
@@ -1386,6 +1575,36 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 )?;
             }
             runtime::cancel(context, target, mode, teardown, format, options.quiet)
+        }
+        Commands::Remote { command } => {
+            let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
+            match command {
+                RemoteCommands::Status {
+                    remote,
+                    all_profiles,
+                    format,
+                } => runtime::remote_status(
+                    &context,
+                    options.settings_file.clone(),
+                    remote.remote.as_deref(),
+                    all_profiles,
+                    format,
+                ),
+                RemoteCommands::Login { remote, format } => {
+                    runtime::remote_login(&context, remote.remote.as_deref(), format, options.quiet)
+                }
+                RemoteCommands::Logout {
+                    remote,
+                    all_profiles,
+                    format,
+                } => runtime::remote_logout(
+                    &context,
+                    options.settings_file.clone(),
+                    remote.remote.as_deref(),
+                    all_profiles,
+                    format,
+                ),
+            }
         }
         Commands::Run {
             launch,
@@ -1678,38 +1897,68 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
             disk_usage: false,
             lineage: false,
             all_profiles: false,
+            with_status: false,
+            mux_only: false,
             remote: hpc_compose::cli::RemoteArgs::default(),
             format: None,
+            squeue_bin: "squeue".to_string(),
+            sacct_bin: "sacct".to_string(),
         }) {
             JobsCommands::List {
                 disk_usage,
                 lineage,
                 all_profiles,
+                with_status,
+                mux_only,
                 remote,
                 format,
+                squeue_bin,
+                sacct_bin,
             } => {
                 if all_profiles && remote.remote.is_some() {
                     return usage_error("jobs list cannot combine --all-profiles with --remote");
                 }
-                if all_profiles {
-                    runtime::jobs_list_all_profiles(
-                        options.settings_file.clone(),
-                        disk_usage,
-                        lineage,
-                        format,
-                    )
-                } else if remote.remote.is_some() {
-                    let context =
-                        resolve_command_context(options, file, BinaryOverrides::default(), None)?;
+                let binary_overrides = resolve_binary_overrides(
+                    options,
+                    &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
+                );
+                if remote.remote.is_some() {
+                    let context = resolve_command_context(options, file, binary_overrides, None)?;
                     runtime::maybe_remote_followup(
                         &context,
                         remote.remote.as_deref(),
-                        runtime::FollowupAdjustments::default(),
+                        runtime::FollowupAdjustments {
+                            mux_only,
+                            ..runtime::FollowupAdjustments::default()
+                        },
                         options.quiet,
                     )
                     .expect("remote is Some")
                 } else {
-                    runtime::jobs_list(disk_usage, lineage, format)
+                    let resolved_binaries = resolve_command_binaries(options, binary_overrides)?;
+                    let scheduler_options = hpc_compose::job::SchedulerOptions {
+                        squeue_bin: resolved_binaries.squeue.value,
+                        sacct_bin: resolved_binaries.sacct.value,
+                    };
+                    if all_profiles {
+                        runtime::jobs_list_all_profiles(
+                            options.settings_file.clone(),
+                            disk_usage,
+                            lineage,
+                            with_status,
+                            mux_only,
+                            &scheduler_options,
+                            format,
+                        )
+                    } else {
+                        runtime::jobs_list(
+                            disk_usage,
+                            lineage,
+                            with_status,
+                            &scheduler_options,
+                            format,
+                        )
+                    }
                 }
             }
             JobsCommands::Export {
@@ -1719,7 +1968,9 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                 tarball,
                 include_logs,
                 include_artifacts,
+                include_annotations,
                 ro_crate,
+                report,
                 verify,
                 archive_root,
                 remote,
@@ -1740,7 +1991,9 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                             tarball,
                             include_logs,
                             include_artifacts,
+                            include_annotations,
                             ro_crate,
+                            report,
                             verify,
                             archive_root,
                             format,
@@ -1775,7 +2028,9 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                             tarball,
                             include_logs,
                             include_artifacts,
+                            include_annotations,
                             ro_crate,
+                            report,
                             verify,
                             archive_root,
                             format,
@@ -1792,7 +2047,9 @@ fn run_command_with_options(command: Commands, options: &GlobalCommandOptions) -
                             tarball,
                             include_logs,
                             include_artifacts,
+                            include_annotations,
                             ro_crate,
+                            report,
                             verify,
                             archive_root,
                             format,
@@ -2284,6 +2541,21 @@ fn run_doctor_subcommand(
                 run,
                 log_file,
                 timeout_seconds,
+                options.quiet,
+            )
+        }
+        DoctorCommands::Phases {
+            format,
+            service,
+            log_file,
+        } => {
+            let context =
+                resolve_command_context(options, options.files.clone(), binary_overrides, None)?;
+            doctor::doctor_phases(
+                context,
+                format.or(parent_format),
+                service,
+                log_file,
                 options.quiet,
             )
         }
@@ -2797,8 +3069,12 @@ mod tests {
                             disk_usage: false,
                             lineage: false,
                             all_profiles: false,
+                            with_status: false,
+                            mux_only: false,
                             remote: hpc_compose::cli::RemoteArgs::default(),
                             format: Some(hpc_compose::cli::OutputFormat::Json),
+                            squeue_bin: "squeue".to_string(),
+                            sacct_bin: "sacct".to_string(),
                         }),
                     },
                 },
@@ -2944,5 +3220,36 @@ mod tests {
         };
         ensure_run_image_mode_uses_separator(&options)
             .expect("--huggingface-cli-bin value should not be mistaken for a service name");
+    }
+
+    #[test]
+    fn offline_allows_doctor_phases_while_rejecting_other_doctor_probes() {
+        let phases_cmd = Commands::Doctor {
+            command: Some(DoctorCommands::Phases {
+                service: None,
+                log_file: PathBuf::from("trainer.log"),
+                format: None,
+            }),
+            format: None,
+            enroot_bin: "enroot".to_string(),
+            apptainer_bin: "apptainer".to_string(),
+            singularity_bin: "singularity".to_string(),
+            sbatch_bin: "sbatch".to_string(),
+            srun_bin: "srun".to_string(),
+            scontrol_bin: "scontrol".to_string(),
+        };
+        assert_eq!(offline_rejection_reason(&phases_cmd), None);
+
+        let general_doctor = Commands::Doctor {
+            command: None,
+            format: None,
+            enroot_bin: "enroot".to_string(),
+            apptainer_bin: "apptainer".to_string(),
+            singularity_bin: "singularity".to_string(),
+            sbatch_bin: "sbatch".to_string(),
+            srun_bin: "srun".to_string(),
+            scontrol_bin: "scontrol".to_string(),
+        };
+        assert!(offline_rejection_reason(&general_doctor).is_some());
     }
 }

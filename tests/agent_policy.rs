@@ -266,6 +266,8 @@ fn effect_sensitive_flags_are_classified_or_covered_by_the_base() {
     let cli = build_cli_command_for_test();
     let cases = [
         ("--out", "local-write"),
+        ("--html", "local-write"),
+        ("--svg", "local-write"),
         ("--script-out", "local-write"),
         ("--fix", "local-write"),
         ("--submit", "scheduler-submit"),

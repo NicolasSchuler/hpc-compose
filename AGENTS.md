@@ -14,13 +14,14 @@ This guide is for working **inside this repository** — contributors and coding
 - `cargo run --locked -- inspect --verbose -f examples/dev-python-app.yaml`: inspect a sample spec without producing a release build.
 - `just check`: run the fast Rust and workflow gate (workflow lint, formatting, Clippy, and Rust tests).
 - `just docs-check`: verify documentation, generated agent assets, manpages, links, spelling, and accessibility.
-- `just examples-check`: validate shipped examples and shellcheck rendered batch scripts plus 15 repository shell scripts.
+- `just examples-check`: validate shipped examples and shellcheck rendered batch scripts plus 17 repository shell scripts.
 - `just release-check`: verify release metadata, dependency policy, and coverage thresholds.
 - `just ci`: run the local CI gates above (skips the container-backed dev-cluster suites that CI runs in `dev-cluster-e2e`).
 - `just dev-cluster-e2e`, `just dev-cluster-remote-e2e`, `just dev-cluster-otp-e2e`, `just dev-cluster-cases`, `just dev-cluster-case <name>`, `just dev-cluster-profile`: run the real three-node Slurm dev-cluster suites (requires Docker or Podman).
 - `just test-linux`: run the Rust test suite on Linux inside the dev-cluster toolchain image (exercises Linux-only tests compiled out on macOS).
 
 Local development and tests (`cargo test` / `just docs-check`) require **Python 3.11+** (for `tomllib` in `scripts/generate_agent_assets.py` and `tests/agent_policy.rs`).
+The browser-parity tests of the HTML reports also need **Node.js** (CI installs Node 20); without it they fail with a message naming `HPC_COMPOSE_SKIP_NODE_TESTS=1`, which skips them and prints one line per skipped test, and `just test-linux` sets it because its toolchain image has no Node.
 
 ## Coding Style & Naming Conventions
 
@@ -42,7 +43,7 @@ Preserve the project’s intended scope: one Slurm allocation per application, s
 
 Use the following status when orienting in this repository for future sessions:
 
-- **Background:** `hpc-compose` started as a core tool for running reproducible, multi-service containerized workloads inside a single Slurm allocation. An earlier Slurm anti-patterns SLR, mining/pilot scripts, and temporary static-analysis/scan modules (`src/shell_scan/`, `src/rules/`, `src/static_analysis/`) were archived at git tag `archive/slr-2026` and removed from `main`. The CLI was streamlined to 37 visible core commands and the core library was refactored into strict acyclic module DAGs (enforced by `tests/architecture_contracts.rs`).
+- **Background:** `hpc-compose` started as a core tool for running reproducible, multi-service containerized workloads inside a single Slurm allocation. An earlier Slurm anti-patterns SLR, mining/pilot scripts, and temporary static-analysis/scan modules (`src/shell_scan/`, `src/rules/`, `src/static_analysis/`) were archived at git tag `archive/slr-2026` and removed from `main`. The CLI was streamlined to 39 visible core commands and the core library was refactored into strict acyclic module DAGs (enforced by `tests/architecture_contracts.rs`).
 - **Committed target:** **ICPE 2027 Artifact Evaluation Track — Standalone Tool Artifact** (`https://icpe2027.spec.org/tracks-and-submissions/artifact-evaluation-track/`), targeting the **Artifacts Available** and **Artifacts Evaluated – Reusable** ACM badges plus the **SPEC Research Group (SPEC RG) Fast-Track** option.
   - **Submission deadline:** Thursday, February 4, 2027 (`https://icpe2027artifact.hotcrp.com/`)
   - **Notification:** Friday, March 5, 2027

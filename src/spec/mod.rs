@@ -31,8 +31,9 @@ pub use load::{
 };
 pub use mpi::{HostMpiConfig, MpiConfig, MpiImplementation, MpiLauncher, MpiProfile, MpiType};
 pub use observability::{
-    EmailNotifyConfig, MetricsCollector, MetricsConfig, NotifyConfig, NotifyEvent, WatchdogAction,
-    WatchdogConfig, WatchdogResourceConfig,
+    DEFAULT_PHASE_TRACK, EmailNotifyConfig, MetricsCollector, MetricsConfig, NotifyConfig,
+    NotifyEvent, PhaseIdleResource, PhaseServiceEvent, PhaseSpec, PhaseTriggerSpec,
+    PhaseWatchdogOverride, WatchdogAction, WatchdogConfig, WatchdogResourceConfig,
 };
 pub use parse::OverlayProvenance;
 pub(crate) use raw_options::{raw_options, raw_options_are_opaque};

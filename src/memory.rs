@@ -18,6 +18,30 @@ pub(crate) fn format_binary_bytes(bytes: u64) -> String {
     }
 }
 
+/// Formats an amount of memory given in MiB for human-readable text: whole
+/// MiB below 1024 MiB (`600 MiB`) and GiB from there on, with one decimal
+/// that is dropped when it is 0 (`451.3 GiB`, `640 GiB`). Values are rounded
+/// to the nearest step of the unit and move up to GiB when rounding reaches
+/// it (`1023.6` MiB is `1 GiB`). Non-finite and negative input yields `—`.
+pub(crate) fn format_memory_mib(mib: f64) -> String {
+    if !mib.is_finite() || mib < 0.0 {
+        return "—".to_string();
+    }
+    // Only negative zero is left with a sign; it must not print as `-0`.
+    let mib = mib.abs();
+    let whole_mib = mib.round();
+    if whole_mib < 1024.0 {
+        return format!("{whole_mib:.0} MiB");
+    }
+    let tenths_of_a_gib = (mib / 102.4).round();
+    let gib = tenths_of_a_gib / 10.0;
+    if tenths_of_a_gib % 10.0 == 0.0 {
+        format!("{gib:.0} GiB")
+    } else {
+        format!("{gib:.1} GiB")
+    }
+}
+
 /// Parses a memory-size string (`512M`, `1.5G`, `2GiB`, `1048576`, …) into a
 /// byte count.
 ///
@@ -188,6 +212,36 @@ mod tests {
             if let Some(bytes) = parsed {
                 prop_assert_eq!(parse_memory_bytes(&bytes.to_string()), Some(bytes));
             }
+        }
+    }
+
+    #[test]
+    fn format_memory_mib_prints_mib_below_one_gib_and_gib_with_one_decimal_above() {
+        assert_eq!(format_memory_mib(0.0), "0 MiB");
+        assert_eq!(format_memory_mib(-0.0), "0 MiB");
+        assert_eq!(format_memory_mib(0.4), "0 MiB");
+        assert_eq!(format_memory_mib(420.0), "420 MiB");
+        assert_eq!(format_memory_mib(599.5), "600 MiB");
+        assert_eq!(format_memory_mib(1_023.0), "1023 MiB");
+        assert_eq!(format_memory_mib(1_023.4), "1023 MiB");
+        // Rounding that reaches one GiB moves up to it.
+        assert_eq!(format_memory_mib(1_023.6), "1 GiB");
+        assert_eq!(format_memory_mib(1_024.0), "1 GiB");
+        assert_eq!(format_memory_mib(1_070.0), "1 GiB");
+        assert_eq!(format_memory_mib(1_152.0), "1.1 GiB");
+        assert_eq!(format_memory_mib(1_536.0), "1.5 GiB");
+        assert_eq!(format_memory_mib(20_000.0), "19.5 GiB");
+        assert_eq!(format_memory_mib(63_173.0), "61.7 GiB");
+        assert_eq!(format_memory_mib(81_920.0), "80 GiB");
+        assert_eq!(format_memory_mib(462_097.0), "451.3 GiB");
+        assert_eq!(format_memory_mib(504_433.0), "492.6 GiB");
+        // A whole number of GiB carries no decimal, also when rounding
+        // produced it.
+        assert_eq!(format_memory_mib(655_360.0), "640 GiB");
+        assert_eq!(format_memory_mib(655_400.0), "640 GiB");
+        assert_eq!(format_memory_mib(655_420.0), "640.1 GiB");
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+            assert_eq!(format_memory_mib(invalid), "—");
         }
     }
 }

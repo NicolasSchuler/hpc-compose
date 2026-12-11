@@ -169,3 +169,30 @@ pub(crate) struct FabricSmokeJsonOutput {
     pub(crate) script: Option<String>,
     pub(crate) result: Option<MpiSmokeSubmitResult>,
 }
+
+/// One simulated phase transition detected by `doctor phases --log-file`.
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq, schemars::JsonSchema)]
+pub(crate) struct PhaseDoctorTransition {
+    pub(crate) phase: String,
+    pub(crate) track: String,
+    pub(crate) event: String,
+    pub(crate) trigger_type: String,
+    pub(crate) iteration: u32,
+    pub(crate) line_number: usize,
+    pub(crate) byte_offset: u64,
+}
+
+/// `doctor phases --log-file <PATH> --format json` output.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct PhasesDoctorOutput {
+    pub(crate) schema_version: u32,
+    pub(crate) ok: bool,
+    pub(crate) service: String,
+    pub(crate) log_file: PathBuf,
+    pub(crate) lines_scanned: usize,
+    pub(crate) bytes_scanned: u64,
+    pub(crate) declared_log_phases: Vec<String>,
+    pub(crate) transitions: Vec<PhaseDoctorTransition>,
+    pub(crate) unmatched_phases: Vec<String>,
+    pub(crate) notes: Vec<String>,
+}

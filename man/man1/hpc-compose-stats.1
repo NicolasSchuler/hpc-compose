@@ -29,6 +29,21 @@ Include on\-demand sacct accounting rollups for completed or visible Slurm jobs.
 \fB--summary\fR
 Include run\-level telemetry rollups and host hardware facts.
 .TP
+\fB--by\-phase\fR
+Include per\-phase boundary\-clipped telemetry rollups and conservation check.
+.TP
+\fB--window\fR \fISTART..END\fR
+Clip telemetry summary to an explicit Unix timestamp window (<start_unix>..<end_unix>).
+.TP
+\fB--html\fR \fIFILE\fR
+Write a zero\-CDN offline interactive HTML report for this run to FILE.
+.TP
+\fB--svg\fR \fIFILE\fR
+Write a deterministic publication\-grade SVG figure for this run to FILE.
+.TP
+\fB--include\-annotations\fR
+Add a panel of the local, non\-authoritative annotations.jsonl notes (redacted) to the HTML report (omitted by default).
+.TP
 \fB--sstat\-bin\fR \fIPATH\fR
 Path to the sstat executable. Default: sstat.
 .TP
@@ -72,4 +87,4 @@ hpc\-compose stats \-f compose.yaml \-\-accounting \-\-format csv
 hpc\-compose stats \-f compose.yaml \-\-format csv
 .fi
 .SH SEE ALSO
-hpc\-compose(1), hpc\-compose\-alloc(1), hpc\-compose\-artifacts(1), hpc\-compose\-cache(1), hpc\-compose\-cancel(1), hpc\-compose\-clean(1), hpc\-compose\-completions(1), hpc\-compose\-config(1), hpc\-compose\-context(1), hpc\-compose\-debug(1), hpc\-compose\-dev(1), hpc\-compose\-diff(1), hpc\-compose\-doctor(1), hpc\-compose\-down(1), hpc\-compose\-explain(1), hpc\-compose\-inspect(1), hpc\-compose\-jobs(1), hpc\-compose\-lint(1), hpc\-compose\-logs(1), hpc\-compose\-notebook(1), hpc\-compose\-plan(1), hpc\-compose\-preflight(1), hpc\-compose\-prepare(1), hpc\-compose\-ps(1), hpc\-compose\-pull(1), hpc\-compose\-reach(1), hpc\-compose\-render(1), hpc\-compose\-restart(1), hpc\-compose\-run(1), hpc\-compose\-schema(1), hpc\-compose\-shell(1), hpc\-compose\-status(1), hpc\-compose\-test(1), hpc\-compose\-up(1), hpc\-compose\-validate(1), hpc\-compose\-watch(1), hpc\-compose\-workspace(1)
+hpc\-compose(1), hpc\-compose\-alloc(1), hpc\-compose\-artifacts(1), hpc\-compose\-cache(1), hpc\-compose\-cancel(1), hpc\-compose\-clean(1), hpc\-compose\-completions(1), hpc\-compose\-config(1), hpc\-compose\-context(1), hpc\-compose\-debug(1), hpc\-compose\-dev(1), hpc\-compose\-diff(1), hpc\-compose\-doctor(1), hpc\-compose\-down(1), hpc\-compose\-events(1), hpc\-compose\-explain(1), hpc\-compose\-inspect(1), hpc\-compose\-jobs(1), hpc\-compose\-lint(1), hpc\-compose\-logs(1), hpc\-compose\-notebook(1), hpc\-compose\-plan(1), hpc\-compose\-preflight(1), hpc\-compose\-prepare(1), hpc\-compose\-ps(1), hpc\-compose\-pull(1), hpc\-compose\-reach(1), hpc\-compose\-remote(1), hpc\-compose\-render(1), hpc\-compose\-restart(1), hpc\-compose\-run(1), hpc\-compose\-schema(1), hpc\-compose\-shell(1), hpc\-compose\-status(1), hpc\-compose\-test(1), hpc\-compose\-up(1), hpc\-compose\-validate(1), hpc\-compose\-watch(1), hpc\-compose\-workspace(1)

@@ -68,8 +68,14 @@ resolve_binary() {
     printf '%s' "$HPC_COMPOSE_BIN"
     return 0
   fi
+  local rel="$repo_root/target/release/hpc-compose"
+  local dbg="$repo_root/target/debug/hpc-compose"
+  local -a cands=("$rel" "$dbg")
+  if [[ -x "$dbg" && ( ! -x "$rel" || "$dbg" -nt "$rel" ) ]]; then
+    cands=("$dbg" "$rel")
+  fi
   local cand
-  for cand in "$repo_root/target/release/hpc-compose" "$repo_root/target/debug/hpc-compose"; do
+  for cand in "${cands[@]}"; do
     if [[ -x "$cand" ]] && "$cand" --version >/dev/null 2>&1; then printf '%s' "$cand"; return 0; fi
   done
   mkdir -p "$work_dir"
@@ -83,6 +89,7 @@ resolve_binary() {
 }
 
 otp_count() { asroot otp-sim count 2>/dev/null | tr -d '[:space:]'; }
+sshd_log_lines() { asroot otp-sim sshd-log-lines 2>/dev/null | tr -d '[:space:]'; }
 
 assert_single_otp() {
   local label="$1" count
@@ -132,6 +139,9 @@ ssh-keygen -t ed25519 -N '' -f "$key" -q
   || fail "could not install the test public key in the container"
 
 note "Enabling OTP/2FA simulation on the login-node stand-in"
+"$engine" cp "$repo_root/dev-cluster/otp-sim.sh" "$container:/usr/local/bin/otp-sim" >/dev/null \
+  || fail "could not sync otp-sim.sh into container"
+asroot chmod 755 /usr/local/bin/otp-sim >/dev/null || fail "could not chmod otp-sim"
 asroot otp-sim enable >/dev/null || fail "otp-sim enable failed"
 pass "sshd now requires publickey + an interactive (OTP) second factor"
 
@@ -214,6 +224,80 @@ pass "no ControlMaster socket yet (counter reset to $(otp_count))"
 
 bin="$(resolve_binary)"
 pass "using host binary: $bin"
+
+# Step 3a: Zero-packet fail-closed 2FA/OTP guard BEFORE opening any ControlMaster socket.
+note "Command 0: zero-packet remote status & mux-only poll with no ControlMaster socket"
+sshd_before="$(sshd_log_lines)"
+remote_status_unauth="$work_dir/remote-status-unauth.json"
+"$bin" remote status --remote="$login" --format json >"$remote_status_unauth" \
+  || fail "remote status (unauthenticated) failed"
+python3 - "$remote_status_unauth" "$login" <<'PY' || fail "remote status unauth JSON contract failed"
+import json, sys
+data = json.loads(open(sys.argv[1]).read())
+assert data["schema_version"] == 1, data
+assert len(data["sessions"]) == 1, data
+s = data["sessions"][0]
+assert s["login_host"] == sys.argv[2], s
+assert s["authenticated"] is False, s
+assert s["session_state"] == "auth_required", s
+assert s["freshness"] == "auth_required", s
+PY
+
+mux_settings="$work_dir/settings.toml"
+cat >"$mux_settings" <<TOML
+[profiles.otp]
+login_host = "localhost"
+login_user = "$DEVCLUSTER_USER"
+TOML
+mux_poll_out="$work_dir/mux-poll.json"
+"$bin" jobs list --settings-file "$mux_settings" --all-profiles --mux-only --format json >"$mux_poll_out" \
+  || fail "jobs list --all-profiles --mux-only failed"
+python3 - "$mux_poll_out" <<'PY' || fail "mux-only poll JSON contract failed"
+import json, sys
+data = json.loads(open(sys.argv[1]).read())
+assert data["schema_version"] == 1, data
+assert len(data["profile_results"]) == 1, data
+p = data["profile_results"][0]
+assert p["profile"] == "otp", p
+assert p["status"] == "unreachable", p
+assert p["reason_kind"] == "auth_required", p
+assert p["freshness"] == "auth_required", p
+PY
+
+bar_bin="$repo_root/companions/hpc-compose-bar/target/debug/hpc-compose-bar"
+if [[ -x "$bar_bin" ]]; then
+  bar_cfg="$work_dir/bar-cfg"
+  bar_state="$work_dir/bar-state"
+  mkdir -p "$bar_cfg" "$bar_state"
+  cat >"$bar_cfg/config.toml" <<TOML
+hpc_compose_bin = "$bin"
+TOML
+  cat >"$bar_cfg/projects.toml" <<TOML
+[[projects]]
+alias = "otp-proj"
+project_root = "$work_dir/project"
+profile = "otp"
+remote = "$login"
+notify_email_configured = true
+TOML
+  bar_unauth_json="$work_dir/bar-unauth.json"
+  "$bar_bin" --config-dir "$bar_cfg" --state-dir "$bar_state" poll --json >"$bar_unauth_json" \
+    || fail "hpc-compose-bar poll (unauthenticated) failed"
+  python3 - "$bar_unauth_json" <<'PY' || fail "hpc-compose-bar unauth snapshot contract failed"
+import json, sys
+data = json.loads(open(sys.argv[1]).read())
+assert data["schema_version"] == 1, data
+assert data["fleet_freshness"] == "auth_required", data
+assert data["sessions"][0]["freshness"] == "auth_required", data
+PY
+fi
+
+sshd_after="$(sshd_log_lines)"
+[[ "$sshd_after" == "$sshd_before" ]] \
+  || fail "zero-packet mux-only poll added lines to /var/log/sshd.log (before=$sshd_before after=$sshd_after)"
+[[ "$(otp_count)" == "0" ]] \
+  || fail "zero-packet mux-only poll triggered OTP auth (count=$(otp_count))"
+pass "zero-packet 2FA guard PROVEN: 0 new sshd log lines and 0 OTP prompts without master socket"
 
 # Command 1: real `up --remote` submit #1 (mkdir + rsync + delegate = 3 SSH calls, 1 auth).
 note "Command 1: up --remote (first artifact-producing run)"
@@ -339,6 +423,45 @@ fi
 grep -qF 'otp collected log line' "$pulled_dir/bundles/logs/reports/run.log" \
   || fail "pulled named bundle 'logs' is missing expected reports/run.log payload"
 pass "pulled artifacts + tarballs + named bundle passed SHA-256 sidecar verification"
+
+# Command 9: remote status (authenticated) + events --remote + remote logout over the SAME 1-OTP session.
+note "Command 9: remote status (authenticated), events --remote, and remote logout"
+remote_status_auth="$work_dir/remote-status-auth.json"
+"$bin" remote status --remote="$login" --format json >"$remote_status_auth" \
+  || fail "remote status (authenticated) failed"
+python3 - "$remote_status_auth" <<'PY' || fail "remote status auth JSON contract failed"
+import json, sys
+data = json.loads(open(sys.argv[1]).read())
+assert data["sessions"][0]["authenticated"] is True, data
+assert data["sessions"][0]["session_state"] == "authenticated", data
+PY
+assert_single_otp "command 9a (remote status authenticated)"
+
+events_output="$work_dir/events.json"
+"$bin" events --remote="$login" -f "$spec" --job-id "$job2" --format json >"$events_output" \
+  || fail "events --remote failed"
+python3 - "$events_output" "$job2" <<'PY' || fail "events --remote JSON contract failed"
+import json, sys
+data = json.loads(open(sys.argv[1]).read())
+assert data["schema_version"] == 1, data
+assert data["job_id"] == sys.argv[2], data
+assert data["present"] is True, data
+kinds = [e["kind"] for e in data["events"]]
+assert "job.started" in kinds and "job.finished" in kinds, kinds
+PY
+assert_single_otp "command 9b (events --remote)"
+
+logout_output="$work_dir/logout.json"
+"$bin" remote logout --remote="$login" --format json >"$logout_output" \
+  || fail "remote logout failed"
+python3 - "$logout_output" <<'PY' || fail "remote logout JSON contract failed"
+import json, sys
+data = json.loads(open(sys.argv[1]).read())
+assert data["schema_version"] == 1, data
+assert data["sessions"][0]["closed"] is True, data
+PY
+[[ ! -S "$control_socket" ]] || fail "ControlMaster socket still exists after remote logout"
+assert_single_otp "command 9c (remote logout)"
 
 # --- 4. final assertion ----------------------------------------------------
 final="$(otp_count)"

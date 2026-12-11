@@ -512,10 +512,22 @@ fn render_service_launch_env(
     // container root remap to $JOB_TMP on the host).
     if context.runtime.backend.is_host() {
         out.push_str("  launch_env+=(\"HPC_COMPOSE_JOB_DIR=$JOB_TMP\")\n");
+        out.push_str(&format!(
+            "  launch_env+=(\"HPC_COMPOSE_PHASE_FILE=$PHASES_DIR/{}.jsonl\")\n",
+            service_token(&service.name)
+        ));
     } else {
         out.push_str(&format!(
             "  launch_env+=(\"HPC_COMPOSE_JOB_DIR={}\")\n",
             tracked_paths::JOB_CONTAINER_DIR
+        ));
+        out.push_str(&format!(
+            "  launch_env+=(\"HPC_COMPOSE_PHASE_FILE={}\")\n",
+            tracked_paths::under_job_container_dir(&format!(
+                "{}/{}.jsonl",
+                tracked_paths::PHASES_DIR_NAME,
+                service_token(&service.name)
+            ))
         ));
     }
     if let Some(parallelism) = &service.slurm.parallelism {

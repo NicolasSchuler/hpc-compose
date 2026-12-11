@@ -1,8 +1,12 @@
+use std::collections::BTreeSet;
+
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::interpolate::{InterpolationVars, interpolate_string};
-use super::validation::validate_sbatch_safe_string;
+use super::interpolate::{InterpolationVars, interpolate_optional_string, interpolate_string};
+use super::validation::{
+    validate_phase_identifier, validate_portable_phase_ere, validate_sbatch_safe_string,
+};
 use crate::spec_error::SpecError;
 
 /// Top-level `x-slurm.notify` configuration.
@@ -270,5 +274,380 @@ pub(super) fn notify_event_mail_type(event: NotifyEvent) -> &'static str {
         NotifyEvent::TimeLimit50 => "TIME_LIMIT_50",
         NotifyEvent::ArrayTasks => "ARRAY_TASKS",
         NotifyEvent::All => "ALL",
+    }
+}
+
+/// Default primary track name for `x-slurm.phases` entries that omit `track`.
+pub const DEFAULT_PHASE_TRACK: &str = "main";
+
+/// Resource whose idle state is expected during a declared phase.
+#[derive(
+    Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PhaseIdleResource {
+    /// GPU compute is expected to be idle during this phase (still measured as `declared_idle`).
+    Gpu,
+    /// Host CPU compute is expected to be idle during this phase.
+    Cpu,
+}
+
+impl PhaseIdleResource {
+    /// Returns the lowercase wire label for this resource.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Gpu => "gpu",
+            Self::Cpu => "cpu",
+        }
+    }
+}
+
+/// Service lifecycle transition for `type: service` phase triggers.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PhaseServiceEvent {
+    /// Fires when the service launches.
+    Started,
+    /// Fires when the service's readiness probe passes.
+    Healthy,
+    /// Fires when the service exits.
+    Exited,
+}
+
+impl PhaseServiceEvent {
+    /// Returns the lowercase wire token used in rendered scripts.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Started => "started",
+            Self::Healthy => "healthy",
+            Self::Exited => "exited",
+        }
+    }
+}
+
+/// Trigger condition entering or exiting a declared semantic phase.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PhaseTriggerSpec {
+    /// Fires when `service` reaches `on` (`started | healthy | exited`).
+    Service {
+        /// Service name in `services:`.
+        service: String,
+        /// Lifecycle transition to match.
+        on: PhaseServiceEvent,
+    },
+    /// Fires when an application appends `{"phase":"<name>","event":"enter"|"exit"}`
+    /// to `$HPC_COMPOSE_PHASE_FILE`.
+    Marker {
+        /// Optional service name restricting which service's marker file may trigger this phase.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        service: Option<String>,
+    },
+    /// Fires when `service`'s log output matches a portable POSIX ERE pattern.
+    Log {
+        /// Service name whose log file is scanned incrementally.
+        service: String,
+        /// Portable POSIX ERE ∩ Rust regex pattern.
+        pattern: String,
+    },
+}
+
+impl PhaseTriggerSpec {
+    /// Returns the referenced service name, if any.
+    #[must_use]
+    pub fn service_name(&self) -> Option<&str> {
+        match self {
+            Self::Service { service, .. } | Self::Log { service, .. } => Some(service.as_str()),
+            Self::Marker { service } => service.as_deref(),
+        }
+    }
+
+    fn validate(&self, field: &str) -> Result<()> {
+        match self {
+            Self::Service { service, .. } => {
+                if service.trim().is_empty() {
+                    bail!("{field}.service must not be empty");
+                }
+                validate_sbatch_safe_string(Some(service.as_str()), &format!("{field}.service"))?;
+                Ok(())
+            }
+            Self::Marker { service } => {
+                if let Some(svc) = service.as_deref() {
+                    if svc.trim().is_empty() {
+                        bail!("{field}.service must not be empty");
+                    }
+                    validate_sbatch_safe_string(Some(svc), &format!("{field}.service"))?;
+                }
+                Ok(())
+            }
+            Self::Log { service, pattern } => {
+                if service.trim().is_empty() {
+                    bail!("{field}.service must not be empty");
+                }
+                validate_sbatch_safe_string(Some(service.as_str()), &format!("{field}.service"))?;
+                validate_portable_phase_ere(pattern, &format!("{field}.pattern"))?;
+                Ok(())
+            }
+        }
+    }
+
+    fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
+        match self {
+            Self::Service { service, .. } => {
+                *service = interpolate_string(service, vars)?;
+            }
+            Self::Marker { service } => {
+                interpolate_optional_string(service, vars)?;
+            }
+            Self::Log { service, pattern } => {
+                *service = interpolate_string(service, vars)?;
+                *pattern = interpolate_string(pattern, vars)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Optional per-phase idle-watchdog threshold overrides (`gpu`, `cpu`).
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PhaseWatchdogOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<WatchdogResourceConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<WatchdogResourceConfig>,
+}
+
+impl PhaseWatchdogOverride {
+    fn validate(&self, field: &str) -> Result<()> {
+        if let Some(gpu) = &self.gpu {
+            gpu.validate(&format!("{field}.gpu"))?;
+        }
+        if let Some(cpu) = &self.cpu {
+            cpu.validate(&format!("{field}.cpu"))?;
+        }
+        Ok(())
+    }
+}
+
+fn is_false_phase(value: &bool) -> bool {
+    !*value
+}
+
+/// One declared semantic lifecycle phase under `x-slurm.phases`.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PhaseSpec {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
+    pub enter: PhaseTriggerSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<PhaseTriggerSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warn_after_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expect_idle: Vec<PhaseIdleResource>,
+    #[serde(default, skip_serializing_if = "is_false_phase")]
+    pub repeat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watchdog: Option<PhaseWatchdogOverride>,
+}
+
+impl PhaseSpec {
+    /// Returns the resolved track name (`"main"` when `track` is omitted).
+    #[must_use]
+    pub fn effective_track(&self) -> &str {
+        self.track.as_deref().unwrap_or(DEFAULT_PHASE_TRACK)
+    }
+
+    /// Returns `true` when either `enter` or `exit` uses a `type: log` trigger.
+    #[must_use]
+    pub fn uses_log_trigger(&self) -> bool {
+        matches!(self.enter, PhaseTriggerSpec::Log { .. })
+            || matches!(self.exit, Some(PhaseTriggerSpec::Log { .. }))
+    }
+
+    /// Returns `true` when either `enter` or `exit` uses a `type: marker` trigger.
+    #[must_use]
+    pub fn uses_marker_trigger(&self) -> bool {
+        matches!(self.enter, PhaseTriggerSpec::Marker { .. })
+            || matches!(self.exit, Some(PhaseTriggerSpec::Marker { .. }))
+    }
+
+    fn validate(&self, index: usize) -> Result<()> {
+        let field = format!("x-slurm.phases[{index}]");
+        validate_phase_identifier(&self.name, &format!("{field}.name"))?;
+        if let Some(track) = self.track.as_deref() {
+            validate_phase_identifier(track, &format!("{field}.track"))?;
+        }
+        self.enter.validate(&format!("{field}.enter"))?;
+        if let Some(exit) = &self.exit {
+            exit.validate(&format!("{field}.exit"))?;
+        }
+        if matches!(self.min_seconds, Some(0)) {
+            bail!("{field}.min_seconds must be at least 1");
+        }
+        if matches!(self.expect_seconds, Some(0)) {
+            bail!("{field}.expect_seconds must be at least 1");
+        }
+        if matches!(self.warn_after_seconds, Some(0)) {
+            bail!("{field}.warn_after_seconds must be at least 1");
+        }
+        if let (Some(min_s), Some(exp_s)) = (self.min_seconds, self.expect_seconds)
+            && min_s > exp_s
+        {
+            bail!(
+                "{field} has min_seconds ({min_s}) > expect_seconds ({exp_s}); min_seconds must not exceed expect_seconds"
+            );
+        }
+        if let (Some(exp_s), Some(warn_s)) = (self.expect_seconds, self.warn_after_seconds)
+            && exp_s > warn_s
+        {
+            bail!(
+                "{field} has expect_seconds ({exp_s}) > warn_after_seconds ({warn_s}); expect_seconds must not exceed warn_after_seconds"
+            );
+        }
+        if let (Some(min_s), Some(warn_s)) = (self.min_seconds, self.warn_after_seconds)
+            && min_s > warn_s
+        {
+            bail!(
+                "{field} has min_seconds ({min_s}) > warn_after_seconds ({warn_s}); min_seconds must not exceed warn_after_seconds"
+            );
+        }
+        if let Some(count) = self.expect_count {
+            if count == 0 {
+                bail!("{field}.expect_count must be at least 1");
+            }
+            if !self.repeat {
+                bail!(
+                    "{field}.expect_count requires repeat: true on phase '{}'",
+                    self.name
+                );
+            }
+        }
+        let mut seen_idle = BTreeSet::new();
+        for resource in &self.expect_idle {
+            if !seen_idle.insert(*resource) {
+                bail!(
+                    "{field}.expect_idle contains duplicate resource '{}'",
+                    resource.as_str()
+                );
+            }
+        }
+        if let Some(watchdog) = &self.watchdog {
+            watchdog.validate(&format!("{field}.watchdog"))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
+        self.name = interpolate_string(&self.name, vars)?;
+        interpolate_optional_string(&mut self.track, vars)?;
+        self.enter.interpolate(vars)?;
+        if let Some(exit) = &mut self.exit {
+            exit.interpolate(vars)?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn validate_phases(phases: &[PhaseSpec]) -> Result<()> {
+    let mut seen_names = BTreeSet::new();
+    for (index, phase) in phases.iter().enumerate() {
+        phase.validate(index)?;
+        if !seen_names.insert(phase.name.as_str()) {
+            bail!(
+                "x-slurm.phases contains duplicate phase name '{}'",
+                phase.name
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod phase_tests {
+    use super::*;
+
+    fn base_phase(name: &str) -> PhaseSpec {
+        PhaseSpec {
+            name: name.to_string(),
+            track: None,
+            enter: PhaseTriggerSpec::Marker { service: None },
+            exit: None,
+            expect_idle: Vec::new(),
+            expect_seconds: None,
+            warn_after_seconds: None,
+            min_seconds: None,
+            repeat: false,
+            expect_count: None,
+            watchdog: None,
+        }
+    }
+
+    #[test]
+    fn validate_phases_rejects_invalid_thresholds_duplicates_and_triggers() {
+        // Duplicate phase names.
+        let err = validate_phases(&[base_phase("eval"), base_phase("eval")]).unwrap_err();
+        assert!(err.to_string().contains("duplicate phase name"));
+
+        // expect_count without repeat.
+        let mut p = base_phase("step");
+        p.expect_count = Some(3);
+        assert!(validate_phases(&[p]).is_err());
+
+        // min_seconds > expect_seconds and expect_seconds > warn_after_seconds.
+        let mut p = base_phase("step");
+        p.min_seconds = Some(60);
+        p.expect_seconds = Some(30);
+        assert!(validate_phases(&[p]).is_err());
+
+        let mut p = base_phase("step");
+        p.expect_seconds = Some(120);
+        p.warn_after_seconds = Some(60);
+        assert!(validate_phases(&[p]).is_err());
+
+        // Duplicate expect_idle resource.
+        let mut p = base_phase("step");
+        p.expect_idle = vec![PhaseIdleResource::Gpu, PhaseIdleResource::Gpu];
+        assert!(validate_phases(&[p]).is_err());
+
+        // Empty log service / non-portable ERE pattern.
+        let mut p = base_phase("step");
+        p.enter = PhaseTriggerSpec::Log {
+            service: " ".to_string(),
+            pattern: "ok".to_string(),
+        };
+        assert!(validate_phases(&[p]).is_err());
+
+        let mut p = base_phase("step");
+        p.enter = PhaseTriggerSpec::Log {
+            service: "app".to_string(),
+            pattern: r"\d+".to_string(),
+        };
+        assert!(validate_phases(&[p]).is_err());
+
+        // Invalid watchdog override threshold rejected.
+        let mut p = base_phase("step");
+        p.watchdog = Some(PhaseWatchdogOverride {
+            gpu: Some(WatchdogResourceConfig {
+                window_seconds: Some(0),
+                compute_below_pct: None,
+                memory_resident_above_pct: None,
+            }),
+            cpu: None,
+        });
+        assert!(validate_phases(&[p]).is_err());
     }
 }

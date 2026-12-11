@@ -66,6 +66,8 @@ hpc-compose context                              # shows resolved settings, env 
 
 The raw secret value never appears in `config`, `context`, or `inspect` output by default. `inspect` does not expose a `--show-values` escape hatch; use `config --show-values` or `context --show-values` for trusted local diagnostics.
 
+A bundle written by `hpc-compose jobs export` hides secrets by name and by value. The value of a credential-named key (the list above) is always replaced with `<redacted>`. A value is also hidden under any key, as a whole value and, from 4 characters on, inside longer text, when it was declared through `secrets:` (at any length) or when it belongs to a credential-named variable from `.env`, settings, profiles, or the process environment and is at least 8 characters long. Shorter values of credential-named variables are not hidden by value: login-node variables such as `XDG_SESSION_ID=3` or `XDG_SESSION_TYPE=tty` match the name list without holding credentials, and hiding their values would blank every `"3"` or `"tty"` in the exported spec and records.
+
 ## Secrets at rest
 
 Redaction only governs *diagnostic* output. The rendered Slurm script and the persisted job state can carry **resolved** secret values, because the environment is materialized so the job can run. These files are written owner-only (mode `0600`); even so, keep secret-bearing compose specs, rendered scripts, and tracked state under a non-group-readable directory (for example a private cache or scratch path), and avoid committing them to shared or version-controlled locations.

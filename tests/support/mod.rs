@@ -114,9 +114,43 @@ pub(crate) const GLOBAL_OPTION_ENV_VARS: &[&str] = &[
     "HPC_COMPOSE_OFFLINE",
 ];
 
+/// Name fragments that make the CLI treat an environment variable as a
+/// credential; the same list as `SENSITIVE_NAME_NEEDLES` in `src/domain.rs`
+/// (a test in `tests/cli_runtime.rs` keeps the two equal).
+pub(crate) const SENSITIVE_ENV_NAME_NEEDLES: &[&str] = &[
+    "SECRET",
+    "TOKEN",
+    "PASSWORD",
+    "PASSWD",
+    "API_KEY",
+    "ACCESS_KEY",
+    "PRIVATE_KEY",
+    "CREDENTIAL",
+    "AUTH",
+    "COOKIE",
+    "SESSION",
+    "BEARER",
+];
+
+/// Clears the global-option defaults and every inherited variable whose name
+/// the CLI treats as a credential. Bundle export redacts any value equal to
+/// such a variable's, so a developer's `SOMETHING_SESSION=1` would turn every
+/// `"1"` of an exported spec into `<redacted>` and make results depend on the
+/// machine running the tests; tests that need one pass it explicitly.
 pub(crate) fn clear_global_option_env(command: &mut Command) {
     for name in GLOBAL_OPTION_ENV_VARS {
         command.env_remove(name);
+    }
+    for (name, _) in std::env::vars_os() {
+        let sensitive = name.to_str().is_some_and(|name| {
+            let upper = name.to_ascii_uppercase();
+            SENSITIVE_ENV_NAME_NEEDLES
+                .iter()
+                .any(|needle| upper.contains(needle))
+        });
+        if sensitive {
+            command.env_remove(&name);
+        }
     }
 }
 
@@ -275,6 +309,197 @@ fn emit_github_error(message: &str) {
 
 pub(crate) fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Environment variable that allows the browser-parity tests to be skipped
+/// on a machine without Node.js; it takes effect when set to `1`.
+pub(crate) const SKIP_NODE_TESTS_ENV: &str = "HPC_COMPOSE_SKIP_NODE_TESTS";
+
+/// Runs `script` in Node.js for a browser-parity test: a test that runs the
+/// JavaScript of the HTML report outside a browser and compares it with what
+/// the CLI computes.
+///
+/// With Node.js installed the script runs and its finished process is
+/// returned. Without it the check must not pass unnoticed, so the call
+/// panics with a message that says Node.js is required and names
+/// [`SKIP_NODE_TESTS_ENV`]. Only when that variable is set to `1` does the
+/// call return `None` instead, after writing one line to stderr that names
+/// the skipped test (`test_name`); the caller then returns without running
+/// the check.
+pub(crate) fn run_node_script(test_name: &str, script: &Path) -> Option<Output> {
+    let skip_allowed = std::env::var(SKIP_NODE_TESTS_ENV).is_ok_and(|value| value == "1");
+    // The stderr of the process itself, not `eprintln!`: the test harness
+    // holds back what a passing test prints through the macro, and a check
+    // that did not run has to stay visible.
+    run_node_script_with(
+        "node",
+        skip_allowed,
+        &mut std::io::stderr(),
+        test_name,
+        script,
+    )
+}
+
+/// [`run_node_script`] with the name of the Node.js program, the skip
+/// decision and the stream of the skip notice passed in, so that a test can
+/// reach each of its three outcomes without changing `PATH` or the
+/// environment of the test process.
+pub(crate) fn run_node_script_with(
+    node_program: &str,
+    skip_allowed: bool,
+    skip_notice: &mut dyn Write,
+    test_name: &str,
+    script: &Path,
+) -> Option<Output> {
+    match Command::new(node_program).arg(script).output() {
+        Ok(output) => Some(output),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if !skip_allowed {
+                panic!(
+                    "Node.js is required for the browser-parity tests: {test_name} runs the \
+                     JavaScript of the HTML report in `{node_program}`, which was not found on \
+                     PATH. Install Node.js, or set {SKIP_NODE_TESTS_ENV}=1 to skip these tests \
+                     on a machine without it."
+                );
+            }
+            let _ = writeln!(
+                skip_notice,
+                "skipped {test_name}: Node.js (`{node_program}`) is not installed and \
+                 {SKIP_NODE_TESTS_ENV}=1 is set, so this browser-parity check did not run"
+            );
+            None
+        }
+        Err(err) => panic!("{test_name}: failed to start `{node_program}`: {err}"),
+    }
+}
+
+/// The text inside the `<script id="{id}" …>` element of a rendered report
+/// page: the page script (`hpc-report-app`) or its data (`hpc-report-data`).
+pub(crate) fn tag_body<'a>(html: &'a str, id: &str) -> &'a str {
+    let open = format!("<script id=\"{id}\"");
+    let after_open = &html[html.find(&open).unwrap_or_else(|| panic!("missing {open}"))..];
+    let body = &after_open[after_open.find('>').expect("end of opening tag") + 1..];
+    &body[..body.find("</script>").expect("closing tag")]
+}
+
+/// Runs `script` after the page script in Node.js and returns what it prints
+/// as JSON. `None` means Node.js is not installed and the browser-parity
+/// tests may be skipped (see [`run_node_script`], which has then named
+/// `test_name` on stderr): the calling test returns without its check.
+pub(crate) fn run_in_node(
+    test_name: &str,
+    dir: &Path,
+    name: &str,
+    app_js: &str,
+    script: &str,
+) -> Option<serde_json::Value> {
+    let runner = dir.join(format!("{name}.cjs"));
+    fs::write(&runner, format!("{app_js}\n{script}\n")).expect("write node script");
+    let out = run_node_script(test_name, &runner)?;
+    assert!(
+        out.status.success(),
+        "node failed for {name}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Some(
+        serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|err| panic!("{name}: node printed no JSON ({err})")),
+    )
+}
+
+/// Copies the directory tree `from` to `to`, creating `to`.
+pub(crate) fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("create copy target");
+    for entry in fs::read_dir(from).expect("read tree") {
+        let entry = entry.expect("tree entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("entry type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).expect("copy file");
+        }
+    }
+}
+
+/// The files of one finished tracked job with a single service `app`, as
+/// `hpc-compose` keeps them under `.hpc-compose/` of the project: the
+/// submission record, `state.json`, the sampler output and, when given, the
+/// host facts. [`write_tracked_job_files`] writes them.
+pub(crate) struct TrackedJobFiles<'a> {
+    pub(crate) job_id: &'a str,
+    /// Submission and start of the job and of its service, in Unix seconds.
+    pub(crate) started_at: u64,
+    /// End of the job and of its service, in Unix seconds.
+    pub(crate) finished_at: u64,
+    /// Whether the job and its service completed; otherwise both failed.
+    pub(crate) completed: bool,
+    /// The effective configuration the record keeps.
+    pub(crate) config_snapshot_yaml: &'a str,
+    /// Contents of `metrics/gpu.jsonl`.
+    pub(crate) gpu_jsonl: &'a str,
+    /// Contents of `metrics/coverage.jsonl`.
+    pub(crate) coverage_jsonl: &'a str,
+    /// Contents of `metrics/meta.json`; none when the sampler recorded no
+    /// metadata.
+    pub(crate) sampler_meta: Option<serde_json::Value>,
+    /// Contents of `host.json`; none when no host facts were recorded.
+    pub(crate) host: Option<serde_json::Value>,
+}
+
+/// Writes `job` as a tracked job of the project at `proj` whose spec is
+/// `compose`; the job becomes the project's latest job.
+pub(crate) fn write_tracked_job_files(proj: &Path, compose: &Path, job: &TrackedJobFiles<'_>) {
+    let job_id = job.job_id;
+    let meta = proj.join(".hpc-compose");
+    let job_dir = meta.join(job_id);
+    let metrics_dir = job_dir.join("metrics");
+    fs::create_dir_all(meta.join("jobs")).expect("jobs dir");
+    fs::create_dir_all(&metrics_dir).expect("metrics dir");
+    let record = serde_json::json!({
+        "schema_version": 1,
+        "backend": "slurm",
+        "kind": "main",
+        "job_id": job_id,
+        "submitted_at": job.started_at,
+        "compose_file": compose,
+        "submit_dir": proj,
+        "script_path": proj.join("job.sbatch"),
+        "cache_dir": proj.join("cache"),
+        "batch_log": meta.join("logs").join(format!("hpc-compose-{job_id}.out")),
+        "service_logs": { "app": job_dir.join("logs/app.log") },
+        "config_snapshot_yaml": job.config_snapshot_yaml
+    });
+    let record_text = serde_json::to_string_pretty(&record).unwrap();
+    fs::write(
+        meta.join("jobs").join(format!("{job_id}.json")),
+        &record_text,
+    )
+    .expect("record");
+    fs::write(meta.join("latest.json"), &record_text).expect("latest record");
+    let state = serde_json::json!({
+        "state_schema_version": 1,
+        "revision": 2,
+        "updated_at_unix": job.finished_at,
+        "backend": "slurm",
+        "job_status": if job.completed { "completed" } else { "failed" },
+        "lifecycle_stage": "finished",
+        "job_started_at": job.started_at,
+        "job_finished_at": job.finished_at,
+        "services": [{
+            "service_name": "app", "started_at": job.started_at, "finished_at": job.finished_at,
+            "readiness_configured": false, "completed_successfully": job.completed,
+            "last_exit_code": if job.completed { 0 } else { 1 }
+        }]
+    });
+    fs::write(job_dir.join("state.json"), state.to_string()).expect("state.json");
+    if let Some(sampler) = &job.sampler_meta {
+        fs::write(metrics_dir.join("meta.json"), sampler.to_string()).expect("meta.json");
+    }
+    if let Some(host) = &job.host {
+        fs::write(job_dir.join("host.json"), host.to_string()).expect("host.json");
+    }
+    fs::write(metrics_dir.join("gpu.jsonl"), job.gpu_jsonl).expect("gpu.jsonl");
+    fs::write(metrics_dir.join("coverage.jsonl"), job.coverage_jsonl).expect("coverage.jsonl");
 }
 
 pub(crate) fn run_cli_with_stdin(cwd: &Path, args: &[&str], stdin: &str) -> Output {

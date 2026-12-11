@@ -5,7 +5,10 @@ use hpc_compose::cli::OutputFormat;
 use hpc_compose::context::{
     BinaryOverrides, ResolveRequest, ResolvedContext, resolve_with_compose_files,
 };
-use hpc_compose::job::{SchedulerOptions, build_ps_snapshot, build_status_snapshot};
+use hpc_compose::job::{
+    SchedulerOptions, build_status_snapshot, build_status_snapshot_from_record,
+    load_submission_record_from_archive_root, ps_snapshot_from_status,
+};
 use hpc_compose::preflight::Options as PreflightOptions;
 
 use super::{load_discovered_cluster_profile, resolve_tracked_record};
@@ -17,6 +20,7 @@ use crate::output::runtime::{DebugLogTail, DebugReport, DebugSummary};
 pub(crate) fn debug(
     context: ResolvedContext,
     job_id: Option<String>,
+    archive_root: Option<PathBuf>,
     service: Option<String>,
     lines: usize,
     run_preflight_again: bool,
@@ -27,12 +31,23 @@ pub(crate) fn debug(
     let mut notes = Vec::new();
     let mut preflight_json = None;
     let mut preflight_failed = false;
+    let archive_mode = archive_root.is_some();
 
-    let record = match resolve_tracked_record(&context, job_id.as_deref()) {
-        Ok(record) => record,
-        Err(err) => {
-            notes.push(format!("{err:#}"));
-            None
+    let record = if let Some(archive_root) = archive_root.as_deref() {
+        match load_submission_record_from_archive_root(archive_root, job_id.as_deref()) {
+            Ok(record) => Some(record),
+            Err(err) => {
+                notes.push(format!("{err:#}"));
+                None
+            }
+        }
+    } else {
+        match resolve_tracked_record(&context, job_id.as_deref()) {
+            Ok(record) => record,
+            Err(err) => {
+                notes.push(format!("{err:#}"));
+                None
+            }
         }
     };
     let preflight_context = if run_preflight_again {
@@ -122,16 +137,23 @@ pub(crate) fn debug(
         squeue_bin: context.binaries.squeue.value.clone(),
         sacct_bin: context.binaries.sacct.value.clone(),
     };
-    let status_snapshot = build_status_snapshot(
-        &debug_compose_file,
-        Some(&record.job_id),
-        &scheduler_options,
-    )?;
-    let ps_snapshot = build_ps_snapshot(
-        &debug_compose_file,
-        Some(&record.job_id),
-        &scheduler_options,
-    )?;
+    let status_snapshot = if archive_mode {
+        build_status_snapshot_from_record(
+            record.clone(),
+            &scheduler_options,
+            false,
+            None,
+            true,
+            true,
+        )?
+    } else {
+        build_status_snapshot(
+            &debug_compose_file,
+            Some(&record.job_id),
+            &scheduler_options,
+        )?
+    };
+    let ps_snapshot = ps_snapshot_from_status(&status_snapshot);
     let batch_log = DebugLogTail {
         service_name: None,
         path: status_snapshot.batch_log.path.clone(),

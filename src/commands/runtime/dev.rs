@@ -657,6 +657,12 @@ fn finish_dev_tui(
                     record.job_id
                 ));
             }
+            if let Some(sig) = err
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<watch_ui::WatchTerminatedBySignal>())
+            {
+                watch_ui::exit_for_terminal_signal(sig.signum);
+            }
             return Err(err);
         }
     };

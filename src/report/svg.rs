@@ -1,0 +1,3442 @@
+//! Shared deterministic Rust SVG figure writer powering both CLI `--svg`
+//! figure export and the offline HTML report's `"Export Paper Figure (SVG)"`
+//! and `@media print` output (single code path for paper figures and artifact).
+
+use std::fmt::Write as _;
+
+use crate::design_tokens::{DesignTokens, ThemePalette, design_tokens};
+use crate::insight::run_telemetry::{AlignedTick, CoverageWindow};
+use crate::job::{AllocationEvidence, format_uptime_pct_floor};
+
+use super::comparison::{ComparisonReportModel, MetricAggregate, RunInclusionStatus, fixed};
+use super::series::{
+    ReportPhaseBand, ReportServiceLane, SingleRunReportModel, TotalsEvidence,
+    format_duration_short, format_energy_wh,
+};
+
+const SVG_WIDTH: f64 = 720.0;
+const PAD_LEFT: f64 = 62.0;
+const PAD_RIGHT: f64 = 24.0;
+const PLOT_W: f64 = SVG_WIDTH - PAD_LEFT - PAD_RIGHT;
+
+/// Computes clean round-number axis ticks using `{1, 2, 2.5, 5} * 10^n` steps.
+pub(crate) fn nice_ticks(max_val: f64, target_steps: usize) -> (f64, Vec<f64>) {
+    let steps = target_steps.max(2) as f64;
+    let raw_max = if max_val.is_finite() && max_val > 0.0 {
+        max_val
+    } else {
+        1.0
+    };
+    let rough = raw_max / steps;
+    let exp = rough.log10().floor();
+    let mag = 10.0_f64.powf(exp);
+    let norm = rough / mag;
+    let step = if norm <= 1.0 {
+        1.0 * mag
+    } else if norm <= 2.0 {
+        2.0 * mag
+    } else if norm <= 2.5 {
+        2.5 * mag
+    } else if norm <= 5.0 {
+        5.0 * mag
+    } else {
+        10.0 * mag
+    };
+    let ceil = (raw_max / step).ceil().max(1.0) * step;
+    let mut ticks = Vec::new();
+    let mut v = 0.0;
+    while v <= ceil + step * 1e-6 && ticks.len() < 12 {
+        ticks.push(if v.abs() < 1e-9 { 0.0 } else { v });
+        v += step;
+    }
+    (ceil, ticks)
+}
+
+/// Horizontal mapping of a single-run figure's time axis: where the plot
+/// starts (after the label column), how wide it is, and the seconds it spans.
+#[derive(Debug, Clone, Copy)]
+struct TimeScale {
+    left: f64,
+    width: f64,
+    span_s: f64,
+}
+
+impl TimeScale {
+    /// A plot from `left` to the right padding of the figure.
+    fn from_left(left: f64, span_s: f64) -> Self {
+        Self {
+            left,
+            width: SVG_WIDTH - PAD_RIGHT - left,
+            span_s,
+        }
+    }
+
+    fn x(self, rel_s: f64) -> f64 {
+        self.left + self.width * (rel_s / self.span_s).clamp(0.0, 1.0)
+    }
+
+    fn right(self) -> f64 {
+        self.left + self.width
+    }
+}
+
+/// Advance of one character of the 11 px monospace label font.
+const MONO_CHAR_W: f64 = 6.6;
+/// Widest service name the label column grows to; a longer name keeps its
+/// start and its end around an ellipsis.
+const SERVICE_LABEL_MAX_W: f64 = 110.0;
+/// Space between a label and the plot, plus the left margin of the figure.
+const LABEL_GUTTER: f64 = 14.0;
+/// Vertical distance between two panels (holds the title of the lower one).
+const PANEL_GAP: f64 = 30.0;
+
+/// Longest service label, in characters, that fits [`SERVICE_LABEL_MAX_W`].
+fn service_label_max_chars() -> usize {
+    (SERVICE_LABEL_MAX_W / MONO_CHAR_W).floor() as usize
+}
+
+/// Left edge of the plot: the label column holds the longest service name up
+/// to [`SERVICE_LABEL_MAX_W`], and never less than the y-axis labels need.
+fn plot_left(model: &SingleRunReportModel, show_lanes: bool) -> f64 {
+    if !show_lanes {
+        return PAD_LEFT;
+    }
+    let longest = model
+        .service_lanes
+        .iter()
+        .map(|lane| lane.service.chars().count())
+        .max()
+        .unwrap_or(0);
+    let label_w = (longest as f64 * MONO_CHAR_W).min(SERVICE_LABEL_MAX_W);
+    (label_w + LABEL_GUTTER).max(PAD_LEFT)
+}
+
+/// Shortens `s` to `max_chars` by replacing its middle with an ellipsis, so
+/// the start and the end that tell two names apart both stay readable.
+fn middle_ellipsis(s: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if max_chars < 3 || chars.len() <= max_chars {
+        return s.to_string();
+    }
+    let keep = max_chars - 1;
+    let head = keep.div_ceil(2);
+    let tail = keep - head;
+    let mut out: String = chars[..head].iter().collect();
+    out.push('…');
+    out.extend(&chars[chars.len() - tail..]);
+    out
+}
+
+/// The longest of a phase's labels that fits `max_chars`: name with duration
+/// and energy, name with duration, or the name alone (cut if even that is
+/// too long).
+fn phase_label(band: &ReportPhaseBand, max_chars: usize) -> String {
+    let name = if band.overrun {
+        format!("▲ {}", band.name)
+    } else {
+        band.name.clone()
+    };
+    let duration = format_duration_short(band.duration_seconds);
+    let with_duration = format!("{name} · {duration}");
+    let with_energy = band
+        .gpu_energy_wh
+        .map(|wh| format!("{with_duration} · {}", format_energy_wh(wh)));
+    with_energy
+        .into_iter()
+        .chain([with_duration])
+        .find(|label| label.chars().count() <= max_chars)
+        .unwrap_or_else(|| truncate_label(&name, max_chars))
+}
+
+/// How the figure words one allocation-wide total of an evidence class.
+fn evidence_phrase(class: AllocationEvidence) -> &'static str {
+    match class {
+        AllocationEvidence::Complete => "complete",
+        AllocationEvidence::LowerBound => "lower bound",
+        AllocationEvidence::PartialNodeScope => "not stated (allocation only partly observed)",
+    }
+}
+
+/// States the evidence class of the two allocation-wide totals of a run.
+fn evidence_caption(evidence: TotalsEvidence) -> String {
+    if evidence.gpu_energy != evidence.idle_gpu {
+        return format!(
+            "GPU energy: {} · idle GPU time: {}",
+            evidence_phrase(evidence.gpu_energy),
+            evidence_phrase(evidence.idle_gpu)
+        );
+    }
+    match evidence.gpu_energy {
+        AllocationEvidence::Complete => "GPU energy and idle GPU time: complete totals",
+        AllocationEvidence::LowerBound => "GPU energy and idle GPU time: lower bounds",
+        AllocationEvidence::PartialNodeScope => {
+            "GPU energy and idle GPU time: not stated (allocation only partly observed)"
+        }
+    }
+    .to_string()
+}
+
+/// Caption of the single-run figure: when the run happened and how far its
+/// totals are supported, then what the sampler could and could not resolve.
+fn figure_caption(model: &SingleRunReportModel, max_chars: usize) -> Vec<String> {
+    let has_totals = model
+        .stats_output
+        .inner
+        .summary
+        .as_ref()
+        .is_some_and(|summary| {
+            summary.gpu_energy_wh.is_some() || summary.idle_gpu_seconds.is_some()
+        });
+    let first = if has_totals {
+        format!(
+            "{} · {}",
+            model.run_time_label,
+            evidence_caption(model.totals_evidence)
+        )
+    } else {
+        model.run_time_label.clone()
+    };
+    std::iter::once(first)
+        .chain(sampling_caption(model))
+        .flat_map(|text| wrap_words(&text, max_chars, 2))
+        .collect()
+}
+
+/// Renders a deterministic, standalone, publication-grade vector SVG figure
+/// for a single run: phases and service lanes above GPU %, VRAM, power and
+/// CPU panels on one time axis, with a GPU-state track that marks where
+/// telemetry was missing or partial.
+#[must_use]
+pub(crate) fn render_single_run_svg(model: &SingleRunReportModel, cli_command: &str) -> String {
+    let tokens = design_tokens();
+    let pal = &tokens.palettes.light;
+    let span_s = (model.t_end_unix.saturating_sub(model.t0_unix) as f64).max(1.0);
+    let show_lanes = model.service_lanes.len() >= 2;
+    let scale = TimeScale::from_left(plot_left(model, show_lanes), span_s);
+    let left = scale.left;
+    let text_max_chars = (scale.width / PLOT_W * SUBTITLE_MAX_CHARS as f64).floor() as usize;
+
+    let summary = model.stats_output.inner.summary.as_ref();
+    let unobserved_s = summary.map_or(0.0, |s| s.uncovered_seconds);
+    let null = tokens.typography.null_placeholder.as_str();
+    let cov_pct = summary
+        .and_then(|s| s.coverage_ratio)
+        .map(|r| format!("{:.1}%", format_uptime_pct_floor(r * 100.0, unobserved_s)))
+        .unwrap_or_else(|| null.to_string());
+    let evidence = model.totals_evidence;
+    let totals_complete = evidence.gpu_energy == AllocationEvidence::Complete
+        && evidence.idle_gpu == AllocationEvidence::Complete;
+    let energy_text = match (summary.and_then(|s| s.gpu_energy_wh), evidence.gpu_energy) {
+        (None, _) => null.to_string(),
+        (Some(_), AllocationEvidence::PartialNodeScope) => {
+            evidence_phrase(AllocationEvidence::PartialNodeScope).to_string()
+        }
+        (Some(wh), AllocationEvidence::LowerBound) => format!(
+            "{}{}",
+            tokens.telemetry_glyphs.lower_bound_prefix.unicode,
+            format_energy_opt(Some(wh))
+        ),
+        (Some(wh), AllocationEvidence::Complete) => format_energy_opt(Some(wh)),
+    };
+    let state_raw = model.stats_output.inner.scheduler.state.as_str();
+    let state_known = !state_raw.is_empty() && !state_raw.eq_ignore_ascii_case("unknown");
+
+    let has_secondary_track = model.phase_bands.iter().any(|b| b.track != "main");
+    let subtitle_lines = wrap_words(&model.verdict_sentence, text_max_chars, 2);
+    let header_h = 13.0 * subtitle_lines.len().saturating_sub(1) as f64;
+    let phase_y = 54.0 + header_h;
+    let phase_h = if model.phase_bands.is_empty() {
+        0.0
+    } else if has_secondary_track {
+        32.0
+    } else {
+        22.0
+    };
+    let lanes_y = phase_y + if phase_h > 0.0 { phase_h + 12.0 } else { 4.0 };
+    let lanes_h = LANE_PITCH * model.service_lanes.len() as f64;
+    let gpu_y = if show_lanes {
+        lanes_y + lanes_h + 22.0
+    } else if phase_h > 0.0 {
+        phase_y + phase_h + 16.0
+    } else {
+        64.0 + header_h
+    };
+    let gpu_h = 100.0;
+    let has_vram = model.ticks.iter().any(|t| t.vram_used_mib.is_some());
+    let vram_y = gpu_y + gpu_h + PANEL_GAP;
+    let vram_h = 58.0;
+    let pwr_y = if has_vram {
+        vram_y + vram_h + PANEL_GAP
+    } else {
+        vram_y
+    };
+    let pwr_h = 76.0;
+    let cpu_y = pwr_y + pwr_h + PANEL_GAP;
+    let cpu_h = 58.0;
+    let track_y = cpu_y + cpu_h + 16.0;
+    let track_h = 8.0;
+    let axis_y = track_y + track_h + 16.0;
+    let legend_y = axis_y + 34.0;
+    let has_gpu_samples = model.ticks.iter().any(|t| {
+        t.gpu_util_mean_pct.is_some() || t.gpu_power_total_w.is_some() || t.vram_used_mib.is_some()
+    });
+    let has_gpu_coverage = model
+        .coverage_windows
+        .iter()
+        .any(|w| w.collector == "gpu" && w.observed_fraction > 0.0);
+    let cpu_only = !has_gpu_samples && !has_gpu_coverage;
+    // Min..max spread across GPUs behind the mean line; a single GPU (or GPUs
+    // in lockstep) has no spread, so it keeps the gradient area instead.
+    let has_spread = model.ticks.iter().any(|t| {
+        matches!((t.gpu_util_min_pct, t.gpu_util_max_pct), (Some(lo), Some(hi)) if hi - lo > 0.5)
+    });
+    let legend = single_run_legend(
+        pal,
+        has_spread,
+        !model.partial_telemetry.is_empty() || !model.cpu_telemetry_gaps.partial.is_empty(),
+        cpu_only,
+    );
+    let legend_rows = legend_row_count(&legend, scale.width);
+    let caption_y = legend_y + 22.0 + LEGEND_ROW_PITCH * (legend_rows - 1) as f64;
+    let caption_lines = figure_caption(model, text_max_chars);
+    let svg_height = caption_y + 13.0 * caption_lines.len() as f64;
+
+    let mut svg = String::with_capacity(24_576);
+    write_svg_open(
+        &mut svg,
+        tokens,
+        svg_height,
+        &format!("hpc-compose run {} telemetry & phase figure", model.job_id),
+        &format!(
+            "{}: telemetry uptime {cov_pct}, GPU energy {energy_text}",
+            figure_title(model)
+        ),
+        &[model.job_id.as_str()],
+        &model.dataset_sha256,
+        cli_command,
+    );
+    // The sparse hatch of partially observed stretches and the VRAM gradient
+    // belong to this figure alone.
+    let vram_color = tokens
+        .comparison_series
+        .first()
+        .map_or(pal.neutrals.text_primary.as_str(), |s| s.light.as_str());
+    let partial_pitch = tokens.hatch.pitch_pt * 1.75;
+    let _ = writeln!(
+        svg,
+        r#"  <defs>
+    <pattern id="hpc-hatch-partial" width="{partial_pitch:.1}" height="{partial_pitch:.1}" patternTransform="rotate({ang})" patternUnits="userSpaceOnUse">
+      <rect width="{partial_pitch:.1}" height="{partial_pitch:.1}" fill="{card}"/>
+      <line x1="{half:.1}" y1="0" x2="{half:.1}" y2="{partial_pitch:.1}" stroke="{hfg}" stroke-width="{hsw:.1}"/>
+    </pattern>
+    <linearGradient id="hpc-grad-vram" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="{vram_color}" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="{vram_color}" stop-opacity="0.01"/>
+    </linearGradient>
+  </defs>"#,
+        half = partial_pitch * 0.5,
+        ang = tokens.hatch.angle_deg,
+        card = pal.neutrals.surface_card,
+        hfg = pal.telemetry.not_observed_hatch,
+        hsw = tokens.hatch.stroke_width_pt * 2.0,
+    );
+
+    // Line 1: bold title and the scheduler state as a pill. A long run name
+    // loses its middle; the job id is never shortened.
+    let (p_bg, p_fg) = if model.stats_output.inner.scheduler.failed {
+        (
+            pal.attention.action_required.banner_tint.as_str(),
+            pal.attention.action_required.label.as_str(),
+        )
+    } else if totals_complete {
+        (
+            pal.attention.healthy.banner_tint.as_str(),
+            pal.attention.healthy.label.as_str(),
+        )
+    } else {
+        (
+            pal.attention.degraded.banner_tint.as_str(),
+            pal.attention.degraded.label.as_str(),
+        )
+    };
+    let pill_w = if state_known {
+        (state_raw.chars().count() as f64 * 6.8 + 14.0).max(46.0)
+    } else {
+        0.0
+    };
+    let title_max_chars = ((scale.width - pill_w - 10.0) / TITLE_CHAR_W).floor() as usize;
+    let title_str = fitted_figure_title(model, title_max_chars);
+    let _ = writeln!(
+        svg,
+        r#"  <text x="{left:.1}" y="22" class="title">{title}</text>"#,
+        title = xml_escape(&title_str),
+    );
+    if state_known {
+        let pill_x = left + (title_str.chars().count() as f64) * TITLE_CHAR_W + 10.0;
+        let _ = writeln!(
+            svg,
+            r#"  <rect x="{pill_x:.1}" y="9" width="{pill_w:.1}" height="17" rx="8.5" fill="{p_bg}"/>"#,
+        );
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{tx:.1}" y="21" text-anchor="middle" class="pill" fill="{p_fg}">{st}</text>"#,
+            tx = pill_x + pill_w * 0.5,
+            st = xml_escape(state_raw),
+        );
+    }
+
+    // Line 2 (and 3): the one-sentence verdict, wrapped at word boundaries.
+    for (idx, line) in subtitle_lines.iter().enumerate() {
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{left:.1}" y="{ty:.1}" class="meta">{line}</text>"#,
+            ty = 40.0 + 13.0 * idx as f64,
+            line = xml_escape(line),
+        );
+    }
+
+    // Continuous neutral phase zebra bands & subtle vertical boundaries across all panels.
+    let zebra_top = if phase_h > 0.0 { phase_y } else { gpu_y };
+    let zebra_h = (track_y - 4.0) - zebra_top;
+    let main_bands: Vec<_> = model
+        .phase_bands
+        .iter()
+        .filter(|b| b.track == "main")
+        .collect();
+    for (idx, band) in main_bands.iter().enumerate() {
+        let x0 = scale.x(band.start_rel_s);
+        let x1 = scale.x(band.end_rel_s).max(x0 + 1.0);
+        if idx % 2 == 1 {
+            let _ = writeln!(
+                svg,
+                r#"  <rect x="{x0:.1}" y="{zebra_top:.1}" width="{w:.1}" height="{zebra_h:.1}" fill="{ink}" fill-opacity="0.028"/>"#,
+                w = x1 - x0,
+                ink = pal.neutrals.text_primary,
+            );
+        }
+        if idx > 0 {
+            let _ = writeln!(
+                svg,
+                r#"  <line x1="{x0:.1}" y1="{zebra_top:.1}" x2="{x0:.1}" y2="{yb:.1}" stroke="{ink}" stroke-opacity="0.12" stroke-width="0.8" stroke-dasharray="2,2"/>"#,
+                yb = zebra_top + zebra_h,
+                ink = pal.neutrals.text_primary,
+            );
+        }
+    }
+
+    // Panel 1: Neutral Phase Lane (position means phase; colour reserved for status/overrun).
+    if phase_h > 0.0 {
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{lx:.1}" y="{ly:.1}" text-anchor="end" class="axis">Phases</text>"#,
+            lx = left - 8.0,
+            ly = phase_y + 13.0,
+        );
+        for band in &model.phase_bands {
+            let x0 = scale.x(band.start_rel_s);
+            let x1 = scale.x(band.end_rel_s).max(x0 + 1.5);
+            let w = (x1 - x0).max(1.5);
+            if band.track == "main" {
+                if band.overrun {
+                    let _ = writeln!(
+                        svg,
+                        r#"  <rect x="{x0:.1}" y="{uy:.1}" width="{w:.1}" height="2.2" rx="1" fill="{c}"/>"#,
+                        uy = phase_y + 17.5,
+                        c = pal.attention.degraded.fill,
+                    );
+                }
+                if w >= 34.0 {
+                    let max_chars = ((w - 8.0) / MONO_CHAR_W).max(1.0) as usize;
+                    let lbl_color = if band.overrun {
+                        pal.attention.degraded.label.as_str()
+                    } else {
+                        pal.neutrals.text_primary.as_str()
+                    };
+                    let _ = writeln!(
+                        svg,
+                        r#"  <text x="{tx:.1}" y="{ty:.1}" class="phase-lbl" fill="{lbl_color}">{lbl}</text>"#,
+                        tx = x0 + 4.0,
+                        ty = phase_y + 13.0,
+                        lbl = xml_escape(&phase_label(band, max_chars)),
+                    );
+                }
+            } else {
+                let sy = phase_y + 22.0;
+                let _ = writeln!(
+                    svg,
+                    r#"  <rect x="{x0:.1}" y="{sy:.1}" width="{w:.1}" height="6" rx="2" fill="{c}" fill-opacity="0.28" stroke="{c}" stroke-width="0.6"/>"#,
+                    c = pal.freshness.auth_required.glyph_fill,
+                );
+            }
+        }
+    }
+
+    if show_lanes {
+        draw_service_lanes(&mut svg, pal, model, scale, lanes_y);
+    }
+
+    let outage_spans = merge_outage_spans(&model.coverage_windows);
+    let partial_spans: Vec<(f64, f64)> = model
+        .partial_telemetry
+        .iter()
+        .map(|span| (span.start_rel_s, span.end_rel_s))
+        .collect();
+
+    // Panel 2: GPU Compute Utilization (%) — open horizontal grid, gapped gradient fill.
+    draw_open_panel_grid(
+        &mut svg,
+        pal,
+        left,
+        gpu_y,
+        gpu_h,
+        "GPU %",
+        &[0.0, 50.0, 100.0],
+        100.0,
+        "%",
+    );
+    // Subtle undeclared idle wash + crisp top callout bar (no heavy 4-sided box).
+    let idle_spans = collect_undeclared_idle_spans(model);
+    for &(s0, s1) in &idle_spans {
+        let x0 = scale.x(s0);
+        let x1 = scale.x(s1);
+        if x1 > x0 {
+            let rw = x1 - x0;
+            let _ = writeln!(
+                svg,
+                r#"  <rect x="{x0:.1}" y="{gpu_y:.1}" width="{rw:.1}" height="{gpu_h:.1}" fill="{fill}" fill-opacity="0.13"/>"#,
+                fill = pal.telemetry.undeclared_idle,
+            );
+            let _ = writeln!(
+                svg,
+                r#"  <rect x="{x0:.1}" y="{gpu_y:.1}" width="{rw:.1}" height="2.2" fill="{fill}"/>"#,
+                fill = pal.telemetry.undeclared_idle,
+            );
+        }
+    }
+    draw_outage_hatches(&mut svg, pal, &outage_spans, scale, gpu_y, gpu_h, true);
+    draw_partial_hatches(&mut svg, pal, &partial_spans, scale, gpu_y, gpu_h);
+    if has_spread {
+        let band = build_band_path(&model.ticks, scale, gpu_y, gpu_h, 100.0);
+        if !band.is_empty() {
+            let _ = writeln!(
+                svg,
+                r#"  <path d="{band}" fill="{c}" fill-opacity="0.16" stroke="none"/>"#,
+                c = pal.telemetry.useful_compute,
+            );
+        }
+    } else {
+        let gpu_area = build_gapped_area_path(
+            &model.ticks,
+            |t| t.gpu_util_mean_pct,
+            scale,
+            gpu_y,
+            gpu_h,
+            100.0,
+        );
+        if !gpu_area.is_empty() {
+            let _ = writeln!(
+                svg,
+                r#"  <path d="{gpu_area}" fill="url(#hpc-grad-gpu)" stroke="none"/>"#,
+            );
+        }
+    }
+    draw_series_line(
+        &mut svg,
+        &model.ticks,
+        |t| t.gpu_util_mean_pct,
+        scale,
+        gpu_y,
+        gpu_h,
+        100.0,
+        &pal.telemetry.useful_compute,
+        "1.8",
+    );
+
+    // Panel 3: GPU memory in use across the fleet (GiB) against its capacity.
+    if has_vram {
+        let vram_gib = |t: &AlignedTick| t.vram_used_mib.map(|mib| mib / 1024.0);
+        let capacity_gib = model.percentiles.vram_total_gib.filter(|gib| *gib > 0.0);
+        let max_used = model
+            .ticks
+            .iter()
+            .filter_map(vram_gib)
+            .fold(1.0_f64, f64::max);
+        let (vram_ceil, vram_ticks) = nice_ticks(max_used.max(capacity_gib.unwrap_or(0.0)), 3);
+        draw_open_panel_grid(
+            &mut svg,
+            pal,
+            left,
+            vram_y,
+            vram_h,
+            "VRAM GiB",
+            &vram_ticks,
+            vram_ceil,
+            "G",
+        );
+        draw_outage_hatches(&mut svg, pal, &outage_spans, scale, vram_y, vram_h, false);
+        draw_partial_hatches(&mut svg, pal, &partial_spans, scale, vram_y, vram_h);
+        let vram_area =
+            build_gapped_area_path(&model.ticks, vram_gib, scale, vram_y, vram_h, vram_ceil);
+        if !vram_area.is_empty() {
+            let _ = writeln!(
+                svg,
+                r#"  <path d="{vram_area}" fill="url(#hpc-grad-vram)" stroke="none"/>"#,
+            );
+        }
+        if let Some(capacity) = capacity_gib {
+            let cy = vram_y + vram_h * (1.0 - (capacity / vram_ceil).clamp(0.0, 1.0));
+            let _ = writeln!(
+                svg,
+                r#"  <line x1="{left:.1}" y1="{cy:.1}" x2="{x2:.1}" y2="{cy:.1}" stroke="{c}" stroke-width="0.8" stroke-dasharray="4,3"/>"#,
+                x2 = scale.right(),
+                c = pal.neutrals.text_secondary,
+            );
+            // Named on the title row: inside the panel the label would sit
+            // on the top grid line or on the series.
+            let _ = writeln!(
+                svg,
+                r#"  <text x="{tx:.1}" y="{ty:.1}" text-anchor="end" class="axis-sub">dashed: capacity {capacity:.0} GiB</text>"#,
+                tx = scale.right(),
+                ty = vram_y - 6.0,
+            );
+        }
+        draw_series_line(
+            &mut svg,
+            &model.ticks,
+            vram_gib,
+            scale,
+            vram_y,
+            vram_h,
+            vram_ceil,
+            vram_color,
+            "1.8",
+        );
+    }
+
+    // Panel 4: Separate GPU Power (W) panel (NEVER dual y-axis; preserves "Power W" title).
+    let max_power = model
+        .ticks
+        .iter()
+        .filter_map(|t| t.gpu_power_total_w)
+        .fold(10.0_f64, f64::max);
+    let (pwr_ceil, pwr_ticks) = nice_ticks(max_power * 1.12, 3);
+    draw_open_panel_grid(
+        &mut svg, pal, left, pwr_y, pwr_h, "Power W", &pwr_ticks, pwr_ceil, "W",
+    );
+    draw_outage_hatches(&mut svg, pal, &outage_spans, scale, pwr_y, pwr_h, false);
+    draw_partial_hatches(&mut svg, pal, &partial_spans, scale, pwr_y, pwr_h);
+    let pwr_area = build_gapped_area_path(
+        &model.ticks,
+        |t| t.gpu_power_total_w,
+        scale,
+        pwr_y,
+        pwr_h,
+        pwr_ceil,
+    );
+    if !pwr_area.is_empty() {
+        let _ = writeln!(
+            svg,
+            r#"  <path d="{pwr_area}" fill="url(#hpc-grad-pwr)" stroke="none"/>"#,
+        );
+    }
+    draw_series_line(
+        &mut svg,
+        &model.ticks,
+        |t| t.gpu_power_total_w,
+        scale,
+        pwr_y,
+        pwr_h,
+        pwr_ceil,
+        &pal.telemetry.power_energy,
+        "1.8",
+    );
+
+    // Panel 5: CPU Utilization (%) — solid neutral stroke (dashes reserved for boundaries).
+    draw_open_panel_grid(
+        &mut svg,
+        pal,
+        left,
+        cpu_y,
+        cpu_h,
+        "CPU %",
+        &[0.0, 50.0, 100.0],
+        100.0,
+        "%",
+    );
+    // The CPU panel is hatched by the CPU collector's own gaps, never by a
+    // gap of the GPU collector alone. A CPU gap the GPU panel already labels
+    // (one column of hatches through the figure) carries no second label.
+    let overlaps = |span: &(f64, f64), others: &[(f64, f64)]| {
+        others
+            .iter()
+            .any(|other| other.0 < span.1 && other.1 > span.0)
+    };
+    let cpu_outage_spans: Vec<(f64, f64)> = model
+        .cpu_telemetry_gaps
+        .outages
+        .iter()
+        .map(|span| (span.start_rel_s, span.end_rel_s))
+        .collect();
+    let cpu_shared_outages: Vec<(f64, f64)> = cpu_outage_spans
+        .iter()
+        .copied()
+        .filter(|span| overlaps(span, &outage_spans))
+        .collect();
+    let cpu_own_outages: Vec<(f64, f64)> = cpu_outage_spans
+        .iter()
+        .copied()
+        .filter(|span| !overlaps(span, &outage_spans))
+        .collect();
+    let cpu_partial_spans: Vec<(f64, f64)> = model
+        .cpu_telemetry_gaps
+        .partial
+        .iter()
+        .map(|span| (span.start_rel_s, span.end_rel_s))
+        .collect();
+    draw_outage_hatches(
+        &mut svg,
+        pal,
+        &cpu_shared_outages,
+        scale,
+        cpu_y,
+        cpu_h,
+        false,
+    );
+    draw_outage_hatches(&mut svg, pal, &cpu_own_outages, scale, cpu_y, cpu_h, true);
+    draw_partial_hatches(&mut svg, pal, &cpu_partial_spans, scale, cpu_y, cpu_h);
+    draw_series_line(
+        &mut svg,
+        &model.ticks,
+        |t| t.cpu_util_mean_pct,
+        scale,
+        cpu_y,
+        cpu_h,
+        100.0,
+        &pal.neutrals.text_secondary,
+        "1.35",
+    );
+
+    // Panel 6: 8px GPU-state track. Observed stretches are useful compute
+    // unless a declared-idle phase or an undeclared idle span covers them;
+    // partially observed and unobserved stretches are stamped last, so
+    // neither ever reads as idle or as useful.
+    let _ = writeln!(
+        svg,
+        r#"  <text x="{lx:.1}" y="{ly:.1}" text-anchor="end" class="axis">State</text>"#,
+        lx = left - 8.0,
+        ly = track_y + 7.5,
+    );
+    // Never paint an empty coverage track green: start with the unobserved
+    // hatch and fill only explicitly observed stretches.
+    let track_base = "url(#hpc-hatch-unobserved)";
+    let track_seg = |svg: &mut String, s0: f64, s1: f64, fill: &str| {
+        let x0 = scale.x(s0);
+        let x1 = scale.x(s1);
+        if x1 > x0 {
+            let _ = writeln!(
+                svg,
+                r#"  <rect x="{x0:.1}" y="{track_y:.1}" width="{rw:.1}" height="{track_h:.1}" fill="{fill}"/>"#,
+                rw = x1 - x0,
+            );
+        }
+    };
+    let _ = writeln!(
+        svg,
+        r#"  <rect x="{left:.1}" y="{track_y:.1}" width="{w:.1}" height="{track_h:.1}" rx="3" fill="{track_base}"/>"#,
+        w = scale.width,
+    );
+    let observed_fill = if cpu_only {
+        pal.neutrals.text_secondary.as_str()
+    } else {
+        pal.telemetry.useful_compute.as_str()
+    };
+    for (s0, s1) in merge_observed_spans(&model.coverage_windows) {
+        track_seg(&mut svg, s0, s1, observed_fill);
+    }
+    if !cpu_only {
+        // Intersect expected-idle phases with actually measured idle GPU spans
+        // so active GPU compute inside a declared-idle phase is not masked.
+        for (s0, s1) in collect_declared_idle_spans(model) {
+            track_seg(&mut svg, s0, s1, &pal.telemetry.declared_idle);
+        }
+        for &(s0, s1) in &idle_spans {
+            track_seg(&mut svg, s0, s1, &pal.telemetry.undeclared_idle);
+        }
+    }
+    for &(s0, s1) in &partial_spans {
+        track_seg(&mut svg, s0, s1, "url(#hpc-hatch-partial)");
+    }
+    for &(s0, s1) in &outage_spans {
+        track_seg(&mut svg, s0, s1, "url(#hpc-hatch-unobserved)");
+    }
+
+    draw_dual_time_axis(&mut svg, scale, axis_y, model.t0_unix);
+    draw_single_run_legend(&mut svg, pal, &legend, scale, legend_y);
+    for (idx, line) in caption_lines.iter().enumerate() {
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{left:.1}" y="{ty:.1}" class="meta">{line}</text>"#,
+            ty = caption_y + 13.0 * idx as f64,
+            line = xml_escape(line),
+        );
+    }
+    svg.push_str("</svg>\n");
+    svg
+}
+
+/// Longest subtitle line, in characters, that fits the 720 pt figure.
+const SUBTITLE_MAX_CHARS: usize = 104;
+/// Vertical pitch of one service swimlane.
+const LANE_PITCH: f64 = 12.0;
+/// Estimated advance of one character of the 14 px title.
+const TITLE_CHAR_W: f64 = 8.4;
+/// Vertical pitch of two legend rows.
+const LEGEND_ROW_PITCH: f64 = 15.0;
+
+/// `<display name> · Job <id>`, or just `Job <id>` when the run has no name.
+fn figure_title(model: &SingleRunReportModel) -> String {
+    let job = format!("Job {}", model.job_id);
+    if model.display_name.is_empty() || model.display_name == job {
+        job
+    } else {
+        format!("{} · {job}", model.display_name)
+    }
+}
+
+/// [`figure_title`] in at most `max_chars`: a long run name loses its middle,
+/// the job id is never shortened.
+fn fitted_figure_title(model: &SingleRunReportModel, max_chars: usize) -> String {
+    let title = figure_title(model);
+    let job = format!("Job {}", model.job_id);
+    if title == job || title.chars().count() <= max_chars {
+        return title;
+    }
+    let name_room = max_chars.saturating_sub(job.chars().count() + 3).max(3);
+    format!(
+        "{} · {job}",
+        middle_ellipsis(&model.display_name, name_room)
+    )
+}
+
+/// Greedy word wrap into at most `max_lines` lines of `max_chars`; the last
+/// line is truncated with an ellipsis when text remains.
+fn wrap_words(text: &str, max_chars: usize, max_lines: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut words = text.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        let candidate_len =
+            current.chars().count() + usize::from(!current.is_empty()) + word.chars().count();
+        if !current.is_empty() && candidate_len > max_chars {
+            if lines.len() + 1 == max_lines {
+                let rest: Vec<&str> = std::iter::once(word).chain(words.by_ref()).collect();
+                current = truncate_label(&format!("{current} {}", rest.join(" ")), max_chars);
+                break;
+            }
+            lines.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(word);
+    }
+    if !current.is_empty() {
+        lines.push(truncate_label(&current, max_chars));
+    }
+    lines
+}
+
+/// Two caption lines stating what the sampler could and could not resolve.
+fn sampling_caption(model: &SingleRunReportModel) -> [String; 2] {
+    let sampling = &model.sampling;
+    let unobserved_s = model
+        .stats_output
+        .inner
+        .summary
+        .as_ref()
+        .map_or(0.0, |s| s.uncovered_seconds);
+    let null = &design_tokens().typography.null_placeholder;
+    let median = if sampling.sample_count >= 2 {
+        format!("median {:.1}s, ", sampling.median_dt_s)
+    } else {
+        String::new()
+    };
+    let floored_uptime = sampling
+        .telemetry_uptime_pct
+        .map(|pct| format_uptime_pct_floor(pct, unobserved_s));
+    let uptime = floored_uptime
+        .map(|pct| format!("{pct:.1}%"))
+        .unwrap_or_else(|| null.clone());
+    let gap_text = if sampling.largest_gap_s > 0.0 {
+        format!(
+            "largest gap {}",
+            crate::time_util::format_duration_human(sampling.largest_gap_s.round() as u64)
+        )
+    } else if unobserved_s > 0.0 {
+        format!(
+            "partial node coverage ({} unobserved)",
+            crate::time_util::format_duration_human(unobserved_s.round() as u64)
+        )
+    } else if floored_uptime.is_some_and(|pct| pct < 100.0) {
+        "partial node coverage".to_string()
+    } else {
+        "no gaps".to_string()
+    };
+    [
+        format!(
+            "Δt {}s ({median}{} samples) · periods < {:.0}s unresolvable · clock times UTC",
+            sampling.nominal_dt_s, sampling.sample_count, sampling.nyquist_period_s
+        ),
+        format!(
+            "Telemetry uptime {uptime} of node-time · {gap_text} · {}",
+            observed_nodes_text(sampling.observed_nodes, model.expected_nodes)
+        ),
+    ]
+}
+
+/// `2/2 nodes observed`, or `3 nodes observed` when more nodes reported than
+/// the spec declared (the expected count is unknown for some archives).
+fn observed_nodes_text(observed: usize, expected: usize) -> String {
+    if expected >= observed.max(1) {
+        format!("{observed}/{expected} nodes observed")
+    } else {
+        format!(
+            "{observed} node{} observed",
+            if observed == 1 { "" } else { "s" }
+        )
+    }
+}
+
+/// Closed min..max band path per contiguous run of ticks with both bounds.
+fn build_band_path(ticks: &[AlignedTick], scale: TimeScale, y: f64, h: f64, y_max: f64) -> String {
+    let to_y = |v: f64| y + h * (1.0 - (v / y_max.max(1e-9)).clamp(0.0, 1.0));
+    let mut d = String::new();
+    let mut seg: Vec<(f64, f64, f64)> = Vec::new();
+    let flush = |out: &mut String, seg: &mut Vec<(f64, f64, f64)>| {
+        if seg.len() >= 2 {
+            for (i, (x, hi, _)) in seg.iter().enumerate() {
+                let cmd = if i == 0 { 'M' } else { 'L' };
+                let _ = write!(out, "{cmd}{x:.1},{hi:.1} ");
+            }
+            for (x, _, lo) in seg.iter().rev() {
+                let _ = write!(out, "L{x:.1},{lo:.1} ");
+            }
+            out.push_str("Z ");
+        }
+        seg.clear();
+    };
+    for t in ticks {
+        match (t.gpu_util_min_pct, t.gpu_util_max_pct) {
+            (Some(lo), Some(hi)) => seg.push((scale.x(t.rel_s), to_y(hi), to_y(lo))),
+            _ => flush(&mut d, &mut seg),
+        }
+    }
+    flush(&mut d, &mut seg);
+    d
+}
+
+/// Compact service swimlanes: pale boot-to-ready segment, solid ready
+/// segment, and a ✗ with the exit code where a service failed. A service
+/// that declares no readiness probe is solid from its start: it runs, it
+/// never "becomes ready".
+fn draw_service_lanes(
+    svg: &mut String,
+    pal: &ThemePalette,
+    model: &SingleRunReportModel,
+    scale: TimeScale,
+    y: f64,
+) {
+    let _ = writeln!(
+        svg,
+        r#"  <text x="{x:.1}" y="{ty:.1}" class="panel-title">Services</text>"#,
+        x = scale.left,
+        ty = y - 4.0,
+    );
+    let any_without_probe = model
+        .service_lanes
+        .iter()
+        .any(ReportServiceLane::runs_without_readiness_probe);
+    let any_failed = model
+        .service_lanes
+        .iter()
+        .any(|lane| lane.status == "failed");
+    let mut key = String::from("light: starting · dark: ready");
+    if any_without_probe {
+        key.push_str(", or running (no readiness probe)");
+    }
+    if any_failed {
+        key.push_str(" · ✗ failed");
+    }
+    let _ = writeln!(
+        svg,
+        r#"  <text x="{tx:.1}" y="{ty:.1}" text-anchor="end" class="axis-sub">{key}</text>"#,
+        tx = scale.right(),
+        ty = y - 4.0,
+        key = xml_escape(&key),
+    );
+    for (idx, lane) in model.service_lanes.iter().enumerate() {
+        let ly = y + 4.0 + LANE_PITCH * idx as f64;
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{lx:.1}" y="{ty:.1}" text-anchor="end" class="axis">{name}</text>"#,
+            lx = scale.left - 8.0,
+            ty = ly + 7.0,
+            name = xml_escape(&middle_ellipsis(&lane.service, service_label_max_chars())),
+        );
+        let x0 = scale.x(lane.start_rel_s);
+        let x_end = scale.x(lane.end_rel_s).max(x0 + 1.0);
+        let x_ready = if lane.runs_without_readiness_probe() {
+            x0
+        } else {
+            lane.ready_rel_s
+                .map(|r| scale.x(r).clamp(x0, x_end))
+                .unwrap_or(x_end)
+        };
+        if x_ready > x0 {
+            let _ = writeln!(
+                svg,
+                r#"  <rect x="{x0:.1}" y="{ly:.1}" width="{w:.1}" height="8" fill="{c}" stroke="{bd}" stroke-width="0.5"/>"#,
+                w = x_ready - x0,
+                c = pal.neutrals.border_hairline,
+                bd = pal.neutrals.border_control,
+            );
+        }
+        let failed = lane.status == "failed";
+        if x_end > x_ready {
+            let fill = if failed {
+                pal.neutrals.text_secondary.as_str()
+            } else {
+                pal.telemetry.useful_compute.as_str()
+            };
+            let _ = writeln!(
+                svg,
+                r#"  <rect x="{x_ready:.1}" y="{ly:.1}" width="{w:.1}" height="8" fill="{fill}"/>"#,
+                w = x_end - x_ready,
+            );
+        }
+        let mut note = String::new();
+        if failed {
+            note.push('✗');
+            if let Some(code) = lane.exit_code {
+                let _ = write!(note, " exit {code}");
+            }
+        }
+        if lane.restart_count > 0 {
+            let _ = write!(
+                note,
+                "{}↻{}",
+                if note.is_empty() { "" } else { " " },
+                lane.restart_count
+            );
+        }
+        if !note.is_empty() {
+            let right_room = scale.right() - x_end;
+            let (tx, anchor) = if right_room >= 60.0 {
+                (x_end + 4.0, "start")
+            } else {
+                (x_end - 4.0, "end")
+            };
+            let color = if failed {
+                pal.attention.action_required.label.as_str()
+            } else {
+                pal.neutrals.text_secondary.as_str()
+            };
+            let _ = writeln!(
+                svg,
+                r#"  <text x="{tx:.1}" y="{ty:.1}" text-anchor="{anchor}" class="callout" fill="{color}">{note}</text>"#,
+                ty = ly + 7.5,
+                note = xml_escape(&note),
+            );
+        }
+    }
+}
+
+/// Seconds between time-axis ticks: the first "clock-friendly" step giving at
+/// most `target` intervals.
+fn nice_time_step(span_s: f64, target: usize) -> f64 {
+    const STEPS: [f64; 20] = [
+        1.0, 2.0, 5.0, 10.0, 15.0, 20.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1200.0, 1800.0,
+        3600.0, 7200.0, 10800.0, 21600.0, 43200.0, 86400.0,
+    ];
+    let rough = span_s.max(1.0) / target.max(1) as f64;
+    STEPS
+        .iter()
+        .copied()
+        .find(|step| *step >= rough)
+        .unwrap_or_else(|| (rough / 86400.0).ceil() * 86400.0)
+}
+
+/// `+MM:SS` (or `+H:MM:SS` for spans of an hour or more).
+fn format_rel_clock(seconds: f64, span_s: f64) -> String {
+    let total = seconds.max(0.0).round() as u64;
+    if span_s >= 3600.0 {
+        format!(
+            "+{}:{:02}:{:02}",
+            total / 3600,
+            (total % 3600) / 60,
+            total % 60
+        )
+    } else {
+        format!("+{:02}:{:02}", total / 60, total % 60)
+    }
+}
+
+/// `HH:MM:SS` UTC wall-clock time of a Unix timestamp.
+fn format_utc_clock(unix: u64) -> String {
+    let day = unix % 86_400;
+    format!("{:02}:{:02}:{:02}", day / 3600, (day % 3600) / 60, day % 60)
+}
+
+/// Two-line time axis: elapsed `+MM:SS` above the UTC clock time.
+fn draw_dual_time_axis(svg: &mut String, scale: TimeScale, y: f64, t0_unix: u64) {
+    let step = nice_time_step(scale.span_s, 6);
+    let mut t = 0.0;
+    while t <= scale.span_s + 1e-6 {
+        let x = scale.x(t);
+        let anchor = if x > scale.right() - 24.0 {
+            "end"
+        } else {
+            "middle"
+        };
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{x:.1}" y="{y:.1}" text-anchor="{anchor}" class="axis">{rel}</text>"#,
+            rel = format_rel_clock(t, scale.span_s),
+        );
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{x:.1}" y="{y2:.1}" text-anchor="{anchor}" class="axis-sub">{clock}</text>"#,
+            y2 = y + 12.0,
+            clock = format_utc_clock(t0_unix + t as u64),
+        );
+        t += step;
+    }
+}
+
+/// Renders a deterministic, standalone, publication-grade vector SVG figure
+/// for a multi-run comparison (`diff --svg` and multi-run HTML report): the
+/// verdict as subtitle, a phase-aligned GPU % overlay colored by factor level
+/// (thin run traces, thick level means), and three small panels (wall time,
+/// GPU energy, GPU utilization) that show every run, the level mean, and a
+/// 95 % CI from three runs per level or the observed range below that.
+#[must_use]
+pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: &str) -> String {
+    let tokens = design_tokens();
+    let pal = &tokens.palettes.light;
+    let included_n = model
+        .run_inclusions
+        .iter()
+        .filter(|r| r.included_by_default)
+        .count();
+    let total_m = model.run_inclusions.len();
+    let factor_short = model.factor_name.as_deref();
+    let groups = level_groups(model);
+    let caption = level_panel_caption(model, &groups);
+
+    let grouped = !model.overlay.group_means.is_empty();
+    let mut legend: Vec<(String, usize, bool)> = if grouped {
+        model
+            .overlay
+            .factor_levels
+            .iter()
+            .enumerate()
+            .map(|(idx, level)| {
+                (
+                    format!("{}={level}", factor_short.unwrap_or("level")),
+                    idx,
+                    true,
+                )
+            })
+            .collect()
+    } else {
+        model
+            .run_inclusions
+            .iter()
+            .enumerate()
+            .map(|(idx, run)| (run.job_id.clone(), idx, run.included_by_default))
+            .collect()
+    };
+    if grouped && model.run_inclusions.iter().any(|r| !r.included_by_default) {
+        legend.push(("not counted".to_string(), 0, false));
+    }
+    let legend_max_x = if grouped {
+        SVG_WIDTH - PAD_RIGHT - 150.0
+    } else {
+        SVG_WIDTH - PAD_RIGHT
+    };
+    let mut legend_positions: Vec<(f64, usize)> = Vec::with_capacity(legend.len());
+    let mut lx = PAD_LEFT;
+    let mut legend_row = 0usize;
+    for (label, _, _) in &legend {
+        let advance = (label.chars().count().min(22) as f64 * 6.6 + 34.0).max(80.0);
+        if lx > PAD_LEFT && lx + advance > legend_max_x {
+            legend_row += 1;
+            lx = PAD_LEFT;
+        }
+        legend_positions.push((lx, legend_row));
+        lx += advance;
+    }
+    let legend_rows = legend_row + 1;
+
+    let headline_lines = wrap_words(&model.verdict.headline, SUBTITLE_MAX_CHARS, 3);
+    let meta_y = 40.0 + 13.0 * headline_lines.len() as f64;
+    let legend_y = meta_y + 20.0;
+    let ov_y = legend_y + 22.0 + LEGEND_ROW_PITCH * (legend_rows - 1) as f64;
+    let ov_h = 150.0;
+    let ov_axis_y = ov_y + ov_h + 16.0;
+    let level_y = ov_axis_y + 44.0;
+    let level_axis_y = level_y + LEVEL_PANEL_H;
+    let caption_y = level_axis_y + 56.0;
+    let mut notes: Vec<String> = model
+        .overlay
+        .overlap_notes
+        .iter()
+        .take(2)
+        .cloned()
+        .collect();
+    if !model.overlay.missing_anchor_job_ids.is_empty() {
+        notes.push(format!(
+            "Omitted from overlay (missing {}): {}.",
+            anchor_phrase(&model.overlay.anchor_label),
+            model.overlay.missing_anchor_job_ids.join(", ")
+        ));
+    }
+    let svg_height = caption_y + 13.0 * (caption.len() + notes.len()) as f64 + 1.0;
+
+    let job_refs: Vec<&str> = model.job_ids.iter().map(String::as_str).collect();
+    let mut svg = String::with_capacity(18_432);
+    write_svg_open(
+        &mut svg,
+        tokens,
+        svg_height,
+        &format!(
+            "hpc-compose comparison of {total_m} runs: {}",
+            model.workload_name
+        ),
+        &format!(
+            "{} {included_n} of {total_m} runs counted; traces resampled every {} s.",
+            model.verdict.headline, model.overlay.resample_interval_seconds
+        ),
+        &job_refs,
+        &model.dataset_sha256,
+        cli_command,
+    );
+
+    // Header: what was compared, the verdict sentence, then the run facts.
+    let title = match factor_short {
+        Some(factor) => format!("{} · comparison by {factor}", model.workload_name),
+        None => format!("{} · comparison of {total_m} runs", model.workload_name),
+    };
+    let _ = writeln!(
+        svg,
+        r#"  <text x="{PAD_LEFT:.1}" y="22" class="title">{t}</text>"#,
+        t = xml_escape(&middle_ellipsis(&title, 72)),
+    );
+    for (idx, line) in headline_lines.iter().enumerate() {
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{PAD_LEFT:.1}" y="{ty:.1}" class="label">{line}</text>"#,
+            ty = 40.0 + 13.0 * idx as f64,
+            line = xml_escape(line),
+        );
+    }
+    let mut facts = vec![format!("{included_n} of {total_m} runs counted")];
+    if !model.run_date_range.is_empty() {
+        facts.push(model.run_date_range.clone());
+    }
+    facts.push(format!(
+        "traces aligned at {}, resampled every {} s",
+        anchor_phrase(&model.overlay.anchor_label),
+        model.overlay.resample_interval_seconds
+    ));
+    let _ = writeln!(
+        svg,
+        r#"  <text x="{PAD_LEFT:.1}" y="{meta_y:.1}" class="meta">{sub}</text>"#,
+        sub = xml_escape(&facts.join("  ·  ")),
+    );
+
+    // Legend: one entry per factor level (or per run without a factor), wrapped
+    // cleanly across rows instead of clipping after the first row.
+    for ((label, idx, included), &(item_x, row)) in legend.iter().zip(legend_positions.iter()) {
+        let row_y = legend_y + LEGEND_ROW_PITCH * row as f64;
+        let series_tok = &tokens.comparison_series[idx % tokens.comparison_series.len()];
+        let color = if *included {
+            series_tok.light.as_str()
+        } else {
+            pal.neutrals.text_muted.as_str()
+        };
+        let _ = writeln!(
+            svg,
+            r#"  <line x1="{item_x:.1}" y1="{ly:.1}" x2="{x2:.1}" y2="{ly:.1}" stroke="{color}" stroke-width="{sw:.1}"{dash}/>"#,
+            ly = row_y - 3.5,
+            x2 = item_x + 16.0,
+            sw = if *included { 2.4 } else { 1.2 },
+            dash = series_dash_attr(*included, &series_tok.dash),
+        );
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{tx:.1}" y="{row_y:.1}" class="axis">{lbl}</text>"#,
+            tx = item_x + 20.0,
+            lbl = xml_escape(&truncate_label(label, 22)),
+        );
+    }
+    if grouped {
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{tx:.1}" y="{legend_y:.1}" text-anchor="end" class="axis-sub">thick: level mean · thin: runs</text>"#,
+            tx = SVG_WIDTH - PAD_RIGHT,
+        );
+    }
+
+    // Top panel: phase-aligned GPU % overlay.
+    let span_s = model
+        .overlay
+        .grid_rel_s
+        .last()
+        .copied()
+        .unwrap_or(1.0)
+        .max(1.0);
+    draw_open_panel_grid(
+        &mut svg,
+        pal,
+        PAD_LEFT,
+        ov_y,
+        ov_h,
+        "GPU %",
+        &[0.0, 25.0, 50.0, 75.0, 100.0],
+        100.0,
+        "%",
+    );
+    let level_of = |run_idx: usize, value: Option<&String>| -> usize {
+        value
+            .and_then(|v| model.overlay.factor_levels.iter().position(|l| l == v))
+            .unwrap_or(run_idx)
+    };
+    for (idx, run) in model.overlay.runs.iter().enumerate() {
+        let orig_idx = model
+            .run_inclusions
+            .iter()
+            .position(|r| r.job_id == run.job_id)
+            .unwrap_or(idx);
+        let series_tok = &tokens.comparison_series
+            [level_of(orig_idx, run.factor_value.as_ref()) % tokens.comparison_series.len()];
+        let (color, stroke_w, stroke_op) = match (run.included_by_default, grouped) {
+            (false, _) => (pal.neutrals.text_muted.as_str(), 1.1, 0.45),
+            (true, true) => (series_tok.light.as_str(), 1.0, 0.55),
+            (true, false) => (series_tok.light.as_str(), 1.8, 1.0),
+        };
+        let dash_attr = if grouped && run.included_by_default {
+            String::new()
+        } else {
+            series_dash_attr(run.included_by_default, &series_tok.dash)
+        };
+        let (d, last_pt) = overlay_path(
+            &run.gpu_util_pct,
+            &model.overlay.grid_rel_s,
+            span_s,
+            ov_y,
+            ov_h,
+        );
+        if d.is_empty() {
+            continue;
+        }
+        let _ = writeln!(
+            svg,
+            r#"  <path d="{d}" fill="none" stroke="{color}" stroke-width="{stroke_w:.1}" stroke-opacity="{stroke_op:.2}" stroke-linejoin="round" stroke-linecap="round"{dash_attr}/>"#,
+        );
+        if !grouped && let Some((ex, ey)) = last_pt {
+            if run.included_by_default {
+                let _ = writeln!(
+                    svg,
+                    r#"  <circle cx="{ex:.1}" cy="{ey:.1}" r="2.6" fill="{color}"/>"#
+                );
+            } else {
+                let _ = writeln!(
+                    svg,
+                    r#"  <circle cx="{ex:.1}" cy="{ey:.1}" r="2.6" fill="{bg}" stroke="{color}" stroke-width="1.2"/>"#,
+                    bg = pal.neutrals.surface_card,
+                );
+            }
+        }
+    }
+    for mean in &model.overlay.group_means {
+        let series_tok =
+            &tokens.comparison_series[mean.series_index % tokens.comparison_series.len()];
+        let (d, last_pt) = overlay_path(
+            &mean.gpu_util_pct,
+            &model.overlay.grid_rel_s,
+            span_s,
+            ov_y,
+            ov_h,
+        );
+        if d.is_empty() {
+            continue;
+        }
+        let _ = writeln!(
+            svg,
+            r#"  <path d="{d}" fill="none" stroke="{c}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"{dash}/>"#,
+            c = series_tok.light,
+            dash = series_dash_attr(true, &series_tok.dash),
+        );
+        if let Some((ex, ey)) = last_pt {
+            let _ = writeln!(
+                svg,
+                r#"  <circle cx="{ex:.1}" cy="{ey:.1}" r="3" fill="{c}"/>"#,
+                c = series_tok.light,
+            );
+        }
+    }
+    draw_rel_time_axis(&mut svg, span_s, ov_axis_y);
+    let _ = writeln!(
+        svg,
+        r#"  <text x="{tx:.1}" y="{ty:.1}" text-anchor="end" class="axis-sub">{lbl}</text>"#,
+        tx = SVG_WIDTH - PAD_RIGHT,
+        ty = ov_axis_y + 13.0,
+        lbl = xml_escape(&format!(
+            "time since {}",
+            anchor_phrase(&model.overlay.anchor_label)
+        )),
+    );
+
+    // Three level panels on one row: the same levels, colors and zero-based
+    // axes in each, so the three metrics read as one comparison.
+    let panel_w = (PLOT_W - 2.0 * LEVEL_PANEL_GAP) / LEVEL_PANEL_METRICS.len() as f64;
+    for (idx, metric) in LEVEL_PANEL_METRICS.iter().enumerate() {
+        draw_level_panel(
+            &mut svg,
+            tokens,
+            model,
+            &groups,
+            metric,
+            PAD_LEFT + idx as f64 * (panel_w + LEVEL_PANEL_GAP),
+            level_y,
+            panel_w,
+        );
+    }
+
+    for (idx, line) in caption.iter().enumerate() {
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{PAD_LEFT:.1}" y="{ty:.1}" class="meta">{cap}</text>"#,
+            ty = caption_y + 13.0 * idx as f64,
+            cap = xml_escape(line),
+        );
+    }
+    for (idx, note) in notes.iter().enumerate() {
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{PAD_LEFT:.1}" y="{ty:.1}" class="meta">{n}</text>"#,
+            ty = caption_y + 13.0 * (caption.len() + idx) as f64,
+            n = xml_escape(&truncate_label(note, SUBTITLE_MAX_CHARS)),
+        );
+    }
+    svg.push_str("</svg>\n");
+    svg
+}
+
+/// Plot height of the level panels of the comparison figure.
+const LEVEL_PANEL_H: f64 = 118.0;
+/// Space between two level panels; it holds the tick labels of the right one.
+const LEVEL_PANEL_GAP: f64 = 54.0;
+
+/// One metric of the level panels.
+struct LevelPanelMetric {
+    metric: &'static str,
+    title: &'static str,
+    /// Fixed axis maximum, for a metric with a natural one.
+    axis_max: Option<f64>,
+    value: fn(&RunInclusionStatus) -> Option<f64>,
+}
+
+/// The metrics of the level panels, left to right: the ones the verdict is
+/// decided on.
+const LEVEL_PANEL_METRICS: [LevelPanelMetric; 3] = [
+    LevelPanelMetric {
+        metric: "wall_seconds",
+        title: "Wall time (s)",
+        axis_max: None,
+        value: |r| r.wall_seconds,
+    },
+    LevelPanelMetric {
+        metric: "gpu_energy_wh",
+        title: "GPU energy (Wh)",
+        axis_max: None,
+        value: |r| r.gpu_energy_wh,
+    },
+    LevelPanelMetric {
+        metric: "gpu_util_mean_pct",
+        title: "GPU utilization (%)",
+        axis_max: Some(100.0),
+        value: |r| r.gpu_util_mean_pct,
+    },
+];
+
+/// One column of a level panel: the runs of one factor level, or every run
+/// when the comparison has no primary factor.
+struct LevelGroup<'a> {
+    /// Tick label under the column: the level value.
+    label: String,
+    /// `group_label` of the aggregates of this column.
+    aggregate_key: String,
+    /// Color index (position of the level).
+    series_index: usize,
+    runs: Vec<&'a RunInclusionStatus>,
+}
+
+impl LevelGroup<'_> {
+    fn counted(&self) -> usize {
+        self.runs.iter().filter(|r| r.included_by_default).count()
+    }
+}
+
+/// The columns of the level panels, in first-appearance order of the levels.
+fn level_groups(model: &ComparisonReportModel) -> Vec<LevelGroup<'_>> {
+    if model.overlay.factor_levels.is_empty() {
+        return vec![LevelGroup {
+            label: "all runs".to_string(),
+            aggregate_key: "all included runs".to_string(),
+            series_index: 0,
+            runs: model.run_inclusions.iter().collect(),
+        }];
+    }
+    model
+        .overlay
+        .factor_levels
+        .iter()
+        .enumerate()
+        .map(|(idx, level)| LevelGroup {
+            label: level.clone(),
+            aggregate_key: format!("factor={level}"),
+            series_index: idx,
+            runs: model
+                .run_inclusions
+                .iter()
+                .filter(|r| r.factor_value.as_ref() == Some(level))
+                .collect(),
+        })
+        .collect()
+}
+
+/// Mean and interval a level panel draws for one aggregate: the 95 % CI of
+/// the mean from three counted runs, the observed range for two, the single
+/// value for one, and nothing for an aggregate that is not comparable.
+fn level_interval(agg: &MetricAggregate) -> (Option<f64>, Option<(f64, f64)>) {
+    if !agg.comparable {
+        return (None, None);
+    }
+    match agg.summary_kind.as_str() {
+        "ci95" => (
+            agg.mean,
+            agg.mean
+                .zip(agg.ci95_half_width)
+                .map(|(m, h)| (m - h, m + h)),
+        ),
+        "range_only" => (agg.mean, agg.min.zip(agg.max)),
+        _ => (agg.mean, None),
+    }
+}
+
+/// A mean as a level panel labels it: three significant digits at most.
+fn level_value_label(value: f64, lower_bound: bool) -> String {
+    let decimals = if value.abs() >= 100.0 {
+        0
+    } else if value.abs() >= 10.0 {
+        1
+    } else {
+        2
+    };
+    format!(
+        "{}{}",
+        if lower_bound { "≥ " } else { "" },
+        fixed(value, decimals)
+    )
+}
+
+/// The aggregate of `metric` for one level, if the model has one.
+fn level_aggregate<'m>(
+    model: &'m ComparisonReportModel,
+    group: &LevelGroup<'_>,
+    metric: &LevelPanelMetric,
+) -> Option<&'m crate::report::comparison::MetricAggregate> {
+    model
+        .aggregates
+        .iter()
+        .find(|a| a.metric == metric.metric && a.group_label == group.aggregate_key)
+}
+
+/// Value axis of one level panel: its lowest and highest value and the ticks.
+#[derive(Debug, Clone, PartialEq)]
+struct LevelPanelAxis {
+    floor: f64,
+    ceil: f64,
+    ticks: Vec<f64>,
+}
+
+/// The value axis of a level panel. It covers the runs, the level means and
+/// the interval ends, with headroom above for the value label. The panels
+/// show positions (dots, a diamond, an interval), not lengths from zero, so
+/// the axis starts at zero only when zero is close to the data anyway;
+/// otherwise it starts just below the smallest value, and a 95 % interval of
+/// a few per cent stays visible instead of shrinking to a pixel.
+fn level_panel_axis(
+    model: &ComparisonReportModel,
+    groups: &[LevelGroup<'_>],
+    metric: &LevelPanelMetric,
+) -> LevelPanelAxis {
+    let observed_values: Vec<f64> =
+        groups
+            .iter()
+            .flat_map(|g| g.runs.iter().filter_map(|r| (metric.value)(r)))
+            .chain(groups.iter().filter_map(|g| {
+                level_aggregate(model, g, metric).and_then(|a| level_interval(a).0)
+            }))
+            .filter(|v| v.is_finite())
+            .collect();
+    let non_negative = observed_values.iter().all(|&v| v >= 0.0);
+    let clamp_interval = |v: f64| {
+        let v = if non_negative { v.max(0.0) } else { v };
+        match metric.axis_max {
+            Some(max) => v.min(max),
+            None => v,
+        }
+    };
+    let values: Vec<f64> = observed_values
+        .into_iter()
+        .chain(
+            groups
+                .iter()
+                .filter_map(|g| level_aggregate(model, g, metric).and_then(|a| level_interval(a).1))
+                .flat_map(|(lo, hi)| [clamp_interval(lo), clamp_interval(hi)]),
+        )
+        .filter(|v| v.is_finite())
+        .collect();
+    level_axis_for_values(&values, metric.axis_max)
+}
+
+/// The value axis for the marks `values` of a panel whose values never exceed
+/// `axis_max` (100 for a percentage); see [`level_panel_axis`].
+fn level_axis_for_values(values: &[f64], axis_max: Option<f64>) -> LevelPanelAxis {
+    let (low, high) = if values.is_empty() {
+        (0.0, 1.0)
+    } else {
+        let (raw_lo, raw_hi) = min_max_f64(values);
+        let hi = match axis_max {
+            Some(max) => raw_hi.min(max),
+            None => raw_hi,
+        };
+        let lo = raw_lo.min(hi);
+        (lo, hi)
+    };
+    let span = (high - low).max(high.abs() * 0.05).max(1e-9);
+    // Headroom above for the value label, a little room below the lowest mark.
+    let mut top = high + span * 0.35;
+    let mut bottom = low - span * 0.25;
+    if low >= 0.0 && (bottom < 0.0 || bottom <= top * 0.3) {
+        bottom = 0.0;
+    }
+    if let Some(max) = axis_max {
+        top = top.min(max);
+    }
+    if top <= bottom {
+        if let Some(max) = axis_max {
+            top = max;
+            bottom = (max - span).max(0.0);
+        } else {
+            top = bottom + span;
+        }
+    }
+    let step = nice_step((top - bottom) / 4.0);
+    let mut floor = (bottom / step).floor() * step;
+    let mut ceil = (top / step).ceil() * step;
+    if let Some(max) = axis_max {
+        ceil = ceil.min(max);
+    }
+    if ceil <= floor {
+        if let Some(max) = axis_max
+            && ceil >= max
+        {
+            floor = (ceil - step).max(0.0);
+        } else {
+            ceil = floor + step;
+        }
+    }
+    let count = (((ceil - floor) / step).round() as usize).clamp(1, 11);
+    let ticks = (0..=count)
+        .map(|i| {
+            let tick = floor + i as f64 * step;
+            if tick.abs() < step * 1e-9 { 0.0 } else { tick }
+        })
+        .collect();
+    LevelPanelAxis { floor, ceil, ticks }
+}
+
+/// Smallest and largest of `values` (which must not be empty).
+fn min_max_f64(values: &[f64]) -> (f64, f64) {
+    values
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+            (lo.min(v), hi.max(v))
+        })
+}
+
+/// A round step (1, 2, 2.5 or 5 times a power of ten) at least `rough`.
+fn nice_step(rough: f64) -> f64 {
+    let rough = if rough.is_finite() && rough > 0.0 {
+        rough
+    } else {
+        1.0
+    };
+    let mag = 10.0_f64.powf(rough.log10().floor());
+    let norm = rough / mag;
+    let factor = if norm <= 1.0 {
+        1.0
+    } else if norm <= 2.0 {
+        2.0
+    } else if norm <= 2.5 {
+        2.5
+    } else if norm <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    factor * mag
+}
+
+/// Draws one level panel: for each level the runs as dots (hollow when not
+/// counted), the mean of the counted runs as a diamond, and next to it a
+/// capped bar for a 95 % CI or a dotted bar for an observed range.
+#[allow(clippy::too_many_arguments)]
+fn draw_level_panel(
+    svg: &mut String,
+    tokens: &DesignTokens,
+    model: &ComparisonReportModel,
+    groups: &[LevelGroup<'_>],
+    metric: &LevelPanelMetric,
+    left: f64,
+    y: f64,
+    width: f64,
+) {
+    let pal = &tokens.palettes.light;
+    let aggregate = |group: &LevelGroup<'_>| level_aggregate(model, group, metric);
+    let LevelPanelAxis { floor, ceil, ticks } = level_panel_axis(model, groups, metric);
+    let to_y = |value: f64| {
+        y + LEVEL_PANEL_H * (1.0 - ((value - floor) / (ceil - floor).max(1e-9)).clamp(0.0, 1.0))
+    };
+
+    let _ = writeln!(
+        svg,
+        r#"  <text x="{left:.1}" y="{ty:.1}" class="panel-title">{t}</text>"#,
+        ty = y - 8.0,
+        t = xml_escape(metric.title),
+    );
+    let tick_step = tick_spacing(&ticks);
+    for &tick in &ticks {
+        let py = to_y(tick);
+        let zero = tick.abs() < 1e-9;
+        let _ = writeln!(
+            svg,
+            r#"  <line x1="{left:.1}" y1="{py:.1}" x2="{x2:.1}" y2="{py:.1}" stroke="{stroke}" stroke-width="{sw}"/>"#,
+            x2 = left + width,
+            stroke = if zero {
+                pal.neutrals.border_control.as_str()
+            } else {
+                pal.neutrals.border_hairline.as_str()
+            },
+            sw = if zero { "0.9" } else { "0.7" },
+        );
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{lx:.1}" y="{ty:.1}" text-anchor="end" class="axis">{lbl}</text>"#,
+            lx = left - 6.0,
+            ty = py + 3.5,
+            lbl = xml_escape(&format_tick_num_with_step(tick, "", tick_step)),
+        );
+    }
+
+    let column_w = width / groups.len().max(1) as f64;
+    for (col, group) in groups.iter().enumerate() {
+        let cx = left + column_w * (col as f64 + 0.5);
+        let series_tok =
+            &tokens.comparison_series[group.series_index % tokens.comparison_series.len()];
+        let color = series_tok.light.as_str();
+        let dots_x = cx - 7.0;
+        let bar_x = cx + 7.0;
+        let mut top = y + LEVEL_PANEL_H;
+        for (dot_idx, run) in group.runs.iter().enumerate() {
+            let Some(value) = (metric.value)(run) else {
+                continue;
+            };
+            let (dx, dy) = (dots_x + ((dot_idx % 3) as f64 - 1.0) * 3.5, to_y(value));
+            top = top.min(dy);
+            if run.included_by_default {
+                let _ = writeln!(
+                    svg,
+                    r#"  <circle cx="{dx:.1}" cy="{dy:.1}" r="3.2" fill="{color}" fill-opacity="0.85"/>"#,
+                );
+            } else {
+                let _ = writeln!(
+                    svg,
+                    r#"  <circle cx="{dx:.1}" cy="{dy:.1}" r="3.2" fill="{bg}" stroke="{c}" stroke-width="1.3"/>"#,
+                    bg = pal.neutrals.surface_card,
+                    c = pal.neutrals.text_muted,
+                );
+            }
+        }
+        let agg = aggregate(group);
+        if let Some(agg) = agg {
+            let (mean, interval) = level_interval(agg);
+            if let Some((lo, hi)) = interval {
+                let lo_clipped = lo < floor - 1e-9;
+                let hi_clipped = hi > ceil + 1e-9;
+                let (y_lo, y_hi) = (to_y(lo.clamp(floor, ceil)), to_y(hi.clamp(floor, ceil)));
+                top = top.min(y_hi);
+                if agg.summary_kind == "ci95" {
+                    let l = bar_x - 4.0;
+                    let r = bar_x + 4.0;
+                    let mut d = format!("M{bar_x:.1},{y_hi:.1} V{y_lo:.1}");
+                    // Omit a flat cap when the CI extends past the plotted axis
+                    // bound so clipped intervals are visually distinct.
+                    if !hi_clipped {
+                        let _ = write!(d, " M{l:.1},{y_hi:.1} H{r:.1}");
+                    }
+                    if !lo_clipped {
+                        let _ = write!(d, " M{l:.1},{y_lo:.1} H{r:.1}");
+                    }
+                    let _ = writeln!(
+                        svg,
+                        r#"  <path d="{d}" fill="none" stroke="{color}" stroke-width="1.6"/>"#,
+                    );
+                } else {
+                    let _ = writeln!(
+                        svg,
+                        r#"  <line x1="{bar_x:.1}" y1="{y_hi:.1}" x2="{bar_x:.1}" y2="{y_lo:.1}" stroke="{color}" stroke-width="1.6" stroke-dasharray="2,2"/>"#,
+                    );
+                }
+            }
+            if let Some(mean) = mean {
+                let my = to_y(mean);
+                top = top.min(my - 4.5);
+                let _ = writeln!(
+                    svg,
+                    r#"  <polygon points="{bar_x:.1},{t:.1} {r:.1},{my:.1} {bar_x:.1},{b:.1} {l:.1},{my:.1}" fill="{c}" stroke="{bg}" stroke-width="0.8"/>"#,
+                    t = my - 4.5,
+                    r = bar_x + 4.5,
+                    b = my + 4.5,
+                    l = bar_x - 4.5,
+                    c = pal.neutrals.text_primary,
+                    bg = pal.neutrals.surface_card,
+                );
+                let _ = writeln!(
+                    svg,
+                    r#"  <text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" class="label">{v}</text>"#,
+                    ty = (top - 6.0).max(y + 9.0),
+                    v = xml_escape(&level_value_label(mean, agg.lower_bound)),
+                );
+            } else if !agg.comparable {
+                let _ = writeln!(
+                    svg,
+                    r#"  <text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" class="axis-sub">not comparable</text>"#,
+                    ty = (top - 6.0).max(y + 9.0),
+                );
+            }
+        }
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" class="axis">{lbl}</text>"#,
+            ty = y + LEVEL_PANEL_H + 14.0,
+            lbl = xml_escape(&middle_ellipsis(
+                &group.label,
+                ((column_w / MONO_CHAR_W) as usize).clamp(4, 22)
+            )),
+        );
+        let displayed_n = agg.map_or_else(|| group.counted(), |a| a.included_count);
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" class="axis-sub">n = {displayed_n}</text>"#,
+            ty = y + LEVEL_PANEL_H + 26.0,
+        );
+    }
+    if let Some(factor) = model.factor_name.as_deref() {
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" class="axis-sub">{lbl}</text>"#,
+            cx = left + width * 0.5,
+            ty = y + LEVEL_PANEL_H + 39.0,
+            lbl = xml_escape(&middle_ellipsis(factor, (width / 6.2) as usize)),
+        );
+    }
+}
+
+/// Caption of the level panels: the number of counted runs per level, the
+/// evidence rule behind the bars, and what the marks mean. Never more than
+/// the data supports: a level with fewer than three counted runs has a range,
+/// not a confidence interval.
+fn level_panel_caption(model: &ComparisonReportModel, groups: &[LevelGroup<'_>]) -> Vec<String> {
+    let min_runs = crate::report::comparison::MIN_RUNS_PER_LEVEL_FOR_CI;
+    let factor = model.factor_name.as_deref();
+    let counts: Vec<String> = groups
+        .iter()
+        .map(|g| {
+            let name = match factor {
+                Some(factor) => format!("{factor}={}", g.label),
+                None => g.label.clone(),
+            };
+            format!(
+                "{name}: {} of {} run{}",
+                g.counted(),
+                g.runs.len(),
+                if g.runs.len() == 1 { "" } else { "s" }
+            )
+        })
+        .collect();
+    let panel_aggregates: Vec<&MetricAggregate> = LEVEL_PANEL_METRICS
+        .iter()
+        .flat_map(|metric| {
+            groups
+                .iter()
+                .filter_map(|g| level_aggregate(model, g, metric))
+        })
+        .collect();
+    let with_ci = if panel_aggregates.is_empty() {
+        groups.iter().filter(|g| g.counted() >= min_runs).count()
+    } else {
+        panel_aggregates
+            .iter()
+            .filter(|a| a.comparable && a.summary_kind == "ci95")
+            .count()
+    };
+    let with_range = if panel_aggregates.is_empty() {
+        groups
+            .iter()
+            .filter(|g| (2..min_runs).contains(&g.counted()))
+            .count()
+    } else {
+        panel_aggregates
+            .iter()
+            .filter(|a| a.comparable && a.summary_kind == "range_only")
+            .count()
+    };
+    let rule = match (with_ci, with_range) {
+        (0, 0) => {
+            "No bars: a level needs 2 counted runs for a range and 3 for a 95 % CI.".to_string()
+        }
+        (_, 0) => format!(
+            "Capped bars: 95 % Student-t CI of the level mean ({min_runs} or more counted runs)."
+        ),
+        (0, _) => format!(
+            "Dotted bars: observed range (fewer than {min_runs} counted runs per level, so no CI)."
+        ),
+        _ => format!(
+            "Capped bars: 95 % Student-t CI of the level mean ({min_runs} or more counted runs). \
+             Dotted bars: observed range (fewer runs, so no CI)."
+        ),
+    };
+    // A level with one counted run beside levels with bars is drawn without one.
+    let single = if panel_aggregates.is_empty() {
+        groups.iter().any(|g| g.counted() == 1)
+    } else {
+        panel_aggregates
+            .iter()
+            .any(|a| a.comparable && a.included_count == 1)
+    };
+    let rule = if single && with_ci + with_range > 0 {
+        format!("{rule} One counted run: no bar.")
+    } else {
+        rule
+    };
+    let mut marks = "Diamond: mean of the counted runs. Dots: runs".to_string();
+    if model.run_inclusions.iter().any(|r| !r.included_by_default) {
+        marks.push_str("; hollow: not counted");
+    }
+    marks.push('.');
+    let lower_bound = LEVEL_PANEL_METRICS.iter().any(|metric| {
+        groups.iter().any(|g| {
+            model.aggregates.iter().any(|a| {
+                a.metric == metric.metric && a.group_label == g.aggregate_key && a.lower_bound
+            })
+        })
+    });
+    if lower_bound {
+        marks.push_str(" ≥: a counted run has telemetry gaps, so the total is a lower bound.");
+    }
+    // A cut value axis must never pass for one that starts at zero.
+    if LEVEL_PANEL_METRICS
+        .iter()
+        .any(|metric| level_panel_axis(model, groups, metric).floor > 0.0)
+    {
+        marks.push_str(" Value axes start at zero only where 0 is marked.");
+    }
+    let mut lines = wrap_words(
+        &format!("n per level: {}.", counts.join(" · ")),
+        SUBTITLE_MAX_CHARS,
+        2,
+    );
+    lines.extend(wrap_words(
+        &format!("{rule} {marks}"),
+        SUBTITLE_MAX_CHARS,
+        3,
+    ));
+    lines
+}
+
+/// Gapped overlay path on the shared grid plus its last drawn point.
+fn overlay_path(
+    values: &[Option<f64>],
+    grid_rel_s: &[f64],
+    span_s: f64,
+    y: f64,
+    h: f64,
+) -> (String, Option<(f64, f64)>) {
+    let mut d = String::new();
+    let mut pen_down = false;
+    let mut last_pt = None;
+    for (i, val) in values.iter().enumerate() {
+        match (val, grid_rel_s.get(i)) {
+            (Some(v), Some(&rel)) => {
+                let x = map_x(rel, span_s);
+                let py = y + h * (1.0 - (*v / 100.0).clamp(0.0, 1.0));
+                let cmd = if pen_down { 'L' } else { 'M' };
+                let _ = write!(d, "{cmd}{x:.1},{py:.1} ");
+                pen_down = true;
+                last_pt = Some((x, py));
+            }
+            _ => pen_down = false,
+        }
+    }
+    (d, last_pt)
+}
+
+/// Stretches in which the observed GPUs sat at or below the idle threshold
+/// inside a declared-idle phase. Intersecting declared-idle phases with
+/// measured idle spans prevents active GPU compute inside a declared-idle
+/// phase from being painted as idle.
+fn collect_declared_idle_spans(model: &SingleRunReportModel) -> Vec<(f64, f64)> {
+    let mut spans = Vec::new();
+    let mut cur: Option<(f64, f64)> = None;
+    for pair in model.ticks.windows(2) {
+        let is_declared_idle = pair[0].gpu_util_mean_pct.is_some_and(|u0| {
+            u0 <= model.idle_threshold_pct && {
+                let ts = pair[0].ts_unix;
+                model
+                    .phase_bands
+                    .iter()
+                    .any(|b| b.expect_idle_gpu && ts >= b.start_unix && ts < b.end_unix)
+                    && !model
+                        .partial_telemetry
+                        .iter()
+                        .any(|span| ts >= span.start_unix && ts < span.end_unix)
+            }
+        });
+        if is_declared_idle {
+            match cur {
+                Some((_, ref mut end)) if (*end - pair[0].rel_s).abs() <= 1e-6 => {
+                    *end = pair[1].rel_s;
+                }
+                Some(done) => {
+                    spans.push(done);
+                    cur = Some((pair[0].rel_s, pair[1].rel_s));
+                }
+                None => cur = Some((pair[0].rel_s, pair[1].rel_s)),
+            }
+        } else if let Some(done) = cur.take() {
+            spans.push(done);
+        }
+    }
+    if let Some(done) = cur {
+        spans.push(done);
+    }
+    spans
+}
+
+/// Stretches in which the observed GPUs sat at or below the idle threshold
+/// outside every declared-idle phase. A tick that only some nodes reported
+/// ([`SingleRunReportModel::partial_telemetry`]) says nothing about the fleet
+/// being idle, so it never starts or extends such a stretch.
+fn collect_undeclared_idle_spans(model: &SingleRunReportModel) -> Vec<(f64, f64)> {
+    let mut spans = Vec::new();
+    let mut cur: Option<(f64, f64)> = None;
+    for pair in model.ticks.windows(2) {
+        let is_undeclared = pair[0].gpu_util_mean_pct.is_some_and(|u0| {
+            u0 <= model.idle_threshold_pct && {
+                let ts = pair[0].ts_unix;
+                !model
+                    .phase_bands
+                    .iter()
+                    .any(|b| b.expect_idle_gpu && ts >= b.start_unix && ts < b.end_unix)
+                    && !model
+                        .partial_telemetry
+                        .iter()
+                        .any(|span| ts >= span.start_unix && ts < span.end_unix)
+            }
+        });
+        if is_undeclared {
+            match cur {
+                Some((_, ref mut end)) if (*end - pair[0].rel_s).abs() <= 1e-6 => {
+                    *end = pair[1].rel_s;
+                }
+                Some(done) => {
+                    spans.push(done);
+                    cur = Some((pair[0].rel_s, pair[1].rel_s));
+                }
+                None => cur = Some((pair[0].rel_s, pair[1].rel_s)),
+            }
+        } else if let Some(done) = cur.take() {
+            spans.push(done);
+        }
+    }
+    if let Some(done) = cur {
+        spans.push(done);
+    }
+    spans
+}
+
+fn series_dash_attr(included: bool, dash: &[u16]) -> String {
+    if !included {
+        return r#" stroke-dasharray="2,3""#.to_string();
+    }
+    if dash.is_empty() {
+        return String::new();
+    }
+    let joined = dash
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(r#" stroke-dasharray="{joined}""#)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_svg_open(
+    svg: &mut String,
+    tokens: &DesignTokens,
+    height: f64,
+    title: &str,
+    desc: &str,
+    job_ids: &[&str],
+    dataset_sha256: &str,
+    cli_command: &str,
+) {
+    let pal = &tokens.palettes.light;
+    let meta_json = serde_json::json!({
+        "tool": "hpc-compose",
+        "tool_version": env!("CARGO_PKG_VERSION"),
+        "cli_command": cli_command,
+        "job_ids": job_ids,
+        "dataset_sha256": dataset_sha256,
+        "design_tokens_schema_version": tokens.schema_version,
+    })
+    .to_string();
+    let _ = writeln!(
+        svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {SVG_WIDTH:.0} {height:.0}" role="img">"#
+    );
+    let _ = writeln!(svg, "  <title>{}</title>", xml_escape(title));
+    let _ = writeln!(svg, "  <desc>{}</desc>", xml_escape(desc));
+    let _ = writeln!(svg, "  <metadata>{}</metadata>", xml_escape(&meta_json));
+    let _ = writeln!(
+        svg,
+        r#"  <defs>
+    <pattern id="hpc-hatch-unobserved" width="{pitch:.1}" height="{pitch:.1}" patternTransform="rotate({ang})" patternUnits="userSpaceOnUse">
+      <rect width="{pitch:.1}" height="{pitch:.1}" fill="{hbg}"/>
+      <line x1="{half:.1}" y1="0" x2="{half:.1}" y2="{pitch:.1}" stroke="{hfg}" stroke-width="{hsw:.1}"/>
+    </pattern>
+    <linearGradient id="hpc-grad-gpu" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="{gpu}" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="{gpu}" stop-opacity="0.01"/>
+    </linearGradient>
+    <linearGradient id="hpc-grad-pwr" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="{pwr}" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="{pwr}" stop-opacity="0.01"/>
+    </linearGradient>
+  </defs>"#,
+        pitch = tokens.hatch.pitch_pt,
+        half = tokens.hatch.pitch_pt * 0.5,
+        ang = tokens.hatch.angle_deg,
+        hbg = pal.telemetry.not_observed_bg,
+        hfg = pal.telemetry.not_observed_hatch,
+        hsw = tokens.hatch.stroke_width_pt,
+        gpu = pal.telemetry.useful_compute,
+        pwr = pal.telemetry.power_energy,
+    );
+    let _ = writeln!(
+        svg,
+        r#"  <style>
+    .bg {{ fill: {card}; }}
+    .title {{ font-family: {sans}; font-size: 14px; font-weight: 600; fill: {tp}; letter-spacing: -0.01em; }}
+    .panel-title {{ font-family: {sans}; font-size: 11px; font-weight: 600; fill: {tp}; }}
+    .pill {{ font-family: {sans}; font-size: 11px; font-weight: 600; }}
+    .phase-lbl {{ font-family: {mono}; font-size: 11px; font-variant-numeric: tabular-nums; }}
+    .meta {{ font-family: {sans}; font-size: 11px; font-variant-numeric: tabular-nums; fill: {ts}; }}
+    .axis {{ font-family: {mono}; font-size: 11px; font-variant-numeric: tabular-nums; fill: {ts}; }}
+    .axis-sub {{ font-family: {mono}; font-size: 10px; font-variant-numeric: tabular-nums; fill: {tm}; }}
+    .label {{ font-family: {sans}; font-size: 11px; font-variant-numeric: tabular-nums; fill: {tp}; }}
+    .callout {{ font-family: {mono}; font-size: 11px; font-variant-numeric: tabular-nums; fill: {ts}; }}
+  </style>"#,
+        card = pal.neutrals.surface_card,
+        sans = tokens.typography.sans,
+        mono = tokens.typography.mono,
+        tp = pal.neutrals.text_primary,
+        ts = pal.neutrals.text_secondary,
+        tm = pal.neutrals.text_muted,
+    );
+    let _ = writeln!(
+        svg,
+        r#"  <rect x="0" y="0" width="{SVG_WIDTH:.0}" height="{height:.0}" class="bg"/>"#
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_open_panel_grid(
+    svg: &mut String,
+    pal: &ThemePalette,
+    left: f64,
+    y: f64,
+    h: f64,
+    title: &str,
+    ticks: &[f64],
+    y_max: f64,
+    unit: &str,
+) {
+    let _ = writeln!(
+        svg,
+        r#"  <text x="{left:.1}" y="{ty:.1}" class="panel-title">{lbl}</text>"#,
+        ty = y - 6.0,
+        lbl = xml_escape(title),
+    );
+    let lx = left - 8.0;
+    let x2 = SVG_WIDTH - PAD_RIGHT;
+    let step = tick_spacing(ticks);
+    for &t in ticks {
+        let py = y + h * (1.0 - (t / y_max.max(1e-9)).clamp(0.0, 1.0));
+        let is_zero = t.abs() < 1e-9;
+        let stroke = if is_zero {
+            pal.neutrals.border_control.as_str()
+        } else {
+            pal.neutrals.border_hairline.as_str()
+        };
+        let sw = if is_zero { "0.9" } else { "0.7" };
+        let _ = writeln!(
+            svg,
+            r#"  <line x1="{left:.1}" y1="{py:.1}" x2="{x2:.1}" y2="{py:.1}" stroke="{stroke}" stroke-width="{sw}"/>"#,
+        );
+        let lbl = format_tick_num_with_step(t, unit, step);
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{lx:.1}" y="{ty:.1}" text-anchor="end" class="axis">{lbl}</text>"#,
+            ty = py + 3.5,
+            lbl = xml_escape(&lbl),
+        );
+    }
+}
+
+fn tick_spacing(ticks: &[f64]) -> Option<f64> {
+    ticks
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .filter(|d| d.is_finite() && *d > 1e-9)
+        .reduce(f64::min)
+}
+
+#[cfg(test)]
+fn format_tick_num(val: f64, unit: &str) -> String {
+    format_tick_num_with_step(val, unit, None)
+}
+
+fn format_tick_num_with_step(val: f64, unit: &str, step: Option<f64>) -> String {
+    if (val - val.round()).abs() < 1e-6 {
+        return format!("{:.0}{unit}", val.round());
+    }
+    let decimals = match step {
+        Some(s) if (s * 10.0 - (s * 10.0).round()).abs() < 1e-6 => 1,
+        Some(s) if (s * 100.0 - (s * 100.0).round()).abs() < 1e-6 => 2,
+        Some(s) if s < 0.01 => 3,
+        _ => 1,
+    };
+    format!("{val:.decimals$}{unit}")
+}
+
+/// Merged stretches in which no node was observed. Stretches some nodes
+/// reported are not outages: the model lists those as partial telemetry.
+fn merge_outage_spans(windows: &[CoverageWindow]) -> Vec<(f64, f64)> {
+    merge_window_spans(windows, |window| window.observed_fraction <= 0.0)
+}
+
+/// Merged stretches in which at least one node was observed.
+fn merge_observed_spans(windows: &[CoverageWindow]) -> Vec<(f64, f64)> {
+    merge_window_spans(windows, |window| window.observed_fraction > 0.0)
+}
+
+/// Adjacent coverage windows that satisfy `keep`, merged into spans: one
+/// shape per stretch instead of one per sampler tick.
+fn merge_window_spans(
+    windows: &[CoverageWindow],
+    keep: impl Fn(&CoverageWindow) -> bool,
+) -> Vec<(f64, f64)> {
+    let mut spans: Vec<(f64, f64)> = Vec::new();
+    for w in windows {
+        if keep(w) && w.end_rel_s > w.start_rel_s {
+            if let Some(last) = spans.last_mut()
+                && (last.1 - w.start_rel_s).abs() <= 1e-6
+            {
+                last.1 = last.1.max(w.end_rel_s);
+                continue;
+            }
+            spans.push((w.start_rel_s, w.end_rel_s));
+        }
+    }
+    spans
+}
+
+/// Sparse hatch with dashed edges over every stretch only some nodes
+/// reported: the series inside it are not the fleet's.
+fn draw_partial_hatches(
+    svg: &mut String,
+    pal: &ThemePalette,
+    spans: &[(f64, f64)],
+    scale: TimeScale,
+    y: f64,
+    h: f64,
+) {
+    for &(s0, s1) in spans {
+        let x0 = scale.x(s0);
+        let x1 = scale.x(s1);
+        if x1 > x0 {
+            let _ = writeln!(
+                svg,
+                r#"  <rect x="{x0:.1}" y="{y:.1}" width="{rw:.1}" height="{h:.1}" fill="url(#hpc-hatch-partial)" opacity="0.6"/>"#,
+                rw = x1 - x0,
+            );
+            for x in [x0, x1] {
+                let _ = writeln!(
+                    svg,
+                    r#"  <line x1="{x:.1}" y1="{y:.1}" x2="{x:.1}" y2="{yb:.1}" stroke="{bd}" stroke-width="0.8" stroke-dasharray="2,2"/>"#,
+                    yb = y + h,
+                    bd = pal.neutrals.border_control,
+                );
+            }
+        }
+    }
+}
+
+/// Dense hatch with dashed edges over every unobserved stretch, with a
+/// `no telemetry` pill where one fits.
+fn draw_outage_hatches(
+    svg: &mut String,
+    pal: &ThemePalette,
+    spans: &[(f64, f64)],
+    scale: TimeScale,
+    y: f64,
+    h: f64,
+    with_label: bool,
+) {
+    for &(s0, s1) in spans {
+        let x0 = scale.x(s0);
+        let x1 = scale.x(s1);
+        if x1 > x0 {
+            let rw = x1 - x0;
+            let _ = writeln!(
+                svg,
+                r#"  <rect x="{x0:.1}" y="{y:.1}" width="{rw:.1}" height="{h:.1}" fill="url(#hpc-hatch-unobserved)" opacity="0.45"/>"#,
+            );
+            let _ = writeln!(
+                svg,
+                r#"  <line x1="{x0:.1}" y1="{y:.1}" x2="{x0:.1}" y2="{yb:.1}" stroke="{bd}" stroke-width="0.8" stroke-dasharray="2,2"/>"#,
+                yb = y + h,
+                bd = pal.neutrals.border_control,
+            );
+            let _ = writeln!(
+                svg,
+                r#"  <line x1="{x1:.1}" y1="{y:.1}" x2="{x1:.1}" y2="{yb:.1}" stroke="{bd}" stroke-width="0.8" stroke-dasharray="2,2"/>"#,
+                yb = y + h,
+                bd = pal.neutrals.border_control,
+            );
+            if with_label {
+                let dur = (s1 - s0).max(0.0);
+                let full_lbl = format!(
+                    "no telemetry · {}",
+                    crate::time_util::format_duration_human(dur.round() as u64)
+                );
+                let full_w = full_lbl.chars().count() as f64 * 6.4 + 12.0;
+                let pill_spec = if rw >= full_w + 6.0 {
+                    Some((full_lbl, full_w))
+                } else if rw >= 94.0 {
+                    Some(("no telemetry".to_string(), 88.0))
+                } else {
+                    None
+                };
+                if let Some((lbl, pw)) = pill_spec {
+                    let cx = x0 + rw * 0.5;
+                    let _ = writeln!(
+                        svg,
+                        r#"  <rect x="{px:.1}" y="{py:.1}" width="{pw:.1}" height="16" rx="4" fill="{bg}" stroke="{bd}" stroke-width="0.6"/>"#,
+                        px = cx - pw * 0.5,
+                        py = y + 6.0,
+                        bg = pal.neutrals.surface_card,
+                        bd = pal.neutrals.border_hairline,
+                    );
+                    let _ = writeln!(
+                        svg,
+                        r#"  <text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" class="callout">{lbl}</text>"#,
+                        ty = y + 17.5,
+                        lbl = xml_escape(&lbl),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn build_gapped_path<F>(
+    ticks: &[AlignedTick],
+    extract: F,
+    scale: TimeScale,
+    y: f64,
+    h: f64,
+    y_max: f64,
+) -> String
+where
+    F: Fn(&AlignedTick) -> Option<f64>,
+{
+    let mut d = String::new();
+    let mut pen_down = false;
+    for t in ticks {
+        if let Some(v) = extract(t) {
+            let px = scale.x(t.rel_s);
+            let py = y + h * (1.0 - (v / y_max.max(1e-9)).clamp(0.0, 1.0));
+            let cmd = if pen_down { 'L' } else { 'M' };
+            let _ = write!(d, "{cmd}{px:.1},{py:.1} ");
+            pen_down = true;
+        } else {
+            pen_down = false;
+        }
+    }
+    d
+}
+
+fn build_gapped_area_path<F>(
+    ticks: &[AlignedTick],
+    extract: F,
+    scale: TimeScale,
+    y: f64,
+    h: f64,
+    y_max: f64,
+) -> String
+where
+    F: Fn(&AlignedTick) -> Option<f64>,
+{
+    let y_base = y + h;
+    let mut d = String::new();
+    let mut seg: Vec<(f64, f64)> = Vec::new();
+    let flush = |out: &mut String, pts: &mut Vec<(f64, f64)>| {
+        if pts.len() >= 2 {
+            let first_x = pts[0].0;
+            let last_x = pts[pts.len() - 1].0;
+            let _ = write!(out, "M{first_x:.1},{y_base:.1} ");
+            for &(px, py) in pts.iter() {
+                let _ = write!(out, "L{px:.1},{py:.1} ");
+            }
+            let _ = write!(out, "L{last_x:.1},{y_base:.1} Z ");
+        }
+        pts.clear();
+    };
+    for t in ticks {
+        if let Some(v) = extract(t) {
+            let px = scale.x(t.rel_s);
+            let py = y + h * (1.0 - (v / y_max.max(1e-9)).clamp(0.0, 1.0));
+            seg.push((px, py));
+        } else {
+            flush(&mut d, &mut seg);
+        }
+    }
+    flush(&mut d, &mut seg);
+    d
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_gap_endpoint_dots<F>(
+    svg: &mut String,
+    ticks: &[AlignedTick],
+    extract: F,
+    scale: TimeScale,
+    y: f64,
+    h: f64,
+    y_max: f64,
+    color: &str,
+) where
+    F: Fn(&AlignedTick) -> Option<f64>,
+{
+    for (idx, t) in ticks.iter().enumerate() {
+        let Some(v) = extract(t) else {
+            continue;
+        };
+        let has_left = idx > 0 && extract(&ticks[idx - 1]).is_some();
+        let has_right = idx + 1 < ticks.len() && extract(&ticks[idx + 1]).is_some();
+        let prev_missing = idx > 0 && extract(&ticks[idx - 1]).is_none();
+        let next_missing = idx + 1 < ticks.len() && extract(&ticks[idx + 1]).is_none();
+        let isolated = !has_left && !has_right;
+        if isolated || (has_left && next_missing) || (has_right && prev_missing) {
+            let px = scale.x(t.rel_s);
+            let py = y + h * (1.0 - (v / y_max.max(1e-9)).clamp(0.0, 1.0));
+            let _ = writeln!(
+                svg,
+                r#"  <circle cx="{px:.1}" cy="{py:.1}" r="2.3" fill="{color}"/>"#,
+            );
+        }
+    }
+}
+
+/// One series of a panel: a line that breaks where a value is missing, with
+/// a dot at every end that borders such a break.
+#[allow(clippy::too_many_arguments)]
+fn draw_series_line<F>(
+    svg: &mut String,
+    ticks: &[AlignedTick],
+    extract: F,
+    scale: TimeScale,
+    y: f64,
+    h: f64,
+    y_max: f64,
+    color: &str,
+    stroke_width: &str,
+) where
+    F: Fn(&AlignedTick) -> Option<f64>,
+{
+    let path = build_gapped_path(ticks, &extract, scale, y, h, y_max);
+    if !path.is_empty() {
+        let _ = writeln!(
+            svg,
+            r#"  <path d="{path}" fill="none" stroke="{color}" stroke-width="{stroke_width}" stroke-linejoin="round" stroke-linecap="round"/>"#,
+        );
+    }
+    draw_gap_endpoint_dots(svg, ticks, &extract, scale, y, h, y_max, color);
+}
+
+/// Elapsed-time axis (`+MM:SS`) for overlays aligned on an anchor.
+fn draw_rel_time_axis(svg: &mut String, span_s: f64, y: f64) {
+    let step = nice_time_step(span_s, 6);
+    let mut t = 0.0;
+    while t <= span_s + 1e-6 {
+        let x = map_x(t, span_s);
+        let anchor = if x > SVG_WIDTH - PAD_RIGHT - 24.0 {
+            "end"
+        } else {
+            "middle"
+        };
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{x:.1}" y="{y:.1}" text-anchor="{anchor}" class="axis">{rel}</text>"#,
+            rel = format_rel_clock(t, span_s),
+        );
+        t += step;
+    }
+}
+
+/// `phase:train` → `train start`; `job_start` → `job start`.
+fn anchor_phrase(anchor: &str) -> String {
+    match anchor.strip_prefix("phase:") {
+        Some(phase) => format!("{phase} start"),
+        None => anchor.replace('_', " "),
+    }
+}
+
+/// What a legend entry's swatch shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LegendSwatch<'a> {
+    /// A filled square in a colour, or in a hatch pattern (`url(#...)`).
+    Fill(&'a str),
+    /// The pale min..max band behind the GPU mean line.
+    Spread,
+}
+
+/// One entry of the single-run legend. The telemetry-quality entries (how
+/// much of the allocation was observed) move to a second row together when
+/// the legend does not fit one row.
+#[derive(Debug, Clone, Copy)]
+struct LegendEntry<'a> {
+    swatch: LegendSwatch<'a>,
+    label: &'static str,
+    telemetry_quality: bool,
+}
+
+impl LegendEntry<'_> {
+    /// Horizontal room of the entry: swatch, label and the gap after it.
+    fn advance(&self) -> f64 {
+        self.label.chars().count() as f64 * 6.4 + 28.0
+    }
+}
+
+/// Legend of the single-run figure. The panels name their own series, so the
+/// legend explains only the states of the GPU panel and of the state track.
+fn single_run_legend(
+    pal: &ThemePalette,
+    with_spread: bool,
+    with_partial: bool,
+    cpu_only: bool,
+) -> Vec<LegendEntry<'_>> {
+    let state = |fill, label| LegendEntry {
+        swatch: LegendSwatch::Fill(fill),
+        label,
+        telemetry_quality: false,
+    };
+    let quality = |fill, label| LegendEntry {
+        swatch: LegendSwatch::Fill(fill),
+        label,
+        telemetry_quality: true,
+    };
+    if cpu_only {
+        let mut entries = vec![state(&pal.neutrals.text_secondary, "CPU observed (no GPU)")];
+        if with_partial {
+            entries.push(quality("url(#hpc-hatch-partial)", "Partial telemetry"));
+        }
+        entries.push(quality("url(#hpc-hatch-unobserved)", "Not observed"));
+        return entries;
+    }
+    let mut entries = vec![state(&pal.telemetry.useful_compute, "Useful GPU")];
+    if with_spread {
+        entries.push(LegendEntry {
+            swatch: LegendSwatch::Spread,
+            label: "GPU min–max",
+            telemetry_quality: false,
+        });
+    }
+    entries.push(state(&pal.telemetry.declared_idle, "Declared idle"));
+    entries.push(state(&pal.telemetry.undeclared_idle, "Undeclared idle"));
+    if with_partial {
+        entries.push(quality("url(#hpc-hatch-partial)", "Partial telemetry"));
+    }
+    entries.push(quality("url(#hpc-hatch-unobserved)", "Not observed"));
+    entries
+}
+
+/// Rows the legend takes in a plot of `width`: one, or two when the entries
+/// do not fit side by side.
+fn legend_row_count(entries: &[LegendEntry<'_>], width: f64) -> usize {
+    // The gap after the last entry needs no room.
+    let total: f64 = entries.iter().map(LegendEntry::advance).sum::<f64>() - 15.0;
+    if total > width && entries.iter().any(|entry| !entry.telemetry_quality) {
+        2
+    } else {
+        1
+    }
+}
+
+fn draw_single_run_legend(
+    svg: &mut String,
+    pal: &ThemePalette,
+    entries: &[LegendEntry<'_>],
+    scale: TimeScale,
+    y: f64,
+) {
+    let two_rows = legend_row_count(entries, scale.width) == 2;
+    let mut x = scale.left;
+    let mut row_y = y;
+    let mut on_second_row = false;
+    for entry in entries {
+        if two_rows && entry.telemetry_quality && !on_second_row {
+            on_second_row = true;
+            x = scale.left;
+            row_y = y + LEGEND_ROW_PITCH;
+        }
+        let ry = row_y - 7.5;
+        match entry.swatch {
+            LegendSwatch::Spread => {
+                let _ = writeln!(
+                    svg,
+                    r#"  <rect x="{x:.1}" y="{ry:.1}" width="9" height="9" rx="2" fill="{c}" fill-opacity="0.16" stroke="{c}" stroke-width="0.7"/>"#,
+                    c = pal.telemetry.useful_compute,
+                );
+            }
+            LegendSwatch::Fill(fill) => {
+                let is_amber = fill == pal.telemetry.undeclared_idle;
+                let bd = if is_amber {
+                    pal.attention
+                        .degraded
+                        .keyline
+                        .as_deref()
+                        .unwrap_or(&pal.neutrals.border_control)
+                } else {
+                    pal.neutrals.border_control.as_str()
+                };
+                let _ = writeln!(
+                    svg,
+                    r#"  <rect x="{x:.1}" y="{ry:.1}" width="9" height="9" rx="2" fill="{fill}" stroke="{bd}" stroke-width="0.7"/>"#,
+                );
+            }
+        }
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{tx:.1}" y="{row_y:.1}" class="label">{lbl}</text>"#,
+            tx = x + 13.0,
+            lbl = xml_escape(entry.label),
+        );
+        x += entry.advance();
+    }
+}
+
+fn map_x(rel_s: f64, span_s: f64) -> f64 {
+    PAD_LEFT + PLOT_W * (rel_s / span_s).clamp(0.0, 1.0)
+}
+
+fn format_energy_opt(wh: Option<f64>) -> String {
+    let Some(wh) = wh else {
+        return design_tokens().typography.null_placeholder.clone();
+    };
+    if wh >= 1000.0 {
+        format!("{:.3} kWh", wh / 1000.0)
+    } else if wh >= 100.0 {
+        format!("{wh:.0} Wh")
+    } else if wh >= 10.0 {
+        format!("{wh:.1} Wh")
+    } else {
+        format!("{wh:.2} Wh")
+    }
+}
+
+fn truncate_label(s: &str, max_chars: usize) -> String {
+    if max_chars < 3 || s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let prefix: String = s.chars().take(keep).collect();
+    format!("{prefix}…")
+}
+
+pub(crate) fn xml_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            // XML 1.0 forbids C0 control characters (other than TAB/LF/CR) and
+            // the U+FFFE/U+FFFF non-characters; drop them so rendered SVGs stay
+            // well-formed even when log/metadata text contains control bytes.
+            '\u{0000}'..='\u{0008}'
+            | '\u{000B}'
+            | '\u{000C}'
+            | '\u{000E}'..='\u{001F}'
+            | '\u{FFFE}'
+            | '\u{FFFF}' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::report::series::PartialTelemetrySpan;
+
+    #[test]
+    fn level_panel_axis_follows_the_data_so_a_narrow_interval_stays_visible() {
+        // GPU energy of two levels about 2 % apart, with 95 % CIs of ±4 Wh:
+        // a zero-based axis drew each CI about 6 px tall in a 118 px panel.
+        let energy = [143.1, 150.3, 146.6, 150.4, 146.2, 153.2, 146.7, 149.9];
+        let axis = level_axis_for_values(&energy, None);
+        assert!(axis.floor > 0.0, "{axis:?}");
+        assert!(axis.floor <= 143.1 && axis.ceil >= 153.2, "{axis:?}");
+        assert_eq!(axis.ticks.first(), Some(&axis.floor));
+        assert_eq!(axis.ticks.last(), Some(&axis.ceil));
+        let ci_px = LEVEL_PANEL_H * 7.2 / (axis.ceil - axis.floor);
+        assert!(
+            ci_px > 25.0,
+            "a 7.2 Wh interval is {ci_px:.1} px tall: {axis:?}"
+        );
+
+        // Zero stays the floor when it is close to the data anyway.
+        let near_zero = level_axis_for_values(&[2.0, 9.0, 12.0], None);
+        assert_eq!(near_zero.floor, 0.0, "{near_zero:?}");
+        assert_eq!(near_zero.ticks.first(), Some(&0.0));
+
+        // A percentage never runs past 100, and a single value still has a range.
+        let util = level_axis_for_values(&[96.0, 99.5], Some(100.0));
+        assert!(util.ceil <= 100.0 && util.floor < 96.0, "{util:?}");
+        let single = level_axis_for_values(&[1056.0], None);
+        assert!(single.floor < 1056.0 && single.ceil > 1056.0, "{single:?}");
+        assert!(single.ticks.len() >= 2, "{single:?}");
+        let empty = level_axis_for_values(&[], None);
+        assert!(empty.ceil > empty.floor, "{empty:?}");
+    }
+
+    #[test]
+    fn nice_ticks_produces_clean_round_steps() {
+        let (ceil_w, ticks_w) = nice_ticks(335.0, 3);
+        assert!(ceil_w >= 335.0);
+        assert_eq!(ticks_w[0], 0.0);
+        assert!(ticks_w.len() >= 3);
+        let (ceil_s, ticks_s) = nice_ticks(120.0, 5);
+        assert!((ceil_s - 125.0).abs() < 1e-6 || (ceil_s - 120.0).abs() < 1e-6);
+        assert_eq!(ticks_s[0], 0.0);
+    }
+
+    #[test]
+    fn gapped_path_and_area_break_across_outage_nulls_and_escape_xml() {
+        let ticks = vec![
+            AlignedTick {
+                ts_unix: 100,
+                rel_s: 0.0,
+                gpu_util_mean_pct: Some(80.0),
+                gpu_util_min_pct: Some(80.0),
+                gpu_util_max_pct: Some(80.0),
+                vram_used_mib: Some(4096.0),
+                gpu_power_total_w: Some(250.0),
+                cpu_util_mean_pct: Some(50.0),
+            },
+            AlignedTick {
+                ts_unix: 105,
+                rel_s: 5.0,
+                gpu_util_mean_pct: Some(85.0),
+                gpu_util_min_pct: Some(85.0),
+                gpu_util_max_pct: Some(85.0),
+                vram_used_mib: Some(4096.0),
+                gpu_power_total_w: Some(255.0),
+                cpu_util_mean_pct: Some(52.0),
+            },
+            AlignedTick {
+                ts_unix: 110,
+                rel_s: 10.0,
+                gpu_util_mean_pct: None,
+                gpu_util_min_pct: None,
+                gpu_util_max_pct: None,
+                vram_used_mib: None,
+                gpu_power_total_w: None,
+                cpu_util_mean_pct: None,
+            },
+            AlignedTick {
+                ts_unix: 120,
+                rel_s: 20.0,
+                gpu_util_mean_pct: Some(90.0),
+                gpu_util_min_pct: Some(90.0),
+                gpu_util_max_pct: Some(90.0),
+                vram_used_mib: Some(4096.0),
+                gpu_power_total_w: Some(260.0),
+                cpu_util_mean_pct: Some(60.0),
+            },
+            AlignedTick {
+                ts_unix: 125,
+                rel_s: 25.0,
+                gpu_util_mean_pct: Some(92.0),
+                gpu_util_min_pct: Some(92.0),
+                gpu_util_max_pct: Some(92.0),
+                vram_used_mib: Some(4096.0),
+                gpu_power_total_w: Some(265.0),
+                cpu_util_mean_pct: Some(61.0),
+            },
+        ];
+        let scale = TimeScale::from_left(PAD_LEFT, 25.0);
+        let d = build_gapped_path(&ticks, |t| t.gpu_util_mean_pct, scale, 88.0, 108.0, 100.0);
+        // Must have TWO `M` move commands because of the middle null gap (never bridging!).
+        assert_eq!(d.matches('M').count(), 2);
+        let area =
+            build_gapped_area_path(&ticks, |t| t.gpu_util_mean_pct, scale, 88.0, 108.0, 100.0);
+        assert_eq!(area.matches('Z').count(), 2);
+        assert_eq!(xml_escape("a<b>&\"'"), "a&lt;b&gt;&amp;&quot;&apos;");
+        assert_eq!(format_energy_opt(Some(1234.0)), "1.234 kWh");
+        assert_eq!(format_energy_opt(Some(42.5)), "42.5 Wh");
+        assert_eq!(format_energy_opt(None), "\u{2014}");
+
+        let _ = (
+            CoverageWindow {
+                start_unix: 100,
+                end_unix: 110,
+                start_rel_s: 0.0,
+                end_rel_s: 10.0,
+                observed_fraction: 0.0,
+                collector: "gpu".to_string(),
+                scope: "unknown".to_string(),
+                degraded: true,
+                reason: Some("timeout".to_string()),
+            },
+            ReportPhaseBand {
+                name: "eval".to_string(),
+                track: "main".to_string(),
+                start_unix: 100,
+                end_unix: 120,
+                start_rel_s: 0.0,
+                end_rel_s: 20.0,
+                expect_idle_gpu: false,
+                expect_idle_cpu: false,
+                gpu_energy_wh: Some(1.4),
+                duration_seconds: 20.0,
+                overrun: false,
+            },
+        );
+    }
+
+    #[test]
+    fn svg_helpers_cover_outage_pills_nice_ticks_and_aggregate_captions() {
+        // Cover all nice_ticks step buckets and degenerate inputs.
+        let (c0, t0) = nice_ticks(0.0, 3);
+        assert!(c0 >= 1.0 && !t0.is_empty());
+        for val in [3.0, 5.5, 7.2, 13.0, 27.0] {
+            let (ceil, ticks) = nice_ticks(val, 3);
+            assert!(ceil >= val && ticks.len() >= 2);
+        }
+        assert_eq!(format_tick_num(2.5, " Wh"), "2.5 Wh");
+        assert_eq!(format_energy_opt(Some(150.0)), "150 Wh");
+        assert_eq!(format_energy_opt(Some(4.25)), "4.25 Wh");
+        assert_eq!(truncate_label("abcdefghij", 5), "abcd\u{2026}");
+        assert_eq!(series_dash_attr(false, &[]), r#" stroke-dasharray="2,3""#);
+        assert_eq!(series_dash_attr(true, &[]), "");
+        assert_eq!(
+            series_dash_attr(true, &[6, 3]),
+            r#" stroke-dasharray="6,3""#
+        );
+
+        // Cover wide, medium, narrow, and merged outage spans.
+        let pal = &design_tokens().palettes.light;
+        let mk = |s: f64, e: f64| CoverageWindow {
+            start_unix: s as u64,
+            end_unix: e as u64,
+            start_rel_s: s,
+            end_rel_s: e,
+            observed_fraction: 0.0,
+            collector: "gpu".to_string(),
+            scope: "unknown".to_string(),
+            degraded: true,
+            reason: Some("timeout".to_string()),
+        };
+        let scale = TimeScale::from_left(PAD_LEFT, 100.0);
+        let hatches = |windows: &[CoverageWindow]| {
+            let mut svg = String::new();
+            draw_outage_hatches(
+                &mut svg,
+                pal,
+                &merge_outage_spans(windows),
+                scale,
+                10.0,
+                80.0,
+                true,
+            );
+            svg
+        };
+        assert!(hatches(&[mk(0.0, 20.0), mk(20.0, 40.0)]).contains("no telemetry · 40s"));
+        assert!(hatches(&[mk(0.0, 90.0)]).contains("no telemetry · 1m 30s"));
+        assert!(hatches(&[mk(0.0, 16.0)]).contains(">no telemetry<"));
+        assert!(!hatches(&[mk(0.0, 5.0)]).contains("no telemetry"));
+        // A stretch some nodes reported is no outage.
+        let mut half_observed = mk(0.0, 40.0);
+        half_observed.observed_fraction = 0.5;
+        assert!(merge_outage_spans(&[half_observed]).is_empty());
+
+        // What a level panel draws for an aggregate: a CI from three runs,
+        // a range for two, the value alone for one, nothing when the runs
+        // are not comparable.
+        let base_agg = MetricAggregate {
+            metric: "gpu_energy_wh".to_string(),
+            unit: "Wh".to_string(),
+            group_label: "all".to_string(),
+            included_count: 3,
+            total_count: 4,
+            comparable: true,
+            not_comparable_reason: None,
+            summary_kind: "ci95".to_string(),
+            mean: Some(10.0),
+            std_dev: Some(0.6),
+            ci95_half_width: Some(1.5),
+            min: Some(8.0),
+            max: Some(12.0),
+            lower_bound: false,
+        };
+        assert_eq!(level_interval(&base_agg), (Some(10.0), Some((8.5, 11.5))));
+        let mut range_agg = base_agg.clone();
+        range_agg.summary_kind = "range_only".to_string();
+        assert_eq!(level_interval(&range_agg), (Some(10.0), Some((8.0, 12.0))));
+        let mut indiv_agg = base_agg.clone();
+        indiv_agg.summary_kind = "individual_only".to_string();
+        assert_eq!(level_interval(&indiv_agg), (Some(10.0), None));
+        let mut nc_agg = base_agg;
+        nc_agg.comparable = false;
+        assert_eq!(level_interval(&nc_agg), (None, None));
+        assert_eq!(level_value_label(1456.33, false), "1456");
+        assert_eq!(level_value_label(64.93, false), "64.9");
+        assert_eq!(level_value_label(3.456, true), "≥ 3.46");
+    }
+
+    use crate::report::test_fixtures::{FIXTURE_T0, FixtureRun, write_tracked_job};
+
+    /// The two-GPU fixture run as a report model.
+    fn fixture_model(job_id: &str, with_outage: bool) -> SingleRunReportModel {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut run = FixtureRun::new(job_id);
+        run.gpus = 2;
+        run.with_outage = with_outage;
+        write_tracked_job(tmp.path(), &run);
+        crate::report::series::load_single_run_model_from_archive_with_options(
+            tmp.path(),
+            Some(job_id),
+            "bundle",
+            false,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn single_run_figure_shows_spread_lanes_dual_axis_and_sampling_caption() {
+        let model = fixture_model("91001", true);
+        let svg = render_single_run_svg(&model, "hpc-compose stats --svg out.svg");
+        assert_eq!(
+            svg,
+            render_single_run_svg(&model, "hpc-compose stats --svg out.svg")
+        );
+        assert!(svg.contains(">fixture-bench · Job 91001</text>"));
+        assert!(svg.contains(">Services</text>"));
+        assert!(svg.contains(">GPU min–max</text>"));
+        assert!(svg.contains(">+00:00</text>") && svg.contains(">+01:00</text>"));
+        assert!(svg.contains(">09:33:20</text>"));
+        assert!(svg.contains(">Δt 5s (median 5.0s, 9 samples) · periods &lt; 10s unresolvable"));
+        assert!(svg.contains("Telemetry uptime "));
+        assert!(svg.contains("Power W") && svg.contains("id=\"hpc-hatch-unobserved\""));
+        assert!(!svg.contains("style=\""), "no inline style attributes");
+        // The verdict sentence is the subtitle.
+        assert!(svg.contains("class=\"meta\">Completed in 1m;"));
+
+        // The largest gap reads as a duration, like every other surface.
+        let mut model = model;
+        assert_eq!(model.sampling.largest_gap_s, 20.0);
+        assert!(sampling_caption(&model)[1].contains(" · largest gap 20s · "));
+        model.sampling.largest_gap_s = 90.0;
+        assert!(sampling_caption(&model)[1].contains(" · largest gap 1m 30s · "));
+        model.sampling.largest_gap_s = 3_725.0;
+        assert!(sampling_caption(&model)[1].contains(" · largest gap 1h 02m · "));
+        model.sampling.largest_gap_s = 0.0;
+        assert!(
+            sampling_caption(&model)[1].contains(" · partial node coverage ("),
+            "{}",
+            sampling_caption(&model)[1]
+        );
+        let clean = fixture_model("91001c", false);
+        assert!(
+            sampling_caption(&clean)[1].contains(" · no gaps · "),
+            "{}",
+            sampling_caption(&clean)[1]
+        );
+    }
+
+    #[test]
+    fn single_run_figure_puts_vram_between_gpu_and_power_and_dates_its_caption() {
+        let mut model = fixture_model("91002", true);
+        let svg = render_single_run_svg(&model, "hpc-compose stats --svg out.svg");
+        let at = |needle: &str| {
+            svg.find(needle)
+                .unwrap_or_else(|| panic!("{needle} is missing from the figure"))
+        };
+        assert!(at(">GPU %</text>") < at(">VRAM GiB</text>"));
+        assert!(at(">VRAM GiB</text>") < at(">Power W</text>"));
+        // Two 80 GiB cards: the capacity line is named on the title row.
+        assert!(svg.contains(">dashed: capacity 160 GiB</text>"));
+        assert!(svg.contains("url(#hpc-grad-vram)"));
+        // The caption opens with the UTC date of the run and the evidence
+        // class of its totals; a phase label carries the duration.
+        assert!(svg.contains(
+            "class=\"meta\">2025-12-07 · 09:33:20–09:34:20 UTC · 1m · GPU energy and idle GPU time: lower bounds</text>"
+        ));
+        assert!(svg.contains(">model_load · 15s</text>"));
+        assert!(svg.contains(">eval · 45s · "));
+        // The series are named by their panels, the legend by the states.
+        assert!(!svg.contains(">Power (W)</text>") && !svg.contains(">CPU %</text>\n  <rect"));
+        assert!(!svg.contains("Partial telemetry"));
+
+        // A run without VRAM samples has no VRAM panel.
+        for tick in &mut model.ticks {
+            tick.vram_used_mib = None;
+        }
+        let svg = render_single_run_svg(&model, "hpc-compose stats --svg out.svg");
+        assert!(!svg.contains(">VRAM GiB</text>") && svg.contains(">Power W</text>"));
+    }
+
+    #[test]
+    fn single_run_figure_fits_long_service_names_and_marks_partial_and_probe_less_stretches() {
+        let mut model = fixture_model("91003", false);
+        model.service_lanes[0].service = "inference-gateway".to_string();
+        model.service_lanes[1].ready_rel_s = None;
+        model.service_lanes[1].readiness_probe = Some(false);
+        // GPUs "idle" while only one of two nodes reported: no idle evidence.
+        for tick in &mut model.ticks {
+            if (30.0..40.0).contains(&tick.rel_s) {
+                tick.gpu_util_mean_pct = Some(0.0);
+            }
+        }
+        let idle_without_partial_window = collect_undeclared_idle_spans(&model);
+        assert!(idle_without_partial_window.contains(&(30.0, 40.0)));
+        model.partial_telemetry.push(PartialTelemetrySpan {
+            start_unix: FIXTURE_T0 + 30,
+            end_unix: FIXTURE_T0 + 40,
+            start_rel_s: 30.0,
+            end_rel_s: 40.0,
+            observed_nodes: 1,
+            expected_nodes: 2,
+        });
+        let idle = collect_undeclared_idle_spans(&model);
+        assert!(
+            idle.iter()
+                .all(|&(start, end)| end <= 30.0 || start >= 40.0),
+            "a partially observed stretch is never undeclared idle: {idle:?}"
+        );
+
+        let svg = render_single_run_svg(&model, "hpc-compose stats --svg out.svg");
+        // The label column grows to the 110 pt cap; the name keeps both ends.
+        assert_eq!(plot_left(&model, true), 124.0);
+        let label_line = svg
+            .lines()
+            .find(|line| line.contains(">inferenc…gateway</text>"))
+            .expect("the long service name is drawn with a middle ellipsis");
+        assert!(label_line.trim_start().starts_with("<text x=\"116.0\" "));
+        assert!(label_line.contains("text-anchor=\"end\""));
+        assert!(svg.contains("<text x=\"124.0\" y=\"22\" class=\"title\">"));
+        // Only the service with a readiness probe has a pale starting stretch.
+        assert_eq!(svg.matches("stroke-width=\"0.5\"").count(), 1);
+        assert!(svg.contains("dark: ready, or running (no readiness probe)</text>"));
+        // Sparse hatch in the three GPU-fed panels, the state track and the
+        // legend, whose telemetry-quality entries take a second row. The CPU
+        // panel stays clear: only the GPU collector missed a node.
+        assert_eq!(svg.matches("fill=\"url(#hpc-hatch-partial)\"").count(), 5);
+        assert!(svg.contains(">Partial telemetry</text>"));
+        // Once the CPU collector missed the node too, its panel is hatched.
+        let cpu_span = model.partial_telemetry[0].clone();
+        model.cpu_telemetry_gaps.partial.push(cpu_span);
+        let svg_cpu_partial = render_single_run_svg(&model, "hpc-compose stats --svg out.svg");
+        assert_eq!(
+            svg_cpu_partial
+                .matches("fill=\"url(#hpc-hatch-partial)\"")
+                .count(),
+            6
+        );
+        let legend = single_run_legend(&design_tokens().palettes.light, true, true, false);
+        assert_eq!(legend_row_count(&legend, SVG_WIDTH - PAD_RIGHT - 124.0), 2);
+        assert_eq!(legend_row_count(&legend[..4], PLOT_W), 1);
+
+        // Short names keep the standard column.
+        model.service_lanes[0].service = "api".to_string();
+        assert_eq!(plot_left(&model, true), PAD_LEFT);
+    }
+
+    #[test]
+    fn figure_labels_keep_both_ends_of_long_names_and_never_shorten_the_job_id() {
+        assert_eq!(middle_ellipsis("short", 16), "short");
+        assert_eq!(middle_ellipsis("inference-gateway", 16), "inferenc…gateway");
+        assert_eq!(middle_ellipsis("abcdefghij", 5), "ab…ij");
+        assert_eq!(service_label_max_chars(), 16);
+
+        let mut model = fixture_model("91004", false);
+        assert_eq!(fitted_figure_title(&model, 60), "fixture-bench · Job 91004");
+        model.display_name = "llama3-70b-lora-two-node-rank-64-sweep".to_string();
+        let fitted = fitted_figure_title(&model, 30);
+        assert_eq!(fitted, "llama3-70…64-sweep · Job 91004");
+        assert!(fitted.chars().count() <= 30);
+
+        let band = ReportPhaseBand {
+            name: "train".to_string(),
+            track: "main".to_string(),
+            start_unix: 100,
+            end_unix: 2380,
+            start_rel_s: 0.0,
+            end_rel_s: 2280.0,
+            expect_idle_gpu: false,
+            expect_idle_cpu: false,
+            gpu_energy_wh: Some(1388.05),
+            duration_seconds: 2280.0,
+            overrun: false,
+        };
+        assert_eq!(phase_label(&band, 40), "train · 38m · 1.39 kWh");
+        assert_eq!(phase_label(&band, 20), "train · 38m");
+        assert_eq!(phase_label(&band, 8), "train");
+        let overrun = ReportPhaseBand {
+            overrun: true,
+            gpu_energy_wh: None,
+            ..band
+        };
+        assert_eq!(phase_label(&overrun, 40), "▲ train · 38m");
+        assert_eq!(phase_label(&overrun, 5), "▲ tr…");
+
+        let class = |gpu_energy, idle_gpu| {
+            evidence_caption(TotalsEvidence {
+                gpu_energy,
+                idle_gpu,
+            })
+        };
+        assert_eq!(
+            class(AllocationEvidence::Complete, AllocationEvidence::Complete),
+            "GPU energy and idle GPU time: complete totals"
+        );
+        assert_eq!(
+            class(
+                AllocationEvidence::PartialNodeScope,
+                AllocationEvidence::PartialNodeScope
+            ),
+            "GPU energy and idle GPU time: not stated (allocation only partly observed)"
+        );
+        assert_eq!(
+            class(
+                AllocationEvidence::LowerBound,
+                AllocationEvidence::PartialNodeScope
+            ),
+            "GPU energy: lower bound · idle GPU time: not stated (allocation only partly observed)"
+        );
+    }
+
+    #[test]
+    fn comparison_figure_groups_runs_by_factor_level_and_keeps_caption_contract() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (job_id, gpu_model, tp_size, failed, power_w) in [
+            ("92001", "NVIDIA A100-80GB", "1", false, 200.0),
+            ("92002", "NVIDIA A100-80GB", "2", false, 240.0),
+            ("92003", "NVIDIA H100-80GB", "2", false, 280.0),
+            ("92004", "NVIDIA A100-80GB", "2", true, 210.0),
+        ] {
+            let mut run = FixtureRun::new(job_id);
+            run.gpu_model = gpu_model.to_string();
+            run.tp_size = tp_size.to_string();
+            run.failed = failed;
+            run.with_outage = failed;
+            run.power_w = power_w;
+            write_tracked_job(tmp.path(), &run);
+        }
+        let ids: Vec<String> = ["92001", "92002", "92003", "92004"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let model = crate::report::comparison::load_comparison_model_from_archive(
+            tmp.path(),
+            &ids,
+            Some("services.app.environment.TP_SIZE"),
+            crate::report::series::ReportSource::Archive("bundle"),
+        )
+        .unwrap();
+        let svg = render_comparison_svg(&model, "hpc-compose diff --svg");
+        assert!(svg.contains(">fixture-bench · comparison by TP_SIZE</text>"));
+        // The verdict sentence is the subtitle, wrapped, and names the
+        // confounder; no separate confounder pill repeats it.
+        assert!(svg.contains(">Wall time is "), "{svg}");
+        assert!(svg.contains("the GPU model also differs"), "{svg}");
+        assert!(!svg.contains("confounder"), "{svg}");
+        assert!(svg.contains("3 of 4 runs counted  ·  2025-12-07 UTC  ·  traces aligned at eval start, resampled every 5 s"));
+        // Three panels, one per verdict metric, with the same levels.
+        for title in ["Wall time (s)", "GPU energy (Wh)", "GPU utilization (%)"] {
+            assert!(
+                svg.contains(&format!(r#"class="panel-title">{title}</text>"#)),
+                "{title}"
+            );
+        }
+        assert_eq!(svg.matches(r#"class="axis-sub">TP_SIZE</text>"#).count(), 3);
+        assert_eq!(svg.matches(r#"class="axis-sub">n = 1</text>"#).count(), 3);
+        assert_eq!(svg.matches(r#"class="axis-sub">n = 2</text>"#).count(), 3);
+        // The caption states n per level and the evidence rule: two counted
+        // runs give a range, and no confidence interval is claimed.
+        assert!(
+            svg.contains(">n per level: TP_SIZE=1: 1 of 1 run · TP_SIZE=2: 2 of 3 runs.</text>")
+        );
+        assert!(svg.contains(
+            "Dotted bars: observed range (fewer than 3 counted runs per level, so no CI)."
+        ));
+        assert!(!svg.contains("95 % Student-t CI"), "{svg}");
+        assert!(svg.contains("hollow: not counted"));
+        // The level with one counted run has no bar, and the caption says so.
+        let caption = level_panel_caption(&model, &level_groups(&model)).join(" ");
+        assert!(caption.contains("One counted run: no bar."), "{caption}");
+        assert!(
+            svg.contains(r#"stroke-dasharray="2,2""#),
+            "range bars are dotted"
+        );
+        assert!(svg.contains(">not counted</text>"));
+        assert!(svg.contains("have identical GPU % traces"));
+        assert!(
+            svg.contains("stroke-width=\"2.4\""),
+            "level mean traces are drawn thick"
+        );
+        assert!(!svg.contains("style=\""));
+        assert!(!svg.to_lowercase().contains("coverage"), "{svg}");
+
+        // Three counted runs in a level give that level a capped CI bar, and
+        // the caption says which bar is which.
+        let mut third = FixtureRun::new("92005");
+        third.tp_size = "2".to_string();
+        third.power_w = 250.0;
+        write_tracked_job(tmp.path(), &third);
+        let mut five = ids.clone();
+        five.push("92005".to_string());
+        let with_ci = crate::report::comparison::load_comparison_model_from_archive(
+            tmp.path(),
+            &five,
+            Some("services.app.environment.TP_SIZE"),
+            crate::report::series::ReportSource::Archive("bundle"),
+        )
+        .unwrap();
+        let svg = render_comparison_svg(&with_ci, "hpc-compose diff --svg");
+        assert!(
+            svg.contains(">n per level: TP_SIZE=1: 1 of 1 run · TP_SIZE=2: 3 of 4 runs.</text>")
+        );
+        assert!(svg.contains(
+            "Capped bars: 95 % Student-t CI of the level mean (3 or more counted runs)."
+        ));
+        assert!(!svg.contains("Dotted bars"), "{svg}");
+
+        // Without a factor (a requested path that does not differ selects
+        // none) the panels show one column of all runs and the legend lists
+        // the runs.
+        let unfactored = crate::report::comparison::load_comparison_model_from_archive(
+            tmp.path(),
+            &ids,
+            Some("services.app.image"),
+            crate::report::series::ReportSource::Archive("bundle"),
+        )
+        .unwrap();
+        assert!(unfactored.selected_factor.is_none());
+        let groups = level_groups(&unfactored);
+        assert_eq!(groups.len(), 1);
+        assert_eq!((groups[0].runs.len(), groups[0].counted()), (4, 3));
+        let svg = render_comparison_svg(&unfactored, "hpc-compose diff --svg");
+        assert!(svg.contains(">fixture-bench · comparison of 4 runs</text>"));
+        assert!(svg.contains(
+            ">No primary factor is selected, so the runs are described but not compared.</text>"
+        ));
+        assert!(svg.contains(">n per level: all runs: 3 of 4 runs.</text>"));
+        assert!(svg.contains(">92004</text>"), "the legend lists every run");
+        let caption = level_panel_caption(&unfactored, &groups).join(" ");
+        assert!(!caption.contains("One counted run"), "{caption}");
+    }
+
+    #[test]
+    fn figure_text_helpers_wrap_label_and_format_clock_times() {
+        assert_eq!(wrap_words("short text", 20, 2), ["short text"]);
+        assert_eq!(
+            wrap_words("alpha beta gamma delta", 11, 2),
+            ["alpha beta", "gamma delta"]
+        );
+        let clipped = wrap_words("one two three four five six", 9, 2);
+        assert_eq!(clipped[0], "one two");
+        assert!(clipped[1].ends_with('…') && clipped[1].chars().count() <= 9);
+        assert!(wrap_words("", 10, 2).is_empty());
+
+        assert_eq!(nice_time_step(60.0, 6), 10.0);
+        assert_eq!(nice_time_step(3.0, 6), 1.0);
+        assert_eq!(nice_time_step(7200.0, 6), 1200.0);
+        assert_eq!(nice_time_step(1_000_000.0, 6), 172_800.0);
+        assert_eq!(format_rel_clock(75.0, 600.0), "+01:15");
+        assert_eq!(format_rel_clock(3725.0, 7200.0), "+1:02:05");
+        assert_eq!(format_utc_clock(1_765_100_000), "09:33:20");
+        assert_eq!(observed_nodes_text(2, 2), "2/2 nodes observed");
+        assert_eq!(observed_nodes_text(2, 1), "2 nodes observed");
+        assert_eq!(observed_nodes_text(1, 0), "1 node observed");
+        assert_eq!(anchor_phrase("phase:train"), "train start");
+        assert_eq!(anchor_phrase("all_services_ready"), "all services ready");
+
+        let tick = |rel: f64, lo: Option<f64>, hi: Option<f64>| AlignedTick {
+            ts_unix: rel as u64,
+            rel_s: rel,
+            gpu_util_mean_pct: lo,
+            gpu_util_min_pct: lo,
+            gpu_util_max_pct: hi,
+            vram_used_mib: None,
+            gpu_power_total_w: None,
+            cpu_util_mean_pct: None,
+        };
+        let band = build_band_path(
+            &[
+                tick(0.0, Some(10.0), Some(50.0)),
+                tick(5.0, Some(20.0), Some(60.0)),
+                tick(10.0, None, None),
+                tick(15.0, Some(30.0), Some(70.0)),
+                tick(20.0, Some(30.0), Some(90.0)),
+            ],
+            TimeScale::from_left(PAD_LEFT, 20.0),
+            0.0,
+            100.0,
+            100.0,
+        );
+        assert_eq!(band.matches('Z').count(), 2);
+
+        let (d, last) = overlay_path(
+            &[Some(50.0), None, Some(100.0)],
+            &[0.0, 5.0, 10.0],
+            10.0,
+            0.0,
+            100.0,
+        );
+        assert_eq!(d.matches('M').count(), 2);
+        assert_eq!(last, Some((PAD_LEFT + PLOT_W, 0.0)));
+    }
+
+    #[test]
+    fn xml_escape_strips_xml10_illegal_control_and_noncharacter_codepoints() {
+        let escaped = xml_escape("a\0b\x07c\x1Bd\t\n\re\u{FFFE}\u{FFFF}<&>\"'");
+        assert_eq!(escaped, "abcd\t\n\re&lt;&amp;&gt;&quot;&apos;");
+    }
+
+    #[test]
+    fn svg_handles_cpu_only_track_isolated_points_axis_bounds_and_fractional_ticks() {
+        // CPU-only run does not paint "Useful GPU" and never paints empty coverage green.
+        let mut cpu_only = fixture_model("91090", false);
+        for tick in &mut cpu_only.ticks {
+            tick.gpu_util_mean_pct = None;
+            tick.gpu_util_min_pct = None;
+            tick.gpu_util_max_pct = None;
+            tick.gpu_power_total_w = None;
+            tick.vram_used_mib = None;
+        }
+        for cw in &mut cpu_only.coverage_windows {
+            cw.collector = "cpu".to_string();
+        }
+        let svg = render_single_run_svg(&cpu_only, "hpc-compose stats --svg cpu.svg");
+        assert!(svg.contains(">CPU observed (no GPU)</text>"));
+        assert!(!svg.contains(">Useful GPU</text>"));
+
+        // Isolated staggered points render a circle mark instead of vanishing.
+        let ticks = vec![
+            AlignedTick {
+                ts_unix: 0,
+                rel_s: 0.0,
+                gpu_util_mean_pct: None,
+                gpu_util_min_pct: None,
+                gpu_util_max_pct: None,
+                vram_used_mib: None,
+                gpu_power_total_w: None,
+                cpu_util_mean_pct: None,
+            },
+            AlignedTick {
+                ts_unix: 5,
+                rel_s: 5.0,
+                gpu_util_mean_pct: Some(50.0),
+                gpu_util_min_pct: None,
+                gpu_util_max_pct: None,
+                vram_used_mib: None,
+                gpu_power_total_w: None,
+                cpu_util_mean_pct: None,
+            },
+            AlignedTick {
+                ts_unix: 10,
+                rel_s: 10.0,
+                gpu_util_mean_pct: None,
+                gpu_util_min_pct: None,
+                gpu_util_max_pct: None,
+                vram_used_mib: None,
+                gpu_power_total_w: None,
+                cpu_util_mean_pct: None,
+            },
+        ];
+        let mut isolated_svg = String::new();
+        draw_gap_endpoint_dots(
+            &mut isolated_svg,
+            &ticks,
+            |t| t.gpu_util_mean_pct,
+            TimeScale::from_left(PAD_LEFT, 10.0),
+            0.0,
+            100.0,
+            100.0,
+            "#007A59",
+        );
+        assert!(isolated_svg.contains("<circle "), "{isolated_svg}");
+
+        // Axis bounds keep ceil > floor even when values cluster at axis_max.
+        let tight = level_axis_for_values(&[100.0, 100.0, 100.0], Some(100.0));
+        assert!(tight.ceil > tight.floor, "{tight:?}");
+
+        // Fractional tick labels derive precision from tick spacing.
+        assert_eq!(format_tick_num_with_step(0.25, "", Some(0.25)), "0.25");
+        assert_eq!(format_tick_num_with_step(0.5, "", Some(0.25)), "0.50");
+        assert_eq!(format_tick_num_with_step(1.0, "", Some(0.25)), "1");
+    }
+}

@@ -289,13 +289,14 @@ part):
   (`specs/multi-node.yaml`)
 - honest telemetry when a node stops answering: `slurmd` on the other node is
   frozen for a few seconds under a running job, `coverage.jsonl` records the
-  ticks with one of two nodes, `stats` flags the run as `TELEMETRY DEGRADED`,
-  and the job still completes
+  ticks with one of two nodes, `stats` reports the gap (`TELEMETRY GAPS` once
+  the sampler's last three ticks saw both nodes again, `TELEMETRY DEGRADED`
+  otherwise), and the job still completes
 - a publish-safe bundle of that degraded run: `jobs export`, `jobs export
   --verify`, and an offline `stats --archive-root` replay from a moved copy with
   no Slurm command on `PATH`, which reproduces the live summary, keeps the
-  degraded flag, and shows the nodes under pseudonyms; one changed byte makes
-  verification fail
+  telemetry warning, and shows the nodes under pseudonyms; one changed byte
+  makes verification fail
 - GPU scheduling and the GPU telemetry pipeline against the simulated GPUs:
   `gres/gpu` in `sacct`, `CUDA_VISIBLE_DEVICES`, `gpu.jsonl`, host facts, peak
   GPU memory and idle-GPU seconds in `stats --summary`

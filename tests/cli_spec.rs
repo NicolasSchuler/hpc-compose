@@ -3474,7 +3474,7 @@ fn schema_unknown_output_preserves_exact_registry_order_diagnostic() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         stderr_text(&output),
-        "error: unknown output schema 'definitely-not-a-command'; known commands: jobs-list, jobs-export, status, ps, stats, artifacts, diff, diff-matrix, diff-spec, clean, prepare, preflight, doctor, validate, render, cache-inspect, cache-prune, up, cancel, restart, dependencies, metrics-probe, cache-list, spec-config, spec-inspect, doctor-mpi-smoke, doctor-fabric-smoke, doctor-readiness, doctor-cluster-report, diagnostic-notice, test, pull, reach, notebook-dry-run, notebook, debug, explain, lint, plan, context, workspace-status, workspace-allocate, workspace-extend, workspace-release, vars\n"
+        "error: unknown output schema 'definitely-not-a-command'; known commands: jobs-list, jobs-export, status, ps, stats, artifacts, diff, diff-matrix, diff-spec, clean, prepare, preflight, doctor, validate, render, cache-inspect, cache-prune, up, cancel, restart, dependencies, metrics-probe, cache-list, spec-config, spec-inspect, doctor-mpi-smoke, doctor-fabric-smoke, doctor-readiness, doctor-phases, doctor-cluster-report, diagnostic-notice, test, pull, reach, notebook-dry-run, notebook, debug, explain, lint, plan, context, workspace-status, workspace-allocate, workspace-extend, workspace-release, vars, events, remote-status, remote-login, remote-logout\n"
     );
 }
 
@@ -3703,6 +3703,7 @@ fn schema_definition_property_keys_match_exhaustive_catalog() {
                 "burst_buffer",
                 "metrics",
                 "watchdog",
+                "phases",
                 "artifacts",
                 "resume",
                 "notify",
@@ -3762,6 +3763,23 @@ fn schema_definition_property_keys_match_exhaustive_catalog() {
                 "memory_resident_above_pct",
             ],
         ),
+        (
+            "phase",
+            &[
+                "name",
+                "track",
+                "enter",
+                "exit",
+                "expect_idle",
+                "expect_seconds",
+                "expect_count",
+                "watchdog",
+                "warn_after_seconds",
+                "min_seconds",
+                "repeat",
+            ],
+        ),
+        ("phaseWatchdog", &["gpu", "cpu"]),
         (
             "artifacts",
             &[
@@ -3851,6 +3869,34 @@ fn schema_definition_property_keys_match_exhaustive_catalog() {
             "definition `{def_name}` must have additionalProperties: false"
         );
     }
+
+    let phase_trigger_variants = value["definitions"]["phaseTrigger"]["oneOf"]
+        .as_array()
+        .expect("phaseTrigger.oneOf must be an array");
+    assert_eq!(
+        phase_trigger_variants.len(),
+        3,
+        "phaseTrigger.oneOf must cover service, marker, and log triggers"
+    );
+    let mut trigger_types = BTreeSet::new();
+    for variant in phase_trigger_variants {
+        assert_eq!(
+            variant["additionalProperties"],
+            Value::from(false),
+            "every phaseTrigger.oneOf variant must have additionalProperties: false"
+        );
+        let kind = variant["properties"]["type"]["const"]
+            .as_str()
+            .expect("phaseTrigger variant type.const");
+        trigger_types.insert(kind.to_string());
+    }
+    assert_eq!(
+        trigger_types,
+        ["log", "marker", "service"]
+            .into_iter()
+            .map(String::from)
+            .collect::<BTreeSet<_>>()
+    );
 }
 
 #[test]
@@ -5164,4 +5210,413 @@ fn dev_cluster_specs_match_committed_cluster_profile() {
             None => assert!(warnings.is_empty(), "{name}: {warnings:?}"),
         }
     }
+}
+
+#[test]
+fn lint_warns_hpc015_when_multinode_metrics_steps_approach_max_step_count() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache_root = safe_cache_dir();
+
+    // 2 nodes, 24h walltime, 1s interval, default collectors (gpu + cpu = 2 fan-out steps/tick) -> 172,800 steps.
+    let risky = write_compose(
+        tmpdir.path(),
+        "risky.yaml",
+        &format!(
+            r#"
+runtime:
+  backend: host
+x-slurm:
+  cache_dir: {}
+  nodes: 2
+  time: "24:00:00"
+  metrics:
+    enabled: true
+    interval_seconds: 1
+services:
+  worker:
+    command: ["bash", "-lc", "sleep 10"]
+"#,
+            cache_root.path().display()
+        ),
+    );
+    let risky_out = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            risky.to_str().expect("risky path"),
+            "--format",
+            "json",
+            "--allow-warnings",
+        ],
+    );
+    assert_success(&risky_out);
+    let risky_json: Value = serde_json::from_str(&stdout_text(&risky_out)).expect("risky json");
+    let risky_codes: Vec<&str> = risky_json["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .filter_map(|finding| finding["code"].as_str())
+        .collect();
+    assert!(
+        risky_codes.contains(&"HPC015"),
+        "expected HPC015 for 2-node 24h 1s sampler, got: {risky_json}"
+    );
+
+    // Single-node job does not fan out through srun -> no HPC015.
+    let single_node = write_compose(
+        tmpdir.path(),
+        "single-node.yaml",
+        &format!(
+            r#"
+runtime:
+  backend: host
+x-slurm:
+  cache_dir: {}
+  nodes: 1
+  time: "24:00:00"
+  metrics:
+    enabled: true
+    interval_seconds: 1
+services:
+  worker:
+    command: ["bash", "-lc", "sleep 10"]
+"#,
+            cache_root.path().display()
+        ),
+    );
+    let single_out = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            single_node.to_str().expect("single path"),
+            "--format",
+            "json",
+            "--allow-warnings",
+        ],
+    );
+    assert_success(&single_out);
+    let single_json: Value = serde_json::from_str(&stdout_text(&single_out)).expect("single json");
+    assert!(
+        !single_json["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .any(|finding| finding["code"] == "HPC015"),
+        "single-node spec must not trigger HPC015: {single_json}"
+    );
+
+    // 2-node job with 30s interval (5,760 steps over 24h) -> well below 30,000 -> no HPC015.
+    let safe_interval = write_compose(
+        tmpdir.path(),
+        "safe-interval.yaml",
+        &format!(
+            r#"
+runtime:
+  backend: host
+x-slurm:
+  cache_dir: {}
+  nodes: 2
+  time: "24:00:00"
+  metrics:
+    enabled: true
+    interval_seconds: 30
+services:
+  worker:
+    command: ["bash", "-lc", "sleep 10"]
+"#,
+            cache_root.path().display()
+        ),
+    );
+    let safe_out = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            safe_interval.to_str().expect("safe path"),
+            "--format",
+            "json",
+            "--allow-warnings",
+        ],
+    );
+    assert_success(&safe_out);
+    let safe_json: Value = serde_json::from_str(&stdout_text(&safe_out)).expect("safe json");
+    assert!(
+        !safe_json["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .any(|finding| finding["code"] == "HPC015"),
+        "30s interval must not trigger HPC015: {safe_json}"
+    );
+}
+
+#[test]
+fn phases_spec_validates_portable_ere_thresholds_and_healthy_readiness() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache_root = tempfile::tempdir().expect("cache");
+
+    // Valid spec combining service, marker, log, secondary track, repeat, expect_idle, and watchdog overrides.
+    let valid_path = write_compose(
+        tmpdir.path(),
+        "valid-phases.yaml",
+        &format!(
+            r#"
+runtime:
+  backend: host
+x-slurm:
+  cache_dir: {}
+  phases:
+    - name: model_load
+      enter: {{ type: service, service: server, on: started }}
+      exit: {{ type: service, service: server, on: healthy }}
+      expect_seconds: 60
+      warn_after_seconds: 300
+      expect_idle: [gpu]
+    - name: warmup
+      enter: {{ type: marker }}
+      warn_after_seconds: 120
+    - name: epoch
+      enter: {{ type: log, service: worker, pattern: "^epoch [0-9]+ start$" }}
+      repeat: true
+      expect_count: 5
+      min_seconds: 5
+      expect_seconds: 60
+      warn_after_seconds: 120
+      watchdog:
+        gpu:
+          window_seconds: 30
+          compute_below_pct: 5
+    - name: checkpoint_flush
+      track: io
+      repeat: true
+      enter: {{ type: log, service: worker, pattern: "^step [0-9]+: checkpointing" }}
+      exit: {{ type: log, service: worker, pattern: "^step [0-9]+: checkpointed" }}
+      expect_idle: [gpu]
+services:
+  server:
+    command: ["bash", "-lc", "sleep 1"]
+    readiness:
+      type: sleep
+      seconds: 1
+  worker:
+    command: ["bash", "-lc", "echo ok"]
+"#,
+            cache_root.path().display()
+        ),
+    );
+    let ok_out = run_cli(
+        tmpdir.path(),
+        &["validate", "-f", valid_path.to_str().expect("valid path")],
+    );
+    assert_success(&ok_out);
+
+    // Reject non-portable PCRE constructs (\d, \b, (?:...), .*?, \1).
+    for (label, pattern) in [
+        ("digit-shorthand", r"^epoch \d+ start"),
+        ("word-boundary", r"\bready\b"),
+        ("pcre-group", r"(?:start|begin)"),
+        ("lazy-quantifier", r"^step .*? done"),
+        ("backref", r"(foo)\1"),
+    ] {
+        let bad = write_compose(
+            tmpdir.path(),
+            &format!("bad-{label}.yaml"),
+            &format!(
+                r#"
+runtime:
+  backend: host
+x-slurm:
+  cache_dir: {}
+  phases:
+    - name: eval
+      enter: {{ type: log, service: worker, pattern: "{}" }}
+services:
+  worker:
+    command: ["bash", "-lc", "echo ok"]
+"#,
+                cache_root.path().display(),
+                pattern.replace('\\', "\\\\")
+            ),
+        );
+        let out = run_cli(
+            tmpdir.path(),
+            &["validate", "-f", bad.to_str().expect("bad")],
+        );
+        assert!(
+            !out.status.success(),
+            "expected portable ERE rejection for {label} ({pattern}), got stdout={}",
+            stdout_text(&out)
+        );
+    }
+
+    // Reject on: healthy without readiness, min_seconds > expect_seconds, expect_count without repeat, reserved name.
+    for (label, phases_yaml) in [
+        (
+            "healthy-no-readiness",
+            "    - name: load\n      enter: { type: service, service: worker, on: healthy }\n",
+        ),
+        (
+            "min-gt-expect",
+            "    - name: eval\n      enter: { type: marker }\n      min_seconds: 100\n      expect_seconds: 50\n",
+        ),
+        (
+            "expect-count-no-repeat",
+            "    - name: epoch\n      enter: { type: marker }\n      expect_count: 5\n",
+        ),
+        (
+            "reserved-unattributed",
+            "    - name: unattributed\n      enter: { type: marker }\n",
+        ),
+    ] {
+        let bad = write_compose(
+            tmpdir.path(),
+            &format!("bad-sem-{label}.yaml"),
+            &format!(
+                r#"
+runtime:
+  backend: host
+x-slurm:
+  cache_dir: {}
+  phases:
+{}services:
+  worker:
+    command: ["bash", "-lc", "echo ok"]
+"#,
+                cache_root.path().display(),
+                phases_yaml
+            ),
+        );
+        let out = run_cli(
+            tmpdir.path(),
+            &["validate", "-f", bad.to_str().expect("bad")],
+        );
+        assert!(
+            !out.status.success(),
+            "expected semantic rejection for {label}"
+        );
+    }
+}
+
+#[test]
+fn hpc016_warns_for_non_python_phase_log_trigger_and_doctor_phases_dry_runs_logs() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache_root = tempfile::tempdir().expect("cache");
+
+    let spec = write_compose(
+        tmpdir.path(),
+        "phases-log.yaml",
+        &format!(
+            r#"
+runtime:
+  backend: host
+x-slurm:
+  cache_dir: {}
+  phases:
+    - name: epoch
+      enter: {{ type: log, service: trainer, pattern: "^epoch [0-9]+ start" }}
+      repeat: true
+      expect_count: 2
+    - name: checkpoint_flush
+      track: io
+      repeat: true
+      enter: {{ type: log, service: trainer, pattern: "^checkpointing start" }}
+      exit: {{ type: log, service: trainer, pattern: "^checkpointing done" }}
+services:
+  trainer:
+    command: ["/usr/local/bin/train-native", "--epochs", "2"]
+"#,
+            cache_root.path().display()
+        ),
+    );
+
+    // Non-Python binary using type: log triggers advisory HPC016.
+    let lint_out = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            spec.to_str().expect("spec"),
+            "--format",
+            "json",
+            "--allow-warnings",
+        ],
+    );
+    assert_success(&lint_out);
+    let lint_json: Value = serde_json::from_str(&stdout_text(&lint_out)).expect("lint json");
+    assert!(
+        lint_json["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .any(|f| f["code"] == "HPC016"),
+        "expected HPC016 warning for non-Python log phase trigger: {lint_json}"
+    );
+
+    // Dry-run `doctor phases --log-file` with `\r` progress bar lines and `[hpc-compose] ` banner.
+    let log_file = tmpdir.path().join("trainer.log");
+    fs::write(
+        &log_file,
+        "[hpc-compose] 2026-01-01T00:00:00Z service trainer: epoch 0 start\n\
+         0%|          |\repoch 1 start\r50%|#####     |\rcheckpointing start\n\
+         checkpointing done\n\
+         epoch 2 start\n",
+    )
+    .expect("write log");
+
+    let doc_json_out = run_cli(
+        tmpdir.path(),
+        &[
+            "doctor",
+            "phases",
+            "-f",
+            spec.to_str().expect("spec"),
+            "--log-file",
+            log_file.to_str().expect("log"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&doc_json_out);
+    let doc_json: Value = serde_json::from_str(&stdout_text(&doc_json_out)).expect("doctor json");
+    assert_eq!(doc_json["ok"], true);
+    assert_eq!(doc_json["service"], "trainer");
+    assert_eq!(doc_json["unmatched_phases"], serde_json::json!([]));
+    let transitions = doc_json["transitions"].as_array().expect("transitions");
+    // Expected sequence:
+    // 1. enter epoch #1
+    // 2. enter checkpoint_flush #1 (track: io — must NOT close epoch #1!)
+    // 3. exit checkpoint_flush #1
+    // 4. implicit exit epoch #1
+    // 5. enter epoch #2
+    assert_eq!(transitions.len(), 5, "transitions: {doc_json}");
+    assert_eq!(transitions[0]["phase"], "epoch");
+    assert_eq!(transitions[0]["event"], "entered");
+    assert_eq!(transitions[0]["iteration"], 1);
+    assert_eq!(transitions[1]["phase"], "checkpoint_flush");
+    assert_eq!(transitions[1]["track"], "io");
+    assert_eq!(transitions[2]["phase"], "checkpoint_flush");
+    assert_eq!(transitions[2]["event"], "exited");
+    assert_eq!(transitions[3]["phase"], "epoch");
+    assert_eq!(transitions[3]["event"], "exited");
+    assert_eq!(transitions[3]["trigger_type"], "implicit");
+    assert_eq!(transitions[4]["phase"], "epoch");
+    assert_eq!(transitions[4]["event"], "entered");
+    assert_eq!(transitions[4]["iteration"], 2);
+
+    // Also verify human-readable text output succeeds cleanly.
+    let doc_text_out = run_cli(
+        tmpdir.path(),
+        &[
+            "doctor",
+            "phases",
+            "-f",
+            spec.to_str().expect("spec"),
+            "--log-file",
+            log_file.to_str().expect("log"),
+        ],
+    );
+    assert_success(&doc_text_out);
+    assert!(stdout_text(&doc_text_out).contains("checkpoint_flush [io]"));
 }

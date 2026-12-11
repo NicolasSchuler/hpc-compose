@@ -57,6 +57,7 @@ fn assert_render_contract(plan: &RuntimePlan) {
         "SERVICE_HEALTHY",
         "SERVICE_COMPLETED_SUCCESSFULLY",
         "SERVICE_READINESS_CONFIGURED",
+        "SERVICE_READINESS_SETTLED",
         "SERVICE_FAILURE_POLICY_MODE",
         "SERVICE_MAX_RESTARTS",
         "SERVICE_BACKOFF_SECONDS",
@@ -67,7 +68,9 @@ fn assert_render_contract(plan: &RuntimePlan) {
         "SERVICE_RESTART_FAILURE_TIMESTAMPS",
         "SERVICE_LAST_EXIT_CODE",
         "SERVICE_STARTED_AT",
+        "SERVICE_LAST_STARTED_AT",
         "SERVICE_FINISHED_AT",
+        "SERVICE_BACKOFF_UNTIL_UNIX",
         "SERVICE_FIRST_FAILURE_AT",
         "SERVICE_FIRST_FAILURE_EXIT_CODE",
         "SERVICE_FIRST_FAILURE_NODE",
@@ -2899,7 +2902,9 @@ fn render_metrics_sampler_when_enabled() {
     assert!(script.contains("CPU_METRICS_FILE=\"$METRICS_DIR/cpu.jsonl\""));
     assert!(script.contains("emit_cpu_sample_row"));
     assert!(script.contains("${HPC_COMPOSE_PROC_STAT_PATH:-/proc/stat}"));
-    assert!(script.contains("  sample_cpu_metrics\n"));
+    assert!(script.contains("  sample_gpu_metrics \"$cycle_sampled_at\" \"$cycle_ts\"\n"));
+    assert!(script.contains("  sample_slurm_metrics \"$cycle_sampled_at\"\n"));
+    assert!(script.contains("  sample_cpu_metrics \"$cycle_sampled_at\" \"$cycle_ts\"\n"));
     assert!(script.contains("sample_cpu_metrics_all_nodes"));
     assert!(script.contains("record_cpu_coverage_tick batch_node 1 1"));
     assert!(script.contains("record_cpu_coverage_tick allocation \"$tick_observed\""));
@@ -5560,12 +5565,10 @@ fn dependency_wait_polls_control_stop_and_restart_requests() {
     harness.push_str("trap cleanup EXIT\n");
 
     let mut helpers = String::new();
+    let features = super::features::ScriptFeatures::from_plan(&plan);
     super::readiness::render_readiness_helpers(&mut helpers);
-    super::supervisor::render_dependency_wait_helpers(&mut helpers);
-    super::supervisor::render_exit_handler_and_monitor(
-        &mut helpers,
-        &super::features::ScriptFeatures::from_plan(&plan),
-    );
+    super::supervisor::render_dependency_wait_helpers(&mut helpers, &features);
+    super::supervisor::render_exit_handler_and_monitor(&mut helpers, &features);
     harness.push_str(&helpers);
     harness.push_str("wait_until_server_ready() { wait_for_sleep \"$1\" \"$2\" 30; }\n");
     harness.push_str("launch_server\n");
@@ -6056,5 +6059,1127 @@ fn manual_restart_does_not_exhaust_max_restarts_and_unknown_service_records_skip
     assert!(
         script.contains("rm -rf \"$CONTROL_DIR/restart\""),
         "supervisor bootstrap must clear stale restart control files"
+    );
+    assert!(
+        script.contains("rm -f \"$CONTROL_DIR/stop.request\""),
+        "supervisor bootstrap must clear stale stop.request files"
+    );
+}
+
+#[test]
+fn leaf_service_readiness_executes_and_sets_ready_at_without_dependents() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let fake_bin = tmpdir.path().join("bin");
+    fs::create_dir_all(&fake_bin).expect("fake bin");
+    let fake_srun = fake_bin.join("srun");
+    fs::write(
+        &fake_srun,
+        "#!/usr/bin/env bash\nwhile (( $# > 0 )); do case \"$1\" in sh|/bin/sh|bash|/bin/bash) exec \"$@\" ;; *) shift ;; esac; done\nexit 0\n",
+    )
+    .expect("write fake srun");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fake_srun, fs::Permissions::from_mode(0o755)).expect("chmod srun");
+    }
+
+    let mut svc = runtime_service();
+    svc.working_dir = None;
+    svc.name = "leaf".into();
+    svc.source = crate::planner::ImageSource::Host;
+    svc.execution = ExecutionSpec::Shell("echo READY; sleep 1".into());
+    svc.readiness = Some(crate::spec::ReadinessSpec::Log {
+        pattern: "READY".into(),
+        timeout_seconds: Some(5),
+    });
+    let plan = RuntimePlan {
+        name: "leaf-readiness".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![svc],
+    };
+    let script = render_script(&plan).expect("render script");
+    assert!(script.contains("wait_for_service_readiness 'leaf' wait_until_leaf_ready"));
+
+    let script_path = tmpdir.path().join("leaf.sbatch");
+    fs::write(&script_path, &script).expect("write script");
+    let mut path = std::ffi::OsString::from(&fake_bin);
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    let output = Command::new(bash_executable())
+        .arg(&script_path)
+        .current_dir(tmpdir.path())
+        .env("PATH", path)
+        .env("SLURM_JOB_ID", "91001")
+        .env("SLURM_SUBMIT_DIR", tmpdir.path())
+        .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.1")
+        .output()
+        .expect("run leaf script");
+    assert!(
+        output.status.success(),
+        "leaf readiness script failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let state: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(tmpdir.path().join(".hpc-compose/91001/state.json"))
+            .expect("read state.json"),
+    )
+    .expect("parse state.json");
+    assert_eq!(state["job_status"], "COMPLETED");
+    assert_eq!(state["lifecycle"], "terminal");
+    assert_eq!(state["state_schema_version"], 1);
+    assert!(state["job_started_at"].as_u64().is_some());
+    assert!(state["job_finished_at"].as_u64().is_some());
+    assert_eq!(state["services"][0]["healthy"], true);
+    assert!(state["services"][0]["ready_at"].as_u64().is_some());
+}
+
+#[test]
+fn leaf_service_readiness_timeout_fails_job_without_dependents() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let fake_bin = tmpdir.path().join("bin");
+    fs::create_dir_all(&fake_bin).expect("fake bin");
+    let fake_srun = fake_bin.join("srun");
+    fs::write(
+        &fake_srun,
+        "#!/usr/bin/env bash\nwhile (( $# > 0 )); do case \"$1\" in sh|/bin/sh|bash|/bin/bash) exec \"$@\" ;; *) shift ;; esac; done\nexit 0\n",
+    )
+    .expect("write fake srun");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fake_srun, fs::Permissions::from_mode(0o755)).expect("chmod srun");
+    }
+
+    let mut svc = runtime_service();
+    svc.working_dir = None;
+    svc.name = "leaf".into();
+    svc.source = crate::planner::ImageSource::Host;
+    svc.execution = ExecutionSpec::Shell("sleep 3".into());
+    svc.readiness = Some(crate::spec::ReadinessSpec::Log {
+        pattern: "NEVER_PRINTED".into(),
+        timeout_seconds: Some(1),
+    });
+    let plan = RuntimePlan {
+        name: "leaf-readiness-timeout".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![svc],
+    };
+    let script = render_script(&plan).expect("render script");
+    let script_path = tmpdir.path().join("leaf-timeout.sbatch");
+    fs::write(&script_path, &script).expect("write script");
+    let mut path = std::ffi::OsString::from(&fake_bin);
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    let output = Command::new(bash_executable())
+        .arg(&script_path)
+        .current_dir(tmpdir.path())
+        .env("PATH", path)
+        .env("SLURM_JOB_ID", "91003")
+        .env("SLURM_SUBMIT_DIR", tmpdir.path())
+        .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.1")
+        .output()
+        .expect("run leaf timeout script");
+    assert!(
+        !output.status.success(),
+        "leaf readiness timeout must fail job"
+    );
+    let state: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(tmpdir.path().join(".hpc-compose/91003/state.json"))
+            .expect("read state.json"),
+    )
+    .expect("parse state.json");
+    assert_eq!(state["job_status"], "FAILED");
+    assert_eq!(state["services"][0]["healthy"], false);
+}
+
+#[test]
+fn cleanup_writes_terminal_status_once_after_stage_out_and_swaps_dir_symlinks_atomically() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let fake_bin = tmpdir.path().join("bin");
+    fs::create_dir_all(&fake_bin).expect("fake bin");
+    let fake_srun = fake_bin.join("srun");
+    fs::write(
+        &fake_srun,
+        "#!/usr/bin/env bash\nwhile (( $# > 0 )); do case \"$1\" in sh|/bin/sh|bash|/bin/bash) exec \"$@\" ;; *) shift ;; esac; done\nexit 0\n",
+    )
+    .expect("write fake srun");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fake_srun, fs::Permissions::from_mode(0o755)).expect("chmod srun");
+    }
+
+    let mut svc = runtime_service();
+    svc.working_dir = None;
+    svc.name = "app".into();
+    svc.source = crate::planner::ImageSource::Host;
+    svc.execution = ExecutionSpec::Shell("echo ok".into());
+    let slurm = SlurmConfig {
+        stage_out: vec![crate::spec::StageOutConfig {
+            from: tmpdir.path().join("missing-src").display().to_string(),
+            to: tmpdir.path().join("stage-dest").display().to_string(),
+            when: crate::spec::StageOutWhen::Always,
+            mode: crate::spec::StageMode::Copy,
+        }],
+        ..SlurmConfig::default()
+    };
+    let plan = RuntimePlan {
+        name: "monotonic-cleanup".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm,
+        ordered_services: vec![svc],
+    };
+    let script = render_script(&plan).expect("render script");
+
+    // Pre-create a stale control/stop.request to verify bootstrap clears it,
+    // and wrap write_state_file to record every (lifecycle, job_status) pair.
+    let job_root = tmpdir.path().join(".hpc-compose/91002");
+    fs::create_dir_all(job_root.join("control")).expect("control dir");
+    fs::write(job_root.join("control/stop.request"), "request_id=stale\n").expect("stale stop");
+    let trace_path = tmpdir.path().join("state-trace.log");
+    let instrumented = script.replacen(
+        "  mv \"$tmp_state\" \"$STATE_FILE\"\n",
+        &format!(
+            "  mv \"$tmp_state\" \"$STATE_FILE\"\n  printf '%s|%s\\n' \"${{JOB_LIFECYCLE:-}}\" \"$JOB_STATUS\" >> '{}'\n",
+            trace_path.display()
+        ),
+        1,
+    );
+    let script_path = tmpdir.path().join("monotonic.sbatch");
+    fs::write(&script_path, instrumented).expect("write script");
+
+    let mut path = std::ffi::OsString::from(&fake_bin);
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    let output = Command::new(bash_executable())
+        .arg(&script_path)
+        .current_dir(tmpdir.path())
+        .env("PATH", path)
+        .env("SLURM_JOB_ID", "91002")
+        .env("SLURM_SUBMIT_DIR", tmpdir.path())
+        .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.1")
+        .output()
+        .expect("run monotonic cleanup script");
+    assert!(!output.status.success(), "stage_out failure must fail job");
+
+    let trace = fs::read_to_string(&trace_path).expect("read state trace");
+    let rows: Vec<&str> = trace.lines().collect();
+    assert!(
+        !rows.iter().any(|row| row.ends_with("|COMPLETED")),
+        "state.json must never write COMPLETED before stage_out finishes; trace:\n{trace}"
+    );
+    assert!(
+        rows.contains(&"stopping|RUNNING"),
+        "expected stopping|RUNNING in trace:\n{trace}"
+    );
+    assert!(
+        rows.contains(&"staging_out|RUNNING"),
+        "expected staging_out|RUNNING in trace:\n{trace}"
+    );
+    assert_eq!(
+        rows.last().copied(),
+        Some("terminal|FAILED"),
+        "expected single final terminal|FAILED; trace:\n{trace}"
+    );
+
+    // Also verify cross-platform atomic replace_with_symlink when replacing a
+    // symlink pointing to an existing directory.
+    let dir_a = tmpdir.path().join("attempts/0/logs");
+    let dir_b = tmpdir.path().join("attempts/1/logs");
+    fs::create_dir_all(&dir_a).expect("dir_a");
+    fs::create_dir_all(&dir_b).expect("dir_b");
+    let link_harness = format!(
+        "#!/bin/bash\nset -euo pipefail\nreplace_with_symlink() {{\n  local link_path=$1\n  local target=$2\n  if [[ -d \"$link_path\" && ! -L \"$link_path\" ]]; then\n    rm -rf \"$link_path\"\n  fi\n  local tmp_link=\"${{link_path}}.tmp.${{BASHPID:-$$}}\"\n  rm -f \"$tmp_link\"\n  ln -s \"$target\" \"$tmp_link\"\n  if mv -Tf \"$tmp_link\" \"$link_path\" 2>/dev/null || mv -fh \"$tmp_link\" \"$link_path\" 2>/dev/null; then\n    return 0\n  fi\n  rm -f \"$tmp_link\"\n  ln -sfn \"$target\" \"$link_path\"\n}}\nreplace_with_symlink '{0}/logs' 'attempts/0/logs'\nreplace_with_symlink '{0}/logs' 'attempts/1/logs'\n",
+        tmpdir.path().display()
+    );
+    let swap_out = Command::new(bash_executable())
+        .arg("-c")
+        .arg(&link_harness)
+        .output()
+        .expect("run symlink swap");
+    assert!(
+        swap_out.status.success(),
+        "symlink swap failed: {}",
+        String::from_utf8_lossy(&swap_out.stderr)
+    );
+    assert_eq!(
+        fs::read_link(tmpdir.path().join("logs")).expect("read_link"),
+        PathBuf::from("attempts/1/logs")
+    );
+}
+
+#[test]
+fn readiness_timeout_under_failure_policy_ignore_settles_once_without_supervisor_livelock() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let fake_bin = tmpdir.path().join("bin");
+    fs::create_dir_all(&fake_bin).expect("fake bin");
+    write_executable(
+        &fake_bin.join("srun"),
+        "#!/usr/bin/env bash\nwhile (( $# > 0 )); do case \"$1\" in sh|/bin/sh|bash|/bin/bash) exec \"$@\" ;; *) shift ;; esac; done\nexit 0\n",
+    );
+
+    let mut sidecar = runtime_service();
+    sidecar.working_dir = None;
+    sidecar.volumes.clear();
+    sidecar.name = "sidecar".into();
+    sidecar.source = crate::planner::ImageSource::Host;
+    sidecar.execution = ExecutionSpec::Shell("sleep 3".into());
+    sidecar.failure_policy = ServiceFailurePolicy {
+        mode: ServiceFailureMode::Ignore,
+        ..ServiceFailurePolicy::default()
+    };
+    sidecar.readiness = Some(ReadinessSpec::Log {
+        pattern: "NEVER_PRINTED".into(),
+        timeout_seconds: Some(1),
+    });
+
+    let mut driver = runtime_service();
+    driver.working_dir = None;
+    driver.volumes.clear();
+    driver.name = "driver".into();
+    driver.source = crate::planner::ImageSource::Host;
+    driver.execution = ExecutionSpec::Shell("sleep 2".into());
+    driver.readiness = None;
+
+    let plan = RuntimePlan {
+        name: "ignore-readiness-settle".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig {
+            complete_on: Some(vec!["driver".into()]),
+            teardown_grace_seconds: Some(1),
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![sidecar, driver],
+    };
+    let script = render_script(&plan).expect("render script");
+    assert_bash_syntax(&script);
+    assert!(script.contains("SERVICE_READINESS_SETTLED[index]=\"1\""));
+    assert!(script.contains("\"${SERVICE_READINESS_SETTLED[i]:-0}\" != \"1\""));
+
+    let script_path = tmpdir.path().join("ignore-settle.sbatch");
+    fs::write(&script_path, &script).expect("write script");
+    let mut path = std::ffi::OsString::from(&fake_bin);
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    let output = Command::new(bash_executable())
+        .arg(&script_path)
+        .current_dir(tmpdir.path())
+        .env("PATH", path)
+        .env("SLURM_JOB_ID", "91010")
+        .env("SLURM_SUBMIT_DIR", tmpdir.path())
+        .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.1")
+        .output()
+        .expect("run script");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "ignore readiness timeout job failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        stderr
+    );
+    assert_eq!(
+        stderr
+            .matches("Service 'sidecar' timed out waiting for readiness; continuing because failure_policy is ignore")
+            .count(),
+        1,
+        "readiness timeout warning must fire exactly once (no monitor_services re-wait livelock):\n{stderr}"
+    );
+    let state: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(tmpdir.path().join(".hpc-compose/91010/state.json"))
+            .expect("read state.json"),
+    )
+    .expect("parse state.json");
+    assert_eq!(state["job_status"], "COMPLETED");
+    assert_eq!(state["services"][0]["healthy"], false);
+}
+
+#[test]
+fn metrics_sampler_cycle_uses_unified_timestamp_across_gpu_cpu_and_coverage() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let fake_bin = tmpdir.path().join("bin");
+    fs::create_dir_all(&fake_bin).expect("fake bin");
+    // Sleep 2s inside nvidia-smi so a non-unified sampler would drift between
+    // GPU sample start, GPU coverage emit, CPU sample start, and CPU coverage emit.
+    write_executable(
+        &fake_bin.join("nvidia-smi"),
+        r#"#!/usr/bin/env bash
+if [[ "$*" == *"--query-compute-apps"* ]]; then
+  exit 0
+fi
+sleep 2
+echo "0, GPU-aaaa-0000, NVIDIA H100, 75, 40, 12000, 81920, 52, 250.0, 700.0, Disabled"
+"#,
+    );
+
+    let stat_file = tmpdir.path().join("proc-stat");
+    let loadavg_file = tmpdir.path().join("proc-loadavg");
+    fs::write(
+        &stat_file,
+        "cpu  100 0 100 700 100 0 0 0 0 0\ncpu0 100 0 100 700 100 0 0 0 0 0\n",
+    )
+    .expect("write stat");
+    fs::write(&loadavg_file, "0.50 0.40 0.30 1/100 1234\n").expect("write loadavg");
+
+    let metrics_dir = tmpdir.path().join("metrics");
+    fs::create_dir_all(&metrics_dir).expect("metrics dir");
+    let driver = format!(
+        r#"
+export PATH="{bin}:$PATH"
+BACKEND=local
+HPC_COMPOSE_NODE_COUNT=1
+METRICS_DIR="{mdir}"
+METRICS_META_FILE="{mdir}/meta.json"
+GPU_METRICS_FILE="{mdir}/gpu.jsonl"
+GPU_PROCESSES_FILE="{mdir}/gpu_processes.jsonl"
+SLURM_METRICS_FILE="{mdir}/slurm.jsonl"
+CPU_METRICS_FILE="{mdir}/cpu.jsonl"
+COVERAGE_METRICS_FILE="{mdir}/coverage.jsonl"
+STEP_MAP_FILE="{mdir}/steps.jsonl"
+METRICS_INTERVAL_SECONDS=10
+SAMPLER_PID=123
+GPU_COLLECTOR_ENABLED=1
+GPU_COLLECTOR_AVAILABLE=1
+GPU_COLLECTOR_NOTE=""
+GPU_COLLECTOR_LAST_SAMPLED_AT=""
+GPU_COVERAGE_SCOPE=unknown
+GPU_COVERAGE_EXPECTED_NODES=1
+GPU_COVERAGE_OBSERVED_NODES=0
+GPU_COVERAGE_DEGRADED=0
+GPU_COVERAGE_DEGRADED_TICKS=0
+GPU_COVERAGE_FIRST_DEGRADED_REASON=""
+GPU_COVERAGE_REASON=""
+SLURM_COLLECTOR_ENABLED=0
+SLURM_COLLECTOR_AVAILABLE=0
+SLURM_COLLECTOR_NOTE=""
+SLURM_COLLECTOR_LAST_SAMPLED_AT=""
+CPU_COLLECTOR_ENABLED=1
+CPU_COLLECTOR_AVAILABLE=1
+CPU_COLLECTOR_NOTE=""
+CPU_COLLECTOR_LAST_SAMPLED_AT=""
+CPU_COVERAGE_SCOPE=unknown
+CPU_COVERAGE_EXPECTED_NODES=1
+CPU_COVERAGE_OBSERVED_NODES=0
+CPU_COVERAGE_DEGRADED=0
+CPU_COVERAGE_DEGRADED_TICKS=0
+CPU_COVERAGE_FIRST_DEGRADED_REASON=""
+CPU_COVERAGE_REASON=""
+GPU_WARNING_EMITTED=0
+CPU_WARNING_EMITTED=0
+SLURM_WARNING_EMITTED=0
+STEPS_WARNING_EMITTED=0
+LAST_STEP_MAP=""
+HPC_COMPOSE_GPU_SAMPLE_NODE=gpu01
+HPC_COMPOSE_CPU_SAMPLE_NODE=gpu01
+HPC_COMPOSE_PROC_STAT_PATH="{stat}"
+HPC_COMPOSE_PROC_LOADAVG_PATH="{loadavg}"
+: > "$GPU_METRICS_FILE"
+: > "$GPU_PROCESSES_FILE"
+: > "$CPU_METRICS_FILE"
+: > "$COVERAGE_METRICS_FILE"
+sample_metrics_once
+"#,
+        bin = fake_bin.display(),
+        mdir = metrics_dir.display(),
+        stat = stat_file.display(),
+        loadavg = loadavg_file.display(),
+    );
+    let output = run_metrics_bash(tmpdir.path(), &driver);
+    assert!(
+        output.status.success(),
+        "sample_metrics_once failed:\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let gpu_rows: Vec<serde_json::Value> = fs::read_to_string(metrics_dir.join("gpu.jsonl"))
+        .expect("gpu.jsonl")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("gpu json"))
+        .collect();
+    let cpu_rows: Vec<serde_json::Value> = fs::read_to_string(metrics_dir.join("cpu.jsonl"))
+        .expect("cpu.jsonl")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("cpu json"))
+        .collect();
+    let cov_rows: Vec<crate::job::CoverageEvent> =
+        fs::read_to_string(metrics_dir.join("coverage.jsonl"))
+            .expect("coverage.jsonl")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("coverage json"))
+            .collect();
+
+    assert_eq!(gpu_rows.len(), 1);
+    assert_eq!(cpu_rows.len(), 1);
+    assert_eq!(cov_rows.len(), 2);
+    let gpu_iso = gpu_rows[0]["sampled_at"].as_str().expect("gpu sampled_at");
+    let cpu_iso = cpu_rows[0]["sampled_at"].as_str().expect("cpu sampled_at");
+    assert_eq!(
+        gpu_iso, cpu_iso,
+        "GPU and CPU rows in the same cycle must share one sampled_at timestamp"
+    );
+    let cycle_epoch = crate::time_util::parse_rfc3339_utc_unix(gpu_iso).expect("parse rfc3339");
+    assert_eq!(
+        cov_rows[0].ts, cycle_epoch,
+        "GPU coverage ts must equal cycle timestamp"
+    );
+    assert_eq!(
+        cov_rows[1].ts, cycle_epoch,
+        "CPU coverage ts must equal cycle timestamp"
+    );
+}
+
+#[test]
+fn phase_engine_handles_markers_chronologically_top_level_unrestricted_exit_octal_ts_and_log_cursors()
+ {
+    use crate::spec::{PhaseSpec, PhaseTriggerSpec};
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let phases_dir = tmpdir.path().join("phases");
+    fs::create_dir_all(&phases_dir).expect("phases dir");
+    let events_file = tmpdir.path().join("events.jsonl");
+    let beta_log = tmpdir.path().join("beta.log");
+    let gamma_log = tmpdir.path().join("gamma.log");
+    let big_gamma_payload = tmpdir.path().join("gamma-burst.log");
+
+    // Pre-generate a >300 KiB burst of non-matching lines followed by a skipped
+    // `[hpc-compose] ` banner line and matching enter/exit lines in the same chunk.
+    let mut burst = String::with_capacity(320_000);
+    for idx in 0..7_000 {
+        burst.push_str(&format!(
+            "noise line {idx:06} padding-0123456789abcdef0123456789\n"
+        ));
+    }
+    burst.push_str("[hpc-compose] GAMMA_GO\n");
+    burst.push_str("GAMMA_GO\n");
+    burst.push_str("GAMMA_END\n");
+    fs::write(&big_gamma_payload, &burst).expect("write burst");
+
+    let mk_phase = |name: &str,
+                    track: Option<&str>,
+                    enter: PhaseTriggerSpec,
+                    exit: Option<PhaseTriggerSpec>| PhaseSpec {
+        name: name.into(),
+        track: track.map(str::to_string),
+        enter,
+        exit,
+        min_seconds: None,
+        expect_seconds: None,
+        warn_after_seconds: None,
+        expect_idle: Vec::new(),
+        repeat: false,
+        expect_count: None,
+        watchdog: None,
+    };
+
+    let mut svc_beta = runtime_service();
+    svc_beta.name = "beta_svc".into();
+    let mut svc_gamma = runtime_service();
+    svc_gamma.name = "gamma_svc".into();
+
+    let plan = RuntimePlan {
+        name: "phase-h12".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig {
+            phases: vec![
+                mk_phase(
+                    "alpha",
+                    Some("t_alpha"),
+                    PhaseTriggerSpec::Marker {
+                        service: Some("srv_a".into()),
+                    },
+                    Some(PhaseTriggerSpec::Marker { service: None }),
+                ),
+                mk_phase(
+                    "beta",
+                    Some("t_beta"),
+                    PhaseTriggerSpec::Marker { service: None },
+                    Some(PhaseTriggerSpec::Log {
+                        service: "beta_svc".into(),
+                        pattern: "^DONE$".into(),
+                    }),
+                ),
+                mk_phase(
+                    "gamma",
+                    Some("t_gamma"),
+                    PhaseTriggerSpec::Log {
+                        service: "gamma_svc".into(),
+                        pattern: "^GAMMA_GO$".into(),
+                    },
+                    Some(PhaseTriggerSpec::Log {
+                        service: "gamma_svc".into(),
+                        pattern: "^GAMMA_END$".into(),
+                    }),
+                ),
+            ],
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![svc_beta, svc_gamma],
+    };
+
+    let full_script = render_script(&plan).expect("render full script");
+    assert_bash_syntax(&full_script);
+
+    let mut harness = String::from("#!/usr/bin/env bash\nset -euo pipefail\n");
+    harness.push_str("json_escape() { printf '%s' \"$1\"; }\n");
+    harness.push_str("service_log_offset() { printf 'null'; }\n");
+    harness.push_str(&format!("PHASES_DIR='{}'\n", phases_dir.display()));
+    harness.push_str(&format!("EVENTS_FILE='{}'\n", events_file.display()));
+    harness.push_str("SUPERVISOR_PID=$$\nATTEMPT=0\nEVENT_SEQ=0\nJOB_STARTED_AT=1700000000\n");
+    harness
+        .push_str("SERVICE_NAMES=()\nSERVICE_LOG_PATHS=()\ndeclare -A SERVICE_INDEX_BY_NAME=()\n");
+    super::phases::render_phase_helpers(&mut harness, &plan);
+    harness.push_str(&format!(
+        r#"
+: > "$EVENTS_FILE"
+# 1. Empty marker_files and empty SERVICE_NAMES must not trip set -u.
+poll_phase_markers 1700000010 1700000000
+poll_phase_logs 1700000010 1700000000
+
+# 2. Inactive log-only exit trigger cursor must baseline past pre-entry DONE lines.
+SERVICE_NAMES=("beta_svc" "gamma_svc")
+SERVICE_LOG_PATHS=("{beta_log}" "{gamma_log}")
+SERVICE_INDEX_BY_NAME["beta_svc"]=0
+SERVICE_INDEX_BY_NAME["gamma_svc"]=1
+printf 'DONE\n' > "{beta_log}"
+: > "{gamma_log}"
+poll_phase_logs 1700000015 1700000010
+[[ "${{PHASE_LOG_OFFSETS[beta_svc]:-0}}" == "5" ]] || {{ echo "expected baseline offset 5, got ${{PHASE_LOG_OFFSETS[beta_svc]:-0}}" >&2; exit 1; }}
+
+printf '{{"phase":"beta","event":"enter","ts_unix":1700000016}}\n' > "$PHASES_DIR/beta_svc.jsonl"
+poll_phase_markers 1700000020 1700000015
+poll_phase_logs 1700000020 1700000015
+[[ "${{PHASE_ACTIVE[1]}}" == "1" ]] || {{ echo "beta closed prematurely on pre-entry DONE" >&2; exit 1; }}
+printf 'DONE\n' >> "{beta_log}"
+poll_phase_logs 1700000025 1700000020
+[[ "${{PHASE_ACTIVE[1]}}" == "0" ]] || {{ echo "beta failed to exit on post-entry DONE" >&2; exit 1; }}
+
+# 3. Cross-file chronological ordering, octal leading-zero ts_unix, top-level JSON parsing,
+#    and unrestricted exit: {{ type: marker }} from a different service file (`a_other.jsonl` < `srv_x5f_a.jsonl`).
+printf '{{"phase":"alpha","event":"exit","ts_unix":1700000035}}\n' > "$PHASES_DIR/a_other.jsonl"
+printf '{{"meta":{{"phase":"alpha","event":"exit","ts_unix":1700000099}},"phase":"alpha","event":"enter","ts_unix":01700000030}}\n' > "$PHASES_DIR/srv_x5f_a.jsonl"
+poll_phase_markers 1700000040 1700000025
+[[ "${{PHASE_ACTIVE[0]}}" == "0" ]] || {{ echo "alpha should have entered and exited chronologically" >&2; exit 1; }}
+
+# 4. Chunked >256 KiB log scan with pre-filter grep and same-chunk enter+exit.
+cat "{burst}" >> "{gamma_log}"
+poll_phase_logs 1700000050 1700000040
+[[ "${{PHASE_ACTIVE[2]}}" == "0" ]] || {{ echo "gamma should have entered and exited" >&2; exit 1; }}
+"#,
+        beta_log = beta_log.display(),
+        gamma_log = gamma_log.display(),
+        burst = big_gamma_payload.display(),
+    ));
+
+    let harness_path = tmpdir.path().join("phase-h12.sh");
+    fs::write(&harness_path, &harness).expect("write harness");
+    let out = Command::new(bash_executable())
+        .arg(&harness_path)
+        .output()
+        .expect("run phase harness");
+    assert!(
+        out.status.success(),
+        "phase harness failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let events: Vec<serde_json::Value> = fs::read_to_string(&events_file)
+        .expect("read events.jsonl")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("parse event"))
+        .collect();
+    let pairs: Vec<(&str, &str, u64)> = events
+        .iter()
+        .map(|ev| {
+            (
+                ev["kind"].as_str().unwrap_or(""),
+                ev["phase"].as_str().unwrap_or(""),
+                ev["ts_unix"].as_u64().unwrap_or(0),
+            )
+        })
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("phase.entered", "beta", 1700000016),
+            ("phase.exited", "beta", 1700000025),
+            ("phase.entered", "alpha", 1700000030),
+            ("phase.exited", "alpha", 1700000035),
+            ("phase.entered", "gamma", 1700000050),
+            ("phase.exited", "gamma", 1700000050),
+        ],
+        "unexpected phase events: {events:?}"
+    );
+    // No leftover temp scan files in phases_dir.
+    let leftover_tmp: Vec<_> = fs::read_dir(&phases_dir)
+        .expect("read phases_dir")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains(".logscan."))
+        .collect();
+    assert!(
+        leftover_tmp.is_empty(),
+        "expected no leftover .logscan temp files: {leftover_tmp:?}"
+    );
+}
+
+#[test]
+fn phase_crash_and_cleanup_suppress_too_short_and_manual_restart_emits_service_exited() {
+    use crate::spec::{PhaseServiceEvent, PhaseSpec, PhaseTriggerSpec};
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let fake_bin = tmpdir.path().join("bin");
+    fs::create_dir_all(&fake_bin).expect("fake bin");
+    write_executable(
+        &fake_bin.join("srun"),
+        "#!/usr/bin/env bash\nwhile (( $# > 0 )); do case \"$1\" in sh|/bin/sh|bash|/bin/bash) exec \"$@\" ;; *) shift ;; esac; done\nexit 0\n",
+    );
+    let mut path_env = std::ffi::OsString::from(&fake_bin);
+    path_env.push(":");
+    path_env.push(std::env::var_os("PATH").unwrap_or_default());
+
+    let mk_phase = |name: &str,
+                    track: Option<&str>,
+                    enter: PhaseTriggerSpec,
+                    exit: Option<PhaseTriggerSpec>,
+                    min_seconds: Option<u64>,
+                    repeat: bool| PhaseSpec {
+        name: name.into(),
+        track: track.map(str::to_string),
+        enter,
+        exit,
+        min_seconds,
+        expect_seconds: None,
+        warn_after_seconds: None,
+        expect_idle: Vec::new(),
+        repeat,
+        expect_count: None,
+        watchdog: None,
+    };
+
+    // 1. Crashing service (status != 0) must suppress phase.too_short.
+    let mut crash_svc = runtime_service();
+    crash_svc.working_dir = None;
+    crash_svc.volumes.clear();
+    crash_svc.readiness = None;
+    crash_svc.name = "worker".into();
+    crash_svc.source = crate::planner::ImageSource::Host;
+    crash_svc.execution = ExecutionSpec::Shell("exit 1".into());
+    let crash_plan = RuntimePlan {
+        name: "phase-crash".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig {
+            phases: vec![mk_phase(
+                "work",
+                None,
+                PhaseTriggerSpec::Service {
+                    service: "worker".into(),
+                    on: PhaseServiceEvent::Started,
+                },
+                Some(PhaseTriggerSpec::Service {
+                    service: "worker".into(),
+                    on: PhaseServiceEvent::Exited,
+                }),
+                Some(60),
+                false,
+            )],
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![crash_svc],
+    };
+    let crash_script = tmpdir.path().join("crash.sbatch");
+    fs::write(&crash_script, render_script(&crash_plan).expect("render")).expect("write");
+    let crash_out = Command::new(bash_executable())
+        .arg(&crash_script)
+        .current_dir(tmpdir.path())
+        .env("PATH", &path_env)
+        .env("SLURM_JOB_ID", "91011")
+        .env("SLURM_SUBMIT_DIR", tmpdir.path())
+        .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.05")
+        .output()
+        .expect("run crash");
+    assert!(!crash_out.status.success());
+    let crash_events: Vec<serde_json::Value> =
+        fs::read_to_string(tmpdir.path().join(".hpc-compose/91011/events.jsonl"))
+            .expect("events")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("json"))
+            .collect();
+    assert!(
+        crash_events
+            .iter()
+            .any(|e| e["kind"] == "phase.exited" && e["phase"] == "work"),
+        "expected work phase.exited: {crash_events:?}"
+    );
+    assert!(
+        !crash_events.iter().any(|e| e["kind"] == "phase.too_short"),
+        "crashing service must not emit phase.too_short: {crash_events:?}"
+    );
+
+    // 2. Cleanup teardown (CLEANING_UP=1) must not spuriously fire `on: exited` phases.
+    let mut sidecar = runtime_service();
+    sidecar.working_dir = None;
+    sidecar.volumes.clear();
+    sidecar.readiness = None;
+    sidecar.name = "sidecar".into();
+    sidecar.source = crate::planner::ImageSource::Host;
+    sidecar.execution =
+        ExecutionSpec::Shell("trap 'exit 0' TERM; while true; do sleep 0.05; done".into());
+    let mut failer = runtime_service();
+    failer.working_dir = None;
+    failer.volumes.clear();
+    failer.readiness = None;
+    failer.name = "failer".into();
+    failer.source = crate::planner::ImageSource::Host;
+    failer.execution = ExecutionSpec::Shell("sleep 0.2; exit 2".into());
+    let cleanup_plan = RuntimePlan {
+        name: "phase-cleanup".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig {
+            teardown_grace_seconds: Some(1),
+            phases: vec![
+                mk_phase(
+                    "serving",
+                    Some("svc"),
+                    PhaseTriggerSpec::Service {
+                        service: "sidecar".into(),
+                        on: PhaseServiceEvent::Started,
+                    },
+                    Some(PhaseTriggerSpec::Service {
+                        service: "sidecar".into(),
+                        on: PhaseServiceEvent::Exited,
+                    }),
+                    Some(60),
+                    false,
+                ),
+                mk_phase(
+                    "after_sidecar",
+                    Some("post"),
+                    PhaseTriggerSpec::Service {
+                        service: "sidecar".into(),
+                        on: PhaseServiceEvent::Exited,
+                    },
+                    None,
+                    None,
+                    false,
+                ),
+            ],
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![sidecar, failer],
+    };
+    let cleanup_script = tmpdir.path().join("cleanup.sbatch");
+    fs::write(
+        &cleanup_script,
+        render_script(&cleanup_plan).expect("render"),
+    )
+    .expect("write");
+    let cleanup_out = Command::new(bash_executable())
+        .arg(&cleanup_script)
+        .current_dir(tmpdir.path())
+        .env("PATH", &path_env)
+        .env("SLURM_JOB_ID", "91012")
+        .env("SLURM_SUBMIT_DIR", tmpdir.path())
+        .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.05")
+        .output()
+        .expect("run cleanup");
+    assert!(!cleanup_out.status.success());
+    let cleanup_events: Vec<serde_json::Value> =
+        fs::read_to_string(tmpdir.path().join(".hpc-compose/91012/events.jsonl"))
+            .expect("events")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("json"))
+            .collect();
+    assert!(
+        !cleanup_events
+            .iter()
+            .any(|e| e["kind"] == "phase.entered" && e["phase"] == "after_sidecar"),
+        "teardown kill must not spuriously enter on: exited phase: {cleanup_events:?}"
+    );
+    assert!(
+        cleanup_events.iter().any(|e| e["kind"] == "phase.exited"
+            && e["phase"] == "serving"
+            && e["trigger_type"] == "job_end"),
+        "active phase must close via job_end during cleanup: {cleanup_events:?}"
+    );
+    assert!(
+        !cleanup_events
+            .iter()
+            .any(|e| e["kind"] == "phase.too_short"),
+        "failed cleanup must not emit phase.too_short: {cleanup_events:?}"
+    );
+
+    // 3. Manual restart must emit service.exited (before service.restarted) and suppress phase.too_short.
+    let launches_log = tmpdir.path().join("restart-launches.log");
+    let mut restartable = runtime_service();
+    restartable.working_dir = None;
+    restartable.volumes.clear();
+    restartable.readiness = None;
+    restartable.name = "worker".into();
+    restartable.source = crate::planner::ImageSource::Host;
+    restartable.execution = ExecutionSpec::Shell(format!(
+        "echo started >> '{}' && trap 'exit 0' TERM && while true; do sleep 0.05; done",
+        launches_log.display()
+    ));
+    let restart_plan = RuntimePlan {
+        name: "manual-restart-events".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig {
+            teardown_grace_seconds: Some(2),
+            phases: vec![mk_phase(
+                "serving",
+                None,
+                PhaseTriggerSpec::Service {
+                    service: "worker".into(),
+                    on: PhaseServiceEvent::Started,
+                },
+                Some(PhaseTriggerSpec::Service {
+                    service: "worker".into(),
+                    on: PhaseServiceEvent::Exited,
+                }),
+                Some(60),
+                true,
+            )],
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![restartable],
+    };
+    let restart_script = tmpdir.path().join("restart.sbatch");
+    write_executable(
+        &restart_script,
+        &render_script(&restart_plan).expect("render"),
+    );
+    let mut child = Command::new(bash_executable())
+        .arg(&restart_script)
+        .current_dir(tmpdir.path())
+        .env("PATH", &path_env)
+        .env("SLURM_JOB_ID", "91013")
+        .env("SLURM_SUBMIT_DIR", tmpdir.path())
+        .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.05")
+        .spawn()
+        .expect("spawn restart script");
+    let job_root = tmpdir.path().join(".hpc-compose/91013");
+    let control_dir = job_root.join("control");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while fs::read_to_string(&launches_log)
+        .unwrap_or_default()
+        .lines()
+        .count()
+        < 1
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "service never started"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = crate::runtime_control::write_restart_request(&control_dir, ["worker"])
+        .expect("write restart request");
+    while fs::read_to_string(&launches_log)
+        .unwrap_or_default()
+        .lines()
+        .count()
+        < 2
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "service never restarted"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = crate::runtime_control::write_graceful_stop_request(&control_dir).expect("write stop");
+    let status = child.wait().expect("wait");
+    assert!(status.success(), "graceful stop failed: {status}");
+
+    let restart_events: Vec<serde_json::Value> = fs::read_to_string(job_root.join("events.jsonl"))
+        .expect("events")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("json"))
+        .collect();
+    let started_pos = restart_events
+        .iter()
+        .position(|e| e["kind"] == "service.started" && e["service"] == "worker")
+        .expect("service.started");
+    let manual_exit_pos = restart_events
+        .iter()
+        .position(|e| {
+            e["kind"] == "service.exited"
+                && e["service"] == "worker"
+                && e["stop_reason"] == "manual_restart"
+        })
+        .expect("manual restart service.exited");
+    let restarted_pos = restart_events
+        .iter()
+        .position(|e| e["kind"] == "service.restarted" && e["service"] == "worker")
+        .expect("service.restarted");
+    assert!(
+        started_pos < manual_exit_pos && manual_exit_pos < restarted_pos,
+        "expected started < manual service.exited < service.restarted: {restart_events:?}"
+    );
+    assert!(
+        !restart_events
+            .iter()
+            .any(|e| e["kind"] == "phase.too_short"),
+        "manual restart must suppress phase.too_short: {restart_events:?}"
+    );
+}
+
+#[test]
+fn readiness_dash_pattern_resume_phases_symlink_and_non_resume_requeue_events() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let fake_bin = tmpdir.path().join("bin");
+    fs::create_dir_all(&fake_bin).expect("fake bin");
+    write_executable(
+        &fake_bin.join("srun"),
+        "#!/usr/bin/env bash\nwhile (( $# > 0 )); do case \"$1\" in sh|/bin/sh|bash|/bin/bash) exec \"$@\" ;; *) shift ;; esac; done\nexit 0\n",
+    );
+    let mut path_env = std::ffi::OsString::from(&fake_bin);
+    path_env.push(":");
+    path_env.push(std::env::var_os("PATH").unwrap_or_default());
+
+    // 1. Readiness log pattern starting with `-` uses `--` and matches cleanly.
+    let mut dash_svc = runtime_service();
+    dash_svc.working_dir = None;
+    dash_svc.volumes.clear();
+    dash_svc.name = "app".into();
+    dash_svc.source = crate::planner::ImageSource::Host;
+    dash_svc.execution = ExecutionSpec::Shell("echo '---ready---'; sleep 0.2".into());
+    dash_svc.readiness = Some(ReadinessSpec::Log {
+        pattern: "---ready---".into(),
+        timeout_seconds: Some(5),
+    });
+    let dash_plan = RuntimePlan {
+        name: "dash-readiness".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![dash_svc.clone()],
+    };
+    let dash_script_text = render_script(&dash_plan).expect("render dash script");
+    assert!(
+        dash_script_text.contains("until grep -E -q -- \"$pattern\" \"$logfile\" 2>/dev/null; do")
+    );
+    assert!(
+        dash_script_text.contains("if grep -E -q -- \"$pattern\" \"$logfile\" 2>/dev/null; then")
+    );
+    let dash_script = tmpdir.path().join("dash.sbatch");
+    fs::write(&dash_script, &dash_script_text).expect("write");
+
+    // Run attempt 0, then requeue attempt 1 on the SAME non-resume SLURM_JOB_ID.
+    for attempt in ["0", "1"] {
+        let out = Command::new(bash_executable())
+            .arg(&dash_script)
+            .current_dir(tmpdir.path())
+            .env("PATH", &path_env)
+            .env("SLURM_JOB_ID", "91021")
+            .env("SLURM_RESTART_COUNT", attempt)
+            .env("SLURM_SUBMIT_DIR", tmpdir.path())
+            .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.05")
+            .output()
+            .expect("run non-resume attempt");
+        assert!(
+            out.status.success(),
+            "attempt {attempt} failed:\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let requeue_events: Vec<serde_json::Value> =
+        fs::read_to_string(tmpdir.path().join(".hpc-compose/91021/events.jsonl"))
+            .expect("read events.jsonl")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("parse event"))
+            .collect();
+    assert!(
+        !requeue_events.is_empty() && requeue_events.iter().all(|e| e["attempt"] == 1),
+        "non-resume requeue events.jsonl must not mix attempt 0 with attempt 1: {requeue_events:?}"
+    );
+    let seqs: Vec<u64> = requeue_events
+        .iter()
+        .map(|e| e["seq"].as_u64().expect("seq"))
+        .collect();
+    let expected_seqs: Vec<u64> = (1..=seqs.len() as u64).collect();
+    assert_eq!(seqs, expected_seqs, "EVENT_SEQ must be strictly 1..N");
+    assert!(
+        requeue_events.iter().any(|e| e["kind"] == "job.requeued"),
+        "expected job.requeued in attempt 1 events: {requeue_events:?}"
+    );
+
+    // 2. Resume-enabled job symlinks `$JOB_ROOT/phases` -> `attempts/$ATTEMPT/phases`.
+    let resume_plan = RuntimePlan {
+        name: "resume-phases-link".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig {
+            resume: Some(ResumeConfig {
+                path: tmpdir.path().join("resume-dir").display().to_string(),
+            }),
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![dash_svc],
+    };
+    let resume_script_text = render_script(&resume_plan).expect("render resume script");
+    assert!(
+        resume_script_text
+            .contains("replace_with_symlink \"$JOB_ROOT/phases\" \"$attempt_rel/phases\"")
+    );
+    let resume_script = tmpdir.path().join("resume.sbatch");
+    fs::write(&resume_script, &resume_script_text).expect("write");
+    let resume_out = Command::new(bash_executable())
+        .arg(&resume_script)
+        .current_dir(tmpdir.path())
+        .env("PATH", &path_env)
+        .env("SLURM_JOB_ID", "91022")
+        .env("SLURM_RESTART_COUNT", "0")
+        .env("SLURM_SUBMIT_DIR", tmpdir.path())
+        .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.05")
+        .output()
+        .expect("run resume script");
+    assert!(
+        resume_out.status.success(),
+        "resume script failed:\nstderr:\n{}",
+        String::from_utf8_lossy(&resume_out.stderr)
+    );
+    assert_eq!(
+        fs::read_link(tmpdir.path().join(".hpc-compose/91022/phases")).expect("read_link phases"),
+        PathBuf::from("attempts/0/phases")
     );
 }

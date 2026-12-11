@@ -539,6 +539,13 @@ impl StyleContext {
         self.unicode
     }
 
+    /// Returns a copy of this style context with an explicit UTF-8/ASCII glyph override.
+    #[must_use]
+    pub(crate) const fn with_unicode(mut self, unicode: bool) -> Self {
+        self.unicode = unicode;
+        self
+    }
+
     // --- domain-free state styling ----------------------------------------
 
     /// Colors a Slurm scheduler state by its leading token. Unknown states are
@@ -573,9 +580,9 @@ impl StyleContext {
     pub(crate) fn service_status(&self, status: &str) -> String {
         match status {
             "ready" | "running" | "passed" => self.success(status),
-            "completed" | "stopped" => self.info(status),
-            "starting" | "pending" | "queued" => self.warning(status),
-            "failed" | "exited" => self.danger(status),
+            "completed" | "stopped" | "exited" => self.info(status),
+            "starting" | "restarting" | "pending" | "queued" => self.warning(status),
+            "failed" => self.danger(status),
             "unknown" => self.muted(status),
             _ => status.to_string(),
         }
@@ -1080,7 +1087,13 @@ mod tests {
                 .starts_with("\u{1b}[36m")
         );
         assert!(colored.service_status("queued").starts_with("\u{1b}[33m"));
-        assert!(colored.service_status("exited").starts_with("\u{1b}[31m"));
+        assert!(
+            colored
+                .service_status("restarting")
+                .starts_with("\u{1b}[33m")
+        );
+        assert!(colored.service_status("exited").starts_with("\u{1b}[36m"));
+        assert!(colored.service_status("failed").starts_with("\u{1b}[31m"));
         assert!(colored.service_status("unknown").starts_with("\u{1b}[2m"));
         assert_eq!(colored.service_status("custom"), "custom");
 

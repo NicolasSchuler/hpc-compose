@@ -305,6 +305,26 @@
             "network-or-ssh"
           ],
           "description": "Delegates pairwise/matrix diff over SSH, or fetches the remote snapshot read-only for laptop-side --against-spec comparison."
+        },
+        {
+          "flags": [
+            "--html"
+          ],
+          "authorization_tier": "scoped-local-mutation",
+          "add_effects": [
+            "local-write"
+          ],
+          "description": "Writes a standalone offline comparison HTML report to the given path."
+        },
+        {
+          "flags": [
+            "--svg"
+          ],
+          "authorization_tier": "scoped-local-mutation",
+          "add_effects": [
+            "local-write"
+          ],
+          "description": "Writes a deterministic comparison SVG figure to the given path."
         }
       ]
     },
@@ -430,6 +450,14 @@
       ]
     },
     {
+      "path": "doctor phases",
+      "authorization_tier": "automatic-read-only",
+      "effects": [
+        "local-read"
+      ],
+      "summary": "Dry-run declared phase log triggers locally against an existing log file."
+    },
+    {
       "path": "doctor readiness",
       "authorization_tier": "automatic-read-only",
       "effects": [
@@ -481,6 +509,25 @@
             "network-or-ssh"
           ],
           "description": "Confirms locally, then delegates the teardown to the login node over SSH with --yes."
+        }
+      ]
+    },
+    {
+      "path": "events",
+      "authorization_tier": "automatic-read-only",
+      "effects": [
+        "local-read"
+      ],
+      "summary": "Read append-only supervisor lifecycle events (events.jsonl) with monotonic seq and log byte offsets.",
+      "overrides": [
+        {
+          "flags": [
+            "--remote"
+          ],
+          "add_effects": [
+            "network-or-ssh"
+          ],
+          "description": "Delegates the read over SSH."
         }
       ]
     },
@@ -564,6 +611,15 @@
             "network-or-ssh"
           ],
           "description": "Queries tracked jobs across all configured remote cluster profiles over SSH."
+        },
+        {
+          "flags": [
+            "--with-status"
+          ],
+          "add_effects": [
+            "scheduler-read"
+          ],
+          "description": "Batch-probes scheduler state, attention level, freshness, and brief telemetry for listed jobs."
         }
       ]
     },
@@ -822,6 +878,63 @@
       ]
     },
     {
+      "path": "remote",
+      "authorization_tier": "automatic-read-only",
+      "effects": [
+        "local-read"
+      ],
+      "summary": "Manage local SSH ControlMaster sessions for --remote commands."
+    },
+    {
+      "path": "remote login",
+      "authorization_tier": "explicit-runtime-or-external-mutation",
+      "effects": [
+        "local-read",
+        "local-write",
+        "network-or-ssh"
+      ],
+      "summary": "Open or reuse an interactive SSH ControlMaster session (1 OTP prompt)."
+    },
+    {
+      "path": "remote logout",
+      "authorization_tier": "explicit-runtime-or-external-mutation",
+      "effects": [
+        "local-read",
+        "local-write"
+      ],
+      "summary": "Close an active local SSH ControlMaster session via ssh -O exit.",
+      "overrides": [
+        {
+          "flags": [
+            "--remote"
+          ],
+          "add_effects": [
+            "network-or-ssh"
+          ],
+          "description": "Targets an explicit SSH login host ControlMaster socket."
+        }
+      ]
+    },
+    {
+      "path": "remote status",
+      "authorization_tier": "automatic-read-only",
+      "effects": [
+        "local-read"
+      ],
+      "summary": "Inspect local SSH ControlMaster session status with zero network packets.",
+      "overrides": [
+        {
+          "flags": [
+            "--remote"
+          ],
+          "add_effects": [
+            "network-or-ssh"
+          ],
+          "description": "Targets an explicit SSH login host ControlMaster socket (0-packet local ssh -O check)."
+        }
+      ]
+    },
+    {
       "path": "render",
       "authorization_tier": "automatic-read-only",
       "effects": [
@@ -952,6 +1065,26 @@
             "network-or-ssh"
           ],
           "description": "Delegates the read over SSH."
+        },
+        {
+          "flags": [
+            "--html"
+          ],
+          "authorization_tier": "scoped-local-mutation",
+          "add_effects": [
+            "local-write"
+          ],
+          "description": "Writes a standalone offline HTML report to the given path."
+        },
+        {
+          "flags": [
+            "--svg"
+          ],
+          "authorization_tier": "scoped-local-mutation",
+          "add_effects": [
+            "local-write"
+          ],
+          "description": "Writes a deterministic SVG figure to the given path."
         }
       ]
     },
@@ -1098,7 +1231,7 @@
         "polls",
         "sensitive-output"
       ],
-      "summary": "Continuously display scheduler state and logs for a tracked run (note: in interactive TUI mode, pressing `r` writes a restart request under <job>/control/restart/).",
+      "summary": "Continuously display scheduler state and logs for a tracked run or offline archive (interactive TUI gates `r` restart and `c` graceful stop behind `y`-only confirmation; `--readonly` and `--archive-root` disable both).",
       "overrides": [
         {
           "flags": [
@@ -1107,7 +1240,7 @@
           "add_effects": [
             "network-or-ssh"
           ],
-          "description": "Delegates the watch over SSH in line mode."
+          "description": "Delegates the watch over SSH (line mode by default, or interactive PTY TUI with --watch-mode tui)."
         }
       ]
     },

@@ -96,6 +96,32 @@ install -d -m 0755 /var/spool/slurmctld /var/spool/slurmd /var/log/slurm
 cache_dir="${CACHE_DIR:-/var/cache/hpc-compose}"
 install -d -m 1777 "$cache_dir"
 
+# --- optional 2-node simulated GPU topology ----------------------------------
+# By default only node2 carries simulated GPUs so `short` (node1) exercises
+# CPU-only partition policy. Setting DEVCLUSTER_SIMGPU_NODES=all configures
+# both node1 and node2 with two simgpu devices for 2-node GPU drills.
+apply_simgpu_topology() {
+  local mode="${DEVCLUSTER_SIMGPU_NODES:-node2}"
+  case "$mode" in
+    node2|"") return 0 ;;
+    all)
+      sed -i \
+        -e 's|^NodeName=node1 .*|NodeName=node1 CPUs=4 RealMemory=2048 Feature=cpu,simgpu Gres=gpu:simgpu:2 State=UNKNOWN|' \
+        -e 's|^PartitionName=gpu Nodes=node2 |PartitionName=gpu Nodes=node[1-2] |' \
+        /etc/slurm/slurm.conf
+      if ! grep -q '^NodeName=node1 ' /etc/slurm/gres.conf; then
+        printf 'NodeName=node1 Name=gpu Type=simgpu File=/var/lib/simgpu/dev/simgpu[0-1]\n' \
+          >>/etc/slurm/gres.conf
+      fi
+      ;;
+    *)
+      log "DEVCLUSTER_SIMGPU_NODES must be 'node2' or 'all' (got '${mode}')"
+      exit 2
+      ;;
+  esac
+}
+apply_simgpu_topology
+
 # --- job ids that do not restart at 1 ----------------------------------------
 # A real cluster never hands out the same job id twice, and hpc-compose keeps
 # per-job state under <project>/.hpc-compose/<job id>. A new cluster that

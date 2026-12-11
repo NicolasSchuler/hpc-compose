@@ -1087,6 +1087,64 @@ pub enum Commands {
         sacct_bin: String,
     },
     #[command(
+        display_order = 225,
+        about = "Read append-only supervisor lifecycle events",
+        long_about = "Read the append-only events.jsonl lifecycle stream written by the in-allocation supervisor, including monotonic sequence numbers, timestamps, service transitions, signals, and service log byte offsets. Pass --since <SEQ> for incremental polling or --archive-root <DIR> for offline replay.",
+        after_help = EVENTS_HELP
+    )]
+    Events {
+        #[arg(
+            long,
+            value_name = "JOB_ID",
+            help_heading = TARGET_HEADING,
+            help = "Tracked Slurm job id to inspect instead of the latest recorded submission"
+        )]
+        job_id: Option<String>,
+        #[arg(
+            long,
+            value_name = "DIR",
+            conflicts_with = "remote",
+            help_heading = TARGET_HEADING,
+            help = "Read-only unpacked archive directory to inspect offline"
+        )]
+        archive_root: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "SEQ",
+            help = "Return only events with sequence number strictly greater than SEQ"
+        )]
+        since: Option<u64>,
+        #[arg(
+            long,
+            value_name = "SERVICE",
+            help_heading = TARGET_HEADING,
+            help = "Filter events to a single service name"
+        )]
+        service: Option<String>,
+        #[arg(
+            long,
+            value_name = "PREFIX",
+            help = "Filter events whose kind starts with PREFIX (for example: service., job., phase.)"
+        )]
+        kind: Option<String>,
+        #[arg(
+            long,
+            value_name = "ATTEMPT",
+            help = "Read events from a specific resume attempt under attempts/<ATTEMPT>/events.jsonl"
+        )]
+        attempt: Option<u32>,
+        #[arg(
+            long,
+            value_name = "COUNT",
+            help = "Maximum number of matching events to return"
+        )]
+        limit: Option<usize>,
+        #[command(flatten)]
+        remote: RemoteArgs,
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
+        format: Option<OutputFormat>,
+    },
+    #[command(
         display_order = 250,
         about = "Show tracked runtime metrics and step stats",
         long_about = "Read tracked metrics and Slurm step statistics for a submitted job. Prefer machine-readable formats when integrating with dashboards or scripts.",
@@ -1122,6 +1180,41 @@ pub enum Commands {
             help = "Include run-level telemetry rollups and host hardware facts"
         )]
         summary: bool,
+        #[arg(
+            long,
+            help = "Include per-phase boundary-clipped telemetry rollups and conservation check"
+        )]
+        by_phase: bool,
+        #[arg(
+            long,
+            value_name = "START..END",
+            help = "Clip telemetry summary to an explicit Unix timestamp window (<start_unix>..<end_unix>)"
+        )]
+        window: Option<String>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with = "remote",
+            help_heading = OUTPUT_HEADING,
+            help = "Write a zero-CDN offline interactive HTML report for this run to FILE"
+        )]
+        html: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with = "remote",
+            help_heading = OUTPUT_HEADING,
+            help = "Write a deterministic publication-grade SVG figure for this run to FILE"
+        )]
+        svg: Option<PathBuf>,
+        #[arg(
+            long,
+            requires = "html",
+            conflicts_with = "remote",
+            help_heading = OUTPUT_HEADING,
+            help = "Add a panel of the local, non-authoritative annotations.jsonl notes (redacted) to the HTML report (omitted by default)"
+        )]
+        include_annotations: bool,
         #[arg(
             long,
             value_name = "PATH",
@@ -1189,6 +1282,35 @@ pub enum Commands {
             help = "Compare these tracked job ids as an N-way matrix (comma-separated)"
         )]
         jobs: Vec<String>,
+        #[arg(
+            long,
+            requires = "jobs",
+            help = "Include phase-aligned telemetry comparisons across --jobs runs"
+        )]
+        by_phase: bool,
+        #[arg(
+            long,
+            value_name = "PATH",
+            conflicts_with = "against_spec",
+            help = "Primary independent-variable config/resource field path for multi-run Factor-Isolation Matrix"
+        )]
+        factor: Option<String>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with_all = ["against_spec", "remote"],
+            help_heading = OUTPUT_HEADING,
+            help = "Write a zero-CDN offline interactive comparison HTML report to FILE"
+        )]
+        html: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with_all = ["against_spec", "remote"],
+            help_heading = OUTPUT_HEADING,
+            help = "Write a deterministic publication-grade comparison SVG figure to FILE"
+        )]
+        svg: Option<PathBuf>,
         #[arg(
             long,
             conflicts_with_all = ["job_id_1", "job_id_2", "jobs"],
@@ -1461,6 +1583,14 @@ pub enum Commands {
         job_id: Option<String>,
         #[arg(
             long,
+            value_name = "DIR",
+            conflicts_with = "remote",
+            help_heading = TARGET_HEADING,
+            help = "Read-only unpacked archive directory to inspect offline"
+        )]
+        archive_root: Option<PathBuf>,
+        #[arg(
+            long,
             value_name = "SERVICE",
             help_heading = TARGET_HEADING,
             help = "Service to focus initially in the watch UI"
@@ -1496,6 +1626,27 @@ pub enum Commands {
         hold_on_exit: HoldOnExit,
         #[arg(
             long,
+            help_heading = WATCH_HEADING,
+            help = "Disable mutating TUI controls (service restart and graceful stop)"
+        )]
+        readonly: bool,
+        #[arg(
+            long,
+            value_enum,
+            value_name = "MODE",
+            default_value = "auto",
+            help_heading = WATCH_HEADING,
+            help = "Glyph set for the watch TUI (auto detects UTF-8 locale, ascii forces 7-bit ASCII)"
+        )]
+        glyphs: super::WatchGlyphMode,
+        #[arg(long = "hint-remote", hide = true)]
+        hint_remote: Option<String>,
+        #[arg(long = "hint-file", hide = true)]
+        hint_file: Vec<String>,
+        #[arg(long = "hint-profile", hide = true)]
+        hint_profile: Option<String>,
+        #[arg(
+            long,
             value_name = "PATH",
             default_value = "squeue",
             help_heading = TOOL_OVERRIDES_HEADING,
@@ -1525,6 +1676,14 @@ pub enum Commands {
             help = "Tracked Slurm job id to diagnose instead of the latest recorded submission"
         )]
         job_id: Option<String>,
+        #[arg(
+            long,
+            value_name = "DIR",
+            conflicts_with_all = ["remote", "preflight"],
+            help_heading = TARGET_HEADING,
+            help = "Read-only unpacked archive directory to diagnose offline"
+        )]
+        archive_root: Option<PathBuf>,
         #[arg(
             long,
             value_name = "SERVICE",
@@ -1687,6 +1846,13 @@ pub enum Commands {
         )]
         graceful: bool,
         #[arg(
+            long,
+            value_name = "DURATION",
+            requires = "graceful",
+            help = "Maximum time to wait for graceful supervisor teardown (requires --graceful; defaults to 30s)"
+        )]
+        timeout: Option<String>,
+        #[arg(
             short = 'y',
             long,
             help = "Confirm without prompting. An explicit --job-id that matches a tracked submission skips the prompt; the prompt appears when targeting the latest tracked job or a job id with no tracked metadata"
@@ -1732,6 +1898,13 @@ pub enum Commands {
         )]
         graceful: bool,
         #[arg(
+            long,
+            value_name = "DURATION",
+            requires = "graceful",
+            help = "Maximum time to wait for graceful supervisor teardown (requires --graceful; defaults to 30s)"
+        )]
+        timeout: Option<String>,
+        #[arg(
             short = 'y',
             long,
             help = "Confirm this destructive action without prompting. An explicit --job-id that matches a tracked submission skips the prompt unless --purge-cache is also set; the prompt appears when targeting the latest tracked job or a job id with no tracked metadata"
@@ -1747,6 +1920,16 @@ pub enum Commands {
             help = "Path to the scancel executable"
         )]
         scancel_bin: String,
+    },
+    #[command(
+        display_order = 325,
+        about = "Inspect, open, or close remote ControlMaster SSH sessions",
+        long_about = "Manage the local SSH ControlMaster session used by --remote commands without triggering unexpected 2FA/OTP prompts. `remote status` inspects only the local socket (zero network packets); `remote login` establishes an interactive multiplexed session; `remote logout` closes it cleanly.",
+        after_help = REMOTE_HELP
+    )]
+    Remote {
+        #[command(subcommand)]
+        command: RemoteCommands,
     },
     #[command(
         display_order = 120,
@@ -2457,6 +2640,26 @@ pub enum DoctorCommands {
         )]
         timeout: Option<String>,
     },
+    #[command(
+        about = "Dry-run declared x-slurm.phases log triggers locally against a log file",
+        after_help = DOCTOR_HELP
+    )]
+    Phases {
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
+        format: Option<OutputFormat>,
+        #[arg(
+            long,
+            value_name = "SERVICE",
+            help = "Service whose log triggers to dry-run; inferred when only one service defines type: log phase triggers"
+        )]
+        service: Option<String>,
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "Log file to scan against declared phase triggers"
+        )]
+        log_file: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -2660,10 +2863,36 @@ pub enum JobsCommands {
             help = "Query tracked jobs across the local repo and every settings.toml profile that defines login_host"
         )]
         all_profiles: bool,
+        #[arg(
+            long,
+            help = "Batch-probe scheduler state, attention level, freshness, and brief telemetry for listed jobs in a single scheduler/remote round-trip"
+        )]
+        with_status: bool,
+        #[arg(
+            long,
+            help = "Fail closed with zero network packets when no live SSH ControlMaster socket exists (never triggers 2FA/OTP prompts)"
+        )]
+        mux_only: bool,
         #[command(flatten)]
         remote: RemoteArgs,
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "squeue",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the squeue executable"
+        )]
+        squeue_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "sacct",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the sacct executable"
+        )]
+        sacct_bin: String,
     },
     #[command(
         about = "Export one or more tracked jobs into a publish-safe, --archive-root-replayable bundle",
@@ -2705,9 +2934,20 @@ pub enum JobsCommands {
         include_artifacts: bool,
         #[arg(
             long,
+            help = "Include redacted non-authoritative annotations.jsonl (omitted by default)"
+        )]
+        include_annotations: bool,
+        #[arg(
+            long,
             help = "Also write Workflow Run RO-Crate metadata (ro-crate-metadata.json)"
         )]
         ro_crate: bool,
+        #[arg(
+            long,
+            conflicts_with = "verify",
+            help = "Also generate and seal an offline zero-CDN report.html inside the bundle before SHA256SUMS"
+        )]
+        report: bool,
         #[arg(
             long,
             value_name = "DIR",
@@ -2722,6 +2962,53 @@ pub enum JobsCommands {
         archive_root: Option<PathBuf>,
         #[command(flatten)]
         remote: RemoteArgs,
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
+        format: Option<OutputFormat>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RemoteCommands {
+    #[command(
+        about = "Check local SSH ControlMaster session state with zero network packets",
+        long_about = "Inspect the local SSH ControlMaster socket for the active profile, explicit --remote host, or all configured profiles in settings.toml. Runs only local `ssh -O check` and socket metadata inspection so an expired 2FA/OTP session never touches sshd.",
+        after_help = REMOTE_HELP
+    )]
+    Status {
+        #[command(flatten)]
+        remote: RemoteArgs,
+        #[arg(
+            long,
+            help = "Check ControlMaster session status for every profile in settings.toml that defines login_host"
+        )]
+        all_profiles: bool,
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
+        format: Option<OutputFormat>,
+    },
+    #[command(
+        about = "Open or reuse an interactive SSH ControlMaster session (1 OTP prompt)",
+        long_about = "Remove any stale non-responding control socket and establish a background ControlMaster SSH session (`ssh -MNf`) interactively so subsequent --remote commands reuse one 2FA/OTP authentication.",
+        after_help = REMOTE_HELP
+    )]
+    Login {
+        #[command(flatten)]
+        remote: RemoteArgs,
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
+        format: Option<OutputFormat>,
+    },
+    #[command(
+        about = "Close an active SSH ControlMaster session cleanly",
+        long_about = "Send `ssh -O exit` to the local ControlMaster socket for the active profile, explicit --remote host, or all configured profiles in settings.toml.",
+        after_help = REMOTE_HELP
+    )]
+    Logout {
+        #[command(flatten)]
+        remote: RemoteArgs,
+        #[arg(
+            long,
+            help = "Close active ControlMaster sessions for every profile in settings.toml that defines login_host"
+        )]
+        all_profiles: bool,
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },

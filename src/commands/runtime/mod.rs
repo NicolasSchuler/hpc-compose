@@ -199,8 +199,31 @@ fn watch_with_fallback(
     match mode {
         WatchMode::Line => return watch_submission(record, service, options, lines),
         WatchMode::Tui => {
-            return watch_ui::run_watch_ui(record, options, service, lines, hold_on_exit, prefs)
-                .context("watch UI requested with --watch-mode tui but could not be started");
+            return match watch_ui::run_watch_ui(
+                record,
+                options,
+                service,
+                lines,
+                hold_on_exit,
+                prefs,
+            ) {
+                Ok(outcome) => Ok(outcome),
+                Err(err) => {
+                    if let Some(sig) = err
+                        .chain()
+                        .find_map(|cause| cause.downcast_ref::<watch_ui::WatchTerminatedBySignal>())
+                    {
+                        watch_ui::exit_for_terminal_signal(sig.signum);
+                    }
+                    if watch_ui::is_post_entry_watch_error(&err) {
+                        Err(err)
+                    } else {
+                        Err(err).context(
+                            "watch UI requested with --watch-mode tui but could not be started",
+                        )
+                    }
+                }
+            };
         }
         WatchMode::Auto => {}
     }
@@ -214,6 +237,15 @@ fn watch_with_fallback(
         match watch_ui::run_watch_ui(record, options, service, lines, hold_on_exit, prefs) {
             Ok(outcome) => return Ok(outcome),
             Err(err) => {
+                if let Some(sig) = err
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<watch_ui::WatchTerminatedBySignal>())
+                {
+                    watch_ui::exit_for_terminal_signal(sig.signum);
+                }
+                if watch_ui::is_post_entry_watch_error(&err) {
+                    return Err(err);
+                }
                 hpc_compose::diagnostics::warn(format!(
                     "live watch UI unavailable ({err}); falling back to line mode"
                 ));

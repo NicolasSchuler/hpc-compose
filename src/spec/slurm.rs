@@ -7,8 +7,8 @@ use super::interpolate::{
 };
 use super::mpi::MpiConfig;
 use super::observability::{
-    MetricsCollector, MetricsConfig, NotifyConfig, NotifyEvent, WatchdogConfig,
-    normalize_notify_events, notify_event_mail_type,
+    MetricsCollector, MetricsConfig, NotifyConfig, NotifyEvent, PhaseSpec, WatchdogConfig,
+    normalize_notify_events, notify_event_mail_type, validate_phases,
 };
 use super::raw_options::{
     ExtraSrunArgConflictContext, SubmitArgConflictContext, validate_extra_srun_arg_conflicts,
@@ -223,6 +223,9 @@ pub struct SlurmConfig {
     /// Seconds to wait after SIGTERM before escalating live services to SIGKILL during teardown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teardown_grace_seconds: Option<u64>,
+    /// Optional declared semantic lifecycle phases for read-side telemetry attribution and watch progress.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<PhaseSpec>,
 }
 
 /// Accepted `x-slurm.after_job` syntaxes.
@@ -1145,6 +1148,7 @@ impl SlurmConfig {
                 "x-slurm.teardown_grace_seconds must be between 1 and {MAX_TEARDOWN_GRACE_SECONDS} seconds, got {grace}"
             );
         }
+        validate_phases(&self.phases)?;
         Ok(())
     }
 
@@ -1197,6 +1201,9 @@ impl SlurmConfig {
         interpolate_vec_strings(&mut self.submit_args, vars)?;
         if let Some(complete_on) = &mut self.complete_on {
             interpolate_vec_strings(complete_on, vars)?;
+        }
+        for phase in &mut self.phases {
+            phase.interpolate(vars)?;
         }
         Ok(())
     }

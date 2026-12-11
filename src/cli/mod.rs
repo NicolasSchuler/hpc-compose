@@ -16,8 +16,8 @@ mod help;
 pub use crate::term::ColorPolicy;
 pub use commands::{
     CacheCommands, Cli, Commands, CompletionValueKind, DoctorCommands, JobsCommands,
-    LineageRelationArg, NotebookCommands, RemoteArgs, RuntimeLaunchArgs, WorkspaceCommands,
-    WorkspaceToolArgs,
+    LineageRelationArg, NotebookCommands, RemoteArgs, RemoteCommands, RuntimeLaunchArgs,
+    WorkspaceCommands, WorkspaceToolArgs,
 };
 
 /// ANSI-16 help palette so styled help follows the terminal theme. Clap strips
@@ -76,6 +76,14 @@ pub enum WatchMode {
     Auto,
     Tui,
     Line,
+}
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, ValueEnum)]
+pub enum WatchGlyphMode {
+    #[default]
+    Auto,
+    Utf8,
+    Ascii,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]

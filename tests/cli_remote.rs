@@ -100,7 +100,7 @@ fn up_remote_stages_project_over_ssh_and_rsync() {
     assert!(
         ssh_recorded
             .lines()
-            .all(|line| line.contains(" -- fakehost ")),
+            .all(|line| line.contains(" -- fakehost ") || line.ends_with(" -- fakehost")),
         "every ssh invocation must terminate option parsing before the destination; log:\n{ssh_recorded}"
     );
 
@@ -455,6 +455,54 @@ fn remote_watch_streams_in_line_mode_and_debug_is_delegated() {
         .expect("delegated debug");
     assert!(debug_line.contains("'--lines' '20'"), "{debug_line}");
     assert!(!ssh_recorded.contains("--remote"), "{ssh_recorded}");
+
+    // When an interactive terminal is present (or HPC_COMPOSE_FORCE_WATCH_UI=1),
+    // `watch --remote --watch-mode tui` uses `ssh -t` and forwards laptop-local
+    // hint context, glyph mode, and NO_COLOR (`--color never`).
+    let overlay = root.join("overlay.yaml");
+    fs::write(
+        &overlay,
+        "services:\n  app:\n    environment:\n      FOO: bar\n",
+    )
+    .expect("overlay");
+    fs::write(&ssh_log, "").expect("clear ssh log");
+    let pty_tui = std::process::Command::new(env!("CARGO_BIN_EXE_hpc-compose"))
+        .current_dir(root)
+        .envs(home)
+        .env("HPC_COMPOSE_FORCE_WATCH_UI", "1")
+        .env("NO_COLOR", "1")
+        .args([
+            "watch",
+            "--remote=fakehost",
+            "-f",
+            compose,
+            "-f",
+            overlay.to_str().expect("overlay"),
+            "--watch-mode",
+            "tui",
+        ])
+        .output()
+        .expect("run remote watch tui");
+    assert_success(&pty_tui);
+    let pty_recorded = fs::read_to_string(&ssh_log).expect("pty ssh log");
+    let pty_line = pty_recorded
+        .lines()
+        .find(|line| line.contains("'watch'"))
+        .expect("delegated remote watch tui");
+    assert!(
+        pty_line.contains(" -t ") || pty_line.starts_with("-t "),
+        "{pty_line}"
+    );
+    assert!(pty_line.contains("RemoteCommand=none"), "{pty_line}");
+    assert!(pty_line.contains("'--watch-mode' 'tui'"), "{pty_line}");
+    assert!(
+        pty_line.contains("'--hint-remote' 'fakehost'"),
+        "{pty_line}"
+    );
+    assert!(pty_line.contains("'--hint-file'"), "{pty_line}");
+    assert!(pty_line.contains("overlay.yaml"), "{pty_line}");
+    assert!(pty_line.contains("'--glyphs'"), "{pty_line}");
+    assert!(pty_line.contains("--color never"), "{pty_line}");
 }
 
 #[test]
@@ -1851,6 +1899,126 @@ esac
 }
 
 #[test]
+fn jobs_list_all_profiles_passes_remote_status_briefs_of_both_generations_through_unchanged() {
+    // What a login node's `jobs list --with-status --format json` printed:
+    // from the release before the telemetry and service insight fields
+    // existed, and with them (the same job later; the jobs of the local
+    // end-to-end test with measured per-service GPU use, a waiting service,
+    // and a sampling gap).
+    let recordings = [
+        (
+            "without_insight_fields",
+            include_str!("fixtures/jobs_list_with_status/without_insight_fields.json"),
+        ),
+        (
+            "with_insight_fields",
+            include_str!("fixtures/jobs_list_with_status/with_insight_fields.json"),
+        ),
+        (
+            "with_service_insight_fields",
+            include_str!("fixtures/jobs_list_with_status/with_service_insight_fields.json"),
+        ),
+    ];
+    let insight_keys = [
+        "gpu_count",
+        "history_interval_seconds",
+        "history_end_unix",
+        "cpu_util_history",
+        "pattern_findings",
+        "pattern_window_seconds",
+        "waiting_on",
+    ];
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = fs::canonicalize(tmpdir.path()).expect("canonicalize");
+    let project = root.join("proj");
+    fs::create_dir_all(project.join(".hpc-compose")).expect("project settings");
+    let remote_payload = root.join("remote-jobs-list.json");
+    let fake_ssh = root.join("fake-ssh");
+    write_script(
+        &fake_ssh,
+        &format!(
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+cmd="${{@: -1}}"
+case "$cmd" in
+  *"--version"*)
+    printf '/usr/local/bin/hpc-compose\thpc-compose {ver}\n'
+    ;;
+  *"--with-status"*)
+    cat "{payload}"
+    ;;
+  *)
+    echo "the laptop CLI did not ask for status briefs: $cmd" >&2
+    exit 1
+    ;;
+esac
+"#,
+            payload = remote_payload.display(),
+            ver = env!("CARGO_PKG_VERSION")
+        ),
+    );
+    let settings = project.join(".hpc-compose/settings.toml");
+    fs::write(
+        &settings,
+        format!(
+            "version = 1\n\
+             [defaults]\n\
+             login_host = \"researcher@cluster\"\n\
+             [defaults.binaries]\n\
+             ssh = \"{ssh}\"\n\
+             [profiles.gpu]\n\
+             ssh_opts = []\n",
+            ssh = fake_ssh.display()
+        ),
+    )
+    .expect("settings");
+
+    for (name, recording) in recordings {
+        fs::write(&remote_payload, recording).expect("remote payload");
+        let out = run_cli_with_env(
+            &project,
+            &[
+                "jobs",
+                "list",
+                "--all-profiles",
+                "--with-status",
+                "--settings-file",
+                settings.to_str().expect("settings"),
+                "--format",
+                "json",
+            ],
+            &[("HOME", root.to_str().expect("home"))],
+        );
+        assert_success(&out);
+        let payload: serde_json::Value = serde_json::from_str(&stdout_text(&out)).expect("json");
+        let gpu = payload["profile_results"]
+            .as_array()
+            .expect("profile_results")
+            .iter()
+            .find(|profile| profile["profile"] == "gpu")
+            .expect("gpu profile entry");
+        assert_eq!(gpu["status"], "ok", "{name}: {gpu}");
+        // Every job comes out as the login node printed it: no field lost,
+        // reinterpreted, or added.
+        let recorded: serde_json::Value = serde_json::from_str(recording).expect("recording");
+        assert_eq!(gpu["jobs"], recorded["jobs"], "{name}");
+
+        let text = gpu["jobs"].to_string();
+        let carried: Vec<&str> = insight_keys
+            .iter()
+            .copied()
+            .filter(|key| text.contains(&format!("\"{key}\"")))
+            .collect();
+        match name {
+            "without_insight_fields" => assert!(carried.is_empty(), "{carried:?}"),
+            "with_insight_fields" => assert_eq!(carried, insight_keys[..6]),
+            _ => assert_eq!(carried, insight_keys),
+        }
+    }
+}
+
+#[test]
 fn jobs_export_remote_fetches_and_verifies_bundle_locally() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let root = fs::canonicalize(tmpdir.path()).expect("canonicalize");
@@ -1986,5 +2154,222 @@ cp -R "{src}/." "$last/"
     assert!(
         log.contains("jobs") && log.contains("export") && log.contains("rm -rf"),
         "expected remote export + cleanup in ssh log:\n{log}"
+    );
+}
+
+#[test]
+fn mux_only_jobs_list_and_remote_session_commands_fail_closed_with_zero_probe_calls() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path().join("proj");
+    fs::create_dir_all(root.join(".hpc-compose")).expect("meta");
+    let ssh_log = tmpdir.path().join("ssh.log");
+    let state_file = tmpdir.path().join("master.alive");
+
+    let fake_ssh = tmpdir.path().join("fake-ssh");
+    fs::write(
+        &fake_ssh,
+        format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$*\" >> '{}'\n\
+             case \"$*\" in\n\
+               *\"-O check\"*)\n\
+                 if [ -f '{}' ]; then\n\
+                   echo 'Master running (pid=4242)' >&2\n\
+                   exit 0\n\
+                 fi\n\
+                 echo 'Control socket connect(/tmp/cm-fake): No such file or directory' >&2\n\
+                 exit 255\n\
+                 ;;\n\
+               *\"-MNf\"*)\n\
+                 touch '{}'\n\
+                 exit 0\n\
+                 ;;\n\
+               *\"-O exit\"*)\n\
+                 rm -f '{}'\n\
+                 exit 0\n\
+                 ;;\n\
+             esac\n\
+             echo 'UNEXPECTED_NETWORK_CALL' >&2\n\
+             exit 99\n",
+            ssh_log.display(),
+            state_file.display(),
+            state_file.display(),
+            state_file.display()
+        ),
+    )
+    .expect("fake ssh");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fake_ssh, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    let settings = root.join(".hpc-compose/settings.toml");
+    fs::write(
+        &settings,
+        format!(
+            "version = 1\n\
+             [defaults]\n\
+             login_host = \"alice@haicore-login\"\n\
+             [defaults.binaries]\n\
+             ssh = \"{}\"\n\
+             [profiles.haicore]\n\
+             login_host = \"alice@haicore-login\"\n",
+            fake_ssh.display()
+        ),
+    )
+    .expect("settings");
+
+    // 1. jobs list --all-profiles --mux-only with no active master returns auth_required and never probes remote binary
+    let poll = run_cli_with_env(
+        &root,
+        &[
+            "jobs",
+            "list",
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "--all-profiles",
+            "--mux-only",
+            "--format",
+            "json",
+        ],
+        &[("HOME", tmpdir.path().to_str().expect("home"))],
+    );
+    assert_success(&poll);
+    let poll_json: serde_json::Value =
+        serde_json::from_str(&stdout_text(&poll)).expect("poll json");
+    assert_eq!(poll_json["profile_results"][0]["status"], "unreachable");
+    assert_eq!(
+        poll_json["profile_results"][0]["reason_kind"],
+        "auth_required"
+    );
+    assert_eq!(
+        poll_json["profile_results"][0]["freshness"],
+        "auth_required"
+    );
+    let log_after_poll = fs::read_to_string(&ssh_log).expect("ssh log");
+    assert!(log_after_poll.contains("-O check"), "{log_after_poll}");
+    assert!(
+        !log_after_poll.contains("UNEXPECTED_NETWORK_CALL")
+            && !log_after_poll.contains("command -v"),
+        "mux-only poll must never run probe_remote_binary when -O check fails:\n{log_after_poll}"
+    );
+
+    // 2. remote status -> auth_required -> remote login -> remote status -> authenticated -> remote logout
+    let st1 = run_cli_with_env(
+        &root,
+        &["remote", "status", "--format", "json"],
+        &[("HOME", tmpdir.path().to_str().expect("home"))],
+    );
+    assert_success(&st1);
+    let st1_json: serde_json::Value = serde_json::from_str(&stdout_text(&st1)).expect("st1");
+    assert_eq!(st1_json["sessions"][0]["authenticated"], false);
+    assert_eq!(st1_json["sessions"][0]["session_state"], "auth_required");
+
+    let login = run_cli_with_env(
+        &root,
+        &["remote", "login", "--format", "json"],
+        &[("HOME", tmpdir.path().to_str().expect("home"))],
+    );
+    assert_success(&login);
+    let login_json: serde_json::Value = serde_json::from_str(&stdout_text(&login)).expect("login");
+    assert_eq!(login_json["authenticated"], true);
+    assert_eq!(login_json["reused_existing"], false);
+
+    let st2 = run_cli_with_env(
+        &root,
+        &["remote", "status", "--format", "json"],
+        &[("HOME", tmpdir.path().to_str().expect("home"))],
+    );
+    assert_success(&st2);
+    let st2_json: serde_json::Value = serde_json::from_str(&stdout_text(&st2)).expect("st2");
+    assert_eq!(st2_json["sessions"][0]["authenticated"], true);
+    assert_eq!(st2_json["sessions"][0]["session_state"], "authenticated");
+
+    let logout = run_cli_with_env(
+        &root,
+        &["remote", "logout", "--format", "json"],
+        &[("HOME", tmpdir.path().to_str().expect("home"))],
+    );
+    assert_success(&logout);
+    let logout_json: serde_json::Value =
+        serde_json::from_str(&stdout_text(&logout)).expect("logout");
+    assert_eq!(logout_json["sessions"][0]["closed"], true);
+}
+
+#[test]
+fn diff_jobs_remote_forwards_matrix_flag_and_returns_json() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let raw_root = tmpdir.path().join("proj");
+    fs::create_dir_all(raw_root.join(".hpc-compose")).expect("meta");
+    let root = fs::canonicalize(&raw_root).expect("canonical root");
+    let compose = root.join("compose.yaml");
+    fs::write(
+        &compose,
+        "services:\n  app:\n    image: alpine\n    command: echo hi\n",
+    )
+    .expect("compose");
+    let ssh_log = tmpdir.path().join("ssh.log");
+    let fake_ssh = tmpdir.path().join("fake-ssh");
+    fs::write(
+        &fake_ssh,
+        format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$*\" >> '{}'\n\
+             case \"$*\" in\n\
+               *\"command -v\"*)\n\
+                 printf '/usr/local/bin/hpc-compose\\thpc-compose 9.9.9\\n'\n\
+                 exit 0\n\
+                 ;;\n\
+               *\"--jobs\"*)\n\
+                 printf '{{\"schema_version\":1,\"runs\":[],\"rows\":[]}}\\n'\n\
+                 exit 0\n\
+                 ;;\n\
+             esac\n\
+             exit 0\n",
+            ssh_log.display()
+        ),
+    )
+    .expect("fake ssh");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fake_ssh, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    fs::write(
+        root.join(".hpc-compose/settings.toml"),
+        format!(
+            "version = 1\n\
+             [defaults]\n\
+             login_host = \"alice@fakehost\"\n\
+             [defaults.binaries]\n\
+             ssh = \"{}\"\n",
+            fake_ssh.display()
+        ),
+    )
+    .expect("settings");
+
+    let out = run_cli_with_env(
+        &root,
+        &[
+            "diff",
+            "--jobs",
+            "101,102,103",
+            "--remote",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--format",
+            "json",
+        ],
+        &[("HOME", tmpdir.path().to_str().expect("home"))],
+    );
+    assert_success(&out);
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout_text(&out)).expect("diff matrix json");
+    assert_eq!(json["schema_version"], 1);
+    let log = fs::read_to_string(&ssh_log).expect("ssh log");
+    assert!(
+        log.contains("--jobs") && log.contains("101,102,103"),
+        "expected --jobs 101,102,103 in ssh log:\n{log}"
     );
 }

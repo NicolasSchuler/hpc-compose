@@ -1,0 +1,113 @@
+{
+  "$defs": {
+    "PhaseDoctorTransition": {
+      "description": "One simulated phase transition detected by `doctor phases --log-file`.",
+      "properties": {
+        "byte_offset": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "event": {
+          "type": "string"
+        },
+        "iteration": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "line_number": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "track": {
+          "type": "string"
+        },
+        "trigger_type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "phase",
+        "track",
+        "event",
+        "trigger_type",
+        "iteration",
+        "line_number",
+        "byte_offset"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/doctor-phases.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`doctor phases --log-file <PATH> --format json` output.",
+  "properties": {
+    "bytes_scanned": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "declared_log_phases": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "lines_scanned": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "log_file": {
+      "type": "string"
+    },
+    "notes": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "service": {
+      "type": "string"
+    },
+    "transitions": {
+      "items": {
+        "$ref": "#/$defs/PhaseDoctorTransition"
+      },
+      "type": "array"
+    },
+    "unmatched_phases": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "ok",
+    "service",
+    "log_file",
+    "lines_scanned",
+    "bytes_scanned",
+    "declared_log_phases",
+    "transitions",
+    "unmatched_phases",
+    "notes"
+  ],
+  "title": "PhasesDoctorOutput",
+  "type": "object"
+}

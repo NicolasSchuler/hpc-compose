@@ -21,7 +21,7 @@ just release-check
 just ci
 ```
 
-The `just` recipes mirror the main CI gates (except the container-backed `dev-cluster` suites). They require **Python 3.11+** (needed for `tomllib` in `cargo test` and `just docs-check`) plus the same external QA tools used in CI (`actionlint`, `mdbook`, `lychee`, `pa11y-ci`, `typos`, `markdownlint-cli2`, `shellcheck`, `cargo-deny`, `cargo-llvm-cov`, `cargo-nextest`, and `cargo-sweep`) to be installed locally. `just bootstrap` installs everything cargo/npm-installable — the pinned docs tools (via `just bootstrap-docs-tools`: `mdbook`, `lychee`, `typos`, `pa11y-ci`, `markdownlint-cli2`) plus the pinned Cargo subcommands — and prints package-manager hints for `actionlint` and `shellcheck`, the only tools you install through your platform package manager.
+The `just` recipes mirror the main CI gates (except the container-backed `dev-cluster` suites). They require **Python 3.11+** (needed for `tomllib` in `cargo test` and `just docs-check`), **Node.js** (the browser-parity tests of the HTML reports run in it; `HPC_COMPOSE_SKIP_NODE_TESTS=1` skips them with one line per test), plus the same external QA tools used in CI (`actionlint`, `mdbook`, `lychee`, `pa11y-ci`, `typos`, `markdownlint-cli2`, `shellcheck`, `cargo-deny`, `cargo-llvm-cov`, `cargo-nextest`, and `cargo-sweep`) to be installed locally. `just bootstrap` installs everything cargo/npm-installable — the pinned docs tools (via `just bootstrap-docs-tools`: `mdbook`, `lychee`, `typos`, `pa11y-ci`, `markdownlint-cli2`) plus the pinned Cargo subcommands — and prints package-manager hints for `actionlint` and `shellcheck`, the only tools you install through your platform package manager.
 
 Quality gates:
 

@@ -120,16 +120,6 @@ pub(crate) fn format_age_seconds(seconds: u64) -> String {
     }
 }
 
-/// Compact elapsed duration such as `59s`, `1m1s`, `1h0m`, `1d1h`.
-pub(crate) fn format_compact_elapsed(seconds: u64) -> String {
-    match seconds {
-        0..=59 => format!("{seconds}s"),
-        60..=3599 => format!("{}m{}s", seconds / 60, seconds % 60),
-        3600..=86_399 => format!("{}h{}m", seconds / 3600, (seconds % 3600) / 60),
-        _ => format!("{}d{}h", seconds / 86_400, (seconds % 86_400) / 3600),
-    }
-}
-
 /// `YYYY-MM-DD HH:MM:SS UTC` for a Unix timestamp.
 pub(crate) fn format_timestamp_utc(unix_secs: u64) -> String {
     let days = unix_secs / 86_400;

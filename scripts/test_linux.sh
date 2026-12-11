@@ -46,8 +46,17 @@ getent passwd "$HOST_UID" >/dev/null || useradd -m -u "$HOST_UID" -g "$HOST_GID"
 user="$(getent passwd "$HOST_UID" | cut -d: -f1)"
 home="$(getent passwd "$HOST_UID" | cut -d: -f6)"
 mkdir -p "$home" "$CARGO_TARGET_DIR" && chown "$HOST_UID:$HOST_GID" "$home" "$CARGO_TARGET_DIR"
+# The toolchain image has no Node.js, which the browser-parity tests of the
+# HTML report run the page script in. They are skipped here instead of
+# failing the suite; CI runs them.
+skip_node_env=()
+if ! command -v node >/dev/null 2>&1; then
+  echo "test_linux: no Node.js in this image, so the browser-parity tests of the HTML report are skipped (HPC_COMPOSE_SKIP_NODE_TESTS=1)" >&2
+  skip_node_env=(HPC_COMPOSE_SKIP_NODE_TESTS=1)
+fi
 exec runuser -u "$user" -- env HOME="$home" PATH="$PATH" \
   CARGO_HOME="$CARGO_TARGET_DIR/cargo-home" \
+  ${skip_node_env[@]+"${skip_node_env[@]}"} \
   sh -c "git config --global --add safe.directory /src && exec cargo test --locked \"\$@\"" _ "$@"
 '
 

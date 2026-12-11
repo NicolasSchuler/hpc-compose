@@ -1,8 +1,10 @@
+use std::collections::BTreeSet;
+
 use super::annotate::Annotations;
 use super::text::{log_file_name_for_service, shell_quote};
 use crate::domain::service_token;
 use crate::readiness_analysis::{EffectiveReadiness, effective_readiness};
-use crate::runtime_plan::RuntimeService;
+use crate::runtime_plan::{RuntimePlan, RuntimeService};
 use crate::spec::{DependencyCondition, ReadinessSpec};
 
 pub(super) fn render_readiness_helpers(out: &mut String) {
@@ -63,11 +65,14 @@ pub(super) fn render_readiness_helpers(out: &mut String) {
     out.push_str("  local start\n");
     out.push_str("  start=$(date +%s)\n");
     out.push_str("  reset_wait_helper_exit_state\n");
-    out.push_str("  until grep -E -q \"$pattern\" \"$logfile\" 2>/dev/null; do\n");
+    out.push_str("  until grep -E -q -- \"$pattern\" \"$logfile\" 2>/dev/null; do\n");
     out.push_str("    if declare -F poll_wait_control >/dev/null 2>&1; then\n");
     out.push_str("      poll_wait_control \"$name\" \"$pid\" || return 1\n");
     out.push_str("    fi\n");
     out.push_str("    if ! kill -0 \"$pid\" 2>/dev/null; then\n");
+    out.push_str("      if grep -E -q -- \"$pattern\" \"$logfile\" 2>/dev/null; then\n");
+    out.push_str("        return 0\n");
+    out.push_str("      fi\n");
     out.push_str("      record_wait_helper_exit \"$pid\"\n");
     out.push_str("      return 1\n");
     out.push_str("    fi\n");
@@ -227,5 +232,42 @@ pub(super) fn render_dependency_waits(
                 shell_quote(&service.name)
             )),
         });
+    }
+}
+
+pub(super) fn render_post_launch_readiness_waits(
+    out: &mut String,
+    ann: &mut Annotations,
+    plan: &RuntimePlan,
+) {
+    let mut covered_by_downstream_healthy = BTreeSet::new();
+    for service in &plan.ordered_services {
+        for dependency in &service.depends_on {
+            if dependency.condition == DependencyCondition::ServiceHealthy {
+                covered_by_downstream_healthy.insert(dependency.name.as_str());
+            }
+        }
+    }
+
+    let mut emitted = false;
+    for service in &plan.ordered_services {
+        if service.readiness.is_none()
+            || covered_by_downstream_healthy.contains(service.name.as_str())
+        {
+            continue;
+        }
+        let line = format!(
+            "wait_for_service_readiness {} wait_until_{}_ready\n",
+            shell_quote(&service.name),
+            service_token(&service.name)
+        );
+        match readiness_source(service) {
+            Some(source) => ann.field(out, &source, |out| out.push_str(&line)),
+            None => out.push_str(&line),
+        }
+        emitted = true;
+    }
+    if emitted {
+        out.push('\n');
     }
 }

@@ -10,7 +10,8 @@ use crate::time_util::system_time_to_unix;
 
 use super::model::{SchedulerSource, SubmissionBackend, SubmissionRecord};
 use super::runtime_state::{
-    ServiceRuntimeAssertionState, ServiceRuntimeStateEntry, ServiceRuntimeStateFile,
+    FailurePolicyMode, LifecycleStage, ServiceRuntimeAssertionState, ServiceRuntimeStateEntry,
+    ServiceRuntimeStateFile, ServiceStatus, StopReason,
 };
 use super::scheduler_command::{SchedulerCommandError, run_scheduler_command};
 
@@ -104,6 +105,28 @@ pub struct PsServiceRow {
     pub nodelist: Option<String>,
 }
 
+impl PsServiceRow {
+    /// Parses the serialized service status into a typed [`ServiceStatus`].
+    #[must_use]
+    pub fn parsed_status(&self) -> Option<ServiceStatus> {
+        self.status.as_deref().map(ServiceStatus::parse)
+    }
+
+    /// Parses the serialized stop reason into a typed [`StopReason`].
+    #[must_use]
+    pub fn parsed_stop_reason(&self) -> Option<StopReason> {
+        self.stop_reason.as_deref().map(StopReason::parse)
+    }
+
+    /// Parses the serialized failure policy mode into a typed [`FailurePolicyMode`].
+    #[must_use]
+    pub fn parsed_failure_policy_mode(&self) -> Option<FailurePolicyMode> {
+        self.failure_policy_mode
+            .as_deref()
+            .map(FailurePolicyMode::parse)
+    }
+}
+
 /// Post-run assertion result for one tracked service.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -121,7 +144,10 @@ impl From<&ServiceRuntimeAssertionState> for ServiceAssertionStatus {
     fn from(value: &ServiceRuntimeAssertionState) -> Self {
         Self {
             configured: value.configured,
-            status: value.status.clone(),
+            status: value
+                .status
+                .as_ref()
+                .map(|status| status.as_str().to_string()),
             expected_exit_code: value.expected_exit_code,
             artifacts_contain: value.artifacts_contain.clone(),
             max_duration_seconds: value.max_duration_seconds,
@@ -254,65 +280,70 @@ pub fn walltime_progress_percent(progress: &WalltimeProgress) -> u64 {
 
 /// Parses a scheduler timestamp like `2026-04-10T12:34:56` or `2026-04-10T12:34:56Z`.
 pub fn parse_scheduler_timestamp(input: &str) -> Option<u64> {
-    let trimmed = input.trim().trim_end_matches('Z');
-    let (date, time) = trimmed.split_once('T')?;
-    let mut date_parts = date.split('-');
-    let year = date_parts.next()?.parse::<i32>().ok()?;
-    let month = date_parts.next()?.parse::<i32>().ok()?;
-    let day = date_parts.next()?.parse::<i32>().ok()?;
-    if date_parts.next().is_some() {
+    let trimmed = input.trim();
+    if !trimmed.contains('T') {
         return None;
     }
+    crate::time_util::parse_rfc3339_utc_unix(trimmed)
+}
 
-    let mut time_parts = time.split(':');
-    let hour = time_parts.next()?.parse::<i32>().ok()?;
-    let minute = time_parts.next()?.parse::<i32>().ok()?;
-    let second = time_parts.next()?.split('.').next()?.parse::<i32>().ok()?;
-    if time_parts.next().is_some() {
-        return None;
-    }
+/// Resolves the instant a running job started: the scheduler's start time when
+/// known (it is what the walltime limit counts from), otherwise the
+/// supervisor's recorded `job_started_at`. Queue time is never counted.
+#[must_use]
+pub fn resolve_job_start_unix(
+    queue_diagnostics: Option<&QueueDiagnostics>,
+    runtime_job_started_at: Option<u64>,
+) -> Option<u64> {
+    queue_diagnostics
+        .and_then(|queue| queue.start_time.as_deref())
+        .and_then(parse_scheduler_timestamp)
+        .or(runtime_job_started_at)
+}
 
-    #[cfg(unix)]
-    {
-        let mut tm = libc::tm {
-            tm_sec: second,
-            tm_min: minute,
-            tm_hour: hour,
-            tm_mday: day,
-            tm_mon: month - 1,
-            tm_year: year - 1900,
-            tm_wday: 0,
-            tm_yday: 0,
-            tm_isdst: 0,
-            tm_gmtoff: 0,
-            tm_zone: std::ptr::null_mut(),
-        };
-        let timestamp = unsafe { libc::timegm(&mut tm) };
-        (timestamp >= 0).then_some(timestamp as u64)
-    }
-
-    #[cfg(not(unix))]
-    {
-        let _ = (year, month, day, hour, minute, second);
+/// Resolves the start of a tracked job for the state the scheduler reports,
+/// in Unix seconds. This is the one start every consumer counts from (the
+/// walltime gauge, the "walltime imminent" attention rule, and the elapsed
+/// time in `status`, `watch`, and `jobs list`):
+///
+/// - `RUNNING`: [`resolve_job_start_unix`], the scheduler start when known,
+///   otherwise the supervisor's recorded start;
+/// - queued ([`JobState::is_queued`]): `None`, because squeue's start time is
+///   only an estimate there and a supervisor start can only be left over from
+///   an attempt before a requeue;
+/// - any other state (finishing, finished, or scheduler state unknown): the
+///   supervisor's recorded start.
+#[must_use]
+pub(crate) fn resolve_job_start_for_state_unix(
+    scheduler: &SchedulerStatus,
+    queue_diagnostics: Option<&QueueDiagnostics>,
+    runtime_job_started_at: Option<u64>,
+) -> Option<u64> {
+    let state = JobState::parse(&scheduler.state);
+    if state.is_queued() {
         None
+    } else if state == JobState::Running {
+        resolve_job_start_unix(queue_diagnostics, runtime_job_started_at)
+    } else {
+        runtime_job_started_at
     }
 }
 
-/// Derives live walltime progress for a running tracked job.
+/// Derives live walltime progress for a running tracked job, counting from
+/// [`resolve_job_start_unix`]. Returns `None` when the job is not running, has
+/// no requested walltime, or no start time is known.
 pub fn walltime_progress(
     record: &SubmissionRecord,
     scheduler: &SchedulerStatus,
     queue_diagnostics: Option<&QueueDiagnostics>,
+    runtime_job_started_at: Option<u64>,
     now: u64,
 ) -> Option<WalltimeProgress> {
     if JobState::parse(&scheduler.state) != JobState::Running {
         return None;
     }
     let requested = record.requested_walltime.as_ref()?;
-    let started_at = queue_diagnostics
-        .and_then(|queue| queue.start_time.as_deref())
-        .and_then(parse_scheduler_timestamp)
-        .or(Some(record.submitted_at))?;
+    let started_at = resolve_job_start_unix(queue_diagnostics, runtime_job_started_at)?;
     let elapsed_seconds = now.saturating_sub(started_at).min(requested.seconds);
     Some(WalltimeProgress {
         original: requested.original.clone(),
@@ -347,12 +378,23 @@ pub(super) fn active_launcher_pid(
     }
 }
 
+/// Returns `true` when `state.json` records a committed terminal job outcome.
+#[must_use]
+pub fn runtime_state_is_terminal(state: &ServiceRuntimeStateFile) -> bool {
+    state.lifecycle == Some(LifecycleStage::Terminal)
+        || state.job_exit_code.is_some()
+        || state
+            .job_status
+            .as_deref()
+            .is_some_and(|status| JobState::parse(status).is_terminal())
+}
+
 #[cfg(test)]
 pub(super) fn derive_service_status(
     scheduler: &SchedulerStatus,
     state: Option<&ServiceRuntimeStateEntry>,
     backend: SubmissionBackend,
-) -> &'static str {
+) -> ServiceStatus {
     derive_service_status_with_mode(scheduler, state, backend, false)
 }
 
@@ -361,50 +403,74 @@ pub(super) fn derive_service_status_with_mode(
     state: Option<&ServiceRuntimeStateEntry>,
     backend: SubmissionBackend,
     archive_mode: bool,
-) -> &'static str {
+) -> ServiceStatus {
     let Some(state) = state else {
         return if scheduler.terminal {
-            if scheduler.failed { "failed" } else { "exited" }
+            if scheduler.failed {
+                ServiceStatus::Failed
+            } else {
+                ServiceStatus::Exited
+            }
         } else if !archive_mode && backend == SubmissionBackend::Local {
-            "starting"
+            ServiceStatus::Starting
         } else {
-            "unknown"
+            ServiceStatus::Unknown
         };
     };
 
-    if !archive_mode && active_launcher_pid(state, backend).is_some() {
+    let launcher_active = !archive_mode
+        && !(backend == SubmissionBackend::Slurm && scheduler.terminal)
+        && active_launcher_pid(state, backend).is_some();
+    if launcher_active {
         if state.healthy.unwrap_or(false) {
-            return "ready";
+            return ServiceStatus::Ready;
         }
         return if state.readiness_configured.unwrap_or(false) {
-            "starting"
+            ServiceStatus::Starting
         } else {
-            "running"
+            ServiceStatus::Running
         };
     }
 
+    if !archive_mode && !scheduler.terminal && state.backoff_until_unix.is_some() {
+        return ServiceStatus::Restarting;
+    }
+
     if state.completed_successfully.unwrap_or(false) {
-        return "exited";
+        return ServiceStatus::Exited;
     }
 
     if state.stop_reason.is_some() {
-        return "stopped";
+        return ServiceStatus::Stopped;
+    }
+
+    if backend == SubmissionBackend::Slurm
+        && scheduler.terminal
+        && scheduler.failed
+        && state.finished_at.is_none()
+        && state.completed_successfully != Some(true)
+    {
+        return ServiceStatus::Failed;
     }
 
     if let Some(last_exit_code) = state.last_exit_code {
         return if last_exit_code == 0 {
-            "exited"
+            ServiceStatus::Exited
         } else {
-            "failed"
+            ServiceStatus::Failed
         };
     }
 
     if scheduler.terminal {
-        if scheduler.failed { "failed" } else { "exited" }
+        if scheduler.failed {
+            ServiceStatus::Failed
+        } else {
+            ServiceStatus::Exited
+        }
     } else if backend == SubmissionBackend::Local {
-        "starting"
+        ServiceStatus::Starting
     } else {
-        "unknown"
+        ServiceStatus::Unknown
     }
 }
 
@@ -415,6 +481,15 @@ pub(super) fn derive_service_status_with_mode(
 /// derived from the discarded sacct probe in that case.
 pub fn probe_scheduler_status(job_id: &str, options: &SchedulerOptions) -> SchedulerStatus {
     probe_status_components_inner(job_id, options, false).0
+}
+
+/// Probes scheduler state and any live `squeue` queue diagnostics without
+/// spawning an extra `sacct` call when `squeue` already resolved a live state.
+pub(super) fn probe_scheduler_status_live_components(
+    job_id: &str,
+    options: &SchedulerOptions,
+) -> (SchedulerStatus, Option<QueueDiagnostics>) {
+    probe_status_components_inner(job_id, options, false)
 }
 
 /// Probes scheduler state and returns queue-facing diagnostics when available.
@@ -1549,6 +1624,13 @@ impl JobState {
         )
     }
 
+    /// Returns `true` while the job waits for its allocation to start
+    /// (`PENDING`, or `CONFIGURING` while the nodes boot): nothing of this
+    /// attempt has run yet.
+    pub fn is_queued(&self) -> bool {
+        matches!(self, Self::Pending | Self::Configuring)
+    }
+
     /// Returns `true` only for the successful terminal state (`COMPLETED`).
     pub fn is_success(&self) -> bool {
         matches!(self, Self::Completed)
@@ -1671,6 +1753,7 @@ mod tests {
             readiness_configured: Some(false),
             failure_policy_mode: None,
             restart_count: Some(0),
+            failure_restart_count: None,
             last_restarted_at: None,
             max_restarts: None,
             window_seconds: None,
@@ -1679,8 +1762,10 @@ mod tests {
             restart_failure_timestamps: None,
             last_exit_code: None,
             started_at: None,
+            last_started_at: None,
             ready_at: None,
             finished_at: None,
+            backoff_until_unix: None,
             stop_reason: None,
             duration_seconds: None,
             first_failure_at: None,
@@ -1753,6 +1838,24 @@ mod tests {
         assert_eq!(format_walltime_duration(90_061), "1-01:01:01");
         assert_eq!(parse_scheduler_timestamp("not-a-timestamp"), None);
         assert!(parse_scheduler_timestamp("2026-04-10T12:00:00Z").is_some());
+        assert_eq!(
+            parse_scheduler_timestamp("2024-02-29T12:00:00.500Z"),
+            parse_scheduler_timestamp("2024-02-29T12:00:00")
+        );
+        for invalid in [
+            "2026-02-31T12:00:00Z",
+            "2026-02-29T12:00:00Z",
+            "2026-13-01T12:00:00Z",
+            "2026-04-10T12:00:00.500+02:00",
+            "2026-04-10T12:00:00ZZ",
+            "2026-04-10 12:00:00Z",
+        ] {
+            assert_eq!(
+                parse_scheduler_timestamp(invalid),
+                None,
+                "invalid scheduler timestamp {invalid:?} must be rejected"
+            );
+        }
 
         let running = build_scheduler_status("RUNNING".into(), SchedulerSource::Squeue);
         let pending = build_scheduler_status("PENDING".into(), SchedulerSource::Squeue);
@@ -1761,25 +1864,31 @@ mod tests {
             seconds: 600,
         }));
 
-        assert!(walltime_progress(&record, &pending, None, 1_500).is_none());
-        assert!(walltime_progress(&walltime_record(None), &running, None, 1_500).is_none());
+        assert!(walltime_progress(&record, &pending, None, Some(1_200), 1_500).is_none());
+        assert!(
+            walltime_progress(&walltime_record(None), &running, None, Some(1_200), 1_500).is_none()
+        );
 
-        let from_record_submit =
-            walltime_progress(&record, &running, None, 1_500).expect("progress from submitted_at");
-        assert_eq!(from_record_submit.elapsed_seconds, 300);
-        assert_eq!(from_record_submit.remaining_seconds, 300);
+        // Queue time never counts: without a scheduler or supervisor start the
+        // gauge stays empty instead of counting from `submitted_at`.
+        assert!(walltime_progress(&record, &running, None, None, 1_500).is_none());
+
+        let from_runtime_start = walltime_progress(&record, &running, None, Some(1_400), 1_500)
+            .expect("progress from the supervisor start");
+        assert_eq!(from_runtime_start.elapsed_seconds, 100);
+        assert_eq!(from_runtime_start.remaining_seconds, 500);
 
         let queue = QueueDiagnostics {
             pending_reason: None,
             eligible_time: None,
             start_time: Some("1970-01-01T00:20:00Z".into()),
         };
-        let from_queue_start = walltime_progress(&record, &running, Some(&queue), 1_500)
+        let from_queue_start = walltime_progress(&record, &running, Some(&queue), None, 1_500)
             .expect("progress from queue start");
         assert_eq!(from_queue_start.elapsed_seconds, 300);
 
-        let saturated =
-            walltime_progress(&record, &running, Some(&queue), 9_999).expect("saturated progress");
+        let saturated = walltime_progress(&record, &running, Some(&queue), None, 9_999)
+            .expect("saturated progress");
         assert_eq!(saturated.elapsed_seconds, 600);
         assert_eq!(saturated.remaining_seconds, 0);
         assert_eq!(walltime_progress_percent(&saturated), 100);
@@ -1795,6 +1904,167 @@ mod tests {
         let present = build_log_status(&log, unix_timestamp_now());
         assert!(present.present);
         assert!(present.updated_at.is_some());
+    }
+
+    #[test]
+    fn job_start_prefers_the_scheduler_start_and_falls_back_to_the_supervisor_start() {
+        let queue_with_start = |start_time: Option<&str>| QueueDiagnostics {
+            pending_reason: None,
+            eligible_time: None,
+            start_time: start_time.map(str::to_string),
+        };
+        let scheduler_started = queue_with_start(Some("1970-01-01T00:20:00Z"));
+
+        // The scheduler start wins: the walltime limit counts from it.
+        assert_eq!(
+            resolve_job_start_unix(Some(&scheduler_started), Some(1_000)),
+            Some(1_200)
+        );
+        assert_eq!(
+            resolve_job_start_unix(Some(&scheduler_started), None),
+            Some(1_200)
+        );
+
+        // A missing or unparsable scheduler start falls back to the supervisor.
+        for start_time in [None, Some("N/A"), Some("Unknown")] {
+            let queue = queue_with_start(start_time);
+            assert_eq!(
+                resolve_job_start_unix(Some(&queue), Some(1_000)),
+                Some(1_000),
+                "{start_time:?}"
+            );
+            assert_eq!(resolve_job_start_unix(Some(&queue), None), None);
+        }
+        assert_eq!(resolve_job_start_unix(None, Some(1_000)), Some(1_000));
+        assert_eq!(resolve_job_start_unix(None, None), None);
+
+        // The gauge follows the same rule and never covers a queued job.
+        let record = walltime_record(Some(RequestedWalltime {
+            original: "01:00:00".into(),
+            seconds: 3_600,
+        }));
+        let running = build_scheduler_status("RUNNING".into(), SchedulerSource::Squeue);
+        let pending = build_scheduler_status("PENDING".into(), SchedulerSource::Squeue);
+        let from_scheduler = walltime_progress(
+            &record,
+            &running,
+            Some(&scheduler_started),
+            Some(1_000),
+            1_500,
+        )
+        .expect("progress from the scheduler start");
+        assert_eq!(from_scheduler.elapsed_seconds, 300);
+        let unparsable = queue_with_start(Some("Unknown"));
+        let from_supervisor =
+            walltime_progress(&record, &running, Some(&unparsable), Some(1_000), 1_500)
+                .expect("progress from the supervisor start");
+        assert_eq!(from_supervisor.elapsed_seconds, 500);
+        assert!(
+            walltime_progress(
+                &record,
+                &pending,
+                Some(&scheduler_started),
+                Some(1_000),
+                1_500
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn job_start_for_state_is_absent_while_queued_and_set_by_the_supervisor_once_finished() {
+        let scheduler_started = QueueDiagnostics {
+            pending_reason: None,
+            eligible_time: None,
+            start_time: Some("1970-01-01T00:20:00Z".into()),
+        };
+        let resolve = |state: &str, supervisor_start: Option<u64>| {
+            resolve_job_start_for_state_unix(
+                &build_scheduler_status(state.into(), SchedulerSource::Squeue),
+                Some(&scheduler_started),
+                supervisor_start,
+            )
+        };
+
+        // Running: the scheduler start, as in `resolve_job_start_unix`.
+        assert_eq!(resolve("RUNNING", Some(1_000)), Some(1_200));
+        assert_eq!(resolve("RUNNING", None), Some(1_200));
+        assert_eq!(
+            resolve_job_start_for_state_unix(
+                &build_scheduler_status("RUNNING".into(), SchedulerSource::Squeue),
+                None,
+                Some(1_000)
+            ),
+            Some(1_000)
+        );
+
+        // Queued: squeue's start is an estimate, and a supervisor start can
+        // only be left over from an attempt before a requeue.
+        for queued in ["PENDING", "CONFIGURING"] {
+            assert!(JobState::parse(queued).is_queued());
+            assert_eq!(resolve(queued, Some(1_000)), None, "{queued}");
+            assert_eq!(resolve(queued, None), None, "{queued}");
+        }
+
+        // Any other state: what the supervisor recorded, never squeue's value.
+        for state in [
+            "COMPLETING",
+            "COMPLETED",
+            "FAILED",
+            "TIMEOUT",
+            "CANCELLED",
+            "unknown",
+        ] {
+            assert!(!JobState::parse(state).is_queued());
+            assert_eq!(resolve(state, Some(1_000)), Some(1_000), "{state}");
+            assert_eq!(resolve(state, None), None, "{state}");
+        }
+        assert!(!JobState::parse("RUNNING").is_queued());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn queue_probe_reads_the_start_time_in_utc_whatever_the_login_host_zone() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        // Answers in UTC only when the zone and format are pinned; otherwise it
+        // prints the same instant the way a login host at UTC+14 would.
+        let squeue = write_fake_script(
+            tmpdir.path(),
+            "squeue",
+            r#"#!/bin/sh
+if [ "$TZ" = "UTC" ] && [ "$SLURM_TIME_FORMAT" = "%Y-%m-%dT%H:%M:%SZ" ]; then
+  echo 'RUNNING|None|2026-04-10T12:00:00Z'
+else
+  echo 'RUNNING|None|2026-04-11T02:00:00'
+fi
+"#,
+        );
+        let sacct = write_fake_script(tmpdir.path(), "sacct", "#!/bin/sh\nexit 0\n");
+        let options = SchedulerOptions {
+            squeue_bin: squeue.to_string_lossy().to_string(),
+            sacct_bin: sacct.to_string_lossy().to_string(),
+        };
+
+        let (status, diagnostics) = probe_scheduler_status_with_queue_diagnostics("100", &options);
+        assert_eq!(status.state, "RUNNING");
+        let started_at = resolve_job_start_unix(diagnostics.as_ref(), None)
+            .expect("the scheduler start time parses");
+        // 2026-04-10T12:00:00Z
+        assert_eq!(started_at, 1_775_822_400);
+
+        let record = walltime_record(Some(RequestedWalltime {
+            original: "01:00:00".into(),
+            seconds: 3_600,
+        }));
+        let progress = walltime_progress(
+            &record,
+            &status,
+            diagnostics.as_ref(),
+            None,
+            started_at + 333,
+        )
+        .expect("walltime progress for the running job");
+        assert_eq!(progress.elapsed_seconds, 333);
     }
 
     #[cfg(unix)]
@@ -2140,7 +2410,7 @@ done
         );
         assert_eq!(
             derive_service_status(&running_scheduler, Some(&ready), SubmissionBackend::Slurm),
-            "ready"
+            ServiceStatus::Ready
         );
 
         let mut starting = runtime_entry();
@@ -2151,13 +2421,13 @@ done
                 Some(&starting),
                 SubmissionBackend::Slurm
             ),
-            "starting"
+            ServiceStatus::Starting
         );
 
         let running = runtime_entry();
         assert_eq!(
             derive_service_status(&running_scheduler, Some(&running), SubmissionBackend::Slurm),
-            "running"
+            ServiceStatus::Running
         );
 
         let mut exited = runtime_entry();
@@ -2165,28 +2435,53 @@ done
         exited.last_exit_code = Some(0);
         assert_eq!(
             derive_service_status(&running_scheduler, Some(&exited), SubmissionBackend::Local),
-            "exited"
+            ServiceStatus::Exited
         );
 
         let mut failed = exited.clone();
         failed.last_exit_code = Some(1);
         assert_eq!(
             derive_service_status(&running_scheduler, Some(&failed), SubmissionBackend::Local),
-            "failed"
+            ServiceStatus::Failed
         );
 
         let terminal_failed = build_scheduler_status("FAILED".into(), SchedulerSource::LocalOnly);
         assert_eq!(
             derive_service_status(&terminal_failed, None, SubmissionBackend::Slurm),
-            "failed"
+            ServiceStatus::Failed
         );
         assert_eq!(
             derive_service_status(&running_scheduler, None, SubmissionBackend::Local),
-            "starting"
+            ServiceStatus::Starting
         );
         assert_eq!(
             derive_service_status(&running_scheduler, None, SubmissionBackend::Slurm),
-            "unknown"
+            ServiceStatus::Unknown
+        );
+
+        // Stale Slurm launcher_pid on a terminal TIMEOUT/OOM allocation must
+        // never stay "running"/"ready".
+        let terminal_timeout = build_scheduler_status("TIMEOUT".into(), SchedulerSource::Sacct);
+        assert_eq!(
+            derive_service_status(&terminal_timeout, Some(&ready), SubmissionBackend::Slurm),
+            ServiceStatus::Failed
+        );
+        assert_eq!(
+            derive_service_status(&terminal_timeout, Some(&running), SubmissionBackend::Slurm),
+            ServiceStatus::Failed
+        );
+
+        // Backoff between crash and relaunch reports "restarting".
+        let mut restarting = runtime_entry();
+        restarting.launcher_pid = None;
+        restarting.backoff_until_unix = Some(9_999_999_999);
+        assert_eq!(
+            derive_service_status(
+                &running_scheduler,
+                Some(&restarting),
+                SubmissionBackend::Slurm
+            ),
+            ServiceStatus::Restarting
         );
     }
 
@@ -2203,12 +2498,8 @@ done
         let running_state = ServiceRuntimeStateFile {
             backend: Some(SubmissionBackend::Local),
             job_status: Some("running".into()),
-            job_exit_code: None,
             supervisor_pid: Some(current_pid),
-            attempt: None,
-            is_resume: None,
-            resume_dir: None,
-            services: Vec::new(),
+            ..ServiceRuntimeStateFile::default()
         };
         let running = build_local_scheduler_status(Some(&running_state));
         assert_eq!(running.state, "RUNNING");
@@ -2217,12 +2508,7 @@ done
         let cancelled_state = ServiceRuntimeStateFile {
             backend: Some(SubmissionBackend::Local),
             job_status: Some("cancelled".into()),
-            job_exit_code: None,
-            supervisor_pid: None,
-            attempt: None,
-            is_resume: None,
-            resume_dir: None,
-            services: Vec::new(),
+            ..ServiceRuntimeStateFile::default()
         };
         let cancelled = build_local_scheduler_status(Some(&cancelled_state));
         assert_eq!(cancelled.state, "CANCELLED");
@@ -2233,10 +2519,7 @@ done
             job_status: Some("completed".into()),
             job_exit_code: Some(0),
             supervisor_pid: Some(current_pid),
-            attempt: None,
-            is_resume: None,
-            resume_dir: None,
-            services: Vec::new(),
+            ..ServiceRuntimeStateFile::default()
         };
         let completed = build_local_scheduler_status(Some(&terminal_with_live_pid));
         assert_eq!(completed.state, "COMPLETED");
@@ -2245,13 +2528,8 @@ done
 
         let failed_by_exit = ServiceRuntimeStateFile {
             backend: Some(SubmissionBackend::Local),
-            job_status: None,
             job_exit_code: Some(7),
-            supervisor_pid: None,
-            attempt: None,
-            is_resume: None,
-            resume_dir: None,
-            services: Vec::new(),
+            ..ServiceRuntimeStateFile::default()
         };
         let failed = build_local_scheduler_status(Some(&failed_by_exit));
         assert_eq!(failed.state, "FAILED");
@@ -2259,13 +2537,7 @@ done
 
         let pending_local = ServiceRuntimeStateFile {
             backend: Some(SubmissionBackend::Local),
-            job_status: None,
-            job_exit_code: None,
-            supervisor_pid: None,
-            attempt: None,
-            is_resume: None,
-            resume_dir: None,
-            services: Vec::new(),
+            ..ServiceRuntimeStateFile::default()
         };
         let waiting_existing = build_local_scheduler_status(Some(&pending_local));
         assert_eq!(waiting_existing.state, "WAITING_FOR_LOCAL_RUNTIME");

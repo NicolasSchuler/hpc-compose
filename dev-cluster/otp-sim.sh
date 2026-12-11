@@ -28,6 +28,7 @@ PAM=/etc/pam.d/sshd
 PAM_BAK=/etc/pam.d/sshd.otp-sim-bak
 COUNTER=/usr/local/bin/otp-sim-prompt.sh
 LOG=/var/log/otp-prompts.log
+SSHD_LOG=/var/log/sshd.log
 
 restart_sshd() {
   pkill -x sshd 2>/dev/null || true
@@ -36,7 +37,8 @@ restart_sshd() {
     pgrep -x sshd >/dev/null 2>&1 || break
     sleep 0.3
   done
-  /usr/sbin/sshd
+  : > "$SSHD_LOG"
+  /usr/sbin/sshd -E "$SSHD_LOG"
 }
 
 case "${1:-}" in
@@ -71,19 +73,23 @@ EOC
     echo "otp-sim: enabled (publickey + keyboard-interactive; counter reset)"
     ;;
   disable)
-    rm -f "$DROPIN" "$COUNTER" "$LOG"
+    rm -f "$DROPIN" "$COUNTER" "$LOG" "$SSHD_LOG"
     [ -f "$PAM_BAK" ] && mv -f "$PAM_BAK" "$PAM"
     restart_sshd
     echo "otp-sim: disabled (key-only sshd restored)"
     ;;
   reset)
     : > "$LOG"
+    : > "$SSHD_LOG"
     ;;
   count)
     if [ -f "$LOG" ]; then wc -l < "$LOG" | tr -d ' '; else echo 0; fi
     ;;
+  sshd-log-lines)
+    if [ -f "$SSHD_LOG" ]; then wc -l < "$SSHD_LOG" | tr -d ' '; else echo 0; fi
+    ;;
   *)
-    echo "usage: otp-sim {enable|disable|reset|count}" >&2
+    echo "usage: otp-sim {enable|disable|reset|count|sshd-log-lines}" >&2
     exit 2
     ;;
 esac

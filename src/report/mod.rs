@@ -1,0 +1,1036 @@
+//! Deterministic offline HTML reports and shared publication-grade Rust SVG
+//! figures (`stats --html/--svg`, `diff --html/--svg`, `jobs export --report`).
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use anyhow::{Context, Result};
+
+use crate::job::{RunBundleExportOptions, SubmissionRecord, export_run_bundle};
+
+pub(crate) mod comparison;
+pub(crate) mod html;
+pub(crate) mod series;
+pub(crate) mod svg;
+
+static EPHEMERAL_STAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Candidate names tried before giving up on creating a staging directory.
+const STAGE_DIR_ATTEMPTS: usize = 32;
+
+/// Owner-only scratch directory for staging a redacted bundle; removed on drop.
+struct EphemeralStageDir(PathBuf);
+
+impl EphemeralStageDir {
+    fn create() -> Result<Self> {
+        let pid = std::process::id();
+        let names = std::iter::repeat_with(move || {
+            let seq = EPHEMERAL_STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos());
+            format!("hpc-compose-report-{pid}-{seq}-{nanos}")
+        });
+        Self::create_in(&std::env::temp_dir(), names.take(STAGE_DIR_ATTEMPTS))
+    }
+
+    /// Creates the first candidate under `parent` that does not exist yet, as
+    /// an owner-only (0700) directory. Creation is exclusive and never follows
+    /// or deletes an existing entry, so a name another user planted in a shared
+    /// temp dir (as a directory or a symlink) is skipped instead of reused.
+    fn create_in(parent: &Path, names: impl IntoIterator<Item = String>) -> Result<Self> {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        for name in names {
+            let dir = parent.join(name);
+            match builder.create(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!("failed to create staging dir {}", dir.display())
+                    });
+                }
+            }
+        }
+        anyhow::bail!(
+            "failed to create a private staging dir under {}: every candidate name already exists",
+            parent.display()
+        )
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for EphemeralStageDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Renders a sealed `report.html` for a staged publish-safe bundle (called via
+/// `RunBundleExportOptions::report_generator` inside `jobs export --report`
+/// before `SHA256SUMS` sealing).
+pub(crate) fn render_bundle_report_html(bundle_dir: &Path, job_ids: &[String]) -> Result<Vec<u8>> {
+    if job_ids.len() >= 2 {
+        let model = comparison::load_comparison_model_from_archive(
+            bundle_dir,
+            job_ids,
+            None,
+            series::ReportSource::Archive("."),
+        )?;
+        let cli_cmd = format!(
+            "hpc-compose diff --jobs {} --archive-root . --by-phase --html report.html",
+            crate::shell_quote::quote_if_needed_for_display(&job_ids.join(","))
+        );
+        Ok(html::render_comparison_html(&model, &cli_cmd).into_bytes())
+    } else {
+        let jid = job_ids.first().map(String::as_str);
+        // Annotations only exist inside the staged bundle when `--include-annotations` was passed.
+        let include_annotations = jid.is_some_and(|id| {
+            bundle_dir
+                .join(crate::tracked_paths::METADATA_DIR_NAME)
+                .join(id)
+                .join(crate::tracked_paths::ANNOTATIONS_FILE_NAME)
+                .is_file()
+        });
+        let model = series::load_single_run_model_from_archive_with_options(
+            bundle_dir,
+            jid,
+            ".",
+            include_annotations,
+        )?;
+        let cli_cmd = format!(
+            "hpc-compose stats --archive-root . --job-id {} --summary --by-phase --html report.html",
+            crate::shell_quote::quote_if_needed_for_display(&model.job_id)
+        );
+        Ok(html::render_single_run_html(&model, &cli_cmd).into_bytes())
+    }
+}
+
+/// Writes a single-run zero-CDN offline HTML report to `out_path`.
+///
+/// When `archive_root` is `Some`, reads directly (strictly read-only) from
+/// `archive_root`. When `archive_root` is `None`, stages an ephemeral
+/// publish-safe bundle first so the output always inherits the redaction
+/// allowlist.
+#[cfg(test)]
+pub(crate) fn write_single_run_html(
+    record: &SubmissionRecord,
+    archive_root: Option<&Path>,
+    known_secrets: BTreeSet<String>,
+    include_annotations: bool,
+    out_path: &Path,
+    cli_command: &str,
+) -> Result<()> {
+    write_single_run_html_in_window(
+        record,
+        archive_root,
+        known_secrets,
+        include_annotations,
+        out_path,
+        cli_command,
+        None,
+    )
+}
+
+/// Writes a single-run zero-CDN offline HTML report to `out_path`, optionally
+/// clipped to an explicit `[start_unix, end_unix]` analysis window.
+pub(crate) fn write_single_run_html_in_window(
+    record: &SubmissionRecord,
+    archive_root: Option<&Path>,
+    known_secrets: BTreeSet<String>,
+    include_annotations: bool,
+    out_path: &Path,
+    cli_command: &str,
+    window: Option<(u64, u64)>,
+) -> Result<()> {
+    let model = load_single_run_model_redacted_in_window(
+        record,
+        archive_root,
+        known_secrets,
+        include_annotations,
+        window,
+    )?;
+    let cli_command = report_cli_command_in_window(cli_command, archive_root, window);
+    let html_text = html::render_single_run_html(&model, &cli_command);
+    write_output_file(out_path, html_text.as_bytes())
+}
+
+/// Writes a single-run deterministic publication-grade SVG figure to `out_path`.
+#[cfg(test)]
+pub(crate) fn write_single_run_svg(
+    record: &SubmissionRecord,
+    archive_root: Option<&Path>,
+    known_secrets: BTreeSet<String>,
+    out_path: &Path,
+    cli_command: &str,
+) -> Result<()> {
+    write_single_run_svg_in_window(
+        record,
+        archive_root,
+        known_secrets,
+        out_path,
+        cli_command,
+        None,
+    )
+}
+
+/// Writes a single-run deterministic publication-grade SVG figure to `out_path`,
+/// optionally clipped to an explicit `[start_unix, end_unix]` analysis window.
+pub(crate) fn write_single_run_svg_in_window(
+    record: &SubmissionRecord,
+    archive_root: Option<&Path>,
+    known_secrets: BTreeSet<String>,
+    out_path: &Path,
+    cli_command: &str,
+    window: Option<(u64, u64)>,
+) -> Result<()> {
+    let model = load_single_run_model_redacted_in_window(
+        record,
+        archive_root,
+        known_secrets,
+        false,
+        window,
+    )?;
+    let cli_command = report_cli_command_in_window(cli_command, archive_root, window);
+    let svg_text = svg::render_single_run_svg(&model, &cli_command);
+    write_output_file(out_path, svg_text.as_bytes())
+}
+
+/// The command a single-run report states as the one that renders it. An
+/// archive replay is only reproduced with `--archive-root`, so the option is
+/// named right after the subcommand with the archive's
+/// [`series::replay_archive_label`]: a relative directory as it was typed, and
+/// the placeholder in place of an absolute one, so the report does not say
+/// where on the rendering machine the archive sat.
+fn report_cli_command(cli_command: &str, archive_root: Option<&Path>) -> String {
+    report_cli_command_in_window(cli_command, archive_root, None)
+}
+
+fn report_cli_command_in_window(
+    cli_command: &str,
+    archive_root: Option<&Path>,
+    window: Option<(u64, u64)>,
+) -> String {
+    let with_root = match archive_root {
+        None => cli_command.to_string(),
+        Some(_) if cli_command.contains("--archive-root") => cli_command.to_string(),
+        Some(archive_root) => {
+            let option = format!(
+                "--archive-root {}",
+                crate::shell_quote::quote_if_needed_for_display(series::replay_archive_label(
+                    archive_root
+                ))
+            );
+            let mut words = cli_command.splitn(3, ' ');
+            match (words.next(), words.next(), words.next()) {
+                (Some(program), Some(subcommand), Some(rest)) => {
+                    format!("{program} {subcommand} {option} {rest}")
+                }
+                _ => format!("{cli_command} {option}"),
+            }
+        }
+    };
+    let Some((from, to)) = window.filter(|_| !with_root.contains("--window")) else {
+        return with_root;
+    };
+    let option = format!("--window {from}..{to}");
+    for output in [" --html ", " --svg "] {
+        if let Some(at) = with_root.find(output) {
+            return format!("{} {option}{}", &with_root[..at], &with_root[at..]);
+        }
+    }
+    format!("{with_root} {option}")
+}
+
+/// Writes a multi-run comparison zero-CDN offline HTML report to `out_path`.
+pub(crate) fn write_comparison_html(
+    records: &[SubmissionRecord],
+    archive_root: Option<&Path>,
+    known_secrets: BTreeSet<String>,
+    factor: Option<&str>,
+    out_path: &Path,
+    cli_command: &str,
+) -> Result<()> {
+    let model = load_comparison_model_redacted(records, archive_root, known_secrets, factor)?;
+    let cli_command = comparison_cli_command(cli_command, archive_root, factor);
+    let html_text = html::render_comparison_html(&model, &cli_command);
+    write_output_file(out_path, html_text.as_bytes())
+}
+
+/// Writes a multi-run comparison deterministic publication-grade SVG figure to
+/// `out_path`.
+pub(crate) fn write_comparison_svg(
+    records: &[SubmissionRecord],
+    archive_root: Option<&Path>,
+    known_secrets: BTreeSet<String>,
+    factor: Option<&str>,
+    out_path: &Path,
+    cli_command: &str,
+) -> Result<()> {
+    let model = load_comparison_model_redacted(records, archive_root, known_secrets, factor)?;
+    let cli_command = comparison_cli_command(cli_command, archive_root, factor);
+    let svg_text = svg::render_comparison_svg(&model, &cli_command);
+    write_output_file(out_path, svg_text.as_bytes())
+}
+
+/// The command a comparison report states as the one that renders it. It
+/// follows the single-run rule for the archive ([`report_cli_command`]: a
+/// live report omits `--archive-root`, a replay names a relative directory
+/// as typed and the placeholder in place of an absolute one) and names the
+/// primary factor the report was asked for, before the output option that
+/// closes the command, so that running it gives the same comparison.
+fn comparison_cli_command(
+    cli_command: &str,
+    archive_root: Option<&Path>,
+    factor: Option<&str>,
+) -> String {
+    let command = report_cli_command(cli_command, archive_root);
+    let Some(factor) = factor.filter(|_| !command.contains("--factor")) else {
+        return command;
+    };
+    let option = format!(
+        "--factor {}",
+        crate::shell_quote::quote_if_needed_for_display(factor)
+    );
+    for output in [" --html ", " --svg "] {
+        if let Some(at) = command.find(output) {
+            return format!("{} {option}{}", &command[..at], &command[at..]);
+        }
+    }
+    format!("{command} {option}")
+}
+
+#[cfg(test)]
+fn load_single_run_model_redacted(
+    record: &SubmissionRecord,
+    archive_root: Option<&Path>,
+    known_secrets: BTreeSet<String>,
+    include_annotations: bool,
+) -> Result<series::SingleRunReportModel> {
+    load_single_run_model_redacted_in_window(
+        record,
+        archive_root,
+        known_secrets,
+        include_annotations,
+        None,
+    )
+}
+
+fn load_single_run_model_redacted_in_window(
+    record: &SubmissionRecord,
+    archive_root: Option<&Path>,
+    known_secrets: BTreeSet<String>,
+    include_annotations: bool,
+    window: Option<(u64, u64)>,
+) -> Result<series::SingleRunReportModel> {
+    if let Some(root) = archive_root {
+        return series::load_single_run_replay_model_in_window(
+            root,
+            Some(&record.job_id),
+            include_annotations,
+            window,
+        );
+    }
+    let tmp = EphemeralStageDir::create()?;
+    let bundle_dir = tmp.path().join("bundle");
+    export_run_bundle(
+        std::slice::from_ref(record),
+        &RunBundleExportOptions {
+            out_dir: bundle_dir.clone(),
+            // The logs are staged (redacted like `jobs export --include-logs`)
+            // so the report lists them with their warning and error lines.
+            // Artifacts stay out: they can be many gigabytes.
+            include_logs: true,
+            include_artifacts: false,
+            include_annotations,
+            tarball: false,
+            ro_crate: false,
+            known_secrets,
+            archive_boundary: None,
+            report_generator: None,
+        },
+    )?;
+    let mut model = series::load_single_run_model_from_archive_with_options_in_window(
+        &bundle_dir,
+        Some(&record.job_id),
+        series::LIVE_ARCHIVE_LABEL,
+        include_annotations,
+        window,
+    )?;
+    name_batch_log_where_the_project_keeps_it(&mut model, record);
+    Ok(model)
+}
+
+/// Lists the batch log of a live report where the project keeps it, relative
+/// to the submit directory like the rows around it. The staged export files
+/// it next to the service logs, a path the project does not have. A batch log
+/// kept outside the submit directory keeps the staged spelling: the report
+/// never states an absolute path of the machine it was written on.
+fn name_batch_log_where_the_project_keeps_it(
+    model: &mut series::SingleRunReportModel,
+    record: &SubmissionRecord,
+) {
+    let Ok(in_project) = record.batch_log.strip_prefix(&record.submit_dir) else {
+        return;
+    };
+    let Some(file_name) = record.batch_log.file_name() else {
+        return;
+    };
+    // A service may be called `batch` too; its log has another file name.
+    for entry in model.files_inventory.entries.iter_mut().filter(|entry| {
+        entry.kind == "log"
+            && entry.label == "batch"
+            && Path::new(&entry.relative_path).file_name() == Some(file_name)
+    }) {
+        entry.relative_path = in_project.display().to_string();
+    }
+}
+
+fn load_comparison_model_redacted(
+    records: &[SubmissionRecord],
+    archive_root: Option<&Path>,
+    known_secrets: BTreeSet<String>,
+    factor: Option<&str>,
+) -> Result<comparison::ComparisonReportModel> {
+    let job_ids: Vec<String> = records.iter().map(|r| r.job_id.clone()).collect();
+    comparison::reject_duplicate_job_ids(&job_ids)?;
+    if let Some(root) = archive_root {
+        // The same label a single-run replay gives the archive: the report
+        // never says where on the rendering machine the archive sat.
+        return comparison::load_comparison_model_from_archive(
+            root,
+            &job_ids,
+            factor,
+            series::ReportSource::Archive(series::replay_archive_label(root)),
+        );
+    }
+    let tmp = EphemeralStageDir::create()?;
+    let bundle_dir = tmp.path().join("bundle");
+    export_run_bundle(
+        records,
+        &RunBundleExportOptions {
+            out_dir: bundle_dir.clone(),
+            include_logs: false,
+            include_artifacts: false,
+            include_annotations: false,
+            tarball: false,
+            ro_crate: false,
+            known_secrets,
+            archive_boundary: None,
+            report_generator: None,
+        },
+    )?;
+    comparison::load_comparison_model_from_archive(
+        &bundle_dir,
+        &job_ids,
+        factor,
+        series::ReportSource::Live,
+    )
+}
+
+fn write_output_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create directory {}", parent.display()))?;
+    }
+    fs::write(path, bytes).with_context(|| format!("failed to write {}", path.display()))
+}
+
+/// Synthetic tracked-job archives for report unit tests.
+#[cfg(test)]
+pub(crate) mod test_fixtures {
+    use std::fs;
+    use std::path::Path;
+
+    /// Unix time of the first sample (2025-12-07T09:33:20Z).
+    pub(crate) const FIXTURE_T0: u64 = 1_765_100_000;
+
+    /// Shape of one synthetic 60-second run: a `model_load` phase (GPUs at 2 %)
+    /// followed by `eval` (GPU 0 at 85 %, any further GPU at 30 %), sampled
+    /// every 5 s on `node-01`, with services `api` (TCP readiness) and `app`
+    /// (depends on a healthy `api`, ends the job).
+    #[derive(Clone)]
+    pub(crate) struct FixtureRun {
+        pub(crate) job_id: String,
+        pub(crate) gpu_model: String,
+        pub(crate) tp_size: String,
+        pub(crate) failed: bool,
+        /// GPU telemetry outage from +25 s through +40 s.
+        pub(crate) with_outage: bool,
+        pub(crate) power_w: f64,
+        pub(crate) gpus: usize,
+    }
+
+    impl FixtureRun {
+        pub(crate) fn new(job_id: &str) -> Self {
+            Self {
+                job_id: job_id.to_string(),
+                gpu_model: "NVIDIA A100-80GB".to_string(),
+                tp_size: "1".to_string(),
+                failed: false,
+                with_outage: false,
+                power_w: 200.0,
+                gpus: 1,
+            }
+        }
+    }
+
+    fn iso(offset: u64) -> String {
+        let total = 20 + offset;
+        format!("2025-12-07T09:{:02}:{:02}Z", 33 + total / 60, total % 60)
+    }
+
+    /// Writes `run` as a tracked job under `root/.hpc-compose`, so `root`
+    /// can be read as an archive root.
+    pub(crate) fn write_tracked_job(root: &Path, run: &FixtureRun) {
+        let meta = root.join(".hpc-compose");
+        let jobs_dir = meta.join("jobs");
+        let job_dir = meta.join(&run.job_id);
+        let metrics_dir = job_dir.join("metrics");
+        let logs_dir = job_dir.join("logs");
+        for dir in [&jobs_dir, &metrics_dir, &logs_dir] {
+            fs::create_dir_all(dir).expect("fixture dir");
+        }
+        let config_yaml = format!(
+            "name: fixture-bench\nx-slurm:\n  complete_on: [app]\nservices:\n  api:\n    \
+             image: busybox\n    readiness:\n      type: tcp\n      port: 8000\n  app:\n    \
+             image: busybox\n    depends_on:\n      api:\n        condition: service_healthy\n    \
+             environment:\n      TP_SIZE: \"{}\"\n",
+            run.tp_size
+        );
+        let record = serde_json::json!({
+            "schema_version": 1,
+            "backend": "slurm",
+            "kind": "main",
+            "job_id": run.job_id,
+            "submitted_at": FIXTURE_T0,
+            "compose_file": root.join("compose.yaml"),
+            "submit_dir": root,
+            "script_path": root.join("job.sbatch"),
+            "cache_dir": root.join("cache"),
+            "batch_log": logs_dir.join("batch.out"),
+            "service_logs": {
+                "api": logs_dir.join("api.log"),
+                "app": logs_dir.join("app.log")
+            },
+            "config_snapshot_yaml": config_yaml
+        });
+        let record_text = serde_json::to_string_pretty(&record).unwrap();
+        fs::write(jobs_dir.join(format!("{}.json", run.job_id)), &record_text).unwrap();
+        fs::write(meta.join("latest.json"), &record_text).unwrap();
+        fs::write(logs_dir.join("api.log"), "INFO listening on 8000\n").unwrap();
+        let app_log = if run.failed {
+            "INFO loading model\nERROR CUDA out of memory\n"
+        } else {
+            "INFO loading model\nINFO done\n"
+        };
+        fs::write(logs_dir.join("app.log"), app_log).unwrap();
+
+        let gpus: Vec<serde_json::Value> = (0..run.gpus)
+            .map(|index| {
+                serde_json::json!({
+                    "index": index.to_string(),
+                    "uuid": format!("gpu-{:02}", index + 1),
+                    "name": run.gpu_model,
+                    "memory_total_mib": 81920_u64
+                })
+            })
+            .collect();
+        let host = serde_json::json!({
+            "schema_version": 1,
+            "captured_at": iso(0),
+            "hostname": "node-01",
+            "kernel_release": "6.8.0",
+            "slurm_version": "25.11.2",
+            "gpu_driver_version": "560.35.03",
+            "gpus": gpus
+        });
+        fs::write(job_dir.join("host.json"), host.to_string()).unwrap();
+
+        let state = serde_json::json!({
+            "state_schema_version": 1,
+            "revision": 2,
+            "updated_at_unix": FIXTURE_T0 + 60,
+            "backend": "slurm",
+            "job_status": if run.failed { "failed" } else { "completed" },
+            "lifecycle_stage": "finished",
+            "job_started_at": FIXTURE_T0,
+            "job_finished_at": FIXTURE_T0 + 60,
+            "services": [
+                {
+                    "service_name": "api",
+                    "started_at": FIXTURE_T0,
+                    "ready_at": FIXTURE_T0 + 5,
+                    "finished_at": FIXTURE_T0 + 60,
+                    "healthy": true,
+                    "completed_successfully": true,
+                    "last_exit_code": 0
+                },
+                {
+                    "service_name": "app",
+                    "started_at": FIXTURE_T0 + 5,
+                    "ready_at": FIXTURE_T0 + 10,
+                    "finished_at": FIXTURE_T0 + 60,
+                    "healthy": !run.failed,
+                    "completed_successfully": !run.failed,
+                    "last_exit_code": if run.failed { 1 } else { 0 },
+                    "restart_count": if run.failed { 1 } else { 0 }
+                }
+            ]
+        });
+        fs::write(job_dir.join("state.json"), state.to_string()).unwrap();
+
+        let events = [
+            (1, 0, "job.started", None),
+            (2, 0, "phase.entered", Some("model_load")),
+            (3, 15, "phase.exited", Some("model_load")),
+            (4, 15, "phase.entered", Some("eval")),
+            (5, 60, "phase.exited", Some("eval")),
+        ]
+        .iter()
+        .map(|(seq, offset, kind, phase)| {
+            let mut event = serde_json::json!({
+                "seq": seq,
+                "ts_unix": FIXTURE_T0 + offset,
+                "attempt": 0,
+                "kind": kind
+            });
+            if let Some(phase) = phase {
+                event["phase"] = serde_json::json!(phase);
+                event["track"] = serde_json::json!("main");
+                event["phase_iteration"] = serde_json::json!(1);
+            }
+            format!("{event}\n")
+        })
+        .collect::<String>();
+        fs::write(job_dir.join("events.jsonl"), events).unwrap();
+
+        let coverage = |degraded: bool| {
+            serde_json::json!({
+                "scope": "allocation",
+                "expected_nodes": 1,
+                "observed_nodes": 1,
+                "degraded": degraded,
+                "notes": []
+            })
+        };
+        let meta_json = serde_json::json!({
+            "interval_seconds": 5,
+            "collectors": [
+                { "name": "gpu", "enabled": true, "available": true, "coverage": coverage(run.with_outage) },
+                { "name": "cpu", "enabled": true, "available": true, "coverage": coverage(false) }
+            ]
+        });
+        fs::write(metrics_dir.join("meta.json"), meta_json.to_string()).unwrap();
+
+        let mut gpu_lines = String::new();
+        let mut cpu_lines = String::new();
+        let mut coverage_lines = String::new();
+        for step in (0..=60_u64).step_by(5) {
+            let ts = FIXTURE_T0 + step;
+            let at = iso(step);
+            let in_outage = run.with_outage && (25..=40).contains(&step);
+            if in_outage {
+                coverage_lines.push_str(&format!(
+                    "{{\"sampled_at\":\"{at}\",\"ts\":{ts},\"collector\":\"gpu\",\"scope\":\"unknown\",\
+                     \"expected_nodes\":1,\"observed_nodes\":0,\"degraded\":true,\"reason\":\"sampler_timeout\"}}\n"
+                ));
+            } else {
+                coverage_lines.push_str(&format!(
+                    "{{\"sampled_at\":\"{at}\",\"ts\":{ts},\"collector\":\"gpu\",\"scope\":\"allocation\",\
+                     \"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}}\n"
+                ));
+                for index in 0..run.gpus {
+                    let util = match (step < 15, index) {
+                        (true, _) => 2,
+                        (false, 0) => 85,
+                        (false, _) => 30,
+                    };
+                    let power = if step < 15 { 40.0 } else { run.power_w };
+                    gpu_lines.push_str(&format!(
+                        "{{\"sampled_at\":\"{at}\",\"node\":\"node-01\",\"index\":\"{index}\",\
+                         \"uuid\":\"gpu-{:02}\",\"name\":\"{}\",\"utilization_gpu\":\"{util}\",\
+                         \"utilization_memory\":\"40\",\"memory_used_mib\":\"4096\",\
+                         \"memory_total_mib\":\"81920\",\"temperature_c\":\"55\",\
+                         \"power_draw_w\":\"{power:.1}\",\"power_limit_w\":\"400.0\"}}\n",
+                        index + 1,
+                        run.gpu_model
+                    ));
+                }
+            }
+            cpu_lines.push_str(&format!(
+                "{{\"sampled_at\":\"{at}\",\"node\":\"node-01\",\"cpu_util_pct\":45.0}}\n"
+            ));
+        }
+        fs::write(metrics_dir.join("gpu.jsonl"), gpu_lines).unwrap();
+        fs::write(metrics_dir.join("cpu.jsonl"), cpu_lines).unwrap();
+        fs::write(metrics_dir.join("coverage.jsonl"), coverage_lines).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::Path;
+
+    use super::test_fixtures::{self, FixtureRun, write_tracked_job};
+    use super::{
+        EphemeralStageDir, report_cli_command_in_window, write_single_run_html_in_window,
+        write_single_run_svg_in_window,
+    };
+
+    #[test]
+    fn live_reports_of_the_same_run_are_byte_identical_and_name_no_staging_path() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut run = FixtureRun::new("77100");
+        run.with_outage = true;
+        write_tracked_job(tmp.path(), &run);
+        let record =
+            crate::job::load_submission_record_from_archive_root(tmp.path(), Some("77100"))
+                .expect("tracked record");
+        let out = tempfile::tempdir().expect("output dir");
+
+        // Each render stages its own throwaway bundle under a fresh name.
+        let mut pages = Vec::new();
+        let mut figures = Vec::new();
+        for name in ["first", "second"] {
+            let html = out.path().join(format!("{name}.html"));
+            let svg = out.path().join(format!("{name}.svg"));
+            super::write_single_run_html(&record, None, BTreeSet::new(), false, &html, "cmd")
+                .expect("live html");
+            super::write_single_run_svg(&record, None, BTreeSet::new(), &svg, "cmd")
+                .expect("live svg");
+            pages.push(fs::read_to_string(html).unwrap());
+            figures.push(fs::read_to_string(svg).unwrap());
+        }
+        assert!(
+            pages[0] == pages[1],
+            "live HTML differs between two renders"
+        );
+        assert!(
+            figures[0] == figures[1],
+            "live SVG differs between two renders"
+        );
+
+        let page = &pages[0];
+        assert!(
+            !page.contains("hpc-compose-report-"),
+            "staging dir name leaked"
+        );
+        let staging_parent = std::env::temp_dir().display().to_string();
+        assert!(
+            !page.contains(staging_parent.trim_end_matches('/')),
+            "staging dir parent leaked"
+        );
+        // Paths are stated relative to the placeholder root, and the digest
+        // of the throwaway bundle is not offered as a way to verify anything.
+        let compose_file = page
+            .split_once(r#""compose_file":""#)
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(path, _)| path)
+            .expect("embedded record names its compose file");
+        // The page escapes angle brackets inside its JSON payload.
+        let unescaped = compose_file
+            .replace(&format!("{}u003c", '\\'), "<")
+            .replace(&format!("{}u003e", '\\'), ">");
+        assert_eq!(unescaped, "<archive-root>/compose.yaml");
+        assert!(!page.contains("bundle_sha256sums_digest"));
+    }
+
+    #[test]
+    fn live_report_lists_the_logs_of_the_run_with_their_warning_and_error_lines() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut run = FixtureRun::new("77101");
+        run.failed = true;
+        write_tracked_job(tmp.path(), &run);
+        let record =
+            crate::job::load_submission_record_from_archive_root(tmp.path(), Some("77101"))
+                .expect("tracked record");
+
+        let model = super::load_single_run_model_redacted(&record, None, BTreeSet::new(), false)
+            .expect("live model");
+        assert!(model.live);
+        // The logs were staged with the report: they are listed with their
+        // counts, and the error line is quoted.
+        let logs: Vec<(&str, Option<usize>, Option<usize>)> = model
+            .files_inventory
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == "log")
+            .map(|entry| (entry.label.as_str(), entry.error_lines, entry.warning_lines))
+            .collect();
+        assert_eq!(
+            logs,
+            [("api", Some(0), Some(0)), ("app", Some(1), Some(0))],
+            "{:?}",
+            model.files_inventory.entries
+        );
+        assert_eq!(model.log_findings.len(), 1);
+        assert_eq!(model.log_findings[0].label, "app");
+        assert_eq!(
+            model.log_findings[0].lines[0].text,
+            "ERROR CUDA out of memory"
+        );
+        assert_eq!(model.log_findings[0].lines[0].line_number, 2);
+        // Artifacts are never staged for a live report: none is listed, and
+        // the page says so (`Artifacts are not listed in a live report`).
+        assert!(
+            model
+                .files_inventory
+                .entries
+                .iter()
+                .all(|entry| entry.kind != "artifact" && entry.kind != "bundle")
+        );
+        assert!(
+            model
+                .files_inventory
+                .quick_commands
+                .iter()
+                .any(|(_, command)| command == "hpc-compose artifacts --job-id 77101")
+        );
+        // A log path names the placeholder root, never the staging directory.
+        let payload = serde_json::to_string(&model).expect("payload");
+        assert!(
+            !payload.contains("hpc-compose-report-"),
+            "staging dir name leaked"
+        );
+    }
+
+    #[test]
+    fn live_report_names_the_batch_log_where_the_project_keeps_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        write_tracked_job(tmp.path(), &FixtureRun::new("77102"));
+        let mut record =
+            crate::job::load_submission_record_from_archive_root(tmp.path(), Some("77102"))
+                .expect("tracked record");
+        // The project keeps the batch log beside the job directories; the
+        // staged export files it under the job's own `logs/`.
+        let shared_logs = record.submit_dir.join(".hpc-compose/logs");
+        fs::create_dir_all(&shared_logs).unwrap();
+        record.batch_log = shared_logs.join("hpc-compose-77102.out");
+        fs::write(&record.batch_log, "WARNING step timed out\n").unwrap();
+
+        let model = super::load_single_run_model_redacted(&record, None, BTreeSet::new(), false)
+            .expect("live model");
+        let batch: Vec<(&str, Option<usize>)> = model
+            .files_inventory
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == "log" && entry.label == "batch")
+            .map(|entry| (entry.relative_path.as_str(), entry.warning_lines))
+            .collect();
+        assert_eq!(
+            batch,
+            [(".hpc-compose/logs/hpc-compose-77102.out", Some(1))],
+            "{:?}",
+            model.files_inventory.entries
+        );
+        // The service logs sit where the export files them as well.
+        assert!(model.files_inventory.entries.iter().any(|entry| {
+            entry.label == "app" && entry.relative_path == ".hpc-compose/77102/logs/app.log"
+        }));
+
+        // A batch log outside the submit directory keeps the staged spelling
+        // rather than an absolute path of this machine.
+        let elsewhere = tempfile::tempdir().expect("tempdir");
+        record.batch_log = elsewhere.path().join("hpc-compose-77102.out");
+        fs::write(&record.batch_log, "WARNING step timed out\n").unwrap();
+        let model = super::load_single_run_model_redacted(&record, None, BTreeSet::new(), false)
+            .expect("live model");
+        let batch: Vec<&str> = model
+            .files_inventory
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == "log" && entry.label == "batch")
+            .map(|entry| entry.relative_path.as_str())
+            .collect();
+        assert_eq!(batch, [".hpc-compose/77102/logs/hpc-compose-77102.out"]);
+    }
+
+    #[test]
+    fn archive_replay_command_names_a_relative_root_as_typed_and_an_absolute_one_by_the_placeholder()
+     {
+        let root = std::path::Path::new("/srv/archives/run-7");
+        assert_eq!(
+            super::report_cli_command(
+                "hpc-compose stats --job-id 7 --summary --by-phase --html <FILE>",
+                Some(root)
+            ),
+            "hpc-compose stats --archive-root '<archive-root>' --job-id 7 --summary --by-phase --html <FILE>"
+        );
+        // A live report is reproduced without the option.
+        assert_eq!(
+            super::report_cli_command("hpc-compose stats --job-id 7 --html <FILE>", None),
+            "hpc-compose stats --job-id 7 --html <FILE>"
+        );
+        // A command that already names the option is left alone, and a
+        // command without arguments still gets it.
+        assert_eq!(
+            super::report_cli_command("hpc-compose stats --archive-root . --job-id 7", Some(root)),
+            "hpc-compose stats --archive-root . --job-id 7"
+        );
+        assert_eq!(
+            super::report_cli_command("hpc-compose stats", Some(root)),
+            "hpc-compose stats --archive-root '<archive-root>'"
+        );
+        // A relative directory is named as typed: the command runs as copied.
+        assert_eq!(
+            super::report_cli_command(
+                "hpc-compose stats --job-id 7 --html <FILE>",
+                Some(std::path::Path::new("runs/run 7"))
+            ),
+            "hpc-compose stats --archive-root 'runs/run 7' --job-id 7 --html <FILE>"
+        );
+    }
+
+    #[test]
+    fn stage_dirs_in_the_system_temp_dir_are_distinct_owner_only_and_removed_on_drop() {
+        let first = EphemeralStageDir::create().expect("first stage dir");
+        let second = EphemeralStageDir::create().expect("second stage dir");
+        assert_ne!(first.path(), second.path());
+        for stage in [&first, &second] {
+            assert!(stage.path().is_dir());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(stage.path()).unwrap().permissions().mode();
+                assert_eq!(mode & 0o077, 0, "group/other must have no access: {mode:o}");
+            }
+        }
+        let paths = [first.path().to_path_buf(), second.path().to_path_buf()];
+        drop((first, second));
+        assert!(paths.iter().all(|path| !path.exists()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage_dir_skips_squatted_names_without_reusing_or_deleting_them() {
+        let parent = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        // Entries another user could plant ahead of time under predicted names.
+        let squatted_dir = parent.path().join("squatted-dir");
+        fs::create_dir(&squatted_dir).unwrap();
+        fs::write(squatted_dir.join("planted"), "x").unwrap();
+        let squatted_link = parent.path().join("squatted-link");
+        std::os::unix::fs::symlink(outside.path(), &squatted_link).unwrap();
+
+        let names = ["squatted-dir", "squatted-link", "fresh"].map(String::from);
+        let stage = EphemeralStageDir::create_in(parent.path(), names).unwrap();
+        assert_eq!(stage.path(), parent.path().join("fresh"));
+        drop(stage);
+
+        assert!(squatted_dir.join("planted").is_file());
+        assert!(
+            fs::symlink_metadata(&squatted_link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(fs::read_dir(outside.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn stage_dir_creation_failures_name_the_cause() {
+        let parent = tempfile::tempdir().unwrap();
+        fs::create_dir(parent.path().join("taken")).unwrap();
+        let exhausted = EphemeralStageDir::create_in(parent.path(), ["taken".to_string()])
+            .err()
+            .expect("every candidate exists");
+        assert!(
+            exhausted
+                .to_string()
+                .contains("every candidate name already exists"),
+            "{exhausted}"
+        );
+        let missing_parent = parent.path().join("missing");
+        let unwritable = EphemeralStageDir::create_in(&missing_parent, ["stage".to_string()])
+            .err()
+            .expect("parent does not exist");
+        assert!(
+            unwritable
+                .to_string()
+                .contains("failed to create staging dir"),
+            "{unwritable}"
+        );
+    }
+
+    #[test]
+    fn report_cli_command_in_window_inserts_window_before_output_flag() {
+        let cmd = report_cli_command_in_window(
+            "hpc-compose stats --job-id 42 --summary --html out.html",
+            Some(Path::new("run-archive")),
+            Some((1_765_100_005, 1_765_100_055)),
+        );
+        assert_eq!(
+            cmd,
+            "hpc-compose stats --archive-root run-archive --job-id 42 --summary \
+             --window 1765100005..1765100055 --html out.html"
+        );
+        // Never duplicates `--window` when already present.
+        assert_eq!(
+            report_cli_command_in_window(&cmd, Some(Path::new("run-archive")), Some((1, 2))),
+            cmd
+        );
+    }
+
+    #[test]
+    fn write_single_run_in_window_reflects_window_in_html_and_svg() {
+        let tmp = tempfile::tempdir().unwrap();
+        let run = test_fixtures::FixtureRun::new("42010");
+        test_fixtures::write_tracked_job(tmp.path(), &run);
+        let record =
+            crate::job::load_submission_record_from_archive_root(tmp.path(), Some("42010"))
+                .unwrap();
+        let window = Some((
+            test_fixtures::FIXTURE_T0 + 5,
+            test_fixtures::FIXTURE_T0 + 35,
+        ));
+        let html_path = tmp.path().join("windowed.html");
+        let svg_path = tmp.path().join("windowed.svg");
+        write_single_run_html_in_window(
+            &record,
+            Some(tmp.path()),
+            BTreeSet::new(),
+            false,
+            &html_path,
+            "hpc-compose stats --job-id 42010 --summary --html windowed.html",
+            window,
+        )
+        .unwrap();
+        write_single_run_svg_in_window(
+            &record,
+            Some(tmp.path()),
+            BTreeSet::new(),
+            &svg_path,
+            "hpc-compose stats --job-id 42010 --summary --svg windowed.svg",
+            window,
+        )
+        .unwrap();
+        let html_text = fs::read_to_string(&html_path).unwrap();
+        let svg_text = fs::read_to_string(&svg_path).unwrap();
+        let expected_window = format!(
+            "--window {}..{}",
+            test_fixtures::FIXTURE_T0 + 5,
+            test_fixtures::FIXTURE_T0 + 35
+        );
+        assert!(
+            html_text.contains(&expected_window),
+            "HTML missing window flag"
+        );
+        assert!(
+            svg_text.contains(&expected_window),
+            "SVG missing window flag"
+        );
+    }
+}

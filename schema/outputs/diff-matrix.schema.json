@@ -68,6 +68,407 @@
       ],
       "type": "object"
     },
+    "JobMatrixRunPhases": {
+      "description": "Per-run phase telemetry rollup attached to [`JobMatrixReport`] when\n`diff --jobs --by-phase` is requested.",
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "phases": {
+          "$ref": "#/$defs/PhaseTelemetryReport"
+        }
+      },
+      "required": [
+        "job_id",
+        "phases"
+      ],
+      "type": "object"
+    },
+    "PhaseConservationSummary": {
+      "description": "Conservation check proving that disjoint `\"main\"`-track phases +\n`(unattributed)` + withheld sub-interval energy + explicit partial-coverage\nresidual sum to whole-run totals within documented rounding tolerance.",
+      "properties": {
+        "conserved_within_tolerance": {
+          "type": "boolean"
+        },
+        "declared_idle_gpu_seconds_total": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_energy_wh_total": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "idle_gpu_residual_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "idle_gpu_seconds_total": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "main_track_duration_seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "main_track_gpu_energy_wh": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "main_track_idle_gpu_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "partial_coverage_residual_gpu_energy_wh": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "unattributed_duration_seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "unattributed_gpu_energy_wh": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "unattributed_idle_gpu_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "undeclared_idle_gpu_seconds_total": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "wall_seconds_total": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "withheld_sub_interval_gpu_energy_wh": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "main_track_duration_seconds",
+        "unattributed_duration_seconds",
+        "conserved_within_tolerance"
+      ],
+      "type": "object"
+    },
+    "PhaseIdleResource": {
+      "description": "Resource whose idle state is expected during a declared phase.",
+      "oneOf": [
+        {
+          "const": "gpu",
+          "description": "GPU compute is expected to be idle during this phase (still measured as `declared_idle`).",
+          "type": "string"
+        },
+        {
+          "const": "cpu",
+          "description": "Host CPU compute is expected to be idle during this phase.",
+          "type": "string"
+        }
+      ]
+    },
+    "PhaseSourceKind": {
+      "description": "Source of phase boundaries in [`PhaseTelemetryReport`].",
+      "oneOf": [
+        {
+          "const": "canonical_builtin",
+          "description": "Built-in canonical lifecycle partition (`queue`, `boot_to_ready`, `active_run`, `teardown`, `unobserved_tail`).",
+          "type": "string"
+        },
+        {
+          "const": "declared",
+          "description": "User-declared semantic phases from `x-slurm.phases` (and `events.jsonl` `phase.*` events).",
+          "type": "string"
+        }
+      ]
+    },
+    "PhaseTelemetryReport": {
+      "description": "Complete phase-attributed telemetry report returned by `stats --by-phase`.",
+      "properties": {
+        "conservation": {
+          "$ref": "#/$defs/PhaseConservationSummary"
+        },
+        "phases": {
+          "items": {
+            "$ref": "#/$defs/PhaseTelemetryRow"
+          },
+          "type": "array"
+        },
+        "sampler_interval_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/PhaseSourceKind"
+        }
+      },
+      "required": [
+        "source",
+        "sampler_interval_seconds",
+        "phases",
+        "conservation"
+      ],
+      "type": "object"
+    },
+    "PhaseTelemetryRow": {
+      "description": "Per-phase boundary-clipped telemetry rollup row.",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "boundary_energy_uncertainty_wh": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "boundary_uncertainty_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "coverage_ratio": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "cpu_util_pct": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtilizationSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "declared_idle_gpu_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "degraded_coverage": {
+          "type": "boolean"
+        },
+        "duration_seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "end_unix": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expect_idle": {
+          "items": {
+            "$ref": "#/$defs/PhaseIdleResource"
+          },
+          "type": "array"
+        },
+        "expect_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expected_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "gpu_energy_joules": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_energy_wh": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_power_mean_w": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_util_pct": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtilizationSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "idle_gpu_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "iteration_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "min_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "not_before_unix": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "observed_seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "overrun": {
+          "type": "boolean"
+        },
+        "peak_gpu_memory_mib": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "start_unix": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sub_interval": {
+          "type": "boolean"
+        },
+        "too_short": {
+          "type": "boolean"
+        },
+        "track": {
+          "type": "string"
+        },
+        "uncovered_seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "undeclared_idle_gpu_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "unobserved": {
+          "type": "boolean"
+        },
+        "warn_after_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "track",
+        "kind",
+        "iteration_count",
+        "active",
+        "overrun",
+        "too_short",
+        "duration_seconds",
+        "observed_seconds",
+        "uncovered_seconds",
+        "degraded_coverage",
+        "unobserved",
+        "sub_interval"
+      ],
+      "type": "object"
+    },
     "SubmissionBackend": {
       "description": "Backend used to execute a tracked submission.",
       "oneOf": [
@@ -102,6 +503,48 @@
           "type": "string"
         }
       ]
+    },
+    "UtilizationSummary": {
+      "description": "Time-weighted utilization percentiles across observed intervals.",
+      "properties": {
+        "max": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mean": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "min": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "p95": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "sample_count": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sample_count"
+      ],
+      "type": "object"
     }
   },
   "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/diff-matrix.schema.json",
@@ -111,6 +554,12 @@
     "notes": {
       "items": {
         "type": "string"
+      },
+      "type": "array"
+    },
+    "phase_summaries": {
+      "items": {
+        "$ref": "#/$defs/JobMatrixRunPhases"
       },
       "type": "array"
     },

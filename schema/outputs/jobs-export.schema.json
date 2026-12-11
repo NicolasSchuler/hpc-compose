@@ -28,6 +28,13 @@
     "JobBundleReceiptEntry": {
       "description": "Cryptographic binding for one job inside `bundle-receipt.json`.",
       "properties": {
+        "annotations_sha256": {
+          "description": "SHA-256 of the exported `annotations.jsonl`, when `--include-annotations` was set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "artifact_manifest_sha256": {
           "description": "SHA-256 of the exported `artifacts/manifest.json`, when artifacts were included.",
           "type": [
@@ -37,6 +44,13 @@
         },
         "effective_config_sha256": {
           "description": "SHA-256 of the redacted `config_snapshot_yaml` inside the exported record, when present.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "events_sha256": {
+          "description": "SHA-256 of the exported `events.jsonl`, when present.",
           "type": [
             "string",
             "null"
@@ -203,6 +217,13 @@
           "description": "Path to `redaction-report.json`.",
           "type": "string"
         },
+        "report_path": {
+          "description": "Path to `report.html` when `--report` was enabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "ro_crate_path": {
           "description": "Path to `ro-crate-metadata.json` when `--ro-crate` was enabled.",
           "type": [
@@ -271,6 +292,10 @@
         },
         "replay_verified": {
           "description": "`true` once `--archive-root` offline replay verification succeeded on the bundle.",
+          "type": "boolean"
+        },
+        "report_included": {
+          "description": "`true` when offline interactive `report.html` was generated and sealed inside the bundle.",
           "type": "boolean"
         },
         "ro_crate_included": {

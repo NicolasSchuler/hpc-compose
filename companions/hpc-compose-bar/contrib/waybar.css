@@ -1,0 +1,25 @@
+/* GTK3 CSS for Waybar custom/hpc-compose module.
+ * Uses WCAG 2.1 AA / Machado-2009 CVD-verified colors from schema/design-tokens.json.
+ * Two-edge encoding: bottom border = AttentionLevel, top border = FreshnessLevel.
+ */
+@define-color hpc_text     #F5F5F7;
+@define-color hpc_muted    #98989D;
+@define-color hpc_action   #D55E00;
+@define-color hpc_degraded #E69F00;
+@define-color hpc_healthy  #2FC99F;
+@define-color hpc_auth     #56B4E9;
+
+#custom-hpc-compose {
+  font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+  color: @hpc_text;
+  padding: 0 8px;
+  border-top: 2px solid transparent;
+  border-bottom: 2px solid transparent;
+}
+
+#custom-hpc-compose.action_required { border-bottom-color: @hpc_action; }
+#custom-hpc-compose.degraded        { border-bottom-color: @hpc_degraded; }
+#custom-hpc-compose.healthy         { border-bottom-color: @hpc_healthy; }
+#custom-hpc-compose.stale,
+#custom-hpc-compose.offline         { color: @hpc_muted; border-bottom-style: dashed; }
+#custom-hpc-compose.auth_required   { color: @hpc_muted; border-top-color: @hpc_auth; }

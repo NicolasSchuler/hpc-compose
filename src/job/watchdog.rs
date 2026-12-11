@@ -8,20 +8,25 @@ use serde::{Deserialize, Serialize};
 use crate::memory::parse_memory_bytes;
 use crate::spec::{
     ComposeSpec, EffectiveComposeConfig, EffectiveWatchdogConfig, EffectiveWatchdogResourceConfig,
-    WatchdogAction,
+    WatchdogAction, WatchdogResourceConfig,
 };
+use crate::time_util::parse_rfc3339_utc_unix;
 
 use super::analytics::{estimated_step_memory_bytes, find_tres_value, parse_f64, parse_u64};
 use super::metadata_io::read_json;
 use super::model::SubmissionRecord;
+use super::phases::{PhaseWatchdogContext, build_phase_watchdog_context_bounded};
+use super::record::{is_regular_file_within_boundary, path_within_boundary};
+use super::runtime_state::ServiceRuntimeStateFile;
 use super::sampler_protocol::{
     GpuDeviceSampleRow, SamplerMetaFile, SlurmSampleRow, step_from_slurm_sample_row,
 };
-use super::scheduler::{JobState, SchedulerStatus, parse_scheduler_timestamp};
+use super::scheduler::{JobState, QueueDiagnostics, SchedulerStatus, parse_scheduler_timestamp};
 use super::telemetry::{
-    CollectorCoverage, CollectorCoverageSummary, CollectorStatus, StepStats,
-    collector_coverage_summaries, effective_collector_coverage, expected_nodes_for_record,
-    metrics_dir_for_record,
+    CollectorCoverage, CollectorCoverageSummary, CollectorStatus, CoverageEvent, StepStats,
+    collector_coverage_summaries, coverage_complete_since, effective_collector_coverage,
+    expected_nodes_for_record_with_mode, load_coverage_events_bounded,
+    metrics_dir_for_record_bounded, reconcile_coverage_with_events,
 };
 
 /// Status of the advisory idle-resource watchdog.
@@ -174,7 +179,38 @@ struct CpuAccumulator {
     compute_values_pct: Vec<f64>,
 }
 
+/// Resolves the canonical job start timestamp for watchdog grace-period gating
+/// so `status` and `stats` agree and never count `PENDING` queue time against
+/// the running job's grace period.
+///
+/// Returns `None` when neither `state.json` nor scheduler queue diagnostics
+/// report a start time yet (never falling back to `record.submitted_at`, which
+/// includes arbitrary queue wait).
+pub(super) fn resolve_watchdog_started_at(
+    _record: &SubmissionRecord,
+    queue_diagnostics: Option<&QueueDiagnostics>,
+    runtime_state: Option<&ServiceRuntimeStateFile>,
+) -> Option<u64> {
+    runtime_state
+        .and_then(|state| state.job_started_at)
+        .or_else(|| {
+            queue_diagnostics
+                .and_then(|queue| queue.start_time.as_deref())
+                .and_then(parse_scheduler_timestamp)
+        })
+        .or_else(|| {
+            runtime_state.and_then(|state| {
+                state
+                    .services
+                    .iter()
+                    .filter_map(|service| service.started_at)
+                    .min()
+            })
+        })
+}
+
 /// Builds an advisory idle-resource watchdog snapshot for a tracked job.
+#[allow(dead_code)]
 pub(crate) fn build_watchdog_snapshot(
     spec_path: &Path,
     record: &SubmissionRecord,
@@ -182,8 +218,24 @@ pub(crate) fn build_watchdog_snapshot(
     started_at: Option<u64>,
     now: u64,
 ) -> WatchdogBuildOutcome {
+    build_watchdog_snapshot_bounded(spec_path, record, scheduler, started_at, now, None, false)
+}
+
+/// Builds an advisory idle-resource watchdog snapshot for a tracked job,
+/// bounded by an optional canonical archive root and honoring `archive_mode`
+/// (skipping external `ComposeSpec::load(spec_path)`).
+pub(crate) fn build_watchdog_snapshot_bounded(
+    spec_path: &Path,
+    record: &SubmissionRecord,
+    scheduler: &SchedulerStatus,
+    started_at: Option<u64>,
+    now: u64,
+    archive_boundary: Option<&Path>,
+    archive_mode: bool,
+) -> WatchdogBuildOutcome {
     let mut notes = Vec::new();
-    let Some(config) = watchdog_config_for_record(spec_path, record, &mut notes) else {
+    let Some(config) = watchdog_config_for_record(spec_path, record, archive_mode, &mut notes)
+    else {
         return WatchdogBuildOutcome {
             snapshot: None,
             notes,
@@ -196,9 +248,24 @@ pub(crate) fn build_watchdog_snapshot(
         };
     }
 
-    let expected_nodes = expected_nodes_for_record(spec_path, record);
-    let snapshot =
-        classify_watchdog_for_record(record, scheduler, started_at, now, config, expected_nodes);
+    let expected_nodes = expected_nodes_for_record_with_mode(spec_path, record, archive_mode);
+    let phase_ctx = build_phase_watchdog_context_bounded(
+        spec_path,
+        record,
+        now,
+        archive_boundary,
+        archive_mode,
+    );
+    let snapshot = classify_watchdog_for_record(
+        record,
+        scheduler,
+        started_at,
+        now,
+        config,
+        expected_nodes,
+        &phase_ctx,
+        archive_boundary,
+    );
     WatchdogBuildOutcome {
         snapshot: Some(snapshot),
         notes,
@@ -208,15 +275,25 @@ pub(crate) fn build_watchdog_snapshot(
 fn watchdog_config_for_record(
     spec_path: &Path,
     record: &SubmissionRecord,
+    archive_mode: bool,
     notes: &mut Vec<String>,
 ) -> Option<EffectiveWatchdogConfig> {
     if let Some(snapshot_yaml) = record.config_snapshot_yaml.as_deref() {
         match serde_norway::from_str::<EffectiveComposeConfig>(snapshot_yaml) {
             Ok(config) => return config.slurm.watchdog,
-            Err(err) => notes.push(format!(
-                "watchdog config snapshot unavailable; falling back to current spec: {err}"
-            )),
+            Err(err) => {
+                if archive_mode {
+                    notes.push(format!("watchdog config snapshot unavailable: {err}"));
+                    return None;
+                }
+                notes.push(format!(
+                    "watchdog config snapshot unavailable; falling back to current spec: {err}"
+                ));
+            }
         }
+    }
+    if archive_mode {
+        return None;
     }
 
     match ComposeSpec::load(spec_path) {
@@ -228,6 +305,7 @@ fn watchdog_config_for_record(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn classify_watchdog_for_record(
     record: &SubmissionRecord,
     scheduler: &SchedulerStatus,
@@ -235,6 +313,8 @@ fn classify_watchdog_for_record(
     now: u64,
     config: EffectiveWatchdogConfig,
     expected_nodes: u32,
+    phase_ctx: &PhaseWatchdogContext,
+    archive_boundary: Option<&Path>,
 ) -> WatchdogSnapshot {
     if JobState::parse(&scheduler.state) != JobState::Running {
         return WatchdogSnapshot {
@@ -252,7 +332,18 @@ fn classify_watchdog_for_record(
         };
     }
 
-    let started_at = started_at.unwrap_or(record.submitted_at);
+    let Some(started_at) = started_at else {
+        return WatchdogSnapshot {
+            enabled: true,
+            action: config.action,
+            status: WatchdogStatus::Pending,
+            message: "waiting for job start timestamp".to_string(),
+            grace_period_seconds: config.grace_period_seconds,
+            observations: Vec::new(),
+            telemetry_coverage: Vec::new(),
+            confidence_notes: Vec::new(),
+        };
+    };
     let age = now.saturating_sub(started_at);
     if age < config.grace_period_seconds {
         return WatchdogSnapshot {
@@ -270,33 +361,112 @@ fn classify_watchdog_for_record(
         };
     }
 
-    let metrics_dir = metrics_dir_for_record(record);
-    let history = load_watchdog_history(&metrics_dir);
+    let metrics_dir = metrics_dir_for_record_bounded(record, archive_boundary);
+    let coverage_events = load_coverage_events_bounded(record, archive_boundary);
+    let history = load_watchdog_history(&metrics_dir, &coverage_events, archive_boundary);
     let gpu_coverage = effective_collector_coverage(&history.collectors, "gpu", expected_nodes);
     let cpu_coverage = effective_collector_coverage(&history.collectors, "cpu", expected_nodes);
     let telemetry_coverage = collector_coverage_summaries(&history.collectors, expected_nodes);
-    let observations = vec![
+    let gpu_policy = merge_phase_watchdog_override(
+        &config.gpu,
+        phase_ctx
+            .active_watchdog_override
+            .as_ref()
+            .and_then(|ov| ov.gpu.as_ref()),
+    );
+    let cpu_policy = merge_phase_watchdog_override(
+        &config.cpu,
+        phase_ctx
+            .active_watchdog_override
+            .as_ref()
+            .and_then(|ov| ov.cpu.as_ref()),
+    );
+    let gpu_samples = filter_samples_for_phase(
+        &history.gpu_samples,
+        phase_ctx.active_main_phase_entered_at,
+        &phase_ctx.expect_idle_gpu_intervals,
+    );
+    let cpu_samples = filter_samples_for_phase(
+        &history.cpu_samples,
+        phase_ctx.active_main_phase_entered_at,
+        &phase_ctx.expect_idle_cpu_intervals,
+    );
+
+    let gpu_obs = if let Some(phase_name) = phase_ctx.active_expect_idle_gpu_phase.as_deref() {
+        WatchdogObservation {
+            resource: WatchdogResource::Gpu,
+            status: WatchdogStatus::Ok,
+            classification: WatchdogClassification::Active,
+            window_seconds: gpu_policy.window_seconds,
+            observed_seconds: 0,
+            sample_count: gpu_samples.len(),
+            mean_compute_pct: None,
+            max_compute_pct: None,
+            memory_resident_pct: None,
+            memory_signal: None,
+            message: format!(
+                "gpu idle warning suppressed during declared expect_idle phase '{phase_name}'"
+            ),
+        }
+    } else {
         suppress_unsafe_idle_conclusion(
             classify_resource_window(
                 WatchdogResource::Gpu,
-                &config.gpu,
-                &history.gpu_samples,
+                &gpu_policy,
+                &gpu_samples,
                 history.interval_seconds,
             ),
             &gpu_coverage,
             expected_nodes,
-        ),
+            coverage_complete_in_evaluation_window(
+                &coverage_events,
+                WatchdogResource::Gpu,
+                &gpu_samples,
+                &gpu_policy,
+                history.interval_seconds,
+                expected_nodes,
+            ),
+        )
+    };
+
+    let cpu_obs = if let Some(phase_name) = phase_ctx.active_expect_idle_cpu_phase.as_deref() {
+        WatchdogObservation {
+            resource: WatchdogResource::Cpu,
+            status: WatchdogStatus::Ok,
+            classification: WatchdogClassification::Active,
+            window_seconds: cpu_policy.window_seconds,
+            observed_seconds: 0,
+            sample_count: cpu_samples.len(),
+            mean_compute_pct: None,
+            max_compute_pct: None,
+            memory_resident_pct: None,
+            memory_signal: None,
+            message: format!(
+                "cpu idle warning suppressed during declared expect_idle phase '{phase_name}'"
+            ),
+        }
+    } else {
         suppress_unsafe_idle_conclusion(
             classify_resource_window(
                 WatchdogResource::Cpu,
-                &config.cpu,
-                &history.cpu_samples,
+                &cpu_policy,
+                &cpu_samples,
                 history.interval_seconds,
             ),
             &cpu_coverage,
             expected_nodes,
-        ),
-    ];
+            coverage_complete_in_evaluation_window(
+                &coverage_events,
+                WatchdogResource::Cpu,
+                &cpu_samples,
+                &cpu_policy,
+                history.interval_seconds,
+                expected_nodes,
+            ),
+        )
+    };
+
+    let observations = vec![gpu_obs, cpu_obs];
 
     let confidence_notes = telemetry_coverage
         .iter()
@@ -317,9 +487,56 @@ fn classify_watchdog_for_record(
     }
 }
 
-fn load_watchdog_history(metrics_dir: &Path) -> WatchdogHistory {
+fn merge_phase_watchdog_override(
+    base: &EffectiveWatchdogResourceConfig,
+    override_cfg: Option<&WatchdogResourceConfig>,
+) -> EffectiveWatchdogResourceConfig {
+    let Some(ov) = override_cfg else {
+        return base.clone();
+    };
+    EffectiveWatchdogResourceConfig {
+        window_seconds: ov.window_seconds.unwrap_or(base.window_seconds),
+        compute_below_pct: ov.compute_below_pct.unwrap_or(base.compute_below_pct),
+        memory_resident_above_pct: ov
+            .memory_resident_above_pct
+            .unwrap_or(base.memory_resident_above_pct),
+    }
+}
+
+fn filter_samples_for_phase(
+    samples: &BTreeMap<String, ResourceWindowSample>,
+    min_ts: Option<u64>,
+    expect_idle_intervals: &[(u64, u64)],
+) -> BTreeMap<String, ResourceWindowSample> {
+    if min_ts.is_none() && expect_idle_intervals.is_empty() {
+        return samples.clone();
+    }
+    samples
+        .iter()
+        .filter(|(timestamp, _)| {
+            let Some(ts) = parse_rfc3339_utc_unix(timestamp) else {
+                return true;
+            };
+            if let Some(floor) = min_ts
+                && ts < floor
+            {
+                return false;
+            }
+            !expect_idle_intervals
+                .iter()
+                .any(|&(start, end)| ts >= start && ts < end)
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+fn load_watchdog_history(
+    metrics_dir: &Path,
+    coverage_events: &[CoverageEvent],
+    archive_boundary: Option<&Path>,
+) -> WatchdogHistory {
     let mut history = WatchdogHistory::default();
-    if !metrics_dir.is_dir() {
+    if !metrics_dir.is_dir() || !path_within_boundary(metrics_dir, archive_boundary) {
         history.notes.push(format!(
             "metrics directory not found: {}",
             metrics_dir.display()
@@ -328,43 +545,33 @@ fn load_watchdog_history(metrics_dir: &Path) -> WatchdogHistory {
     }
 
     let meta_path = metrics_dir.join("meta.json");
-    match read_json::<SamplerMetaFile>(&meta_path) {
-        Ok(mut meta) => {
-            history.interval_seconds = Some(meta.interval_seconds);
-            let coverage_path = crate::tracked_paths::coverage_metrics_path(metrics_dir);
-            if let Ok(raw_cov) = fs::read_to_string(&coverage_path) {
-                let events: Vec<super::telemetry::CoverageEvent> = raw_cov
-                    .lines()
-                    .filter_map(|line| {
-                        let trimmed = line.trim();
-                        (!trimmed.is_empty())
-                            .then(|| serde_json::from_str(trimmed).ok())
-                            .flatten()
-                    })
-                    .collect();
-                super::telemetry::reconcile_coverage_with_events(&mut meta.collectors, &events);
+    if is_regular_file_within_boundary(&meta_path, archive_boundary) {
+        match read_json::<SamplerMetaFile>(&meta_path) {
+            Ok(mut meta) => {
+                history.interval_seconds = Some(meta.interval_seconds);
+                reconcile_coverage_with_events(&mut meta.collectors, coverage_events);
+                history.collectors = meta.collectors;
             }
-            history.collectors = meta.collectors;
+            Err(err) => history.notes.push(format!(
+                "failed to parse metrics sampler metadata at {}: {err}",
+                meta_path.display()
+            )),
         }
-        Err(err) => history.notes.push(format!(
-            "failed to parse metrics sampler metadata at {}: {err}",
-            meta_path.display()
-        )),
     }
 
-    match load_gpu_sample_history(metrics_dir) {
+    match load_gpu_sample_history(metrics_dir, archive_boundary) {
         Ok(samples) => history.gpu_samples = samples,
         Err(err) => history
             .notes
             .push(format!("failed to parse GPU sampler history: {err}")),
     }
-    match load_cpu_sample_history(metrics_dir) {
+    match load_cpu_sample_history(metrics_dir, archive_boundary) {
         Ok(samples) => history.cpu_samples = samples,
         Err(err) => history
             .notes
             .push(format!("failed to parse CPU sampler history: {err}")),
     }
-    match load_slurm_memory_history(&metrics_dir.join("slurm.jsonl")) {
+    match load_slurm_memory_history(&metrics_dir.join("slurm.jsonl"), archive_boundary) {
         Ok(samples) => merge_cpu_memory_samples(&mut history.cpu_samples, samples),
         Err(err) => history.notes.push(format!(
             "failed to parse Slurm memory sampler history: {err}"
@@ -373,10 +580,13 @@ fn load_watchdog_history(metrics_dir: &Path) -> WatchdogHistory {
     history
 }
 
-fn load_gpu_sample_history(metrics_dir: &Path) -> Result<BTreeMap<String, ResourceWindowSample>> {
+fn load_gpu_sample_history(
+    metrics_dir: &Path,
+    archive_boundary: Option<&Path>,
+) -> Result<BTreeMap<String, ResourceWindowSample>> {
     let path = metrics_dir.join("gpu.jsonl");
     let mut samples: BTreeMap<String, GpuAccumulator> = BTreeMap::new();
-    if !path.exists() {
+    if !is_regular_file_within_boundary(&path, archive_boundary) {
         return Ok(BTreeMap::new());
     }
 
@@ -395,24 +605,19 @@ fn load_gpu_sample_history(metrics_dir: &Path) -> Result<BTreeMap<String, Resour
         rows.push(row);
     }
 
-    let mig_util_parents: std::collections::BTreeSet<(String, String, String)> = rows
+    let mig_util_parents: std::collections::BTreeSet<(u64, String, String)> = rows
         .iter()
         .filter(|row| row.device_kind.as_deref() == Some("mig"))
         .filter(|row| parse_f64(row.utilization_gpu.as_deref()).is_some())
         .filter_map(|row| {
+            let ts = parse_rfc3339_utc_unix(&row.sampled_at)?;
             row.parent_uuid
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
-                .map(|parent| {
-                    (
-                        row.sampled_at.clone(),
-                        row.node.clone().unwrap_or_default(),
-                        parent.to_string(),
-                    )
-                })
+                .map(|parent| (ts, row.node.clone().unwrap_or_default(), parent.to_string()))
         })
         .collect();
-    let mig_mem_parents: std::collections::BTreeSet<(String, String, String)> = rows
+    let mig_mem_parents: std::collections::BTreeSet<(u64, String, String)> = rows
         .iter()
         .filter(|row| row.device_kind.as_deref() == Some("mig"))
         .filter(|row| {
@@ -420,32 +625,24 @@ fn load_gpu_sample_history(metrics_dir: &Path) -> Result<BTreeMap<String, Resour
                 && parse_u64(row.memory_total_mib.as_deref()).is_some()
         })
         .filter_map(|row| {
+            let ts = parse_rfc3339_utc_unix(&row.sampled_at)?;
             row.parent_uuid
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
-                .map(|parent| {
-                    (
-                        row.sampled_at.clone(),
-                        row.node.clone().unwrap_or_default(),
-                        parent.to_string(),
-                    )
-                })
+                .map(|parent| (ts, row.node.clone().unwrap_or_default(), parent.to_string()))
         })
         .collect();
 
     for row in rows {
+        let parsed_ts = parse_rfc3339_utc_unix(&row.sampled_at);
         let parent_key = (row.device_kind.as_deref() != Some("mig"))
             .then(|| {
-                row.uuid
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|uuid| {
-                        (
-                            row.sampled_at.clone(),
-                            row.node.clone().unwrap_or_default(),
-                            uuid.to_string(),
-                        )
-                    })
+                parsed_ts.and_then(|ts| {
+                    row.uuid
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|uuid| (ts, row.node.clone().unwrap_or_default(), uuid.to_string()))
+                })
             })
             .flatten();
         let skip_util = parent_key
@@ -494,10 +691,13 @@ struct CpuSampleHistoryRow {
     cpu_util_pct: Option<f64>,
 }
 
-fn load_cpu_sample_history(metrics_dir: &Path) -> Result<BTreeMap<String, ResourceWindowSample>> {
+fn load_cpu_sample_history(
+    metrics_dir: &Path,
+    archive_boundary: Option<&Path>,
+) -> Result<BTreeMap<String, ResourceWindowSample>> {
     let path = metrics_dir.join("cpu.jsonl");
     let mut samples: BTreeMap<String, CpuAccumulator> = BTreeMap::new();
-    if !path.exists() {
+    if !is_regular_file_within_boundary(&path, archive_boundary) {
         return Ok(BTreeMap::new());
     }
 
@@ -538,9 +738,12 @@ fn load_cpu_sample_history(metrics_dir: &Path) -> Result<BTreeMap<String, Resour
         .collect())
 }
 
-fn load_slurm_memory_history(path: &Path) -> Result<BTreeMap<String, f64>> {
+fn load_slurm_memory_history(
+    path: &Path,
+    archive_boundary: Option<&Path>,
+) -> Result<BTreeMap<String, f64>> {
     let mut samples: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-    if !path.exists() {
+    if !is_regular_file_within_boundary(path, archive_boundary) {
         return Ok(BTreeMap::new());
     }
 
@@ -745,13 +948,52 @@ fn classify_resource_window(
     }
 }
 
+/// Unix time at which the evaluation window [`recent_window_samples`] selects
+/// starts: the timestamp of its oldest sample. The window has no separate end
+/// because the selection always runs up to the newest sample.
+fn evaluation_window_start_unix(
+    samples: &BTreeMap<String, ResourceWindowSample>,
+    window_seconds: u64,
+    interval_seconds: Option<u64>,
+) -> Option<u64> {
+    let selected = recent_window_samples(samples, window_seconds, interval_seconds);
+    let (first_timestamp, _, _) = selected.samples.first()?;
+    parse_scheduler_timestamp(first_timestamp)
+}
+
+/// Whether `resource` telemetry observed all `expected_nodes` on every tick
+/// from the start of the watchdog's own evaluation window onwards
+/// ([`coverage_complete_since`]). An interruption that ended before the
+/// oldest evaluated sample does not count; one in any later tick does,
+/// including the newest tick and ticks after it that produced no sample.
+/// `None` when the collector recorded no coverage event since the window
+/// started, such as for runs recorded without per-tick coverage events.
+fn coverage_complete_in_evaluation_window(
+    coverage_events: &[CoverageEvent],
+    resource: WatchdogResource,
+    samples: &BTreeMap<String, ResourceWindowSample>,
+    policy: &EffectiveWatchdogResourceConfig,
+    interval_seconds: Option<u64>,
+    expected_nodes: u32,
+) -> Option<bool> {
+    let start = evaluation_window_start_unix(samples, policy.window_seconds, interval_seconds)?;
+    coverage_complete_since(coverage_events, resource.as_str(), start, expected_nodes)
+}
+
+/// Downgrades an idle warning to `Unavailable` when the telemetry behind it
+/// cannot support an allocation-wide conclusion. `window_coverage_complete`
+/// is [`coverage_complete_in_evaluation_window`], so an interruption that
+/// ended before the window no longer blocks the warning; without coverage
+/// events since the window started, the run-wide `coverage` decides.
 fn suppress_unsafe_idle_conclusion(
     mut observation: WatchdogObservation,
     coverage: &CollectorCoverage,
     expected_nodes: u32,
+    window_coverage_complete: Option<bool>,
 ) -> WatchdogObservation {
-    if coverage.supports_allocation_conclusions(expected_nodes)
-        || observation.status != WatchdogStatus::Warning
+    if observation.status != WatchdogStatus::Warning
+        || window_coverage_complete
+            .unwrap_or_else(|| coverage.supports_allocation_conclusions(expected_nodes))
     {
         return observation;
     }
@@ -759,7 +1001,7 @@ fn suppress_unsafe_idle_conclusion(
     let resource = observation.resource.as_str().to_ascii_uppercase();
     let coverage_note = coverage
         .confidence_note(observation.resource.as_str())
-        .unwrap_or_else(|| format!("{resource} telemetry coverage is incomplete"));
+        .unwrap_or_else(|| format!("{resource} telemetry is incomplete for the watchdog window"));
     observation.status = WatchdogStatus::Unavailable;
     observation.classification = WatchdogClassification::MissingComputeSignal;
     observation.message = format!(
@@ -1029,11 +1271,12 @@ mod tests {
             expected_nodes: 4,
             observed_nodes: 1,
             degraded: true,
+            currently_degraded: None,
             degraded_ticks: Some(1),
             reason: Some("fanout failed".into()),
         };
 
-        let suppressed = suppress_unsafe_idle_conclusion(raw, &coverage, 4);
+        let suppressed = suppress_unsafe_idle_conclusion(raw, &coverage, 4, None);
 
         assert_eq!(suppressed.status, WatchdogStatus::Unavailable);
         assert_eq!(
@@ -1042,5 +1285,400 @@ mod tests {
         );
         assert!(suppressed.message.contains("batch node only"));
         assert!(suppressed.message.contains("cannot support"));
+    }
+
+    const TWO_NODE_JOB_ID: &str = "4242";
+    const IDLE_RUN_LAST_OFFSET_SECONDS: u64 = 300;
+
+    fn two_node_record(submit_dir: &Path) -> SubmissionRecord {
+        SubmissionRecord {
+            schema_version: crate::job::model::SUBMISSION_SCHEMA_VERSION,
+            backend: crate::job::model::SubmissionBackend::Slurm,
+            kind: crate::job::model::SubmissionKind::Main,
+            job_id: TWO_NODE_JOB_ID.into(),
+            submitted_at: 0,
+            compose_file: submit_dir.join("compose.yaml"),
+            overlay_files: Vec::new(),
+            submit_dir: submit_dir.to_path_buf(),
+            script_path: submit_dir.join("job.sbatch"),
+            cache_dir: submit_dir.join("cache"),
+            runtime_root: None,
+            batch_log: submit_dir.join(format!("hpc-compose-{TWO_NODE_JOB_ID}.out")),
+            batch_log_managed: false,
+            service_logs: BTreeMap::new(),
+            artifact_export_dir: None,
+            resume_dir: None,
+            service_name: None,
+            command_override: None,
+            requested_walltime: None,
+            slurm_array: None,
+            config_snapshot_yaml: None,
+            cached_artifacts: Vec::new(),
+            provenance: None,
+            script_sha256: None,
+            archived_script_path: None,
+            lineage: None,
+            cluster_profile: None,
+        }
+    }
+
+    fn idle_run_start_unix() -> u64 {
+        parse_rfc3339_utc_unix("2026-04-10T10:00:00Z").expect("fixture start")
+    }
+
+    /// One recorded two-node run whose GPUs sit idle, sampled every 10 s from
+    /// 10:00:00 to 10:05:00 (written by [`write_two_node_idle_gpu_run`]). With
+    /// the 120 s watchdog window of [`policy`], the evaluation window starts
+    /// at the sample stamped 10:03:10 (offset 190).
+    #[derive(Clone, Copy)]
+    struct IdleGpuRun {
+        /// Offset of the one tick that sampled node01 only, if any.
+        gap_offset_seconds: Option<u64>,
+        /// Seconds from the gap tick's sample timestamp to its coverage
+        /// event; every other tick's event follows its samples by one second.
+        gap_event_delay_seconds: u64,
+        /// Adds one more tick after the newest sample that found no GPU
+        /// telemetry at all: it appends a coverage event and no sample.
+        trailing_tick_without_samples: bool,
+        /// Whether `coverage.jsonl` exists; runs recorded before per-tick
+        /// coverage events have none.
+        with_coverage_events: bool,
+        /// The sampler's sticky run-wide `degraded` flag in `meta.json`.
+        run_wide_degraded: bool,
+    }
+
+    impl IdleGpuRun {
+        /// A run in which every tick sampled both nodes.
+        fn without_gaps() -> Self {
+            Self {
+                gap_offset_seconds: None,
+                gap_event_delay_seconds: 1,
+                trailing_tick_without_samples: false,
+                with_coverage_events: true,
+                run_wide_degraded: false,
+            }
+        }
+
+        /// A run whose tick at `gap_offset_seconds` missed node02, which the
+        /// sampler also remembers in its sticky run-wide flag.
+        fn with_gap_at(gap_offset_seconds: u64) -> Self {
+            Self {
+                gap_offset_seconds: Some(gap_offset_seconds),
+                run_wide_degraded: true,
+                ..Self::without_gaps()
+            }
+        }
+    }
+
+    fn write_two_node_idle_gpu_run(submit_dir: &Path, run: IdleGpuRun) {
+        let metrics_dir = submit_dir
+            .join(".hpc-compose")
+            .join(TWO_NODE_JOB_ID)
+            .join("metrics");
+        fs::create_dir_all(&metrics_dir).expect("metrics dir");
+        let meta = serde_json::json!({
+            "interval_seconds": 10,
+            "collectors": [{
+                "name": "gpu",
+                "enabled": true,
+                "available": true,
+                "note": null,
+                "last_sampled_at": null,
+                "coverage": {
+                    "scope": "allocation",
+                    "expected_nodes": 2,
+                    "observed_nodes": 2,
+                    "degraded": run.run_wide_degraded,
+                    "degraded_ticks": run.run_wide_degraded.then_some(1),
+                    "reason": run.run_wide_degraded.then_some("node02 sampler timeout")
+                }
+            }]
+        });
+        fs::write(metrics_dir.join("meta.json"), meta.to_string()).expect("meta");
+
+        let start = idle_run_start_unix();
+        let mut gpu_rows = String::new();
+        let mut coverage_rows = String::new();
+        for offset in (0..=IDLE_RUN_LAST_OFFSET_SECONDS).step_by(10) {
+            let sampled_at = format!("2026-04-10T10:{:02}:{:02}Z", offset / 60, offset % 60);
+            let gap = run.gap_offset_seconds == Some(offset);
+            let nodes: &[&str] = if gap {
+                &["node01"]
+            } else {
+                &["node01", "node02"]
+            };
+            let event_delay_seconds = if gap { run.gap_event_delay_seconds } else { 1 };
+            for node in nodes {
+                let row = serde_json::json!({
+                    "sampled_at": sampled_at,
+                    "node": node,
+                    "index": "0",
+                    "uuid": format!("GPU-{node}"),
+                    "utilization_gpu": "0",
+                    "memory_used_mib": "100",
+                    "memory_total_mib": "10000"
+                });
+                gpu_rows.push_str(&row.to_string());
+                gpu_rows.push('\n');
+            }
+            let event = serde_json::json!({
+                "ts": start + offset + event_delay_seconds,
+                "collector": "gpu",
+                "scope": "allocation",
+                "expected_nodes": 2,
+                "observed_nodes": nodes.len(),
+                "degraded": gap,
+                "reason": gap.then_some("node02 sampler timeout")
+            });
+            coverage_rows.push_str(&event.to_string());
+            coverage_rows.push('\n');
+        }
+        if run.trailing_tick_without_samples {
+            let event = serde_json::json!({
+                "ts": start + IDLE_RUN_LAST_OFFSET_SECONDS + 11,
+                "collector": "gpu",
+                "scope": "unknown",
+                "expected_nodes": 2,
+                "observed_nodes": 0,
+                "degraded": true,
+                "reason": "nvidia-smi unavailable"
+            });
+            coverage_rows.push_str(&event.to_string());
+            coverage_rows.push('\n');
+        }
+        fs::write(metrics_dir.join("gpu.jsonl"), gpu_rows).expect("gpu samples");
+        if run.with_coverage_events {
+            fs::write(
+                crate::tracked_paths::coverage_metrics_path(&metrics_dir),
+                coverage_rows,
+            )
+            .expect("coverage events");
+        }
+    }
+
+    fn classify_two_node_idle_gpu_run(run: IdleGpuRun) -> WatchdogObservation {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        write_two_node_idle_gpu_run(tmpdir.path(), run);
+        let record = two_node_record(tmpdir.path());
+        let scheduler = SchedulerStatus {
+            state: "RUNNING".into(),
+            source: crate::job::model::SchedulerSource::Squeue,
+            terminal: false,
+            failed: false,
+            detail: None,
+        };
+        let config = EffectiveWatchdogConfig {
+            enabled: true,
+            action: WatchdogAction::Warn,
+            grace_period_seconds: 60,
+            gpu: policy(),
+            cpu: policy(),
+        };
+        let start = idle_run_start_unix();
+        let snapshot = classify_watchdog_for_record(
+            &record,
+            &scheduler,
+            Some(start),
+            start + IDLE_RUN_LAST_OFFSET_SECONDS + 20,
+            config,
+            2,
+            &PhaseWatchdogContext::default(),
+            None,
+        );
+        snapshot
+            .observations
+            .into_iter()
+            .find(|observation| observation.resource == WatchdogResource::Gpu)
+            .expect("gpu observation")
+    }
+
+    fn assert_idle_warning_stands(observation: &WatchdogObservation) {
+        assert_eq!(
+            observation.status,
+            WatchdogStatus::Warning,
+            "{}",
+            observation.message
+        );
+        assert_eq!(observation.classification, WatchdogClassification::Idle);
+    }
+
+    fn assert_idle_warning_blocked(observation: &WatchdogObservation) {
+        assert_eq!(
+            observation.status,
+            WatchdogStatus::Unavailable,
+            "{}",
+            observation.message
+        );
+        assert_eq!(
+            observation.classification,
+            WatchdogClassification::MissingComputeSignal
+        );
+        assert!(observation.message.contains("cannot support"));
+        assert!(
+            !observation
+                .message
+                .to_ascii_lowercase()
+                .contains("coverage"),
+            "user-facing notes name telemetry, not coverage: {}",
+            observation.message
+        );
+    }
+
+    #[test]
+    fn evaluation_window_starts_at_the_oldest_selected_sample() {
+        let samples = (0..=IDLE_RUN_LAST_OFFSET_SECONDS)
+            .step_by(10)
+            .map(|offset| {
+                (
+                    format!("2026-04-10T10:{:02}:{:02}Z", offset / 60, offset % 60),
+                    sample(0.0, None),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            evaluation_window_start_unix(&samples, 120, Some(10)),
+            Some(idle_run_start_unix() + 190)
+        );
+        assert_eq!(
+            evaluation_window_start_unix(&BTreeMap::new(), 120, Some(10)),
+            None
+        );
+    }
+
+    #[test]
+    fn uninterrupted_run_raises_the_idle_warning() {
+        assert_idle_warning_stands(&classify_two_node_idle_gpu_run(IdleGpuRun::without_gaps()));
+    }
+
+    #[test]
+    fn coverage_gap_that_ended_before_the_window_no_longer_blocks_the_idle_warning() {
+        assert_idle_warning_stands(&classify_two_node_idle_gpu_run(IdleGpuRun::with_gap_at(50)));
+    }
+
+    #[test]
+    fn gap_in_the_last_tick_before_the_window_does_not_block_the_idle_warning() {
+        // The tick stamped at offset 180 is the last one before the window.
+        // Its event lands as late as it can: one second before the samples of
+        // the next tick, which open the window at offset 190.
+        let run = IdleGpuRun {
+            gap_event_delay_seconds: 9,
+            ..IdleGpuRun::with_gap_at(180)
+        };
+        assert_idle_warning_stands(&classify_two_node_idle_gpu_run(run));
+    }
+
+    #[test]
+    fn gap_in_the_first_tick_of_the_window_blocks_the_idle_warning() {
+        // The tick stamped at offset 190 opens the window; its event counts
+        // even when it lands in the same second as the tick's samples.
+        for gap_event_delay_seconds in [0, 1] {
+            let run = IdleGpuRun {
+                gap_event_delay_seconds,
+                ..IdleGpuRun::with_gap_at(190)
+            };
+            assert_idle_warning_blocked(&classify_two_node_idle_gpu_run(run));
+        }
+    }
+
+    #[test]
+    fn coverage_gap_inside_the_window_still_blocks_the_idle_warning() {
+        assert_idle_warning_blocked(&classify_two_node_idle_gpu_run(IdleGpuRun::with_gap_at(
+            250,
+        )));
+    }
+
+    #[test]
+    fn gap_in_the_newest_tick_blocks_the_idle_warning_even_when_its_event_lands_late() {
+        // The newest samples are stamped at offset 300. When node02 times
+        // out, the tick's event lands more than one sampling interval (10 s)
+        // after that timestamp.
+        for gap_event_delay_seconds in [1, 12] {
+            let run = IdleGpuRun {
+                gap_event_delay_seconds,
+                ..IdleGpuRun::with_gap_at(IDLE_RUN_LAST_OFFSET_SECONDS)
+            };
+            assert_idle_warning_blocked(&classify_two_node_idle_gpu_run(run));
+        }
+    }
+
+    #[test]
+    fn tick_without_samples_after_the_newest_sample_blocks_the_idle_warning() {
+        // Every recorded sample is complete and idle, but the collector found
+        // no telemetry at all on the tick after the newest sample, so the
+        // samples no longer describe the allocation's current state.
+        let run = IdleGpuRun {
+            trailing_tick_without_samples: true,
+            ..IdleGpuRun::without_gaps()
+        };
+        assert_idle_warning_blocked(&classify_two_node_idle_gpu_run(run));
+    }
+
+    #[test]
+    fn runs_without_coverage_events_keep_the_run_wide_coverage_rule() {
+        // Without per-tick events nothing says when the interruption
+        // happened, so the sampler's sticky run-wide flag decides.
+        let interrupted = IdleGpuRun {
+            with_coverage_events: false,
+            ..IdleGpuRun::with_gap_at(50)
+        };
+        assert_idle_warning_blocked(&classify_two_node_idle_gpu_run(interrupted));
+
+        let uninterrupted = IdleGpuRun {
+            with_coverage_events: false,
+            ..IdleGpuRun::without_gaps()
+        };
+        assert_idle_warning_stands(&classify_two_node_idle_gpu_run(uninterrupted));
+    }
+
+    #[test]
+    fn running_job_without_start_timestamp_stays_pending_and_archive_mode_skips_external_spec() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let record = two_node_record(tmpdir.path());
+        assert_eq!(resolve_watchdog_started_at(&record, None, None), None);
+
+        let scheduler = SchedulerStatus {
+            state: "RUNNING".into(),
+            source: crate::job::model::SchedulerSource::Squeue,
+            terminal: false,
+            failed: false,
+            detail: None,
+        };
+        let config = EffectiveWatchdogConfig {
+            enabled: true,
+            action: WatchdogAction::Warn,
+            grace_period_seconds: 60,
+            gpu: policy(),
+            cpu: policy(),
+        };
+        let pending = classify_watchdog_for_record(
+            &record,
+            &scheduler,
+            None,
+            idle_run_start_unix() + 9999,
+            config,
+            2,
+            &PhaseWatchdogContext::default(),
+            None,
+        );
+        assert_eq!(pending.status, WatchdogStatus::Pending);
+        assert!(pending.message.contains("waiting for job start timestamp"));
+
+        // External spec with watchdog enabled must NOT be loaded in archive_mode when snapshot is absent.
+        let external_spec = tmpdir.path().join("external-compose.yaml");
+        fs::write(
+            &external_spec,
+            "services:\n  app:\n    image: alpine:3.20\nx-slurm:\n  watchdog:\n    enabled: true\n",
+        )
+        .expect("external spec");
+        let outcome = build_watchdog_snapshot_bounded(
+            &external_spec,
+            &record,
+            &scheduler,
+            Some(idle_run_start_unix()),
+            idle_run_start_unix() + 500,
+            Some(tmpdir.path()),
+            true,
+        );
+        assert!(outcome.snapshot.is_none());
     }
 }

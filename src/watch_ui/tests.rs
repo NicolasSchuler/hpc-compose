@@ -284,12 +284,16 @@ fn sample_snapshot() -> PsSnapshot {
         attempt: None,
         is_resume: None,
         resume_dir: None,
+        phase_strip: None,
+        job_started_at_unix: None,
     }
 }
 
 fn sample_watch_model() -> WatchModel {
+    let snapshot = sample_snapshot();
+    let hint_context = HintContext::from_record(&snapshot.record);
     WatchModel {
-        snapshot: sample_snapshot(),
+        snapshot,
         selected_index: 0,
         walltime_progress: None,
         log_lines: Vec::new(),
@@ -300,7 +304,20 @@ fn sample_watch_model() -> WatchModel {
         log_view_mode: LogViewMode::Selected,
         hold_state: None,
         telemetry: None,
+        telemetry_history: Vec::new(),
+        telemetry_recent: Vec::new(),
+        telemetry_window: TelemetryWindow::WholeRun,
+        telemetry_max_node_gap_s: 0,
+        finished: None,
+        live_findings: Vec::new(),
+        gpu_requested: None,
         show_help: false,
+        show_evidence: false,
+        band_mode: BandMode::Auto,
+        readonly: false,
+        archive_mode: false,
+        pending_confirm_service: None,
+        hint_context,
         filter: None,
         search_buffer: String::new(),
         input_mode: InputMode::Normal,
@@ -318,10 +335,17 @@ fn sample_watch_model() -> WatchModel {
         liveness: Some(LivenessBadge {
             label: "squeue",
             state: LivenessState::Ok { age_seconds: 2 },
+            data_age_seconds: Some(2),
         }),
         quit_action: QuitAction::Detach,
         now: 1_000,
         style: plain_style(),
+        service_graph: None,
+        jobs: Vec::new(),
+        job_picker_index: 0,
+        show_dag: false,
+        show_files: false,
+        files: None,
     }
 }
 
@@ -407,6 +431,8 @@ struct WatchHarness {
     hold_on_exit: HoldOnExit,
     prefs: WatchPrefs,
     size: (usize, usize),
+    service_graph: Option<ServiceGraph>,
+    jobs: Vec<ListedJob>,
 }
 
 impl WatchHarness {
@@ -418,6 +444,8 @@ impl WatchHarness {
             hold_on_exit: HoldOnExit::Always,
             prefs: test_prefs(),
             size: (120, 30),
+            service_graph: None,
+            jobs: Vec::new(),
         }
     }
 
@@ -444,11 +472,14 @@ impl WatchHarness {
                 &options,
                 WatchLoopConfig {
                     initial_snapshot: self.snapshot,
+                    initial_telemetry: None,
                     initial_service: initial_service.as_deref(),
                     lines: self.lines,
                     hold_on_exit: self.hold_on_exit,
                     prefs: self.prefs,
                     style: plain_style(),
+                    service_graph: self.service_graph,
+                    jobs: self.jobs,
                 },
                 &mut events,
             )
@@ -461,11 +492,22 @@ fn session_for<'r>(record: &'r SubmissionRecord, snapshot: PsSnapshot) -> WatchS
         record,
         WatchLoopConfig {
             initial_snapshot: snapshot,
+            initial_telemetry: None,
             initial_service: None,
             lines: 200,
             hold_on_exit: HoldOnExit::Always,
             prefs: test_prefs(),
             style: plain_style(),
+            service_graph: None,
+            jobs: Vec::new(),
+        },
+        StatsOptions {
+            scheduler: missing_scheduler_options(),
+            sstat_bin: "sstat".to_string(),
+            accounting: false,
+            summary: false,
+            by_phase: false,
+            window: None,
         },
         Arc::new(AtomicBool::new(false)),
     )
@@ -515,6 +557,21 @@ fn anchor_line(lines: &[String], needle: &str) -> usize {
         "expected exactly one line containing {needle:?}, found indices {matches:?} in {lines:#?}"
     );
     matches[0]
+}
+
+/// The inside of each framed panel on a canonical frame line: `| a | | b |`
+/// gives `["a", "b"]` with trailing blanks trimmed. Unframed lines come back
+/// whole.
+fn panel_cells(line: &str) -> Vec<String> {
+    let Some(inner) = line.strip_prefix("| ") else {
+        return vec![line.to_string()];
+    };
+    inner
+        .trim_end()
+        .trim_end_matches('|')
+        .split(" | | ")
+        .map(|cell| cell.trim_end().to_string())
+        .collect()
 }
 
 fn assert_frame_fits(frame: &str, width: usize, height: usize) {
@@ -942,6 +999,7 @@ fn plain_keys_map_to_watch_actions() {
         (KeyCode::Char('z'), WatchKey::Zoom),
         (KeyCode::Char('m'), WatchKey::ToggleMouse),
         (KeyCode::Char('?'), WatchKey::Help),
+        (KeyCode::Char('t'), WatchKey::CycleTelemetryWindow),
         (KeyCode::Enter, WatchKey::ShowDetail),
         (KeyCode::Esc, WatchKey::Escape),
     ];
@@ -954,7 +1012,7 @@ fn plain_keys_map_to_watch_actions() {
     }
     assert_eq!(
         map_key_event(
-            key(KeyCode::Char('x'), KeyModifiers::NONE),
+            key(KeyCode::Char('b'), KeyModifiers::NONE),
             InputMode::Normal
         ),
         None
@@ -1010,24 +1068,24 @@ fn paging_harness(root: &Path) -> WatchHarness {
 #[test]
 fn page_up_uses_visible_rows_and_clamps_to_the_oldest_line() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
-    // 120x30: 4 header rows, 2 footer rows, 1 log title row -> 23 log rows.
+    // 120x30: 5 header rows (including phase strip), 2 footer rows, 1 log title row -> 22 log rows.
     let run = paging_harness(tmpdir.path()).run([normal(WatchKey::PageUp); 3]);
-    assert_eq!(run.result.state.log_scroll, 69);
+    assert_eq!(run.result.state.log_scroll, 66);
     assert!(!run.result.state.follow_logs);
-    assert!(run.last_frame_text().contains("lines 9\u{2013}31 of 100"));
+    assert!(run.last_frame_text().contains("lines 13\u{2013}34 of 100"));
 
     let run = paging_harness(tmpdir.path()).run([normal(WatchKey::PageUp); 10]);
     assert_eq!(
-        run.result.state.log_scroll, 77,
+        run.result.state.log_scroll, 78,
         "clamped to the oldest page"
     );
-    assert!(run.last_frame_text().contains("lines 1\u{2013}23 of 100"));
+    assert!(run.last_frame_text().contains("lines 1\u{2013}22 of 100"));
 
     let mut keys = vec![normal(WatchKey::PageUp); 10];
     keys.push(normal(WatchKey::PageDown));
     let run = paging_harness(tmpdir.path()).run(keys);
     assert_eq!(
-        run.result.state.log_scroll, 54,
+        run.result.state.log_scroll, 56,
         "one page down from the clamped top, not from an overshoot"
     );
 
@@ -1043,7 +1101,7 @@ fn page_up_uses_visible_rows_and_clamps_to_the_oldest_line() {
 fn home_and_end_jump_to_the_oldest_and_live_lines() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let run = paging_harness(tmpdir.path()).run([normal(WatchKey::Home)]);
-    assert_eq!(run.result.state.log_scroll, 77);
+    assert_eq!(run.result.state.log_scroll, 78);
     assert!(!run.result.state.follow_logs);
 
     let run = paging_harness(tmpdir.path()).run([normal(WatchKey::Home), normal(WatchKey::End)]);
@@ -1124,10 +1182,18 @@ fn zoom_fills_the_body_with_the_focused_pane() {
     let run =
         WatchHarness::new(snapshot).run([normal(WatchKey::FocusNext), normal(WatchKey::Zoom)]);
     let lines = run.last_frame();
-    assert!(lines.iter().any(|line| line.starts_with("[Logs · api]")));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("\u{256d}\u{2500} [Logs · api]"))
+    );
     assert!(!run.last_frame_text().contains("STATE  SERVICE"));
     // No severity rail in the zoomed log so copied text is clean.
-    assert!(lines.iter().any(|line| line == "ERROR: boom"));
+    assert!(
+        lines
+            .iter()
+            .any(|line| panel_cells(line) == ["ERROR: boom"])
+    );
 }
 
 #[test]
@@ -1366,8 +1432,14 @@ fn command_hints_work_while_the_job_is_running() {
     let run = WatchHarness::new(snapshot.clone()).run([normal(WatchKey::DebugHint)]);
     assert!(matches!(run.result.outcome, WatchOutcome::Interrupted(_)));
     assert_eq!(run.result.command_hint.as_deref(), Some(expected.as_str()));
-    assert_eq!(run.result.state.notice, Some(format!("copied: {expected}")));
-    assert!(run.last_frame_text().contains("copied: hpc-compose debug"));
+    assert_eq!(
+        run.result.state.notice,
+        Some(format!("sent to clipboard (OSC 52): {expected}"))
+    );
+    assert!(
+        run.last_frame_text()
+            .contains("sent to clipboard (OSC 52): hpc-compose debug")
+    );
 
     let run = WatchHarness::new(snapshot).run([normal(WatchKey::LogsHint)]);
     assert!(
@@ -1382,21 +1454,33 @@ fn command_hints_work_while_the_job_is_running() {
 fn footer_says_what_quit_does() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let snapshot = local_snapshot(tmpdir.path());
-    let run = WatchHarness::new(snapshot.clone()).run([]);
+    // Wide terminals explain that detaching leaves the job running.
+    let mut harness = WatchHarness::new(snapshot.clone());
+    harness.size = (160, 30);
+    let run = harness.run([]);
+    let footer = run.last_frame().last().cloned().unwrap_or_default();
     assert!(
-        run.last_frame()
-            .last()
-            .is_some_and(|line| line.starts_with("q detach (job keeps running)"))
+        footer.ends_with("? help  q detach (job keeps running)"),
+        "{footer}"
     );
+    assert!(footer.starts_with("NAV "), "{footer}");
+    assert!(
+        footer.contains("VIEW D dag  F files  v quality  t window  L pager"),
+        "{footer}"
+    );
+    // Narrower ones keep every keycap and give up the group labels and the
+    // explanation first.
+    let run = WatchHarness::new(snapshot.clone()).run([]);
+    let footer = run.last_frame().last().cloned().unwrap_or_default();
+    assert!(footer.contains("t window"), "{footer}");
+    assert!(footer.contains("r restart  c stop"), "{footer}");
+    assert!(footer.ends_with("? help  q detach"), "{footer}");
 
     let mut harness = WatchHarness::new(snapshot);
     harness.prefs.quit_action = QuitAction::StopJob;
     let run = harness.run([]);
-    assert!(
-        run.last_frame()
-            .last()
-            .is_some_and(|line| line.starts_with("q stop & quit"))
-    );
+    let footer = run.last_frame().last().cloned().unwrap_or_default();
+    assert!(footer.ends_with("? help  q stop & quit"), "{footer}");
 }
 
 #[test]
@@ -1614,11 +1698,12 @@ fn failed_job_holds_on_the_failing_service_with_remediation() {
         ),
         "{lines:#?}"
     );
-    assert!(
-        lines
-            .last()
-            .is_some_and(|line| line.starts_with("q exit  d debug"))
-    );
+    let footer = lines.last().cloned().unwrap_or_default();
+    // A failed job offers the debug command next to the copy menu; quitting
+    // just exits because the job already ended.
+    assert!(footer.contains("COPY y\u{2026} cmds  d debug"), "{footer}");
+    assert!(!footer.contains("ACT "), "{footer}");
+    assert!(footer.ends_with("? help  q exit"), "{footer}");
     let exit_tail = run.result.exit_tail.expect("exit tail");
     assert_eq!(exit_tail.service, "worker");
     assert_eq!(exit_tail.lines, vec!["Traceback (most recent call last)"]);
@@ -1719,9 +1804,13 @@ fn exit_tail_suffix_is_byte_bounded() {
 #[test]
 fn restart_writes_a_request_for_local_and_slurm_jobs() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let snapshot = completed(local_snapshot(tmpdir.path()));
+    let snapshot = local_snapshot(tmpdir.path());
     let record = snapshot.record.clone();
-    let run = WatchHarness::new(snapshot.clone()).run([normal(WatchKey::Restart)]);
+    // Pressing `r` enters confirmation mode; only `y` writes the restart file.
+    let run = WatchHarness::new(snapshot.clone()).run([
+        normal(WatchKey::Restart),
+        WatchInput::Confirm(ConfirmKey::Yes),
+    ]);
     assert_eq!(
         run.result.state.notice.as_deref(),
         Some("restart requested: api")
@@ -1734,7 +1823,10 @@ fn restart_writes_a_request_for_local_and_slurm_jobs() {
     // Local `dev` jobs that pre-created `dev-control/` keep using `dev-control/restart`.
     let dev_control_dir = runtime_job_root_for_record(&record).join("dev-control");
     fs::create_dir_all(&dev_control_dir).expect("dev-control");
-    let run_dev = WatchHarness::new(snapshot.clone()).run([normal(WatchKey::Restart)]);
+    let run_dev = WatchHarness::new(snapshot.clone()).run([
+        normal(WatchKey::Restart),
+        WatchInput::Confirm(ConfirmKey::Yes),
+    ]);
     assert_eq!(
         run_dev.result.state.notice.as_deref(),
         Some("restart requested: api")
@@ -1748,10 +1840,13 @@ fn restart_writes_a_request_for_local_and_slurm_jobs() {
 
     // Live Slurm jobs write restart requests under `<job-root>/control/restart`.
     let slurm_tmp = tempfile::tempdir().expect("slurm tmpdir");
-    let mut slurm = completed(local_snapshot(slurm_tmp.path()));
+    let mut slurm = local_snapshot(slurm_tmp.path());
     slurm.record.backend = SubmissionBackend::Slurm;
     let slurm_record = slurm.record.clone();
-    let run_slurm = WatchHarness::new(slurm).run([normal(WatchKey::Restart)]);
+    let run_slurm = WatchHarness::new(slurm).run([
+        normal(WatchKey::Restart),
+        WatchInput::Confirm(ConfirmKey::Yes),
+    ]);
     assert_eq!(
         run_slurm.result.state.notice.as_deref(),
         Some("restart requested: api")
@@ -1944,6 +2039,8 @@ fn paused_worker_sends_nothing_until_the_pager_returns() {
             sstat_bin: "/definitely/missing-sstat".into(),
             accounting: false,
             summary: false,
+            by_phase: false,
+            window: None,
         },
         cadence: RefreshCadence::from_prefs(&WatchPrefs {
             data_refresh: Some(Duration::from_millis(100)),
@@ -2036,19 +2133,22 @@ fn liveness_badge_tracks_success_slow_probes_and_failures() {
 }
 
 #[test]
-fn liveness_badge_renders_with_unicode_and_ascii_glyphs() {
+fn liveness_text_renders_with_unicode_and_ascii_glyphs() {
     let render = |state: LivenessState, style: StyleContext| {
-        render_liveness_badge(
+        liveness_text(
             &LivenessBadge {
                 label: "squeue",
                 state,
+                data_age_seconds: None,
             },
             &Glyphs::for_style(&style),
-            &style,
         )
     };
     let unicode = plain_style();
     let ascii = StyleContext::plain();
+    let failed = || LivenessState::Failed {
+        reason: "timeout".into(),
+    };
     assert_eq!(
         render(LivenessState::Ok { age_seconds: 2 }, unicode),
         "squeue \u{2713} 2s"
@@ -2057,15 +2157,7 @@ fn liveness_badge_renders_with_unicode_and_ascii_glyphs() {
         render(LivenessState::Busy { seconds: 8 }, unicode),
         "squeue \u{2026} 8s"
     );
-    assert_eq!(
-        render(
-            LivenessState::Failed {
-                reason: "timeout".into()
-            },
-            unicode
-        ),
-        "squeue \u{2717} timeout"
-    );
+    assert_eq!(render(failed(), unicode), "squeue \u{2717} timeout");
     assert_eq!(
         render(LivenessState::Ok { age_seconds: 2 }, ascii),
         "squeue ok 2s"
@@ -2074,18 +2166,86 @@ fn liveness_badge_renders_with_unicode_and_ascii_glyphs() {
         render(LivenessState::Busy { seconds: 8 }, ascii),
         "squeue .. 8s"
     );
+    assert_eq!(render(failed(), ascii), "squeue !! timeout");
+}
+
+#[test]
+fn data_state_badge_distinguishes_live_delayed_final_and_archive() {
+    let badge = |model: &WatchModel| {
+        data_state_badge(
+            &WatchFrameModel::from(model),
+            &Glyphs::for_style(&model.style),
+        )
+    };
+    let with_state = |state: LivenessState, age: Option<u64>| {
+        let mut model = sample_watch_model();
+        model.liveness = Some(LivenessBadge {
+            label: "squeue",
+            state,
+            data_age_seconds: age,
+        });
+        model
+    };
+
+    let live = sample_watch_model();
+    assert_eq!(badge(&live), "\u{25cf} LIVE \u{00b7} updated 2s ago");
+    // A probe in flight stays LIVE while the last good refresh is recent...
     assert_eq!(
-        render(
+        badge(&with_state(LivenessState::Busy { seconds: 8 }, Some(10))),
+        "\u{25cf} LIVE \u{00b7} updated 10s ago"
+    );
+    // ...and turns DELAYED (hollow) once it is old.
+    assert_eq!(
+        badge(&with_state(LivenessState::Busy { seconds: 95 }, Some(120))),
+        "\u{25cb} DELAYED \u{00b7} 2m00"
+    );
+    assert_eq!(
+        badge(&with_state(
             LivenessState::Failed {
                 reason: "timeout".into()
             },
-            ascii
-        ),
-        "squeue !! timeout"
+            Some(30)
+        )),
+        "\u{25cb} DELAYED \u{00b7} 30s \u{00b7} squeue \u{2717} timeout"
     );
-    let colored = StyleContext::for_test(true, true);
-    assert!(render(LivenessState::Ok { age_seconds: 2 }, colored).contains("\x1b[32m"));
-    assert!(render(LivenessState::Busy { seconds: 8 }, colored).contains("\x1b[33m"));
+    assert_eq!(
+        badge(&with_state(LivenessState::Waiting, None)),
+        "\u{25cb} DELAYED \u{00b7} waiting for squeue"
+    );
+
+    let mut stale_metrics = sample_watch_model();
+    stale_metrics.telemetry = Some(WatchTelemetry {
+        sample_age_seconds: Some(75),
+        ..WatchTelemetry::default()
+    });
+    assert_eq!(
+        badge(&stale_metrics),
+        "\u{25cb} DELAYED \u{00b7} metrics 1m15"
+    );
+
+    let mut finished = sample_watch_model();
+    finished.snapshot = completed(finished.snapshot);
+    assert_eq!(badge(&finished), "\u{25a0} FINAL \u{00b7} completed");
+    finished.snapshot.scheduler.failed = true;
+    assert_eq!(badge(&finished), "\u{25a0} FINAL \u{00b7} failed");
+
+    let mut archive = sample_watch_model();
+    archive.archive_mode = true;
+    assert_eq!(badge(&archive), "\u{25b6} ARCHIVE \u{00b7} offline replay");
+
+    let mut ascii = sample_watch_model();
+    ascii.style = StyleContext::plain();
+    assert_eq!(badge(&ascii), "* LIVE - updated 2s ago");
+
+    // Colors: green live, yellow delayed, dim final, cyan archive.
+    let colored = |mut model: WatchModel| {
+        model.style = StyleContext::for_test(true, true);
+        badge(&model)
+    };
+    assert!(colored(sample_watch_model()).contains("\x1b[32m"));
+    assert!(colored(with_state(LivenessState::Waiting, None)).contains("\x1b[33m"));
+    assert!(colored(finished).contains("\x1b[2m"));
+    assert!(colored(archive).contains("\x1b[36m"));
 }
 
 fn snapshot_with_job(job_id: &str) -> Box<PsSnapshot> {
@@ -2203,6 +2363,7 @@ fn stats_snapshot_with_cpu(cpu: Option<CpuSnapshot>, available: bool) -> StatsSn
         first_failure: None,
         watchdog: None,
         summary: None,
+        phases: None,
         host_facts: None,
         attempt: None,
         is_resume: None,
@@ -2292,7 +2453,7 @@ fn watch_telemetry_collects_cpu_rss_and_warnings() {
         confidence_notes: Vec::new(),
     });
 
-    let telemetry = watch_telemetry_from_stats(&snapshot, 0).expect("telemetry");
+    let telemetry = watch_telemetry_from_stats(&snapshot, 0, false).expect("telemetry");
     assert_eq!(telemetry.cpu_util_pct, Some(42.7));
     assert_eq!(telemetry.max_rss_bytes, Some(1_610_612_736));
     assert_eq!(
@@ -2301,7 +2462,7 @@ fn watch_telemetry_collects_cpu_rss_and_warnings() {
     );
 
     assert_eq!(
-        watch_telemetry_from_stats(&stats_snapshot_with_cpu(None, false), 0),
+        watch_telemetry_from_stats(&stats_snapshot_with_cpu(None, false), 0, false),
         None
     );
 }
@@ -2320,11 +2481,12 @@ fn watch_telemetry_leads_with_plain_coverage_warnings() {
             expected_nodes: 4,
             observed_nodes: 1,
             degraded: true,
+            currently_degraded: None,
             degraded_ticks: Some(1),
             reason: Some("fanout failed".into()),
         }),
     }];
-    let telemetry = watch_telemetry_from_stats(&snapshot, 0).expect("telemetry");
+    let telemetry = watch_telemetry_from_stats(&snapshot, 0, false).expect("telemetry");
     assert!(
         telemetry.warnings[0].starts_with("TELEMETRY DEGRADED: GPU covers batch node only (1/4)"),
         "{:?}",
@@ -2364,6 +2526,7 @@ fn header_and_details_show_gpu_cpu_and_rss_gauges() {
             max_rss_bytes: Some(41 * 1024 * 1024 * 1024),
             sample_age_seconds: Some(5),
             warnings: vec!["watchdog: idle GPUs".into()],
+            ..WatchTelemetry::default()
         }),
         walltime_progress: Some(WalltimeProgress {
             original: "00:10:00".into(),
@@ -2376,14 +2539,38 @@ fn header_and_details_show_gpu_cpu_and_rss_gauges() {
     let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
     assert_eq!(
         lines[1],
-        "WALL ████░░░░ 50% · 00:05:00 left | GPU 6× █████░░░ 60% · 4/117 GiB | CPU 43% | RSS 41G | watchdog: idle GPUs"
+        "WALL ████░░░░ 50% · 5m left | GPU 6/6 █████░░░ 60% · 4/117 GiB | 400/1500W | CPU 43% | RSS 41G"
     );
-    let gpu_title = anchor_line(&lines, "GPU per node");
     assert!(
-        lines[gpu_title + 1].starts_with("node01   2× █████░ 80%  · 1/39 GiB · 100 W"),
+        lines[2].contains("watchdog: idle GPUs") && lines[2].contains("v quality"),
+        "warnings must live in dedicated attention row: {}",
+        lines[2]
+    );
+    // Selected service `api` is on `node001` (not matching `node01`/`node02`),
+    // so the panel falls back to an allocation-wide section titled "Allocation GPUs"
+    // separated from the selected service details by a blank line.
+    let gpu_title = anchor_line(&lines, "Allocation GPUs");
+    assert!(
+        panel_cells(&lines[gpu_title - 1])[0].trim().is_empty(),
+        "expected blank separator before Allocation GPUs: {lines:#?}"
+    );
+    assert_eq!(
+        panel_cells(&lines[gpu_title + 1])[0],
+        "node01   2× ████████░░ 80%  · 1/39 GiB · 100 W",
         "{lines:#?}"
     );
-    assert!(lines[gpu_title + 2].starts_with("node02   4× ███░░░ 50%  · 3/78 GiB · 300 W"));
+    assert_eq!(
+        panel_cells(&lines[gpu_title + 2])[0],
+        "node02   4× █████░░░░░ 50%  · 3/78 GiB · 300 W"
+    );
+    // Before the first history sample, the telemetry panel plots the
+    // current reading instead of an empty, all-gap chart.
+    let gpu_row = anchor_line(&lines, "GPU %  ");
+    assert!(
+        panel_cells(&lines[gpu_row])[0].starts_with("GPU %  ██████░░░░ 60% · 60% · 60%"),
+        "{}",
+        lines[gpu_row]
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2392,45 +2579,63 @@ fn header_and_details_show_gpu_cpu_and_rss_gauges() {
 
 #[test]
 fn wide_frame_uses_the_split_mission_control_layout() {
-    let lines = canonical_frame_lines(&render_watch_frame(&sample_watch_model(), 120, 30));
-    assert_eq!(lines.len(), 30);
+    let frame = render_watch_frame(&sample_watch_model(), 120, 30);
+    assert_frame_fits(&frame, 120, 30);
+    let lines = canonical_frame_lines(&frame);
     assert!(
         lines[0].starts_with("hpc-compose | tmp/compose.yaml | job 12345 | [RUNNING]"),
         "{}",
         lines[0]
     );
-    assert!(lines[0].ends_with(" squeue \u{2713} 2s"));
+    assert!(
+        lines[0].ends_with(" \u{25cf} LIVE \u{00b7} updated 2s ago"),
+        "{}",
+        lines[0]
+    );
     assert_eq!(lines[1], "WALL 00:10:00");
-    assert_eq!(lines[2], "\u{2713} all 2 services healthy");
-    assert_eq!(lines[3], "\u{2500}".repeat(120));
-    assert_eq!(
-        lines[4],
-        format!("{:<42} | Logs · api  FOLLOW", "[Services] (2)")
+    assert_eq!(lines[2], "\u{2713} 1 ready · 1 running");
+    assert!(lines[3].starts_with("PHASE "), "{}", lines[3]);
+    // Framed panels start right below the header: no hairline in between.
+    assert!(
+        lines[4].starts_with("\u{256d}\u{2500} [Services] (2) \u{2500}"),
+        "{}",
+        lines[4]
+    );
+    assert!(
+        lines[4].contains("\u{256e} \u{256d}\u{2500} Logs · api  FOLLOW \u{2500}"),
+        "{}",
+        lines[4]
     );
     assert_eq!(
-        lines[5],
-        format!(
-            "{:<42} | no log lines yet",
-            "  STATE  SERVICE NODE     UP    RST   EXT"
-        )
+        panel_cells(&lines[5]),
+        [
+            "   STATE  SERVICE READY   NODE    UP    RST   EXT",
+            "no log lines yet"
+        ]
     );
     assert_eq!(
-        lines[6],
-        format!("{:<42} |", "\u{25b8} READY  api     node001  -     1/3   -")
+        panel_cells(&lines[6])[0],
+        "\u{25b8}1 READY  api     probe \u{2713} node001 -     1/3   -"
     );
     assert_eq!(
-        lines[7],
-        format!("{:<42} |", "  RUN    worker  -        -     -     -")
+        panel_cells(&lines[7])[0],
+        " 2 RUN    worker  -       -       -     -     -"
     );
     let detail = anchor_line(&lines, "\u{2500} api \u{2500}");
-    assert!(lines[detail + 1].starts_with("status ready · pid 4242"));
-    assert!(lines[detail + 2].starts_with("ready  yes"));
-    assert!(lines[detail + 3].starts_with("node   node001 · 1 node · 1 task"));
-    assert!(lines[detail + 4].starts_with("policy restart_on_failure · 1/3 restarts"));
+    let detail_line = |offset: usize| panel_cells(&lines[detail + offset])[0].clone();
+    assert!(detail_line(1).starts_with("status ready · pid 4242"));
+    assert!(detail_line(2).starts_with("ready  yes"));
+    assert!(detail_line(3).starts_with("node   node001 · 1 node · 1 task"));
+    assert!(detail_line(4).starts_with("policy restart_on_failure · 1/3 restarts"));
+    assert!(lines[27].starts_with("\u{2570}\u{2500}"), "{}", lines[27]);
     assert_eq!(lines[28], "\u{2500}".repeat(120));
+    // At 120 columns every keycap stays; the group labels give way.
     assert_eq!(
         lines[29],
-        "q detach (job keeps running)  ? help  Tab logs  Enter details  / filter  f find  a all  z zoom  r restart  y copy"
+        format!(
+            "{:<104}? help  q detach",
+            "↑↓ svc  Tab pane | D dag  F files  v quality  t window  L pager | y\u{2026} cmds | r restart  c stop"
+        )
     );
 }
 
@@ -2441,14 +2646,28 @@ fn standard_terminal_frame_stacks_services_above_logs() {
     let frame = render_watch_frame(&model, 80, 24);
     assert_frame_fits(&frame, 80, 24);
     let lines = canonical_frame_lines(&frame);
-    assert_eq!(lines[4], "[Services] (2)");
-    assert_eq!(lines[5], "  STATE  SERVICE NODE     UP    RST   EXT");
-    assert!(lines[6].starts_with("\u{25b8} READY  api"));
-    assert!(lines[7].starts_with("  RUN    worker"));
-    assert!(lines[8].starts_with("Logs · api  FOLLOW  lines 28\u{2013}40 of 40"));
-    assert_eq!(lines[21], "  log 39");
     assert!(
-        !lines[4..].iter().any(|line| line.contains(" | ")),
+        lines[4].starts_with("\u{256d}\u{2500} [Services] (2) \u{2500}"),
+        "{}",
+        lines[4]
+    );
+    assert_eq!(
+        panel_cells(&lines[5])[0],
+        "   STATE  SERVICE READY   NODE    UP    RST   EXT"
+    );
+    assert!(panel_cells(&lines[6])[0].starts_with("\u{25b8}1 READY  api"));
+    assert!(panel_cells(&lines[7])[0].starts_with(" 2 RUN    worker"));
+    assert!(lines[8].starts_with("\u{2570}\u{2500}"), "{}", lines[8]);
+    assert!(
+        lines[9]
+            .starts_with("\u{256d}\u{2500} Logs · api  FOLLOW  lines 30\u{2013}40 of 40 \u{2500}"),
+        "{}",
+        lines[9]
+    );
+    assert_eq!(panel_cells(&lines[20])[0], "  log 39");
+    assert!(lines[21].starts_with("\u{2570}\u{2500}"), "{}", lines[21]);
+    assert!(
+        !lines[4..].iter().any(|line| line.contains(" | | ")),
         "no split pane below the header"
     );
 }
@@ -2525,9 +2744,14 @@ fn long_log_lines_are_cut_with_a_marker_and_rows_carry_a_severity_rail() {
     ];
     let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
     let error = anchor_line(&lines, "E ERROR");
-    assert!(lines[error].ends_with("\u{203a}"), "{}", lines[error]);
-    assert!(lines[error + 1].ends_with("| W warning: disk"));
-    assert!(lines[error + 2].ends_with("|   fine"));
+    let log_cell = |line: &str| panel_cells(line)[1].clone();
+    assert!(
+        log_cell(&lines[error]).ends_with("\u{203a}"),
+        "{}",
+        lines[error]
+    );
+    assert_eq!(log_cell(&lines[error + 1]), "W warning: disk");
+    assert_eq!(log_cell(&lines[error + 2]), "  fine");
 }
 
 #[test]
@@ -2540,7 +2764,7 @@ fn colored_frames_highlight_the_selection_and_reset_log_colors() {
     let frame = render_watch_frame(&model, 120, 30);
     let row = frame
         .split('\n')
-        .find(|line| line.contains("READY"))
+        .find(|line| line.contains("\u{25b8}1"))
         .expect("selected row");
     assert!(row.contains("\x1b[7m"), "selected row is reverse video");
     let log_row = frame
@@ -2570,11 +2794,90 @@ fn queued_job_shows_queue_context_instead_of_empty_logs() {
         lines[2],
         "QUEUED · queued behind higher-priority jobs · waited 00:02:05"
     );
-    assert!(lines[6].starts_with("\u{25b8} QUEUED api"));
+    let row = anchor_line(&lines, "1 QUEUED api");
+    assert!(
+        panel_cells(&lines[row])[0].starts_with("\u{25b8}1 QUEUED api"),
+        "{}",
+        lines[row]
+    );
     let frame = lines.join("\n");
     assert!(frame.contains("QUEUED · job has not started"));
     assert!(frame.contains("reason  Priority \u{2013} queued behind higher-priority jobs"));
     assert!(frame.contains("logs appear when the job starts"));
+}
+
+#[test]
+fn running_job_header_counts_from_the_job_start_and_never_from_submission() {
+    // Submitted at 400 and started at 1 000 after ten minutes in the queue.
+    // Without a requested walltime the header cannot borrow the gauge's
+    // elapsed time, so it has to resolve the start itself.
+    let mut model = sample_watch_model();
+    model.snapshot.record.requested_walltime = None;
+    model.snapshot.record.submitted_at = 400;
+    model.snapshot.job_started_at_unix = Some(1_000);
+    model.now = 1_125;
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
+    assert!(lines[0].contains("[RUNNING 00:02:05]"), "{}", lines[0]);
+
+    // A running job whose start is not known shows no elapsed time instead
+    // of the 00:12:05 since submission, which includes the queue time.
+    model.snapshot.job_started_at_unix = None;
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
+    assert!(lines[0].contains("| [RUNNING] "), "{}", lines[0]);
+    assert!(!lines[0].contains("00:12:05"), "{}", lines[0]);
+
+    // The same holds once the scheduler reports the allocation finishing.
+    model.snapshot.scheduler = status("COMPLETING", SchedulerSource::Squeue);
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
+    assert!(lines[0].contains("| [COMPLETING] "), "{}", lines[0]);
+    model.snapshot.job_started_at_unix = Some(1_000);
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
+    assert!(lines[0].contains("[COMPLETING 00:02:05]"), "{}", lines[0]);
+}
+
+#[test]
+fn job_that_has_not_started_shows_the_time_since_submission() {
+    for state in ["PENDING", "CONFIGURING", "WAITING_FOR_SCHEDULER"] {
+        let mut model = sample_watch_model();
+        model.snapshot.scheduler = status(state, SchedulerSource::Squeue);
+        model.snapshot.record.submitted_at = 1_000;
+        model.now = 1_125;
+        let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
+        assert!(
+            lines[0].contains(&format!("[{state} 00:02:05]")),
+            "{}",
+            lines[0]
+        );
+    }
+}
+
+#[test]
+fn watch_loop_counts_the_gauge_and_the_header_from_the_snapshot_job_start() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let now = crate::time_util::unix_timestamp_now();
+
+    // Submitted an hour ago and started two minutes ago. The scheduler
+    // reports no start time, so only the snapshot's resolved start (here the
+    // supervisor's) can feed the ten-minute walltime gauge.
+    let mut snapshot = local_snapshot(tmpdir.path());
+    snapshot.record.submitted_at = now - 3_600;
+    snapshot.job_started_at_unix = Some(now - 125);
+    let run = WatchHarness::new(snapshot.clone()).run([]);
+    let lines = run.last_frame();
+    assert!(lines[0].contains("[RUNNING 00:02:0"), "{}", lines[0]);
+    assert!(
+        lines[1].starts_with("WALL ") && lines[1].contains("% \u{00b7} 7m 5"),
+        "{}",
+        lines[1]
+    );
+
+    // Without any known start there is no gauge and no elapsed time: the
+    // hour since submission is never shown as run time.
+    snapshot.job_started_at_unix = None;
+    let run = WatchHarness::new(snapshot).run([]);
+    let lines = run.last_frame();
+    assert!(lines[0].contains("| [RUNNING] "), "{}", lines[0]);
+    assert_eq!(lines[1], "WALL 00:10:00");
 }
 
 #[test]
@@ -2603,9 +2906,16 @@ fn failure_banner_explains_the_terminal_state() {
         "{}",
         lines[2]
     );
-    assert!(lines[6].starts_with("\u{25b8} FAIL   api"));
-    assert!(lines[6].contains(" 137"));
-    assert!(lines[29].starts_with("q exit  d debug  l logs  s stats  L pager  e/E errors"));
+    let row = anchor_line(&lines, "1 FAIL   api");
+    let cell = panel_cells(&lines[row])[0].clone();
+    assert!(cell.starts_with("\u{25b8}1 FAIL   api"), "{cell}");
+    assert!(cell.contains(" 137"), "{cell}");
+    assert!(
+        lines[29].contains("COPY y\u{2026} cmds  d debug"),
+        "{}",
+        lines[29]
+    );
+    assert!(lines[29].ends_with("? help  q exit"), "{}", lines[29]);
 }
 
 #[test]
@@ -2670,7 +2980,7 @@ fn overflowing_service_lists_show_how_many_are_hidden() {
     assert!(
         lines
             .iter()
-            .any(|line| line.starts_with("\u{25b8} RUN    svc23")),
+            .any(|line| panel_cells(line)[0].starts_with("\u{25b8}  RUN    svc23")),
         "the selected service stays visible: {lines:#?}"
     );
 }
@@ -2715,6 +3025,16 @@ fn help_is_a_centered_two_column_overlay_that_fits_80x24() {
             );
         }
         assert!(!help.contains("more: resize taller"));
+        // Every binding is listed, the telemetry window included; long
+        // actions wrap under their own text.
+        for (key, action) in help_entries(&WatchFrameModel::from(&model)) {
+            let first_word = action.split_whitespace().next().unwrap_or_default();
+            assert!(
+                help.contains(&format!("{key:<11} {first_word}")),
+                "{key} missing at {width}x{height}:\n{help}"
+            );
+        }
+        assert!(help.contains("t           telemetry window"), "{help}");
         assert!(
             help.contains("restart service"),
             "Slurm jobs support file-based restart:\n{help}"
@@ -2741,7 +3061,8 @@ fn detail_view_replaces_the_body() {
 #[test]
 fn render_service_detail_surfaces_table_omitted_fields() {
     let snapshot = sample_snapshot();
-    let detail = render_service_detail(&snapshot.services[0], &plain_style(), 80, 40).join("\n");
+    let detail =
+        render_service_detail(&snapshot.services[0], &[], false, &plain_style(), 80, 40).join("\n");
     let visible = strip_ansi_for_snapshot(&detail);
     assert!(visible.contains("[ api ]"));
     assert!(visible.contains("pid         4242"));
@@ -2752,7 +3073,7 @@ fn render_service_detail_surfaces_table_omitted_fields() {
 
     let mut combining = snapshot.services[0].clone();
     combining.step_name = Some("e\u{301}-step".into());
-    let detail = render_service_detail(&combining, &plain_style(), 80, 40).join("\n");
+    let detail = render_service_detail(&combining, &[], false, &plain_style(), 80, 40).join("\n");
     assert!(detail.contains("step        e\u{301}-step"));
 }
 
@@ -2896,6 +3217,56 @@ fn should_hold_on_exit_matches_policy_and_terminal_outcome() {
 }
 
 #[test]
+fn watch_opens_on_the_failing_service_when_no_service_is_named() {
+    let mut snapshot = sample_snapshot();
+    let worker = snapshot
+        .services
+        .iter_mut()
+        .position(|row| row.service_name == "worker")
+        .expect("worker row");
+    assert_eq!(initial_selected_index(&snapshot, None).expect("default"), 0);
+    snapshot.services[worker].status = Some("failed".into());
+    snapshot.services[worker].last_exit_code = Some(137);
+    assert_eq!(
+        initial_selected_index(&snapshot, None).expect("default"),
+        worker
+    );
+    // A named service still wins over the failing one.
+    assert_eq!(
+        initial_selected_index(&snapshot, Some(&snapshot.services[0].service_name.clone()))
+            .expect("named"),
+        0
+    );
+}
+
+#[test]
+fn an_ended_service_is_not_shown_waiting_for_its_probe() {
+    let mut model = sample_watch_model();
+    let index = model.snapshot.services.len() - 1;
+    let row = &mut model.snapshot.services[index];
+    row.status = Some("exited".into());
+    row.last_exit_code = Some(0);
+    row.readiness_configured = Some(true);
+    row.healthy = Some(false);
+    let name = row.service_name.clone();
+    // Not ranked as a failing probe, so `watch` does not open on it.
+    assert_eq!(service_triage_rank(&model.snapshot.services[index]), 2);
+    model.selected_index = index;
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 150, 46));
+    let table_row = lines
+        .iter()
+        .find(|line| line.contains(&format!(" {name} ")) && line.contains("probe"))
+        .unwrap_or_else(|| panic!("{name} row:\n{}", lines.join("\n")));
+    assert!(table_row.contains("probe \u{2014}"), "{table_row}");
+    assert!(!table_row.contains('\u{2026}'), "{table_row}");
+    assert!(
+        lines.iter().any(|line| line.contains("ready  - (ended)")),
+        "{}",
+        lines.join("\n")
+    );
+}
+
+#[test]
 fn selection_helpers_clamp_filter_and_preserve_names() {
     let snapshot = sample_snapshot();
     assert_eq!(initial_selected_index(&snapshot, None).expect("default"), 0);
@@ -3023,6 +3394,16 @@ fn write_local_watch_job(
     job_status: &str,
     supervisor_pid: Option<u32>,
 ) -> SubmissionRecord {
+    write_local_watch_job_as(root, "local-watch-ui-123", job_status, supervisor_pid)
+}
+
+/// Like [`write_local_watch_job`], with an explicit job id.
+fn write_local_watch_job_as(
+    root: &Path,
+    job_id: &str,
+    job_status: &str,
+    supervisor_pid: Option<u32>,
+) -> SubmissionRecord {
     let local_image = root.join("local.sqsh");
     fs::write(&local_image, "sqsh").expect("local image");
     let compose = root.join("compose.yaml");
@@ -3043,7 +3424,7 @@ fn write_local_watch_job(
         root,
         &root.join("job.local.sh"),
         &runtime_plan,
-        "local-watch-ui-123",
+        job_id,
         SubmissionBackend::Local,
     )
     .expect("record");
@@ -3151,4 +3532,3722 @@ fn terminal_guard_and_run_watch_ui_cover_interactive_paths() {
         run.result.state.selected_service.as_deref(),
         Some(second.as_str())
     );
+}
+
+#[test]
+fn confirm_modal_requires_y_only_and_readonly_blocks_mutations() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = local_snapshot(tmpdir.path());
+    let record = snapshot.record.clone();
+    let restart_dir = runtime_job_root_for_record(&record)
+        .join("control")
+        .join("restart");
+    let stop_file = runtime_job_root_for_record(&record)
+        .join("control")
+        .join("stop.request");
+
+    // Enter in Confirm mode intentionally maps to None (does nothing).
+    assert_eq!(
+        map_key_event(
+            key(KeyCode::Enter, KeyModifiers::NONE),
+            InputMode::Confirm(ConfirmAction::RestartService),
+        ),
+        None
+    );
+    assert_eq!(
+        map_key_event(
+            key(KeyCode::Char('y'), KeyModifiers::NONE),
+            InputMode::Confirm(ConfirmAction::RestartService),
+        ),
+        Some(WatchInput::Confirm(ConfirmKey::Yes))
+    );
+    assert_eq!(
+        map_key_event(
+            key(KeyCode::Char('n'), KeyModifiers::NONE),
+            InputMode::Confirm(ConfirmAction::RestartService),
+        ),
+        Some(WatchInput::Confirm(ConfirmKey::Cancel))
+    );
+
+    // `r` followed by cancel does NOT write a restart file.
+    let cancelled = WatchHarness::new(snapshot.clone()).run([
+        normal(WatchKey::Restart),
+        WatchInput::Confirm(ConfirmKey::Cancel),
+    ]);
+    assert_eq!(cancelled.result.state.notice.as_deref(), Some("cancelled"));
+    assert!(!restart_dir.exists());
+
+    // `c` followed by `y` writes control/stop.request (graceful stop, never scancel).
+    let stopped = WatchHarness::new(snapshot.clone()).run([
+        normal(WatchKey::GracefulCancel),
+        WatchInput::Confirm(ConfirmKey::Yes),
+    ]);
+    assert!(
+        stopped
+            .result
+            .state
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("graceful stop requested"))
+    );
+    assert!(stop_file.is_file());
+
+    // `--readonly` blocks both `r` and `c` without entering confirm mode.
+    let mut ro_harness = WatchHarness::new(snapshot);
+    ro_harness.prefs.readonly = true;
+    let ro = ro_harness.run([normal(WatchKey::Restart)]);
+    assert_eq!(ro.result.state.input_mode, InputMode::Normal);
+    assert_eq!(
+        ro.result.state.notice.as_deref(),
+        Some("read-only mode: mutating controls disabled")
+    );
+}
+
+#[test]
+fn hint_context_preserves_overlays_profile_remote_and_yank_sets_exit_hint() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let mut snapshot = local_snapshot(tmpdir.path());
+    snapshot.record.overlay_files = vec![tmpdir.path().join("haicore.yaml")];
+    snapshot.record.cluster_profile = Some("haicore".to_string());
+
+    let mut harness = WatchHarness::new(snapshot);
+    harness.prefs.hint_remote = Some("user@haicore".to_string());
+    let run = harness.run([normal(WatchKey::Yank), WatchInput::Copy(CopyKey::Logs)]);
+    let hint = run.result.command_hint.expect("y l must set command_hint");
+    assert!(hint.contains("--remote=user@haicore"), "{hint}");
+    assert!(hint.contains("haicore.yaml"), "{hint}");
+    assert!(hint.contains("--profile haicore"), "{hint}");
+    assert!(hint.contains("--service api"), "{hint}");
+    assert!(
+        run.result
+            .state
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("OSC 52")),
+        "{:?}",
+        run.result.state.notice
+    );
+}
+
+#[test]
+fn golden_frames_cover_short_narrow_standard_wide_and_ascii_breakpoints() {
+    let mut model = sample_watch_model();
+    model.snapshot.services[0].status = Some("stopped".into());
+    model.snapshot.services[1].status = Some("restarting".into());
+    // The allocation spans three nodes; node03 sends no GPU samples.
+    model.snapshot.services[0].nodelist = Some("node01".into());
+    model.snapshot.services[1].nodelist = Some("node[01-03]".into());
+    model.telemetry = Some(WatchTelemetry {
+        gpu_nodes: gpu_nodes(),
+        cpu_util_pct: Some(55.0),
+        max_rss_bytes: Some(8 * 1024 * 1024 * 1024),
+        sample_age_seconds: Some(75),
+        warnings: vec!["TELEMETRY DEGRADED: gpu covers 2/3 nodes".into()],
+        collector_coverages: vec![CollectorCoverageSummary {
+            collector: "gpu".into(),
+            coverage: hpc_compose::job::CollectorCoverage {
+                scope: hpc_compose::job::CollectorCoverageScope::Allocation,
+                expected_nodes: 3,
+                observed_nodes: 2,
+                degraded: true,
+                currently_degraded: None,
+                degraded_ticks: Some(4),
+                reason: Some("node03 timed out".into()),
+            },
+        }],
+        watchdog_summary: Some("idle GPUs".into()),
+        expected_nodes: 3,
+        terminal_summary: Some(WatchTerminalSummary {
+            duration_seconds: Some(125),
+            gpu_energy_wh: Some(42.5),
+            gpu_idle_seconds: Some(30),
+            uptime_pct: Some(67.0),
+            gap_seconds: Some(41),
+            supports_allocation_conclusions: Some(false),
+            ..WatchTerminalSummary::default()
+        }),
+        ..WatchTelemetry::default()
+    });
+    model.telemetry_history = vec![
+        TelemetryTickSample {
+            gpu_util_pct: Some(25.0),
+            vram_pct: Some(40.0),
+            power_w: Some(200.0),
+            cpu_util_pct: Some(50.0),
+            ..TelemetryTickSample::default()
+        },
+        TelemetryTickSample {
+            degraded_or_missing: true,
+            ..TelemetryTickSample::default()
+        },
+    ];
+
+    for unicode in [true, false] {
+        let mut m = model.clone();
+        m.style = plain_style().with_unicode(unicode);
+        // Short 80x8: alert count chip in title row.
+        let short8 = render_watch_frame(&m, 80, 8);
+        assert_frame_fits(&short8, 80, 8);
+        let lines8 = canonical_frame_lines(&short8);
+        assert!(
+            lines8[0].contains(if unicode { "\u{25b2}" } else { "!" }),
+            "short 80x8 must show alert chip in title: {}",
+            lines8[0]
+        );
+        // Narrow 80x24: STOP & RESTRT labels + dedicated attention row.
+        let narrow = render_watch_frame(&m, 80, 24);
+        assert_frame_fits(&narrow, 80, 24);
+        assert!(narrow.contains("STOP"));
+        assert!(narrow.contains("RESTRT"));
+        assert!(narrow.contains("TELEMETRY DEGRADED"));
+        // Standard 120x36: with `worker` (`node[01-03]`) selected, the silent
+        // node in its nodelist surfaces first, by name, with the hatch.
+        let mut on_worker = m.clone();
+        on_worker.selected_index = 1;
+        let std = render_watch_frame(&on_worker, 120, 36);
+        assert_frame_fits(&std, 120, 36);
+        assert!(
+            std.contains(if unicode {
+                "node03   \u{2571} no samples"
+            } else {
+                "node03   / no samples"
+            }),
+            "{}",
+            canonical_frame_lines(&std).join("\n")
+        );
+        // Without a node list naming it on the selected service (or any service),
+        // the silent allocation node is counted under "Allocation GPUs".
+        let mut unnamed = m.clone();
+        unnamed.selected_index = 1;
+        unnamed.snapshot.services[1].nodelist = None;
+        assert!(render_watch_frame(&unnamed, 120, 36).contains(if unicode {
+            "+1 node  \u{2571} no samples"
+        } else {
+            "+1 node  / no samples"
+        }));
+        // Wide 160x45: synchronized telemetry band + missing-bucket hatch + phase strip.
+        let wide = render_watch_frame(&m, 160, 45);
+        assert_frame_fits(&wide, 160, 45);
+        assert!(wide.contains("PHASE "));
+        assert!(wide.contains("GPU %"));
+        assert!(wide.contains("NODES"));
+        assert!(wide.contains(if unicode { "\u{2571}" } else { "/" }));
+    }
+
+    // Evidence overlay (`v`) and Archive replay mode.
+    let mut ev = model.clone();
+    ev.show_evidence = true;
+    ev.archive_mode = true;
+    ev.readonly = true;
+    let ev_frame = render_watch_frame(&ev, 120, 30);
+    assert_frame_fits(&ev_frame, 120, 30);
+    assert!(ev_frame.contains("\u{25b6} ARCHIVE \u{00b7} offline replay"));
+    assert!(ev_frame.contains("Data Quality & Patterns"));
+    // Totals the telemetry cannot fully support read as lower bounds.
+    assert!(
+        ev_frame.contains("GPU energy \u{2265}42.5 Wh · lower bound"),
+        "{ev_frame}"
+    );
+    assert!(
+        ev_frame.contains("Idle GPU time \u{2265}30 GPU-s · lower bound"),
+        "{ev_frame}"
+    );
+}
+
+#[test]
+fn power_navigation_keys_jump_pause_toggle_evidence_and_cycle_band() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = local_snapshot(tmpdir.path());
+    let run = WatchHarness::new(snapshot).run([
+        normal(WatchKey::SelectNumber(2)),
+        normal(WatchKey::TogglePause),
+        normal(WatchKey::ToggleEvidence),
+        normal(WatchKey::CycleBandMode),
+    ]);
+    assert_eq!(run.result.state.selected_service.as_deref(), Some("worker"));
+    assert!(!run.result.state.follow_logs);
+    assert!(run.result.state.show_evidence);
+    assert_eq!(run.result.state.band_mode, BandMode::On);
+}
+
+#[test]
+fn render_phase_strip_displays_declared_phases_overruns_and_overlays() {
+    let mut model = sample_watch_model();
+    model.band_mode = BandMode::On;
+    model.snapshot.phase_strip = Some(hpc_compose::job::LivePhaseStrip {
+        main_phases: vec![
+            hpc_compose::job::LivePhaseStripItem {
+                name: "model_load".into(),
+                state: hpc_compose::job::LivePhaseStripItemState::Completed,
+                iteration: 1,
+                expected_count: None,
+                elapsed_seconds: Some(18),
+                expect_seconds: Some(60),
+                warn_after_seconds: Some(300),
+            },
+            hpc_compose::job::LivePhaseStripItem {
+                name: "epoch".into(),
+                state: hpc_compose::job::LivePhaseStripItemState::Overrun,
+                iteration: 3,
+                expected_count: Some(10),
+                elapsed_seconds: Some(612),
+                expect_seconds: Some(120),
+                warn_after_seconds: Some(600),
+            },
+        ],
+        active_overlays: vec![hpc_compose::job::LivePhaseOverlayItem {
+            track: "io".into(),
+            name: "checkpoint_flush".into(),
+            elapsed_seconds: 5,
+            overrun: false,
+        }],
+    });
+    let frame = render_watch_frame(&model, 140, 26);
+    assert_frame_fits(&frame, 140, 26);
+    // Durations in the one human form: `18s / 1m`, `10m 12s / 2m`.
+    assert!(frame.contains("model_load 18s / 1m"), "frame:\n{frame}");
+    assert!(
+        frame.contains("epoch 3/10 10m 12s / 2m (warn after 10m)"),
+        "frame:\n{frame}"
+    );
+    assert!(
+        frame.contains("[io:checkpoint_flush 5s]"),
+        "frame:\n{frame}"
+    );
+}
+
+#[test]
+fn phase_strip_fits_80_columns_by_dropping_completed_limits_first() {
+    use hpc_compose::job::{LivePhaseStripItem, LivePhaseStripItemState as State};
+    let phase = |name: &str, state, elapsed, expect| LivePhaseStripItem {
+        name: name.into(),
+        state,
+        iteration: 1,
+        expected_count: None,
+        elapsed_seconds: elapsed,
+        expect_seconds: Some(expect),
+        warn_after_seconds: None,
+    };
+    let mut model = sample_watch_model();
+    model.band_mode = BandMode::On;
+    model.snapshot.phase_strip = Some(hpc_compose::job::LivePhaseStrip {
+        main_phases: vec![
+            phase("stage_weights", State::Completed, Some(238), 300),
+            phase("warmup_compile", State::Completed, Some(1_210), 1_800),
+            phase("train", State::Active, Some(15_344), 18_000),
+            phase("evaluate", State::Pending, None, 3_600),
+        ],
+        active_overlays: Vec::new(),
+    });
+    let strip_at = |width: usize| {
+        let lines = canonical_frame_lines(&render_watch_frame(&model, width, 30));
+        lines[anchor_line(&lines, "PHASE ")].trim_end().to_string()
+    };
+    // Wide: every phase with elapsed time and limit.
+    let wide = strip_at(160);
+    assert!(wide.contains("stage_weights 3m 58s / 5m"), "{wide}");
+    assert!(wide.contains("train 4h 15m / 5h"), "{wide}");
+    // 80 columns: completed phases give up their limits first; the active
+    // phase keeps every number whole.
+    let narrow = strip_at(80);
+    assert!(visible_width(&narrow) <= 80, "{narrow}");
+    assert!(narrow.contains("train 4h 15m / 5h"), "{narrow}");
+    assert!(!narrow.contains("/ 5m"), "{narrow}");
+    assert_eq!(
+        narrow,
+        "PHASE \u{2713} stage_weights \u{25b8} \u{2713} warmup_compile \u{25b8} \u{25cf} train 4h 15m / 5h \u{25b8} · evaluate"
+    );
+    // Narrower still: the completed phases are counted, not cut.
+    let narrower = strip_at(60);
+    assert!(
+        narrower.starts_with("PHASE \u{2713} 2 done \u{25b8} \u{25cf} train 4h 15m / 5h"),
+        "{narrower}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Whole-run telemetry history and the telemetry panel
+// ---------------------------------------------------------------------------
+
+fn tick(at: u64, util: Option<f64>) -> TelemetryTickSample {
+    TelemetryTickSample {
+        at: Some(at),
+        gpu_util_pct: util,
+        ..TelemetryTickSample::default()
+    }
+}
+
+#[test]
+fn history_keeps_whole_runs_in_uniform_buckets_without_hiding_gaps() {
+    // A re-delivered tick replaces the newest raw bucket.
+    let mut history = Vec::new();
+    push_telemetry_sample(&mut history, tick(1_000, Some(10.0)));
+    push_telemetry_sample(&mut history, tick(1_000, Some(20.0)));
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].gpu_util_pct, Some(20.0));
+
+    // 1000 ticks every 5 s, each delivered twice, with a 20 s gap.
+    let mut history = Vec::new();
+    for index in 0..1_000u64 {
+        let gap = (100..104).contains(&index);
+        let util = if index < 500 { 20.0 } else { 80.0 };
+        for _ in 0..2 {
+            push_telemetry_sample(
+                &mut history,
+                tick(1_000 + index * 5, (!gap).then_some(util)),
+            );
+        }
+    }
+    assert!(history.len() <= TELEMETRY_RING_CAPACITY);
+    assert_eq!(history[0].at, Some(1_000), "the start of the run is kept");
+    let bucket = history[0].tick_count();
+    assert_eq!(bucket, 8);
+    assert!(
+        history.iter().all(|sample| sample.tick_count() == bucket),
+        "every bucket spans the same number of ticks"
+    );
+    assert_eq!(
+        history
+            .iter()
+            .map(TelemetryTickSample::tick_count)
+            .sum::<u32>(),
+        1_000,
+        "re-delivered ticks are never counted twice"
+    );
+    assert_eq!(
+        history
+            .iter()
+            .map(TelemetryTickSample::gap_tick_count)
+            .sum::<u32>(),
+        4
+    );
+    let interval = telemetry_history_interval(&history, Some(5));
+    assert_eq!(interval, 40);
+    // Merging the gap into a bucket with readings does not hide it.
+    let (uptime, gap) = live_uptime(&history, interval)
+        .map(|uptime| (uptime.percent, uptime.missing_seconds))
+        .expect("uptime");
+    assert!((uptime - 99.6).abs() < 1e-9, "{uptime}");
+    assert_eq!(gap, 20);
+    // Readings are weighted by observed ticks, so the halves stay apart.
+    assert_eq!(history[0].gpu_util_pct, Some(20.0));
+    assert_eq!(
+        history[12].gpu_util_pct,
+        Some(20.0),
+        "gap ticks carry no weight"
+    );
+    assert_eq!(
+        history.last().and_then(|sample| sample.gpu_util_pct),
+        Some(80.0)
+    );
+}
+
+#[test]
+fn telemetry_uptime_counts_pauses_between_buckets() {
+    let history = vec![
+        tick(0, Some(1.0)),
+        tick(5, Some(1.0)),
+        // The sampler stopped for 30 s.
+        tick(40, Some(1.0)),
+        tick(45, None),
+    ];
+    let interval = telemetry_history_interval(&history, None);
+    assert_eq!(interval, 5);
+    // Span 50 s: 30 s pause plus one 5 s gap tick are missing.
+    let (uptime, gap) = live_uptime(&history, interval)
+        .map(|uptime| (uptime.percent, uptime.missing_seconds))
+        .expect("uptime");
+    assert!((uptime - 30.0).abs() < 1e-9, "{uptime}");
+    assert_eq!(gap, 35);
+    assert_eq!(live_uptime(&[], 5), None);
+}
+
+#[test]
+fn ticks_with_cpu_but_no_gpu_readings_count_as_not_observed_in_a_gpu_job() {
+    // The GPU collector went silent for 20 s while the CPU collector kept
+    // reporting. As in the shared run telemetry derivation, a GPU job's
+    // uptime and node track go by its GPU samples.
+    let mut model = telemetry_model();
+    for sample in &mut model.telemetry_history[40..44] {
+        sample.cpu_util_pct = Some(40.0);
+    }
+    let interval = telemetry_history_interval(&model.telemetry_history, Some(5));
+    let uptime = live_uptime(&model.telemetry_history, interval).expect("uptime");
+    assert_eq!(uptime.largest_gap_seconds, 20);
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
+    let nodes_row = &lines[anchor_line(&lines, "NODES  ")];
+    assert!(
+        panel_cells(nodes_row)[0].contains("2/2 · telemetry uptime 95%"),
+        "{nodes_row}"
+    );
+    let cpu_wave = waveform_of(&lines[anchor_line(&lines, "CPU %  ")]);
+    assert!(!cpu_wave.contains('\u{2571}'), "{cpu_wave}");
+    let track = waveform_of(nodes_row);
+    assert!(track.contains('\u{2571}'), "{track}");
+
+    // A job without GPU readings goes by its CPU samples instead.
+    let mut cpu_only = model.telemetry_history.clone();
+    for sample in &mut cpu_only {
+        sample.gpu_util_pct = None;
+    }
+    let uptime = live_uptime(&cpu_only, interval).expect("uptime");
+    assert_eq!(uptime.largest_gap_seconds, 0);
+    assert!(uptime.percent > 99.0, "{}", uptime.percent);
+}
+
+/// A model with 90 ticks every 5 s: alternating GPU load, a 20 s gap, and
+/// one tick where only one of two nodes reported.
+fn telemetry_model() -> WatchModel {
+    let mut model = sample_watch_model();
+    model.telemetry = Some(WatchTelemetry {
+        gpu_nodes: gpu_nodes(),
+        interval_seconds: Some(5),
+        expected_nodes: 2,
+        ..WatchTelemetry::default()
+    });
+    model.telemetry_history = (0..90u64)
+        .map(|index| {
+            let gap = (40..44).contains(&index);
+            TelemetryTickSample {
+                at: Some(10_000 + index * 5),
+                gpu_util_pct: (!gap).then_some(if index % 2 == 0 { 10.0 } else { 90.0 }),
+                cpu_util_pct: (!gap).then_some(40.0),
+                nodes_reporting: if index == 10 { 1 } else { 2 },
+                nodes_expected: 2,
+                ..TelemetryTickSample::default()
+            }
+        })
+        .collect();
+    model
+}
+
+/// The waveform cells of a telemetry row: after the label (6 cells), the
+/// meter (10), and a statistics column as wide as `now · p95 · peak` (16).
+fn waveform_of(row: &str) -> String {
+    panel_cells(row)[0]
+        .chars()
+        .skip(6 + 1 + 10 + 1 + 16 + 1)
+        .collect()
+}
+
+#[test]
+fn telemetry_panel_plots_whole_run_waveforms_node_track_and_ruler() {
+    let model = telemetry_model();
+    let frame = render_watch_frame(&model, 120, 30);
+    assert_frame_fits(&frame, 120, 30);
+    let lines = canonical_frame_lines(&frame);
+    let title = anchor_line(&lines, " Telemetry ");
+    // The title states the window and the chart resolution; the right
+    // border carries the legend.
+    assert!(
+        lines[title].starts_with("\u{256d}\u{2500} Telemetry · whole run · 6s per column \u{2500}"),
+        "{}",
+        lines[title]
+    );
+    assert!(
+        lines[title].ends_with(" \u{2571} not observed · \u{2592} partial \u{2500}\u{256e}"),
+        "{}",
+        lines[title]
+    );
+    let gpu_row = &lines[anchor_line(&lines, "GPU %  ")];
+    assert!(
+        panel_cells(gpu_row)[0].starts_with("GPU %  █████████░ 90% · 90% · 90%  "),
+        "{gpu_row}"
+    );
+    // Resampled to the full plot width, left-aligned, never padded with
+    // blanks; the gap is hatched.
+    let wave = waveform_of(gpu_row);
+    assert_eq!(wave.chars().count(), 116 - (6 + 10 + 16 + 3), "{wave}");
+    assert!(
+        wave.chars()
+            .all(|cell| ('\u{2800}'..='\u{28ff}').contains(&cell) || cell == '\u{2571}'),
+        "{wave}"
+    );
+    assert!(wave.starts_with(|cell: char| cell != '\u{2571}'));
+    assert!(wave.contains('\u{2571}'));
+    for label in ["VRAM   ", "POWER  ", "CPU %  "] {
+        anchor_line(&lines, label);
+    }
+    // Nothing recorded for VRAM: its meter is hatched and its statistics
+    // are not stated, never zero.
+    let vram = panel_cells(&lines[anchor_line(&lines, "VRAM   ")])[0].clone();
+    assert!(
+        vram.starts_with("VRAM   \u{2571}\u{2571}\u{2571}\u{2571}\u{2571}\u{2571}\u{2571}\u{2571}\u{2571}\u{2571} \u{2014} · \u{2014} · \u{2014}"),
+        "{vram}"
+    );
+
+    // Uptime is node-time: the 20 s gap and the tick one node missed.
+    let nodes = panel_cells(&lines[anchor_line(&lines, "NODES  ")])[0].clone();
+    assert!(nodes.contains("2/2 · telemetry uptime 95%"), "{nodes}");
+    let track = waveform_of(&lines[anchor_line(&lines, "NODES  ")]);
+    assert!(track.contains('\u{2588}') && track.contains('\u{2592}') && track.contains('\u{2571}'));
+
+    let ruler = panel_cells(&lines[anchor_line(&lines, "now · p95 · peak")])[0].clone();
+    assert!(
+        ruler.contains("+0:00") && ruler.ends_with("+7:30"),
+        "{ruler}"
+    );
+
+    // ASCII terminals get a ramp waveform and `/` gaps.
+    let mut ascii = telemetry_model();
+    ascii.style = StyleContext::plain();
+    let lines = canonical_frame_lines(&render_watch_frame(&ascii, 120, 30));
+    let title = anchor_line(&lines, " Telemetry ");
+    assert!(
+        lines[title].starts_with("+- Telemetry - whole run - 6s per column -"),
+        "{}",
+        lines[title]
+    );
+    let wave = waveform_of(&lines[anchor_line(&lines, "GPU %  ")]);
+    assert_eq!(wave.chars().count(), 81);
+    assert!(
+        wave.chars().all(|cell| "_.:-=+*#/".contains(cell)),
+        "{wave}"
+    );
+    assert!(wave.contains('/'));
+}
+
+#[test]
+fn telemetry_panel_follows_the_panel_mode_and_terminal_size() {
+    let shows = |model: &WatchModel, width: usize, height: usize| {
+        canonical_frame_lines(&render_watch_frame(model, width, height))
+            .iter()
+            .any(|line| line.contains(" Telemetry "))
+    };
+    let mut model = telemetry_model();
+    assert!(shows(&model, 100, 30));
+    assert!(!shows(&model, 99, 30), "auto needs 100 columns");
+    assert!(!shows(&model, 120, 29), "auto needs 30 rows");
+    model.band_mode = BandMode::On;
+    assert!(shows(&model, 60, 20));
+    assert!(!shows(&model, 59, 20));
+    model.band_mode = BandMode::Off;
+    assert!(!shows(&model, 200, 60));
+    // Nothing to plot: no panel.
+    let mut empty = sample_watch_model();
+    empty.band_mode = BandMode::On;
+    assert!(!shows(&empty, 120, 30));
+}
+
+#[test]
+fn terminal_attention_row_reports_telemetry_uptime_and_nodes() {
+    let mut model = telemetry_model();
+    model.snapshot = completed(model.snapshot);
+    if let Some(telemetry) = model.telemetry.as_mut() {
+        telemetry.terminal_summary = Some(WatchTerminalSummary {
+            duration_seconds: Some(450),
+            uptime_pct: Some(83.0),
+            gap_seconds: Some(20),
+            ..WatchTerminalSummary::default()
+        });
+        telemetry.collector_coverages = vec![CollectorCoverageSummary {
+            collector: "gpu".into(),
+            coverage: CollectorCoverage {
+                scope: CollectorCoverageScope::Allocation,
+                expected_nodes: 1,
+                observed_nodes: 1,
+                degraded: false,
+                currently_degraded: None,
+                degraded_ticks: None,
+                reason: None,
+            },
+        }];
+    }
+    let frame = canonical_frame_lines(&render_watch_frame(&model, 160, 40)).join("\n");
+    assert!(
+        frame.contains("telemetry uptime 83% · largest gap 20s · nodes 1/1"),
+        "{frame}"
+    );
+    assert!(!frame.to_lowercase().contains("coverage"), "{frame}");
+    assert!(!frame.contains("COVER"));
+}
+
+/// A finished local job with two nodes of sampler telemetry: ticks every
+/// 5 s for ten minutes, a 90 s stretch without samples, and a minute in
+/// which only the first node reported.
+fn finished_job_with_telemetry(root: &Path) -> SubmissionRecord {
+    let record = write_local_watch_job(root, "COMPLETED", None);
+    // Two nodes in the spec (its `x-slurm` block comes last), so the run
+    // expects two.
+    let mut compose = fs::read_to_string(&record.compose_file).expect("compose");
+    compose.push_str("  nodes: 2\n");
+    fs::write(&record.compose_file, compose).expect("compose with two nodes");
+    let metrics = metrics_dir_for_record(&record);
+    fs::create_dir_all(&metrics).expect("metrics dir");
+    let start = parse_rfc3339_utc_unix("2026-12-10T10:00:00Z").expect("start");
+    let (mut gpu, mut coverage) = (String::new(), String::new());
+    for tick in 0..120_u64 {
+        if (40..58).contains(&tick) {
+            continue;
+        }
+        let ts = start + tick * 5;
+        let at = format!("2026-12-10T10:{:02}:{:02}Z", tick * 5 / 60, tick * 5 % 60);
+        let nodes: &[&str] = if (80..92).contains(&tick) {
+            &["n1"]
+        } else {
+            &["n1", "n2"]
+        };
+        for node in nodes {
+            for index in 0..2 {
+                gpu.push_str(&format!(
+                    "{{\"sampled_at\":\"{at}\",\"node\":\"{node}\",\"index\":\"{index}\",\"utilization_gpu\":\"{}\",\"memory_used_mib\":\"1000\",\"memory_total_mib\":\"80000\",\"power_draw_w\":\"300\",\"power_limit_w\":\"700\"}}\n",
+                    if tick < 20 { 1 } else { 90 }
+                ));
+            }
+        }
+        coverage.push_str(&format!(
+            "{{\"ts\":{ts},\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":2,\"observed_nodes\":{},\"degraded\":{}}}\n",
+            nodes.len(),
+            nodes.len() < 2
+        ));
+    }
+    fs::write(metrics.join("gpu.jsonl"), gpu).expect("gpu.jsonl");
+    fs::write(metrics.join("coverage.jsonl"), coverage).expect("coverage.jsonl");
+    let meta = serde_json::json!({
+        "interval_seconds": 5,
+        "collectors": [{
+            "name": "gpu", "enabled": true, "available": true,
+            "coverage": {
+                "scope": "allocation", "expected_nodes": 2, "observed_nodes": 2,
+                "degraded": true
+            }
+        }]
+    });
+    fs::write(metrics.join("meta.json"), meta.to_string()).expect("meta.json");
+    let end = start + 600;
+    let state = serde_json::json!({
+        "backend": SubmissionBackend::Local,
+        "job_status": "COMPLETED",
+        "job_exit_code": 0,
+        "job_started_at": start,
+        "job_finished_at": end,
+        "services": []
+    });
+    fs::write(state_path_for_record(&record), state.to_string()).expect("state.json");
+    let started = serde_json::json!({
+        "seq": 1, "ts_unix": start, "attempt": 0, "kind": "job.started"
+    });
+    fs::write(
+        crate::job::events_path_for_record(&record),
+        format!("{started}\n"),
+    )
+    .expect("events.jsonl");
+    record
+}
+
+#[test]
+fn finished_run_header_and_overlay_state_the_shared_headline() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    // The run summary only reads files inside the submit directory, so the
+    // fixture lives under the resolved path (macOS links /var to /private/var).
+    let root = fs::canonicalize(tmp.path()).expect("canonical tmpdir");
+    let record = finished_job_with_telemetry(&root);
+    let loaded = load_run_telemetry(&record, None).expect("run telemetry");
+    let headline = loaded.headline();
+    let run = finished_run_from_loaded(&loaded);
+    assert_eq!(run.headline, headline);
+
+    let mut model = sample_watch_model();
+    model.snapshot = completed(model.snapshot);
+    model.snapshot.record = record;
+    model.snapshot.record.requested_walltime = Some(RequestedWalltime {
+        original: "02:00:00".to_string(),
+        seconds: 7_200,
+    });
+    let (history, recent) = finished_run_history(&run);
+    model.telemetry_history = history;
+    model.telemetry_recent = recent;
+    let gpu = run.gpu_util.clone().expect("gpu utilization");
+    let (idle, idle_evidence) = (run.idle_gpu_seconds.expect("idle"), run.idle_evidence);
+    model.finished = Some(run);
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 160, 46));
+    let header = &lines[2];
+    let uptime = headline.telemetry_uptime_pct.expect("uptime");
+    assert!(
+        header.contains(&format!("telemetry uptime {}%", floor_percent(uptime))),
+        "{header}"
+    );
+    assert!(
+        header.contains(&format!(
+            "largest gap {}",
+            crate::time_util::format_duration_human(headline.largest_gap_s.round() as u64)
+        )),
+        "{header}"
+    );
+    // Ticks 40..58 are missing: 95 s between samples, 90 s beyond one interval.
+    assert!(header.contains("largest gap 1m 30s"), "{header}");
+    let unobserved = headline.unobserved_seconds.expect("unobserved").round() as u64;
+    assert!(
+        header.contains(&format!(
+            "{} unobserved",
+            crate::time_util::format_duration_human(unobserved)
+        )),
+        "{header}"
+    );
+    assert!(header.contains("nodes 2/2"), "{header}");
+
+    // The gauges state the run's mean and peak and its totals with their
+    // evidence class: a lower bound, since part of the run was not observed.
+    let gauges = &lines[1];
+    // The limit reads as a limit, never as a bare clock that looks like the
+    // time the job took (that is on the summary line).
+    assert!(gauges.contains("WALL limit 2h"), "{gauges}");
+    assert!(!gauges.contains("02:00:00"), "{gauges}");
+    let (mean, peak) = (gpu.mean.expect("mean"), gpu.max.expect("peak"));
+    assert!(
+        gauges.contains(&format!("mean {mean:.0}% · peak {peak:.0}%")),
+        "{gauges}"
+    );
+    assert_eq!(idle_evidence, AllocationEvidence::LowerBound);
+    assert!(
+        gauges.contains(&format!(
+            "IDLE \u{2265}{}",
+            crate::time_util::format_gpu_time(idle)
+        )),
+        "{gauges}"
+    );
+    assert!(gauges.contains("ENERGY \u{2265}"), "{gauges}");
+    // The panel's whole-run statistics are the shared run summary's.
+    let gpu_row = panel_cells(&lines[anchor_line(&lines, "GPU %  ")])[0].clone();
+    assert!(
+        gpu_row.contains(&format!(
+            "{mean:.0}% · {:.0}% · {peak:.0}%",
+            gpu.p95.expect("p95")
+        )),
+        "{gpu_row}"
+    );
+
+    // The quality overlay states the same numbers, the sampler's interval,
+    // and the partial stretch as its own state.
+    model.show_evidence = true;
+    let text = canonical_frame_lines(&render_watch_frame(&model, 160, 46)).join("\n");
+    let segments = headline_segments(&headline, &Glyphs::for_style(&model.style)).join(" · ");
+    assert!(text.contains(&format!("  {segments}")), "{text}");
+    assert!(
+        text.contains(&format!(
+            "  sampled every 5s ({} samples)",
+            headline.sample_count
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains("Partial telemetry (1 of 2 nodes) · +6:40"),
+        "{text}"
+    );
+    // At 80 columns every statement stays whole.
+    let narrow = canonical_frame_lines(&render_watch_frame(&model, 80, 24));
+    for segment in headline_segments(&headline, &Glyphs::for_style(&model.style)) {
+        assert!(
+            narrow.iter().any(|line| line.contains(&segment)),
+            "{segment}: {narrow:#?}"
+        );
+    }
+}
+
+#[test]
+fn overlay_statements_wrap_between_segments_and_are_never_cut() {
+    let g = Glyphs::for_style(&StyleContext::for_test(false, true));
+    let segments = [
+        "telemetry uptime 97%",
+        "largest gap 1m 30s",
+        "1m 53s unobserved",
+        "nodes 2/2",
+    ]
+    .map(String::from);
+    assert_eq!(
+        segment_lines(&segments, " · ", 74, &g),
+        [
+            "  telemetry uptime 97% · largest gap 1m 30s · 1m 53s unobserved",
+            "    nodes 2/2",
+        ]
+    );
+    assert_eq!(
+        segment_lines(&segments, " · ", 120, &g),
+        ["  telemetry uptime 97% · largest gap 1m 30s · 1m 53s unobserved · nodes 2/2"]
+    );
+    // A statement wider than a line keeps an ellipsis, never a silent cut.
+    let long = segment_lines(&["x".repeat(40)], " · ", 20, &g);
+    assert_eq!(long.len(), 1);
+    assert!(long[0].ends_with('\u{2026}'), "{long:?}");
+}
+
+#[test]
+fn gauges_count_devices_exactly_and_hide_an_unlimited_wall_once_final() {
+    let mut model = sample_watch_model();
+    model.telemetry = Some(WatchTelemetry {
+        gpu_nodes: gpu_nodes(),
+        expected_nodes: 3,
+        ..WatchTelemetry::default()
+    });
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 160, 30));
+    // Two of three nodes reported 6 GPUs: never `≥6×` on a device count.
+    assert!(lines[1].contains("GPU 6/9 "), "{}", lines[1]);
+    assert!(!lines[1].contains("\u{2265}6"), "{}", lines[1]);
+
+    model.snapshot.record.requested_walltime = None;
+    let live = canonical_frame_lines(&render_watch_frame(&model, 160, 30));
+    assert!(live[1].starts_with("WALL "), "{}", live[1]);
+    model.snapshot = completed(model.snapshot);
+    let finished = canonical_frame_lines(&render_watch_frame(&model, 160, 30));
+    assert!(!finished[1].contains("WALL"), "{}", finished[1]);
+    let mut archive = sample_watch_model();
+    archive.archive_mode = true;
+    archive.snapshot.record.requested_walltime = None;
+    let replay = canonical_frame_lines(&render_watch_frame(&archive, 160, 30));
+    assert!(!replay[1].contains("WALL"), "{}", replay[1]);
+}
+
+#[test]
+fn phase_strip_marks_a_completed_overrun_phase_in_amber() {
+    use hpc_compose::job::{LivePhaseStrip, LivePhaseStripItem, LivePhaseStripItemState};
+    let mut model = sample_watch_model();
+    model.snapshot.phase_strip = Some(LivePhaseStrip {
+        main_phases: vec![LivePhaseStripItem {
+            name: "warmup".into(),
+            state: LivePhaseStripItemState::CompletedOverrun,
+            iteration: 1,
+            expected_count: None,
+            elapsed_seconds: Some(90),
+            expect_seconds: Some(60),
+            warn_after_seconds: None,
+        }],
+        active_overlays: Vec::new(),
+    });
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
+    let strip = &lines[anchor_line(&lines, "PHASE ")];
+    assert!(strip.contains("\u{25b2} warmup"), "{strip}");
+    model.style = StyleContext::for_test(true, true);
+    let frame = render_watch_frame(&model, 120, 30);
+    let strip = frame
+        .split('\n')
+        .find(|line| line.contains("warmup"))
+        .expect("phase strip");
+    assert!(
+        strip.contains("\x1b[33m\u{25b2}") || strip.contains("\x1b[33m\u{25b2} warmup"),
+        "{strip:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Jobs strip, job switching, and the job picker
+// ---------------------------------------------------------------------------
+
+fn listed(record: &SubmissionRecord, job_id: &str, name: &str, state: ListedJobState) -> ListedJob {
+    ListedJob {
+        record: SubmissionRecord {
+            job_id: job_id.into(),
+            ..record.clone()
+        },
+        name: name.into(),
+        state,
+    }
+}
+
+fn three_jobs(record: &SubmissionRecord) -> Vec<ListedJob> {
+    vec![
+        listed(record, "12345", "train", ListedJobState::Running),
+        listed(record, "91001", "vllm", ListedJobState::Failed),
+        listed(record, "91000", "prep", ListedJobState::Completed),
+    ]
+}
+
+#[test]
+fn jobs_strip_lists_tracked_jobs_and_keeps_the_watched_one_visible() {
+    let mut model = sample_watch_model();
+    let record = model.snapshot.record.clone();
+    model.jobs = vec![listed(&record, "12345", "train", ListedJobState::Running)];
+    let single = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
+    assert!(
+        !single.iter().any(|line| line.starts_with("JOBS")),
+        "one job: no strip"
+    );
+
+    model.jobs = three_jobs(&record);
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
+    let strip = &lines[anchor_line(&lines, "JOBS  ")];
+    assert!(
+        strip.starts_with(
+            "JOBS  job 1 of 3  ·  [\u{25cf} 12345 train]  |  \u{25b2} 91001 vllm  |  \u{2713} 91000 prep"
+        ),
+        "{strip}"
+    );
+    assert!(strip.ends_with("< > switch · J all"), "{strip}");
+    let footer = lines.last().cloned().unwrap_or_default();
+    assert!(footer.starts_with("< > job  "), "{footer}");
+    assert!(
+        !canonical_frame_lines(&render_watch_frame(&model, 120, 13))
+            .iter()
+            .any(|line| line.starts_with("JOBS")),
+        "short terminals skip the strip"
+    );
+
+    // Colors: the watched job is reverse video; a failed one has a red
+    // glyph and a plain ID and name.
+    model.style = StyleContext::for_test(true, true);
+    let frame = render_watch_frame(&model, 120, 30);
+    let strip = frame
+        .split('\n')
+        .find(|line| line.contains("JOBS"))
+        .expect("strip");
+    assert!(strip.contains("\x1b[7m\u{25cf} 12345 train"), "{strip:?}");
+    assert!(
+        strip.contains("\x1b[31m\u{25b2}\x1b[39m 91001 vllm"),
+        "{strip:?}"
+    );
+
+    // Many jobs on a narrow terminal: the watched (last) job stays visible
+    // with its position, and the jobs before it are counted, not cut.
+    let mut many = sample_watch_model();
+    many.jobs = (0..12)
+        .map(|index| {
+            listed(
+                &record,
+                &format!("9{index:04}"),
+                "batch",
+                ListedJobState::Completed,
+            )
+        })
+        .collect();
+    many.jobs
+        .push(listed(&record, "12345", "train", ListedJobState::Running));
+    let lines = canonical_frame_lines(&render_watch_frame(&many, 80, 24));
+    let strip = &lines[anchor_line(&lines, "JOBS  ")];
+    assert!(
+        strip.starts_with("JOBS  job 13 of 13  ·  \u{2039} "),
+        "{strip}"
+    );
+    assert!(strip.contains(" earlier  |  "), "{strip}");
+    assert!(strip.contains("[\u{25cf} 12345 train]"), "{strip}");
+    assert_jobs_strip_counts_every_job(strip, &many.jobs);
+
+    // The watched job in the middle: jobs on both sides are counted.
+    let mut middle = many.clone();
+    let watched = middle.jobs.pop().expect("watched job");
+    middle.jobs.insert(6, watched);
+    let lines = canonical_frame_lines(&render_watch_frame(&middle, 80, 24));
+    let strip = &lines[anchor_line(&lines, "JOBS  ")];
+    assert!(
+        strip.starts_with("JOBS  job 7 of 13  ·  \u{2039} "),
+        "{strip}"
+    );
+    assert!(strip.contains(" later"), "{strip}");
+    // Short of room the watched job keeps its whole ID and drops its name.
+    assert!(strip.contains("[\u{25cf} 12345"), "{strip}");
+    assert_jobs_strip_counts_every_job(strip, &middle.jobs);
+}
+
+/// Every job is either shown with its whole ID or counted in the
+/// `‹ N earlier` / `› N later` markers of `strip`.
+fn assert_jobs_strip_counts_every_job(strip: &str, jobs: &[ListedJob]) {
+    let shown = jobs
+        .iter()
+        .filter(|job| {
+            let id = &job.record.job_id;
+            strip.contains(&format!(" {id} ")) || strip.contains(&format!(" {id}]"))
+        })
+        .count();
+    let count_after = |marker: &str, word: &str| {
+        strip
+            .split(marker)
+            .nth(1)
+            .and_then(|rest| rest.trim_start().split(' ').next())
+            .filter(|_| strip.contains(word))
+            .and_then(|count| count.parse::<usize>().ok())
+            .unwrap_or(0)
+    };
+    let earlier = count_after("\u{2039}", " earlier");
+    let later = count_after("\u{203a}", " later");
+    assert_eq!(shown + earlier + later, jobs.len(), "{strip}");
+}
+
+/// Two finished local jobs tracked next to the same compose file, as
+/// `discover_jobs` lists them, plus the first job's snapshot.
+fn two_tracked_jobs(root: &Path) -> (SubmissionRecord, PsSnapshot, Vec<ListedJob>) {
+    let first = write_local_watch_job_as(root, "local-watch-a", "COMPLETED", None);
+    write_local_watch_job_as(root, "local-watch-b", "COMPLETED", None);
+    let snapshot = build_ps_snapshot_with_status(
+        &first.compose_file,
+        Some(&first.job_id),
+        &missing_scheduler_options(),
+        None,
+    )
+    .expect("snapshot");
+    let jobs = discover_jobs(&first, None);
+    (first, snapshot, jobs)
+}
+
+#[test]
+fn discover_jobs_lists_jobs_from_the_compose_directory_newest_first() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let (first, _, jobs) = two_tracked_jobs(tmpdir.path());
+    let ids = jobs
+        .iter()
+        .map(|job| job.record.job_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert!(ids.contains(&"local-watch-a") && ids.contains(&"local-watch-b"));
+    assert!(
+        jobs.iter()
+            .all(|job| job.state == ListedJobState::Completed)
+    );
+    assert!(
+        jobs.iter().all(|job| job.name == "demo"),
+        "the compose name labels jobs"
+    );
+
+    // Dev mode stops its job on quit, so it never offers other jobs.
+    assert_eq!(switchable_jobs(&first, QuitAction::Detach).len(), 2);
+    assert!(switchable_jobs(&first, QuitAction::StopJob).is_empty());
+
+    // The watched job is always listed, even when nothing else is tracked.
+    let lonely = tempfile::tempdir().expect("tmpdir");
+    let mut untracked = first.clone();
+    untracked.compose_file = lonely.path().join("compose.yaml");
+    let jobs = discover_jobs(&untracked, None);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].record.job_id, "local-watch-a");
+
+    // Archive replay lists every record bundled in the archive.
+    let archive = tempfile::tempdir().expect("archive");
+    let jobs_dir = archive.path().join(".hpc-compose").join("jobs");
+    fs::create_dir_all(&jobs_dir).expect("jobs dir");
+    fs::write(jobs_dir.join("71.json"), "{}").expect("record");
+    fs::create_dir_all(archive.path().join("72")).expect("record dir");
+    fs::write(archive.path().join("72").join("record.json"), "{}").expect("record");
+    let mut ids = archive_job_ids(archive.path());
+    ids.sort();
+    assert_eq!(ids, ["71", "72"]);
+}
+
+#[test]
+fn next_and_previous_job_keys_restart_the_view_on_the_chosen_job() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let (first, snapshot, jobs) = two_tracked_jobs(tmpdir.path());
+    let other = jobs
+        .iter()
+        .find(|job| job.record.job_id != first.job_id)
+        .map(|job| job.record.job_id.clone())
+        .expect("second job");
+
+    let mut harness = WatchHarness::new(snapshot.clone());
+    harness.jobs = jobs.clone();
+    let run = harness.run([normal(WatchKey::NextJob)]);
+    assert_eq!(run.result.state.job_id, other);
+    assert!(
+        run.frames
+            .iter()
+            .any(|frame| frame.contains(&format!("loading job {other}\u{2026}"))),
+        "the switch says what it is doing"
+    );
+    assert!(run.last_frame()[0].contains(&format!("job {other}")));
+    // The caller reports on the job it opened.
+    assert!(matches!(run.result.outcome, WatchOutcome::Completed(_)));
+
+    let mut harness = WatchHarness::new(snapshot.clone());
+    harness.jobs = jobs.clone();
+    let run = harness.run([normal(WatchKey::NextJob), normal(WatchKey::PrevJob)]);
+    assert_eq!(run.result.state.job_id, first.job_id);
+
+    // Display preferences carry over to the next job.
+    let mut harness = WatchHarness::new(snapshot.clone());
+    harness.jobs = jobs;
+    let run = harness.run([normal(WatchKey::ToggleWrap), normal(WatchKey::NextJob)]);
+    assert_eq!(run.result.state.job_id, other);
+    assert!(run.result.state.log_wrap);
+
+    // Nothing to switch to.
+    let run = WatchHarness::new(snapshot).run([normal(WatchKey::NextJob)]);
+    assert_eq!(run.result.state.job_id, first.job_id);
+    assert_eq!(
+        run.result.state.notice.as_deref(),
+        Some("no other tracked jobs to switch to")
+    );
+}
+
+#[test]
+fn job_picker_opens_on_the_watched_job_and_switches_on_enter() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let (first, snapshot, jobs) = two_tracked_jobs(tmpdir.path());
+    let current = jobs
+        .iter()
+        .position(|job| job.record.job_id == first.job_id)
+        .expect("watched job listed");
+    let (step, target) = if current == 0 {
+        (PickerKey::Down, 1)
+    } else {
+        (PickerKey::Up, 0)
+    };
+    let target_id = jobs[target].record.job_id.clone();
+
+    let mut harness = WatchHarness::new(snapshot.clone());
+    harness.jobs = jobs.clone();
+    let run = harness.run([
+        normal(WatchKey::JobPicker),
+        WatchInput::Picker(step),
+        WatchInput::Picker(PickerKey::Select),
+    ]);
+    assert_eq!(run.result.state.job_id, target_id);
+    assert!(
+        run.frames.iter().any(|frame| frame.contains(" Jobs (2) ")),
+        "the picker overlay was shown"
+    );
+
+    // Enter on the watched job, or closing the picker, stays put.
+    let mut harness = WatchHarness::new(snapshot.clone());
+    harness.jobs = jobs.clone();
+    let run = harness.run([
+        normal(WatchKey::JobPicker),
+        WatchInput::Picker(PickerKey::Select),
+        normal(WatchKey::JobPicker),
+        WatchInput::Picker(step),
+        WatchInput::Picker(PickerKey::Close),
+    ]);
+    assert_eq!(run.result.state.job_id, first.job_id);
+
+    let run = WatchHarness::new(snapshot).run([normal(WatchKey::JobPicker)]);
+    assert_eq!(
+        run.result.state.notice.as_deref(),
+        Some("no tracked jobs found")
+    );
+}
+
+#[test]
+fn job_picker_overlay_marks_the_cursor_and_the_watched_job() {
+    let mut model = sample_watch_model();
+    let record = model.snapshot.record.clone();
+    model.jobs = three_jobs(&record);
+    model.input_mode = InputMode::JobPicker;
+    model.job_picker_index = 1;
+    let frame = render_watch_frame(&model, 120, 30);
+    assert_frame_fits(&frame, 120, 30);
+    let lines = canonical_frame_lines(&frame);
+    let top = anchor_line(&lines, " Jobs (3) ");
+    let rows = lines[top + 1..top + 4]
+        .iter()
+        .map(|line| line.trim().trim_matches('|').trim().to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(rows[0], "\u{25cf} 12345 train running   watching");
+    assert_eq!(rows[1], "\u{25b8} \u{25b2} 91001 vllm  failed");
+    assert_eq!(rows[2], "\u{2713} 91000 prep  completed");
+    assert!(lines[top + 5].contains("j/k move · Enter switch · Esc close"));
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some("j/k move  Enter switch  Esc close")
+    );
+
+    // With colour, a row's state glyph is tinted and its text stays plain.
+    model.style = StyleContext::for_test(true, true);
+    let frame = render_watch_frame(&model, 120, 30);
+    let row = frame
+        .lines()
+        .find(|line| line.contains("91000") && line.contains("completed"))
+        .expect("completed job row");
+    let text_start = row.find("91000").expect("job id");
+    assert!(row[..text_start].contains("\x1b[3"), "{row:?}");
+    assert!(!row[text_start..].contains("\x1b[3"), "{row:?}");
+}
+
+#[test]
+fn copy_menu_and_job_picker_keys_map_only_inside_their_overlays() {
+    let press = |code, mode| map_key_event(key(code, KeyModifiers::NONE), mode);
+    assert_eq!(
+        press(KeyCode::Char('<'), InputMode::Normal),
+        Some(normal(WatchKey::PrevJob))
+    );
+    assert_eq!(
+        press(KeyCode::Char('>'), InputMode::Normal),
+        Some(normal(WatchKey::NextJob))
+    );
+    assert_eq!(
+        press(KeyCode::Char('J'), InputMode::Normal),
+        Some(normal(WatchKey::JobPicker))
+    );
+    assert_eq!(
+        press(KeyCode::Char('D'), InputMode::Normal),
+        Some(normal(WatchKey::ToggleDag))
+    );
+    assert_eq!(
+        press(KeyCode::Char('F'), InputMode::Normal),
+        Some(normal(WatchKey::ToggleFiles))
+    );
+    // The single-key shortcuts stay as they were.
+    assert_eq!(
+        press(KeyCode::Char('d'), InputMode::Normal),
+        Some(normal(WatchKey::DebugHint))
+    );
+    assert_eq!(
+        press(KeyCode::Char('l'), InputMode::Normal),
+        Some(normal(WatchKey::LogsHint))
+    );
+    assert_eq!(
+        press(KeyCode::Char('s'), InputMode::Normal),
+        Some(normal(WatchKey::StatsHint))
+    );
+    assert_eq!(
+        press(KeyCode::Char('x'), InputMode::Normal),
+        Some(normal(WatchKey::ExportHint))
+    );
+    for (code, copy) in [
+        ('l', CopyKey::Logs),
+        ('a', CopyKey::Artifacts),
+        ('p', CopyKey::Pull),
+        ('s', CopyKey::Stats),
+        ('d', CopyKey::Debug),
+        ('h', CopyKey::Shell),
+        ('y', CopyKey::LogLine),
+        ('z', CopyKey::Cancel),
+    ] {
+        assert_eq!(
+            press(KeyCode::Char(code), InputMode::CopyMenu),
+            Some(WatchInput::Copy(copy)),
+            "{code}"
+        );
+    }
+    assert_eq!(
+        press(KeyCode::Esc, InputMode::CopyMenu),
+        Some(WatchInput::Copy(CopyKey::Cancel))
+    );
+    for (code, picker) in [
+        (KeyCode::Char('j'), PickerKey::Down),
+        (KeyCode::Down, PickerKey::Down),
+        (KeyCode::Char('k'), PickerKey::Up),
+        (KeyCode::Up, PickerKey::Up),
+        (KeyCode::Enter, PickerKey::Select),
+        (KeyCode::Esc, PickerKey::Close),
+        (KeyCode::Char('J'), PickerKey::Close),
+        (KeyCode::Char('q'), PickerKey::Close),
+    ] {
+        assert_eq!(
+            press(code, InputMode::JobPicker),
+            Some(WatchInput::Picker(picker)),
+            "{code:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Services panel, DAG view, files drawer, and copy menu
+// ---------------------------------------------------------------------------
+
+const GRAPH_COMPOSE: &str = "name: train-job
+x-slurm:
+  complete_on: [worker]
+services:
+  db:
+    image: postgres:16
+    readiness: { type: tcp, port: 5432 }
+  api:
+    image: api:1
+    depends_on:
+      db:
+        condition: service_healthy
+    readiness: { type: http, url: http://127.0.0.1:8000/health }
+  worker:
+    image: worker:1
+    depends_on:
+      api:
+        condition: service_started
+";
+
+/// The sample model with a `db → api → worker` dependency chain.
+fn graph_model() -> WatchModel {
+    let mut model = sample_watch_model();
+    model.snapshot.record.config_snapshot_yaml = Some(GRAPH_COMPOSE.into());
+    let mut db = service_fixture("db", "running");
+    db.readiness_configured = Some(true);
+    db.healthy = Some(true);
+    db.started_at = Some(900);
+    db.ready_at = Some(905);
+    model.snapshot.services.insert(0, db);
+    model.snapshot.services[1].started_at = Some(905);
+    model.snapshot.services[1].ready_at = Some(930);
+    model.snapshot.services[2].started_at = Some(931);
+    let names = model
+        .snapshot
+        .services
+        .iter()
+        .map(|service| service.service_name.clone())
+        .collect::<Vec<_>>();
+    model.service_graph = Some(build_service_graph(&model.snapshot.record, &names));
+    model
+}
+
+#[test]
+fn services_panel_shows_dependency_connectors_readiness_and_the_job_ending_service() {
+    let model = graph_model();
+    let frame = render_watch_frame(&model, 160, 40);
+    assert_frame_fits(&frame, 160, 40);
+    let lines = canonical_frame_lines(&frame);
+    let header = anchor_line(&lines, "STATE  SERVICE AFTER");
+    assert_eq!(
+        panel_cells(&lines[header])[0],
+        "   STATE  SERVICE AFTER  READY       NODE    UP    RST   EXT"
+    );
+    // Service rows start with the selection marker and the row number.
+    let row = |name: &str| {
+        lines
+            .iter()
+            .filter(|line| line.starts_with("| "))
+            .map(|line| panel_cells(line)[0].clone())
+            .find(|cell| {
+                cell.chars().nth(1).is_some_and(|ch| ch.is_ascii_digit())
+                    && cell.contains(&format!(" {name} "))
+            })
+            .unwrap_or_default()
+    };
+    assert!(row("db").contains("tcp:5432 \u{2713}"), "{}", row("db"));
+    assert!(row("api").contains("\u{2550}\u{25b6} db"), "{}", row("api"));
+    assert!(row("api").contains("http:8000 \u{2713}"), "{}", row("api"));
+    assert!(
+        row("worker").contains("\u{2500}\u{25b6} api"),
+        "{}",
+        row("worker")
+    );
+    assert!(row("worker").ends_with("ends job"), "{}", row("worker"));
+
+    // ASCII connectors come from the same design tokens.
+    let mut ascii = graph_model();
+    ascii.style = StyleContext::plain();
+    let text = canonical_frame_lines(&render_watch_frame(&ascii, 160, 40)).join("\n");
+    assert!(text.contains("=> db") && text.contains("-> api"), "{text}");
+
+    // Narrow panes drop the least useful columns first.
+    let columns = table_columns(
+        &WatchFrameModel::from(&model),
+        &model.snapshot.services.iter().collect::<Vec<_>>(),
+        40,
+        &Glyphs::for_style(&model.style),
+    );
+    assert!(!columns.ends && !columns.up && columns.node == 0);
+    assert!(columns.after > 0, "dependencies outlive node and uptime");
+}
+
+#[test]
+fn services_follow_dependency_order_and_completed_edges_use_the_dotted_connector() {
+    let mut record = sample_snapshot().record;
+    record.config_snapshot_yaml = Some(
+        "services:\n  report:\n    image: r\n    depends_on:\n      prep:\n        condition: service_completed_successfully\n  prep:\n    image: p\n"
+            .into(),
+    );
+    let graph = build_service_graph(&record, &[]);
+    let mut services = vec![
+        service_fixture("report", "running"),
+        service_fixture("prep", "exited"),
+    ];
+    order_services_topologically(&mut services, Some(&graph));
+    assert_eq!(services[0].service_name, "prep");
+    let mut model = sample_watch_model();
+    model.snapshot.record = record;
+    model.snapshot.services = services;
+    model.service_graph = Some(graph);
+    let text = canonical_frame_lines(&render_watch_frame(&model, 160, 40)).join("\n");
+    assert!(text.contains("\u{2504}\u{25b6} prep"), "{text}");
+}
+
+#[test]
+fn dag_view_lists_layers_edges_and_a_lifecycle_timeline() {
+    let mut model = graph_model();
+    model.show_dag = true;
+    let frame = render_watch_frame(&model, 120, 30);
+    assert_frame_fits(&frame, 120, 30);
+    let lines = canonical_frame_lines(&frame);
+    let top = anchor_line(&lines, "Service DAG & lifecycle");
+    assert!(
+        lines[top].contains("Service DAG & lifecycle · train-job"),
+        "{}",
+        lines[top]
+    );
+    assert!(
+        lines[top]
+            .contains("\u{2500}\u{25b6} started  \u{2550}\u{25b6} healthy  \u{2504}\u{25b6} done"),
+        "{}",
+        lines[top]
+    );
+    let cell = |needle: &str| panel_cells(&lines[anchor_line(&lines, needle)])[0].clone();
+    assert!(cell("LAYER SERVICE").starts_with("  LAYER SERVICE   STATE  READY"));
+    let db = cell("0     db");
+    assert!(db.starts_with("\u{25b8} 0     db"), "selected first: {db}");
+    assert!(db.ends_with("\u{2550}\u{25b6} api"), "{db}");
+    assert!(cell("1     api").ends_with("\u{2500}\u{25b6} worker"));
+    assert!(cell("2     worker").ends_with("ends job"));
+    let ruler = cell("LIFECYCLE");
+    assert!(ruler.contains("+0:00"), "{ruler}");
+    // Lifecycle rows start with the service name; DAG rows with the layer.
+    let track = |name: &str| {
+        lines
+            .iter()
+            .map(|line| panel_cells(line)[0].clone())
+            .find(|cell| cell.starts_with(&format!("  {name:<9} ")))
+            .unwrap_or_default()
+    };
+    let db_track = track("db");
+    assert!(
+        db_track.contains("\u{2591}\u{2588}"),
+        "starting, then ready: {db_track}"
+    );
+    assert!(db_track.ends_with("ready after 5s"), "{db_track}");
+    assert!(
+        track("api").ends_with("ready after 25s"),
+        "{}",
+        track("api")
+    );
+    assert!(track("worker").ends_with("running"), "{}", track("worker"));
+    assert!(
+        lines
+            .last()
+            .is_some_and(|line| line.starts_with("D close DAG"))
+    );
+
+    // Without a readable compose file the view still lists the services.
+    let mut flat = sample_watch_model();
+    flat.show_dag = true;
+    let text = canonical_frame_lines(&render_watch_frame(&flat, 120, 30)).join("\n");
+    assert!(text.contains("dependency graph unavailable"), "{text}");
+    assert!(
+        text.contains("lifecycle: no service has started yet"),
+        "{text}"
+    );
+}
+
+#[test]
+fn dag_and_files_keys_toggle_their_views() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let record = write_local_watch_job(tmpdir.path(), "COMPLETED", None);
+    let snapshot = build_ps_snapshot_with_status(
+        &record.compose_file,
+        Some(&record.job_id),
+        &missing_scheduler_options(),
+        None,
+    )
+    .expect("snapshot");
+    let service = snapshot.services[0].clone();
+    write_log(&snapshot, &service.service_name, "ERROR boom\nok\n");
+
+    let run = WatchHarness::new(snapshot.clone()).run([normal(WatchKey::ToggleDag)]);
+    assert!(run.result.state.show_dag);
+    assert!(run.last_frame_text().contains("Service DAG & lifecycle"));
+    let run = WatchHarness::new(snapshot.clone())
+        .run([normal(WatchKey::ToggleDag), normal(WatchKey::Escape)]);
+    assert!(!run.result.state.show_dag, "Esc closes the DAG");
+
+    let run = WatchHarness::new(snapshot.clone()).run([normal(WatchKey::ToggleFiles)]);
+    assert!(run.result.state.show_files);
+    let text = run.last_frame_text();
+    assert!(text.contains("Files, Artifacts & Logs"), "{text}");
+    assert!(
+        text.contains(&format!("{}.log", service.service_name)),
+        "{text}"
+    );
+    assert!(text.contains("View logs"), "{text}");
+    // Opening the files drawer closes the DAG and the other way round.
+    let run = WatchHarness::new(snapshot)
+        .run([normal(WatchKey::ToggleDag), normal(WatchKey::ToggleFiles)]);
+    assert!(run.result.state.show_files && !run.result.state.show_dag);
+}
+
+fn file_entry(
+    kind: &'static str,
+    path: &str,
+    bundle: Option<&str>,
+) -> crate::insight::files::JobFileEntry {
+    crate::insight::files::JobFileEntry {
+        kind,
+        label: path.into(),
+        relative_path: path.into(),
+        size_bytes: Some(2048),
+        sha256: Some("abcdef0123456789abcdef".into()),
+        error_lines: None,
+        warning_lines: None,
+        bundle: bundle.map(str::to_string),
+        cli_command: None,
+    }
+}
+
+#[test]
+fn files_drawer_lists_sizes_digests_errors_and_commands() {
+    let mut model = sample_watch_model();
+    model.show_files = true;
+    let mut log = file_entry("log", ".hpc-compose/12345/logs/api.log", None);
+    log.error_lines = Some(2);
+    log.warning_lines = Some(14);
+    let mut clean = file_entry("log", ".hpc-compose/12345/logs/db.log", None);
+    clean.error_lines = Some(0);
+    clean.warning_lines = Some(0);
+    let mut script = file_entry("script", "job.sbatch", None);
+    script.size_bytes = None;
+    script.sha256 = None;
+    model.files = Some(JobFilesInventory {
+        entries: vec![log, clean, script],
+        omitted_artifact_files: 0,
+        truncated: false,
+        quick_commands: vec![(
+            "View logs".into(),
+            "hpc-compose logs --job-id 12345 --lines 200".into(),
+        )],
+    });
+    let frame = render_watch_frame(&model, 120, 30);
+    assert_frame_fits(&frame, 120, 30);
+    let lines = canonical_frame_lines(&frame);
+    let top = anchor_line(&lines, "Files, Artifacts & Logs · job 12345");
+    assert!(lines[top].contains("3 entries · F close"), "{}", lines[top]);
+    let cell = |offset: usize| panel_cells(&lines[top + offset])[0].clone();
+    assert!(cell(1).starts_with("  PATH"), "{}", cell(1));
+    // The counts column is headed by the glyphs its rows use.
+    assert!(
+        cell(1).ends_with("SIZE      SHA-256      \u{2717} · \u{25b2}"),
+        "{}",
+        cell(1)
+    );
+    assert_eq!(cell(2), "Logs (2)");
+    // Sizes sit next to the longest path; a log row ends with its error
+    // and warning counts, and a log counted clean says so in words.
+    assert_eq!(
+        cell(3),
+        "  .hpc-compose/12345/logs/api.log 2.0K      abcdef012345 \u{2717} 2 · \u{25b2} 14"
+    );
+    assert_eq!(
+        cell(4),
+        "  .hpc-compose/12345/logs/db.log  2.0K      abcdef012345 none"
+    );
+    assert_eq!(cell(5), "Batch script (1)");
+    assert!(cell(6).starts_with("  job.sbatch "), "{}", cell(6));
+    assert!(cell(6).trim_end().ends_with("-         -"), "{}", cell(6));
+    assert_eq!(cell(7), "Commands (y opens the copy menu)");
+    assert_eq!(
+        cell(8),
+        "View logs hpc-compose logs --job-id 12345 --lines 200"
+    );
+    assert!(
+        lines
+            .last()
+            .is_some_and(|line| line.starts_with("F close files"))
+    );
+
+    model.files = None;
+    let text = canonical_frame_lines(&render_watch_frame(&model, 120, 30)).join("\n");
+    assert!(text.contains("no file inventory loaded"));
+}
+
+#[test]
+fn files_drawer_groups_artifacts_by_bundle_and_counts_what_does_not_fit() {
+    let mut model = sample_watch_model();
+    model.show_files = true;
+    let mut entries = Vec::new();
+    for index in 0..6 {
+        entries.push(file_entry(
+            "log",
+            &format!(".hpc-compose/12345/logs/svc{index}.log"),
+            None,
+        ));
+    }
+    let mut bundle = file_entry("bundle", "results/checkpoints", Some("checkpoints"));
+    bundle.size_bytes = Some(3 * 1024 * 1024 * 1024);
+    entries.push(bundle);
+    for index in 0..5 {
+        entries.push(file_entry(
+            "artifact",
+            &format!("results/checkpoints/step-{index}.pt"),
+            Some("checkpoints"),
+        ));
+    }
+    entries.push(file_entry("artifact", "results/loose.txt", None));
+    for name in ["gpu.jsonl", "cpu.jsonl", "coverage.jsonl"] {
+        entries.push(file_entry(
+            "telemetry",
+            &format!(".hpc-compose/12345/metrics/{name}"),
+            None,
+        ));
+    }
+    entries.push(file_entry("script", "job.sbatch", None));
+    model.files = Some(JobFilesInventory {
+        entries,
+        omitted_artifact_files: 21,
+        truncated: false,
+        quick_commands: Vec::new(),
+    });
+    let frame = render_watch_frame(&model, 120, 44);
+    assert_frame_fits(&frame, 120, 44);
+    let lines = canonical_frame_lines(&frame);
+    let top = anchor_line(&lines, "Files, Artifacts & Logs · job 12345");
+    let cells = lines[top + 1..]
+        .iter()
+        .take_while(|line| !line.starts_with('+') && !line.starts_with('\u{2570}'))
+        .map(|line| panel_cells(line)[0].trim_end().to_string())
+        .collect::<Vec<_>>();
+    let headers = cells
+        .iter()
+        .filter(|cell| !cell.starts_with(' '))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        headers,
+        [
+            "Logs (6)",
+            "Artifacts · checkpoints · 3.0G (5)",
+            "Artifacts · not in a bundle (22)",
+            "Telemetry (3)",
+            "Batch script (1)",
+        ],
+        "{cells:#?}"
+    );
+    // Every group shows its first file; a cut group says how many more.
+    let group = |title: &str| {
+        let start = cells
+            .iter()
+            .position(|cell| cell.starts_with(title))
+            .expect(title);
+        cells[start + 1..]
+            .iter()
+            .take_while(|cell| cell.starts_with(' '))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let logs = group("Logs");
+    assert!(
+        logs[0].starts_with("  .hpc-compose/12345/logs/svc0.log"),
+        "{logs:?}"
+    );
+    let more = logs.last().expect("more row");
+    assert!(
+        more.starts_with("  +") && more.ends_with(" more"),
+        "{logs:?}"
+    );
+    let shown = logs.len() - 1;
+    assert_eq!(more.trim(), format!("+{} more", 6 - shown));
+    // The 21 artifact files beyond the listing cap count in the last
+    // artifact group.
+    let loose = group("Artifacts · not in a bundle");
+    assert!(loose[0].starts_with("  results/loose.txt"), "{loose:?}");
+    assert_eq!(loose.last().map(|cell| cell.trim()), Some("+21 more"));
+    assert!(group("Batch script")[0].starts_with("  job.sbatch"));
+}
+
+#[test]
+fn copy_menu_keys_copy_commands_and_the_selected_log_line() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = local_snapshot(tmpdir.path());
+    write_log(&snapshot, "api", "first\n\x1b[31msecond\x1b[0m\n");
+    let copy = |keys: Vec<WatchInput>| WatchHarness::new(snapshot.clone()).run(keys);
+
+    for (key, subcommand, label) in [
+        (CopyKey::Logs, "logs", "logs command for api"),
+        (CopyKey::Artifacts, "artifacts", "artifacts command"),
+        (CopyKey::Pull, "pull", "pull command"),
+        (CopyKey::Stats, "stats", "stats command"),
+        (CopyKey::Debug, "debug", "debug command"),
+        (CopyKey::Shell, "shell", "shell command"),
+    ] {
+        let run = copy(vec![normal(WatchKey::Yank), WatchInput::Copy(key)]);
+        let hint = run.result.command_hint.clone().unwrap_or_default();
+        assert!(
+            hint.starts_with(&format!("hpc-compose {subcommand} ")),
+            "{hint}"
+        );
+        assert_eq!(
+            run.result.state.notice.as_deref(),
+            Some(format!("sent {label} to clipboard (OSC 52)").as_str())
+        );
+    }
+    let run = copy(vec![
+        normal(WatchKey::Yank),
+        WatchInput::Copy(CopyKey::Artifacts),
+    ]);
+    assert!(
+        run.result
+            .command_hint
+            .as_deref()
+            .is_some_and(|hint| hint.ends_with("--tarball"))
+    );
+
+    // `y y` copies the newest log line without color and keeps the hint.
+    let run = copy(vec![
+        normal(WatchKey::Yank),
+        WatchInput::Copy(CopyKey::LogLine),
+    ]);
+    assert_eq!(
+        run.result.state.notice.as_deref(),
+        Some("sent log line to clipboard (OSC 52)")
+    );
+    assert_eq!(run.result.command_hint, None);
+
+    let run = copy(vec![
+        normal(WatchKey::Yank),
+        WatchInput::Copy(CopyKey::Cancel),
+    ]);
+    assert_eq!(run.result.state.notice.as_deref(), Some("cancelled"));
+    assert_eq!(run.result.command_hint, None);
+
+    // Archive replay cannot pull or open a shell on the cluster.
+    let mut harness = WatchHarness::new(completed(snapshot.clone()));
+    harness.prefs.archive_mode = true;
+    let run = harness.run([normal(WatchKey::Yank), WatchInput::Copy(CopyKey::Pull)]);
+    assert_eq!(
+        run.result.state.notice.as_deref(),
+        Some("archive replay: live cluster actions disabled")
+    );
+}
+
+#[test]
+fn copy_menu_overlay_previews_every_command() {
+    let mut model = sample_watch_model();
+    model.input_mode = InputMode::CopyMenu;
+    model.log_lines = vec!["\x1b[32mstep 9 loss 0.1\x1b[0m".into()];
+    let frame = render_watch_frame(&model, 120, 30);
+    assert_frame_fits(&frame, 120, 30);
+    let lines = canonical_frame_lines(&frame);
+    let top = anchor_line(&lines, " Copy to clipboard ");
+    let row = |offset: usize| {
+        lines[top + offset]
+            .trim()
+            .trim_matches('|')
+            .trim()
+            .to_string()
+    };
+    assert!(
+        row(1).starts_with("l logs       hpc-compose logs "),
+        "{}",
+        row(1)
+    );
+    assert!(row(1).ends_with("--service api --lines 200"), "{}", row(1));
+    assert!(row(2).starts_with("a artifacts  hpc-compose artifacts "));
+    assert!(row(3).starts_with("p pull       hpc-compose pull "));
+    assert!(row(4).starts_with("s stats      hpc-compose stats "));
+    assert!(row(5).starts_with("d debug      hpc-compose debug "));
+    assert!(row(6).starts_with("h shell      hpc-compose shell "));
+    assert_eq!(row(7), "y log line   step 9 loss 0.1");
+    assert_eq!(row(9), "copies via OSC 52 · Esc cancels");
+    assert!(
+        lines
+            .last()
+            .is_some_and(|line| line.starts_with("l logs  a artifacts  p pull"))
+    );
+
+    // An archive replay shows the live-only commands dimmed and marked;
+    // the commands that work offline stay as they are.
+    let mut archive = model.clone();
+    archive.archive_mode = true;
+    let lines = canonical_frame_lines(&render_watch_frame(&archive, 120, 30));
+    let top = anchor_line(&lines, " Copy to clipboard ");
+    let row = |offset: usize| {
+        lines[top + offset]
+            .trim()
+            .trim_matches('|')
+            .trim()
+            .to_string()
+    };
+    assert!(
+        row(1).starts_with("l logs       hpc-compose logs "),
+        "{}",
+        row(1)
+    );
+    for (offset, label) in [
+        (2, "a artifacts "),
+        (3, "p pull      "),
+        (6, "h shell     "),
+    ] {
+        assert!(
+            row(offset).starts_with(&format!("{label} (live only) hpc-compose ")),
+            "{}",
+            row(offset)
+        );
+    }
+    // The footer lists only the keys that copy something offline.
+    let footer = lines.last().cloned().unwrap_or_default();
+    assert!(
+        footer.starts_with("l logs  s stats  d debug  y log line  Esc cancel"),
+        "{footer}"
+    );
+    let colored = render_watch_frame(
+        &WatchModel {
+            style: StyleContext::for_test(true, true),
+            ..archive.clone()
+        },
+        120,
+        30,
+    );
+    let pull = colored
+        .lines()
+        .find(|line| strip_ansi(line).contains("p pull"))
+        .expect("pull row");
+    assert!(
+        pull.contains("\x1b[2m"),
+        "live-only rows are dimmed: {pull:?}"
+    );
+}
+
+#[test]
+fn copy_menu_cuts_long_commands_in_the_middle_of_their_longest_word() {
+    let glyphs = Glyphs::for_style(&StyleContext::for_test(false, true));
+    let command = "hpc-compose logs -f /private/var/folders/cz/abc/watch-world/projects/finetune/compose.yaml --job-id 4242137 --service api";
+    let short = ellipsize_command(command, 80, &glyphs);
+    assert_eq!(visible_width(&short), 80, "{short}");
+    assert!(
+        short.starts_with("hpc-compose logs -f /private/"),
+        "{short}"
+    );
+    assert!(
+        short.ends_with("/compose.yaml --job-id 4242137 --service api"),
+        "{short}"
+    );
+    assert!(short.contains('\u{2026}'), "{short}");
+    // Already short enough: unchanged.
+    assert_eq!(
+        ellipsize_command("hpc-compose ps", 80, &glyphs),
+        "hpc-compose ps"
+    );
+}
+
+#[test]
+fn quality_overlay_reports_uptime_and_heuristic_patterns() {
+    let mut model = telemetry_model();
+    // Ten idle minutes before the GPUs start, then steady load.
+    model.telemetry_history = (0..240u64)
+        .map(|index| TelemetryTickSample {
+            at: Some(10_000 + index * 5),
+            gpu_util_pct: Some(if index < 60 { 1.0 } else { 95.0 }),
+            nodes_reporting: 2,
+            nodes_expected: 2,
+            ..TelemetryTickSample::default()
+        })
+        .collect();
+    model.show_evidence = true;
+    with_live_findings(&mut model);
+    let frame = render_watch_frame(&model, 160, 45);
+    assert_frame_fits(&frame, 160, 45);
+    let text = canonical_frame_lines(&frame).join("\n");
+    assert!(text.contains("Data Quality & Patterns"), "{text}");
+    // A live run states its history so far in the finished run's words,
+    // with the sampler's interval and the chart resolution apart.
+    assert!(
+        text.contains("  telemetry uptime 100% · no gaps · nodes 2/2"),
+        "{text}"
+    );
+    assert!(text.contains("  sampled every 5s · charts: "), "{text}");
+    assert!(text.contains(" per column (whole run)"), "{text}");
+    assert!(text.contains("Patterns (heuristic, run so far)"));
+    assert!(
+        text.contains("\u{25b2} Slow GPU start · +0:00\u{2013}+5:00"),
+        "{text}"
+    );
+    assert!(!text.to_lowercase().contains("coverage"), "{text}");
+
+    // Ticks where one of two nodes reported are unobserved node-time, so
+    // the run is never said to have no gaps.
+    let mut partial = model.clone();
+    for sample in partial.telemetry_history.iter_mut().skip(200) {
+        sample.nodes_reporting = 1;
+    }
+    let text = canonical_frame_lines(&render_watch_frame(&partial, 160, 45)).join("\n");
+    assert!(
+        text.contains("  telemetry uptime 91% · 1m 40s unobserved · nodes 2/2"),
+        "{text}"
+    );
+    assert!(!text.contains("no gaps"), "{text}");
+
+    let mut quiet = sample_watch_model();
+    quiet.show_evidence = true;
+    let text = canonical_frame_lines(&render_watch_frame(&quiet, 120, 30)).join("\n");
+    assert!(
+        text.contains("needs at least 3 telemetry samples"),
+        "{text}"
+    );
+}
+
+/// Sets the live findings the session would compute from `model`'s history.
+fn with_live_findings(model: &mut WatchModel) {
+    let origin = live_chart_origin(&model.snapshot, &model.telemetry_history);
+    model.live_findings = live_pattern_findings(
+        &model.telemetry_history,
+        model.telemetry.as_ref().and_then(|t| t.interval_seconds),
+        origin,
+        &[],
+    );
+}
+
+/// Writes `rows` as the `metrics/gpu.jsonl` of a local job under `root` and
+/// returns the telemetry history `watch` seeds from it: the sampler-file
+/// reader's ticks, folded into the whole-run history.
+fn seeded_gpu_history(root: &Path, rows: &[serde_json::Value]) -> Vec<TelemetryTickSample> {
+    let record = write_local_watch_job(root, "RUNNING", None);
+    let metrics_dir = runtime_job_root_for_record(&record).join("metrics");
+    fs::create_dir_all(&metrics_dir).expect("metrics dir");
+    let lines: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    fs::write(metrics_dir.join("gpu.jsonl"), lines).expect("gpu.jsonl");
+    let mut history = Vec::new();
+    for sample in SamplerTail::new(record).poll(true) {
+        push_telemetry_sample(&mut history, sample);
+    }
+    history
+}
+
+#[test]
+fn quality_overlay_names_the_lagging_gpu_by_node_and_index_and_never_by_uuid() {
+    // Two nodes of four GPUs as the sampler writes them, with an index and
+    // a UUID in every row. GPU 2 of the second node lags.
+    let mut rows = Vec::new();
+    for tick in 0..24_u64 {
+        let at = format!("2026-01-10T10:{:02}:{:02}Z", tick * 5 / 60, tick * 5 % 60);
+        for (node_number, node) in ["haicn0301", "haicn0302"].into_iter().enumerate() {
+            for index in 0..4_u64 {
+                let lagging = node == "haicn0302" && index == 2;
+                rows.push(serde_json::json!({
+                    "sampled_at": at,
+                    "node": node,
+                    "index": index.to_string(),
+                    "uuid": format!("GPU-{node_number}{index}3c2a1b-7f4e-4d6a-9b1c-0a1b2c3d4e5f"),
+                    "utilization_gpu": if lagging { "58" } else { "89" },
+                }));
+            }
+        }
+    }
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let history = seeded_gpu_history(tmp.path(), &rows);
+    assert_eq!(history.len(), 24);
+    // The shared key (the UUID) identifies the device; people read its
+    // display name.
+    assert_eq!(
+        history[0].devices[6],
+        TickDevice {
+            node: "haicn0302".into(),
+            device: "GPU-123c2a1b-7f4e-4d6a-9b1c-0a1b2c3d4e5f".into(),
+            name: "GPU 2".into(),
+            index: Some(2),
+            util_pct: 58.0,
+        }
+    );
+
+    let mut model = telemetry_model();
+    model.telemetry_history = history;
+    model.show_evidence = true;
+    with_live_findings(&mut model);
+    let frame = render_watch_frame(&model, 160, 45);
+    assert_frame_fits(&frame, 160, 45);
+    let lines = canonical_frame_lines(&frame);
+    let title = lines
+        .iter()
+        .position(|line| line.contains("Uneven GPU utilization"))
+        .unwrap_or_else(|| panic!("no uneven-utilization finding in\n{}", lines.join("\n")));
+    // With room to spare the full summary wraps under its title.
+    let summary = lines[title + 1..]
+        .iter()
+        .map(|line| line.trim().trim_matches('|').trim())
+        .take_while(|line| !line.is_empty() && !line.starts_with('\u{25b2}'))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        summary.starts_with("haicn0302 GPU 2 averages 58%, 31 pp below the median GPU (89%)"),
+        "{summary}"
+    );
+    assert!(!summary.contains("GPU-"), "{summary}");
+    assert!(!summary.contains("haicn0302/"), "{summary}");
+
+    // At 80 columns the finding takes its one-line form.
+    let narrow = canonical_frame_lines(&render_watch_frame(&model, 80, 40)).join("\n");
+    assert!(
+        narrow.contains("haicn0302 GPU 2 runs 31 pp below median"),
+        "{narrow}"
+    );
+}
+
+#[test]
+fn tick_devices_take_the_shared_key_and_name_and_live_refreshes_add_no_devices() {
+    let row = |fields: serde_json::Value| {
+        let mut row = serde_json::json!({
+            "sampled_at": "2026-01-10T10:00:00Z", "node": "n1", "utilization_gpu": "80",
+        });
+        row.as_object_mut()
+            .expect("object")
+            .extend(fields.as_object().expect("object").clone());
+        row
+    };
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let history = seeded_gpu_history(
+        tmp.path(),
+        &[
+            row(serde_json::json!({ "uuid": "GPU-5d3c2a1b-7f4e-4d6a-9b1c-0a1b2c3d4e5f" })),
+            // Neither an index nor a UUID: the shared key `gpu:0`.
+            row(serde_json::json!({})),
+            row(serde_json::json!({ "index": "10", "uuid": "GPU-0a1b2c3d" })),
+        ],
+    );
+    assert_eq!(history.len(), 1);
+    let named: Vec<(&str, &str, Option<u64>)> = history[0]
+        .devices
+        .iter()
+        .map(|device| (device.device.as_str(), device.name.as_str(), device.index))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (
+                "GPU-5d3c2a1b-7f4e-4d6a-9b1c-0a1b2c3d4e5f",
+                "GPU-5d3c2a1b-7f4e-4d6a-9b1c-0a1b2c3d4e5f",
+                None
+            ),
+            ("gpu:0", "GPU 0", None),
+            ("GPU-0a1b2c3d", "GPU 10", Some(10)),
+        ]
+    );
+    // Merging buckets keeps each device's name.
+    assert_eq!(
+        merge_tick_samples(&history[0], &history[0]).devices,
+        history[0].devices
+    );
+
+    // A live refresh carries one mean per node, which is no single GPU: it
+    // adds no device to the history.
+    let live = WatchTelemetry {
+        gpu_nodes: gpu_nodes(),
+        ..WatchTelemetry::default()
+    }
+    .to_tick_sample();
+    assert!(live.devices.is_empty(), "{:?}", live.devices);
+}
+
+#[test]
+fn seeded_history_and_live_refreshes_name_a_real_gpu_and_never_all_gpus() {
+    // Sampler rows for two nodes of four GPUs; GPU 2 of the second node
+    // lags. Live refreshes (per-node means from `sstat`-era stats) arrive
+    // in between, as they do while the watch runs.
+    let mut rows = Vec::new();
+    for tick in 0..24_u64 {
+        let at = format!("2026-01-10T10:{:02}:{:02}Z", tick * 5 / 60, tick * 5 % 60);
+        for node in ["haicn0301", "haicn0302"] {
+            for index in 0..4_u64 {
+                let lagging = node == "haicn0302" && index == 2;
+                rows.push(serde_json::json!({
+                    "sampled_at": at,
+                    "node": node,
+                    "index": index.to_string(),
+                    "utilization_gpu": if lagging { "40" } else { "90" },
+                }));
+            }
+        }
+    }
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let mut history = seeded_gpu_history(tmp.path(), &rows);
+    let first = history[0].at.expect("first tick");
+    let refresh = WatchTelemetry {
+        gpu_nodes: vec![
+            GpuNodeSummary {
+                avg_utilization_gpu: Some(90.0),
+                ..gpu_nodes()[0].clone()
+            },
+            GpuNodeSummary {
+                node: Some("haicn0302".into()),
+                avg_utilization_gpu: Some(77.5),
+                ..gpu_nodes()[1].clone()
+            },
+        ],
+        ..WatchTelemetry::default()
+    };
+    for offset in 1..=6_u64 {
+        let mut sample = refresh.to_tick_sample();
+        sample.at = Some(first + 120 + offset * 5);
+        push_telemetry_sample(&mut history, sample);
+    }
+    let findings = live_pattern_findings(&history, Some(5), Some(first), &[]);
+    let uneven = findings
+        .iter()
+        .find(|finding| finding.id == "gpu_imbalance")
+        .unwrap_or_else(|| panic!("no uneven-GPU finding in {findings:#?}"));
+    assert!(
+        uneven.summary.contains("haicn0302 GPU 2"),
+        "{}",
+        uneven.summary
+    );
+    for finding in &findings {
+        assert!(!finding.summary.contains("all GPUs"), "{}", finding.summary);
+        assert!(
+            !finding.short_summary.contains("all GPUs"),
+            "{}",
+            finding.short_summary
+        );
+    }
+}
+
+#[test]
+fn narrow_footers_keep_quit_visible_and_drop_keycaps_by_priority() {
+    let model = sample_watch_model();
+    let footer = |width: usize| {
+        canonical_frame_lines(&render_watch_frame(&model, width, 24))
+            .last()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let at_80 = footer(80);
+    assert!(
+        at_80.starts_with("↑↓ svc  Tab pane  D dag  F files"),
+        "{at_80}"
+    );
+    assert!(at_80.ends_with("? help  q detach"), "{at_80}");
+    let at_40 = footer(40);
+    assert!(at_40.starts_with("↑↓ svc  Tab pane"), "{at_40}");
+    assert!(at_40.ends_with("? help  q detach"), "{at_40}");
+    // Too narrow to pin anything: quit comes first so it is never cut off.
+    let at_30 = footer(30);
+    assert!(at_30.starts_with("q detach  ? help"), "{at_30}");
+}
+
+#[cfg(unix)]
+#[test]
+fn hangup_terminate_and_a_closed_terminal_end_the_watch_with_their_exit_status() {
+    assert_eq!(exit_status_for_signal(libc::SIGHUP), Some(129));
+    assert_eq!(exit_status_for_signal(libc::SIGTERM), Some(143));
+    // SIGINT keeps its own path: it is re-raised, it has no status here.
+    assert_eq!(exit_status_for_signal(libc::SIGINT), None);
+
+    let pending = |signum: libc::c_int| signal_bit(signum);
+    assert_eq!(exit_request(0, false), None);
+    assert_eq!(exit_request(pending(libc::SIGINT), false), None);
+    assert_eq!(
+        exit_request(pending(libc::SIGTERM), false),
+        Some(libc::SIGTERM)
+    );
+    assert_eq!(
+        exit_request(pending(libc::SIGHUP), false),
+        Some(libc::SIGHUP)
+    );
+    // A terminal that hung up counts as SIGHUP, and a pending signal keeps
+    // its own status.
+    assert_eq!(exit_request(0, true), Some(libc::SIGHUP));
+    assert_eq!(
+        exit_request(pending(libc::SIGINT), true),
+        Some(libc::SIGHUP)
+    );
+    assert_eq!(
+        exit_request(pending(libc::SIGTERM), true),
+        Some(libc::SIGTERM)
+    );
+    // Bitmask: SIGINT + SIGTERM never drops SIGTERM, and clearing SIGINT
+    // leaves SIGTERM intact.
+    let combined = pending(libc::SIGINT) | pending(libc::SIGTERM);
+    assert_eq!(exit_request(combined, false), Some(libc::SIGTERM));
+    assert_eq!(
+        signal_from_mask(clear_interrupt_bit(combined)),
+        Some(libc::SIGTERM)
+    );
+    assert_eq!(clear_interrupt_bit(pending(libc::SIGINT)), 0);
+}
+
+#[test]
+fn sampler_tail_hands_out_each_complete_tick_once_and_restarts_on_truncation_and_requeue() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let record = write_local_watch_job(tmp.path(), "RUNNING", None);
+    let job_root = runtime_job_root_for_record(&record);
+    let start = parse_rfc3339_utc_unix("2026-12-10T10:00:00Z").expect("start");
+    let gpu = |second: u64, util: u32| {
+        format!(
+            "{{\"sampled_at\":\"2026-12-10T10:00:{second:02}Z\",\"node\":\"n1\",\"index\":\"0\",\"utilization_gpu\":\"{util}\"}}\n"
+        )
+    };
+    let coverage = |second: u64| {
+        format!(
+            "{{\"ts\":{},\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1}}\n",
+            start + second
+        )
+    };
+    let ticks = |samples: Vec<TelemetryTickSample>| {
+        samples
+            .iter()
+            .map(|sample| (sample.at.unwrap_or(0) - start, sample.gpu_util_pct))
+            .collect::<Vec<_>>()
+    };
+    let append = |path: &Path, text: &str| {
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .expect("open for append");
+        std::io::Write::write_all(&mut file, text.as_bytes()).expect("append");
+    };
+
+    // Tick 0 is complete; the data row of tick 5 is still being written.
+    let first = job_root.join("attempts").join("0").join("metrics");
+    fs::create_dir_all(&first).expect("attempt 0 metrics");
+    let partial = gpu(5, 60);
+    fs::write(
+        first.join("gpu.jsonl"),
+        format!("{}{}", gpu(0, 50), partial.trim_end()),
+    )
+    .expect("gpu.jsonl");
+    fs::write(first.join("coverage.jsonl"), coverage(0)).expect("coverage.jsonl");
+    let mut tail = SamplerTail::new(record.clone());
+    assert_eq!(ticks(tail.poll(false)), [(0, Some(50.0))]);
+
+    // The unterminated line was not consumed: once it ends and its coverage
+    // row follows, tick 5 is handed out, and only once.
+    append(&first.join("gpu.jsonl"), "\n");
+    append(&first.join("coverage.jsonl"), &coverage(5));
+    assert_eq!(ticks(tail.poll(false)), [(5, Some(60.0))]);
+    assert!(tail.poll(false).is_empty());
+
+    // A truncated file starts the reader over; ticks already handed out stay
+    // handed out.
+    fs::write(first.join("gpu.jsonl"), gpu(10, 70)).expect("truncated gpu.jsonl");
+    fs::write(first.join("coverage.jsonl"), coverage(10)).expect("truncated coverage.jsonl");
+    assert_eq!(ticks(tail.poll(false)), [(10, Some(70.0))]);
+
+    // A requeue attempt writes into its own directory: the reader follows
+    // it and skips rows of ticks it already handed out.
+    let second = job_root.join("attempts").join("1").join("metrics");
+    fs::create_dir_all(&second).expect("attempt 1 metrics");
+    fs::write(
+        second.join("gpu.jsonl"),
+        format!("{}{}", gpu(5, 99), gpu(15, 80)),
+    )
+    .expect("gpu.jsonl");
+    fs::write(
+        second.join("coverage.jsonl"),
+        format!("{}{}", coverage(5), coverage(15)),
+    )
+    .expect("coverage.jsonl");
+    assert_eq!(ticks(tail.poll(false)), [(15, Some(80.0))]);
+    assert!(tail.poll(true).is_empty());
+}
+
+#[test]
+fn sampler_tail_summarizes_gpu_nodes_for_the_newest_tick_of_a_poll_only() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let record = write_local_watch_job(tmp.path(), "RUNNING", None);
+    let metrics = runtime_job_root_for_record(&record)
+        .join("attempts")
+        .join("0")
+        .join("metrics");
+    fs::create_dir_all(&metrics).expect("metrics");
+    let start = parse_rfc3339_utc_unix("2026-12-10T10:00:00Z").expect("start");
+    let (mut gpu, mut coverage) = (String::new(), String::new());
+    for (second, util) in [(0u64, 50u32), (5, 60)] {
+        for (node, index) in [("n1", "0"), ("n1", "1"), ("n2", "0")] {
+            gpu.push_str(&format!(
+                "{{\"sampled_at\":\"2026-12-10T10:00:{second:02}Z\",\"node\":\"{node}\",\"index\":\"{index}\",\"utilization_gpu\":\"{util}\",\"memory_used_mib\":\"1000\",\"memory_total_mib\":\"80000\",\"power_draw_w\":\"200\"}}\n"
+            ));
+        }
+        coverage.push_str(&format!(
+            "{{\"ts\":{},\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":2,\"observed_nodes\":2}}\n",
+            start + second
+        ));
+    }
+    fs::write(metrics.join("gpu.jsonl"), gpu).expect("gpu.jsonl");
+    fs::write(metrics.join("coverage.jsonl"), coverage).expect("coverage.jsonl");
+
+    let ticks = SamplerTail::new(record).poll(false);
+    assert_eq!(ticks.len(), 2);
+    assert!(ticks[0].gpu_nodes.is_empty(), "only the newest tick");
+    let nodes = ticks[1]
+        .gpu_nodes
+        .iter()
+        .map(|node| {
+            (
+                node.node.as_deref(),
+                node.gpu_count,
+                node.avg_utilization_gpu,
+                node.power_draw_w,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        nodes,
+        [
+            (Some("n1"), 2, Some(60.0), Some(400.0)),
+            (Some("n2"), 1, Some(60.0), Some(200.0)),
+        ]
+    );
+}
+
+#[test]
+fn t_cycles_the_telemetry_window_and_the_panel_title_and_ruler_name_it() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    // Each press moves on and says where it is.
+    for (presses, label) in [(1, "last 15 min"), (2, "last 5 min"), (3, "whole run")] {
+        let run = WatchHarness::new(local_snapshot(tmpdir.path())).run(vec![
+            normal(
+                WatchKey::CycleTelemetryWindow
+            );
+            presses
+        ]);
+        let notice = format!("telemetry window: {label}");
+        assert!(
+            run.last_frame().iter().any(|line| line.contains(&notice)),
+            "{notice}: {:#?}",
+            run.last_frame()
+        );
+    }
+
+    let mut model = telemetry_model();
+    model.now = 10_450;
+    let title_and_ruler = |model: &WatchModel| {
+        let lines = canonical_frame_lines(&render_watch_frame(model, 120, 30));
+        let title = lines[anchor_line(&lines, " Telemetry ")].clone();
+        let ruler = panel_cells(&lines[anchor_line(&lines, "now · p95 · peak")])[0].clone();
+        (title, ruler.trim_end().to_string())
+    };
+    let (title, ruler) = title_and_ruler(&model);
+    assert!(title.contains("Telemetry · whole run · "), "{title}");
+    assert!(ruler.contains("+0:00"), "{ruler}");
+    // A window counts back from now; the run so far is shorter than 15 min.
+    model.telemetry_window = TelemetryWindow::Last15Min;
+    let (title, ruler) = title_and_ruler(&model);
+    assert!(title.contains("Telemetry · last 15 min · "), "{title}");
+    assert!(
+        ruler.contains(" -7:30") && ruler.ends_with("now"),
+        "{ruler}"
+    );
+    model.telemetry_window = TelemetryWindow::Last5Min;
+    let (title, ruler) = title_and_ruler(&model);
+    assert!(title.contains("Telemetry · last 5 min · "), "{title}");
+    assert!(
+        ruler.contains(" -5:00") && ruler.ends_with("now"),
+        "{ruler}"
+    );
+}
+
+#[test]
+fn node_columns_keep_the_end_of_long_node_names() {
+    assert_eq!(node_column_width(["n1"].into_iter()), NODE_COLUMN_MIN_WIDTH);
+    assert_eq!(NODE_COLUMN_MAX_WIDTH, 14);
+    assert_eq!(node_column_width(["haicore-gpu-node-0312"].into_iter()), 14);
+    let mut model = sample_watch_model();
+    model.snapshot.services[0].nodelist = Some("haicore-gpu-node-0312".into());
+    let text = canonical_frame_lines(&render_watch_frame(&model, 160, 40)).join("\n");
+    // The distinguishing tail survives, the shared prefix goes.
+    assert!(text.contains("\u{2026}gpu-node-0312"), "{text}");
+}
+
+#[test]
+fn services_waiting_on_a_dependency_read_wait_in_rows_detail_and_counts() {
+    let mut model = graph_model();
+    // db runs but is not healthy yet; api needs it healthy and worker needs
+    // api started, so neither has been launched.
+    {
+        let db = &mut model.snapshot.services[0];
+        db.status = Some("starting".into());
+        db.healthy = None;
+        db.ready_at = None;
+    }
+    for service in &mut model.snapshot.services[1..] {
+        service.status = Some("starting".into());
+        service.started_at = None;
+        service.ready_at = None;
+        service.launcher_pid = None;
+        service.healthy = None;
+        service.last_exit_code = None;
+        service.finished_at = None;
+        service.completed_successfully = None;
+    }
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 160, 40));
+    let text = lines.join("\n");
+    // A waiting service is never also counted as starting.
+    assert!(
+        text.contains("1 of 3 starting: db · api waiting for db (+1 more waiting)"),
+        "{text}"
+    );
+    let row = |name: &str| {
+        lines
+            .iter()
+            .filter(|line| line.starts_with("| "))
+            .map(|line| panel_cells(line)[0].clone())
+            .find(|cell| {
+                cell.chars().nth(1).is_some_and(|ch| ch.is_ascii_digit())
+                    && cell.contains(&format!(" {name} "))
+            })
+            .unwrap_or_default()
+    };
+    assert!(row("db").contains("START"), "{}", row("db"));
+    assert!(row("api").contains("WAIT"), "{}", row("api"));
+    assert!(row("worker").contains("WAIT"), "{}", row("worker"));
+    // The counts read the same labels as the rows.
+    let frame_model = WatchFrameModel::from(&model);
+    assert_eq!(
+        factual_service_counts(&frame_model, &Glyphs::for_style(&model.style)),
+        "\u{2713} 1 starting · 2 waiting"
+    );
+
+    // The detail under the table and the full-screen detail say what for.
+    model.selected_index = 1;
+    let text = canonical_frame_lines(&render_watch_frame(&model, 160, 40)).join("\n");
+    assert!(text.contains("status waiting for db"), "{text}");
+    model.show_detail = true;
+    let text = canonical_frame_lines(&render_watch_frame(&model, 160, 40)).join("\n");
+    assert!(text.contains("[ api ]  WAIT"), "{text}");
+    assert!(text.contains("status      waiting for db"), "{text}");
+}
+
+#[test]
+fn cpu_only_jobs_chart_cpu_per_node_and_no_gpu_rows() {
+    let mut model = sample_watch_model();
+    model.gpu_requested = Some(false);
+    model.telemetry = Some(WatchTelemetry {
+        interval_seconds: Some(5),
+        expected_nodes: 2,
+        cpu_util_pct: Some(40.0),
+        ..WatchTelemetry::default()
+    });
+    model.telemetry_history = (0..60u64)
+        .map(|index| TelemetryTickSample {
+            at: Some(10_000 + index * 5),
+            cpu_util_pct: Some(40.0),
+            cpu_nodes: vec![("devn01".into(), 30.0), ("devn02".into(), 50.0)],
+            nodes_reporting: 2,
+            nodes_expected: 2,
+            ..TelemetryTickSample::default()
+        })
+        .collect();
+    model.now = 10_300;
+    let frame = render_watch_frame(&model, 120, 30);
+    assert_frame_fits(&frame, 120, 30);
+    let lines = canonical_frame_lines(&frame);
+    let cpu = panel_cells(&lines[anchor_line(&lines, "CPU %  ")])[0].clone();
+    assert!(cpu.contains("40% · 40% · 40%"), "{cpu}");
+    let first = panel_cells(&lines[anchor_line(&lines, "devn01 ")])[0].clone();
+    assert!(first.contains("30% · 30% · 30%"), "{first}");
+    anchor_line(&lines, "devn02 ");
+    anchor_line(&lines, "NODES  ");
+    let text = lines.join("\n");
+    for absent in ["GPU %", "VRAM ", "POWER ", "GPU per node"] {
+        assert!(
+            !text.contains(absent),
+            "{absent} in a CPU-only frame:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn statistics_column_grows_to_its_widest_entry_instead_of_cutting_it() {
+    let mut model = telemetry_model();
+    for (index, sample) in model.telemetry_history.iter_mut().enumerate() {
+        if sample.gpu_util_pct.is_some() {
+            sample.power_w = Some(2_500.0 + index as f64);
+            sample.power_limit_w = Some(5_600.0);
+        }
+    }
+    let observed = model
+        .telemetry_history
+        .iter()
+        .filter_map(|sample| sample.power_w)
+        .collect::<Vec<_>>();
+    let p95 = percentile_linear(&observed, 95.0).expect("p95");
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
+    let power = panel_cells(&lines[anchor_line(&lines, "POWER  ")])[0].clone();
+    assert!(
+        power.contains(&format!("2589W · {p95:.0}W · 2589W ")),
+        "{power}"
+    );
+    assert!(!power.contains('\u{2026}'), "{power}");
+}
+
+#[test]
+fn walltime_past_the_limit_says_by_how_much_and_never_zero_left() {
+    let mut model = sample_watch_model();
+    model.walltime_progress = Some(WalltimeProgress {
+        original: "00:10:00".into(),
+        elapsed_seconds: 600,
+        total_seconds: 600,
+        remaining_seconds: 0,
+    });
+    model.snapshot.job_started_at_unix = Some(1_000);
+    model.now = 1_000 + 600 + 125;
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
+    assert!(
+        lines[1].starts_with("WALL ████████ 100% · over by 2m 05s"),
+        "{}",
+        lines[1]
+    );
+    // Full chrome already renders the overrun gauge on Row 1, so Row 2 does
+    // not repeat it (keeping telemetry warnings & service counts visible).
+    assert!(
+        !lines[2].contains("walltime 100%"),
+        "full chrome should not duplicate overrun walltime on row 2: {}",
+        lines[2]
+    );
+    let text = lines.join("\n");
+    assert!(
+        !text.contains("00:00:00 left") && !text.contains("0s left"),
+        "{text}"
+    );
+    // Compact chrome (< 12 rows, no Row 1 gauge) still surfaces the overrun
+    // warning on the attention row.
+    let compact = canonical_frame_lines(&render_watch_frame(&model, 120, 10));
+    assert!(
+        compact[1].contains("walltime 100% · over the limit by 2m 05s"),
+        "{}",
+        compact[1]
+    );
+}
+
+#[test]
+fn a_recovered_telemetry_gap_warns_only_once_the_run_is_over() {
+    let summary = |observed: u32, currently_degraded: bool| CollectorCoverageSummary {
+        collector: "gpu".into(),
+        coverage: CollectorCoverage {
+            scope: CollectorCoverageScope::Allocation,
+            expected_nodes: 2,
+            observed_nodes: observed,
+            degraded: true,
+            currently_degraded: Some(currently_degraded),
+            degraded_ticks: Some(27),
+            reason: None,
+        },
+    };
+    // Recovered: no current problem while the job runs, the full warning
+    // once it is over.
+    let recovered = [summary(2, false)];
+    assert!(collector_warnings(&recovered, true).is_empty());
+    let finished = collector_warnings(&recovered, false);
+    assert_eq!(finished.len(), 1, "{finished:?}");
+    assert!(finished[0].contains("interrupted earlier"), "{finished:?}");
+    // Incomplete right now: warned while running, too.
+    let incomplete = [summary(1, true)];
+    let live = collector_warnings(&incomplete, true);
+    assert_eq!(live.len(), 1, "{live:?}");
+    for warning in live.iter().chain(&finished) {
+        assert!(!warning.to_lowercase().contains("coverage"), "{warning}");
+    }
+}
+
+#[test]
+fn attention_rows_colour_their_glyph_and_keep_the_text_plain() {
+    let mut model = sample_watch_model();
+    model.style = StyleContext::for_test(true, true);
+    model.snapshot.services[1].status = Some("failed".into());
+    model.snapshot.services[1].last_exit_code = Some(137);
+    let frame = render_watch_frame(&model, 120, 30);
+    let row = frame.lines().nth(2).expect("attention row");
+    let plain = strip_ansi_for_snapshot(row);
+    assert!(
+        plain.contains("1 of 2 failing: worker (exit 137)"),
+        "{plain}"
+    );
+    // The glyph carries the colour; the words after it carry none.
+    let text_start = row.find("1 of 2 failing").expect("text");
+    assert!(row[..text_start].contains("\x1b[31m"), "{row:?}");
+    assert!(!row[text_start..].contains("\x1b[3"), "{row:?}");
+
+    // Nearly full GPU memory gets a glyph; the numbers stay plain.
+    let g = Glyphs::for_style(&model.style);
+    let full = memory_usage_text(&model.style, 94, "603/640 GiB", &g);
+    assert_eq!(strip_ansi_for_snapshot(&full), "\u{25b2} 603/640 GiB");
+    let text_start = full.find("603").expect("text");
+    assert!(full[..text_start].contains("\x1b[31m"), "{full:?}");
+    assert!(!full[text_start..].contains("\x1b[3"), "{full:?}");
+    assert_eq!(
+        memory_usage_text(&model.style, 89, "570/640 GiB", &g),
+        "570/640 GiB"
+    );
+
+    // So does the status line's refresh error.
+    model.error_banner = Some("state.json is unreadable".into());
+    let frame = render_watch_frame(&model, 120, 30);
+    let banner = frame
+        .lines()
+        .find(|line| line.contains("showing last known state"))
+        .expect("status line");
+    let text_start = banner.find("state.json").expect("text");
+    assert!(banner[..text_start].contains("\x1b[31m"), "{banner:?}");
+    assert!(!banner[text_start..].contains("\x1b[3"), "{banner:?}");
+}
+
+#[test]
+fn live_findings_use_the_default_idle_threshold_and_skip_declared_idle_phases() {
+    // Ten idle minutes (4% is below the shared default threshold), then load.
+    let history = (0..240u64)
+        .map(|index| TelemetryTickSample {
+            at: Some(10_000 + index * 5),
+            gpu_util_pct: Some(if index < 120 { 4.0 } else { 95.0 }),
+            nodes_reporting: 1,
+            nodes_expected: 1,
+            ..TelemetryTickSample::default()
+        })
+        .collect::<Vec<_>>();
+    const { assert!(4.0 < DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT) };
+    let ids = |declared: &[PhaseInterval]| {
+        live_pattern_findings(&history, Some(5), Some(10_000), declared)
+            .into_iter()
+            .map(|finding| finding.id)
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        ids(&[]).iter().any(|id| id == "startup_idle"),
+        "{:?}",
+        ids(&[])
+    );
+    // A phase that declares its GPUs idle (weights loading) is no finding.
+    let loading = PhaseInterval {
+        name: "stage_weights".into(),
+        track: "main".into(),
+        start_unix: 10_000,
+        end_unix: 10_600,
+        expect_idle_gpu: true,
+        expect_idle_cpu: false,
+    };
+    let declared = ids(std::slice::from_ref(&loading));
+    assert!(
+        !declared.iter().any(|id| id == "startup_idle"),
+        "{declared:?}"
+    );
+}
+
+#[test]
+fn whole_run_peaks_stay_exact_after_ticks_are_merged_into_buckets() {
+    let raw = |index: u64, util: f64| TelemetryTickSample {
+        at: Some(10_000 + index * 5),
+        gpu_util_pct: Some(util),
+        cpu_util_pct: Some(40.0),
+        nodes_reporting: 2,
+        nodes_expected: 2,
+        ..TelemetryTickSample::default()
+    };
+    let mut history = Vec::new();
+    for index in 0..1_000u64 {
+        push_telemetry_sample(
+            &mut history,
+            raw(index, if index == 333 { 100.0 } else { 20.0 }),
+        );
+    }
+    // The one-tick spike is averaged away in its bucket's mean ...
+    assert!(
+        history
+            .iter()
+            .all(|bucket| bucket.gpu_util_pct.is_some_and(|util| util < 100.0))
+    );
+    let mut model = telemetry_model();
+    model.telemetry_history = history;
+    model.telemetry_recent = vec![raw(999, 20.0)];
+    model.now = 10_000 + 1_000 * 5;
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
+    let gpu = panel_cells(&lines[anchor_line(&lines, "GPU %  ")])[0].clone();
+    // ... but the peak is the tick's, and never below the newest reading.
+    assert!(gpu.contains(" 20% · 20% · 100%"), "{gpu}");
+}
+
+#[test]
+fn live_header_node_rows_and_panel_read_the_same_newest_tick() {
+    let mut model = sample_watch_model();
+    // The service runs on both nodes, so its detail lists GPU rows for each.
+    let selected = model.selected_index;
+    model.snapshot.services[selected].nodelist = Some("node[01-02]".into());
+    // The last stats refresh, at t=1000: node01 80 %, node02 50 %, so the
+    // fleet reads 60 %, 400/1500 W and CPU 55 %.
+    model.telemetry = Some(WatchTelemetry {
+        gpu_nodes: gpu_nodes(),
+        cpu_util_pct: Some(55.0),
+        sampled_at: Some(1_000),
+        expected_nodes: 2,
+        ..WatchTelemetry::default()
+    });
+    // The newest sampler tick, 5 s later: node01 20 %, node02 38.75 %, so the
+    // fleet mean over six GPUs is 32.5 %. Power (900.5 W) and CPU (12.5 %)
+    // are halves too: every place must round them alike (`{:.0}` alone
+    // rounds halves to even).
+    let mut tick_nodes = gpu_nodes();
+    tick_nodes[0].avg_utilization_gpu = Some(20.0);
+    tick_nodes[0].power_draw_w = Some(300.0);
+    tick_nodes[1].avg_utilization_gpu = Some(38.75);
+    tick_nodes[1].power_draw_w = Some(600.5);
+    let newer = TelemetryTickSample {
+        at: Some(1_005),
+        gpu_util_pct: Some(32.5),
+        vram_pct: Some(4_000.0 * 100.0 / 120_000.0),
+        vram_used_mib: Some(4_000.0),
+        vram_total_mib: Some(120_000.0),
+        power_w: Some(900.5),
+        power_limit_w: Some(1_500.0),
+        cpu_util_pct: Some(12.5),
+        nodes_reporting: 2,
+        nodes_expected: 2,
+        gpu_nodes: tick_nodes,
+        ..TelemetryTickSample::default()
+    };
+    let frame = |model: &WatchModel| canonical_frame_lines(&render_watch_frame(model, 150, 46));
+    let header = |lines: &[String]| {
+        lines
+            .iter()
+            .find(|line| line.starts_with("WALL"))
+            .expect("gauge row")
+            .clone()
+    };
+    let node_row = |lines: &[String], node: &str| {
+        lines
+            .iter()
+            .find(|line| line.contains(&format!("{node} ")) && line.contains('×'))
+            .unwrap_or_else(|| panic!("{node} row:\n{}", lines.join("\n")))
+            .clone()
+    };
+
+    // A newer tick with every node reporting: header, node rows and panel
+    // all read it.
+    model.telemetry_recent = vec![newer.clone()];
+    let lines = frame(&model);
+    let row = header(&lines);
+    assert!(row.contains(" 33% · "), "{row}");
+    assert!(row.contains("901/1500W"), "{row}");
+    assert!(row.contains("CPU 13%"), "{row}");
+    assert!(!row.contains("60%"), "{row}");
+    assert!(node_row(&lines, "node01").contains("20%"), "{lines:#?}");
+    assert!(node_row(&lines, "node02").contains("39%"), "{lines:#?}");
+    assert!(node_row(&lines, "node02").contains("601 W"), "{lines:#?}");
+    let panel = &panel_cells(&lines[anchor_line(&lines, "GPU %  ")])[0];
+    assert!(panel.contains(" 33% · "), "{panel}");
+    let panel = &panel_cells(&lines[anchor_line(&lines, "POWER  ")])[0];
+    assert!(panel.contains(" 901W · "), "{panel}");
+    let panel = &panel_cells(&lines[anchor_line(&lines, "CPU %  ")])[0];
+    assert!(panel.contains(" 13% · "), "{panel}");
+
+    // A partial tick has no fleet sums: the frame keeps the refresh for BOTH
+    // header and telemetry panel `now`.
+    model.telemetry_recent = vec![TelemetryTickSample {
+        nodes_reporting: 1,
+        degraded_or_missing: true,
+        power_w: None,
+        vram_used_mib: None,
+        ..newer.clone()
+    }];
+    let lines = frame(&model);
+    let row = header(&lines);
+    assert!(row.contains(" 60% "), "{row}");
+    assert!(row.contains("400/1500W"), "{row}");
+    assert!(row.contains("CPU 55%"), "{row}");
+    assert!(node_row(&lines, "node02").contains("50%"), "{lines:#?}");
+    let panel = &panel_cells(&lines[anchor_line(&lines, "GPU %  ")])[0];
+    assert!(panel.contains(" 60% · "), "{panel}");
+
+    // An older tick than the refresh: the refresh is the newer reading in both
+    // the header and telemetry panel `now`.
+    model.telemetry_recent = vec![TelemetryTickSample {
+        at: Some(995),
+        ..newer.clone()
+    }];
+    let lines = frame(&model);
+    assert!(header(&lines).contains(" 60% "));
+    let panel = &panel_cells(&lines[anchor_line(&lines, "GPU %  ")])[0];
+    assert!(panel.contains(" 60% · "), "{panel}");
+
+    // A tick without per-node rows never wipes the refresh's GPU rows, and
+    // header + panel agree on the refresh.
+    model.telemetry_recent = vec![TelemetryTickSample {
+        gpu_nodes: Vec::new(),
+        ..newer
+    }];
+    let lines = frame(&model);
+    assert!(header(&lines).contains(" 60% "));
+    assert!(node_row(&lines, "node02").contains("50%"), "{lines:#?}");
+    let panel = &panel_cells(&lines[anchor_line(&lines, "GPU %  ")])[0];
+    assert!(panel.contains(" 60% · "), "{panel}");
+}
+
+#[test]
+fn collector_reasons_wrap_under_their_status_instead_of_running_off_the_box() {
+    let mut model = sample_watch_model();
+    model.telemetry = Some(WatchTelemetry {
+        expected_nodes: 2,
+        collector_coverages: vec![CollectorCoverageSummary {
+            collector: "gpu".into(),
+            coverage: CollectorCoverage {
+                scope: CollectorCoverageScope::Allocation,
+                expected_nodes: 2,
+                observed_nodes: 1,
+                degraded: true,
+                currently_degraded: Some(true),
+                degraded_ticks: Some(654),
+                reason: Some("node_timeout: no sample from haicn0215 within 5s".into()),
+            },
+        }],
+        ..WatchTelemetry::default()
+    });
+    model.show_evidence = true;
+    let frame = render_watch_frame(&model, 80, 24);
+    assert_frame_fits(&frame, 80, 24);
+    let lines = canonical_frame_lines(&frame);
+    let status = anchor_line(&lines, " gpu   ");
+    assert!(
+        lines[status].contains("incomplete now · nodes 1/2 · 654 degraded ticks"),
+        "{}",
+        lines[status]
+    );
+    assert!(!lines[status].contains("node_timeout"), "{}", lines[status]);
+    assert!(
+        lines[status + 1].contains("node_timeout: no sample from haicn0215"),
+        "{}",
+        lines.join("\n")
+    );
+    // At full width the reason stays on the status row.
+    let wide = canonical_frame_lines(&render_watch_frame(&model, 160, 40)).join("\n");
+    assert!(
+        wide.contains("654 degraded ticks · node_timeout: no sample from haicn0215 within 5s"),
+        "{wide}"
+    );
+}
+
+#[test]
+fn sampler_tail_coalesces_staggered_ticks_skips_phantom_coverage_and_bounds_lag() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let record = write_local_watch_job(tmp.path(), "RUNNING", None);
+    let metrics = runtime_job_root_for_record(&record)
+        .join("attempts")
+        .join("0")
+        .join("metrics");
+    fs::create_dir_all(&metrics).expect("metrics");
+    fs::write(
+        metrics.join("meta.json"),
+        r#"{"interval_seconds":5,"collectors":[]}"#,
+    )
+    .expect("meta.json");
+
+    let start = parse_rfc3339_utc_unix("2026-12-10T10:00:00Z").expect("start");
+    let ts_str = |offset: u64| format!("2026-12-10T10:{:02}:{:02}Z", offset / 60, offset % 60);
+    let gpu_line = |offset: u64, node: &str, util: u32| {
+        format!(
+            "{{\"sampled_at\":\"{}\",\"node\":\"{node}\",\"index\":\"0\",\"utilization_gpu\":\"{util}\"}}\n",
+            ts_str(offset)
+        )
+    };
+    let cpu_line = |offset: u64, node: &str, util: f64| {
+        format!(
+            "{{\"sampled_at\":\"{}\",\"node\":\"{node}\",\"cpu_util_pct\":{util}}}\n",
+            ts_str(offset)
+        )
+    };
+    let cov_line = |offset: u64, collector: &str, obs: u32, exp: u32| {
+        format!(
+            "{{\"ts\":{},\"collector\":\"{collector}\",\"scope\":\"allocation\",\"expected_nodes\":{exp},\"observed_nodes\":{obs}}}\n",
+            start + offset
+        )
+    };
+
+    // Cycle 0: GPU at t=0 (staggered across n1 at t=0, n2 at t=1), CPU at t=1,
+    // coverage at t=2 (within interval/2 = 2s).
+    // Stray coverage-only row at t=8 with observed_nodes=2 (must NOT emit a gap).
+    // Real outage at t=15 with observed_nodes=0 (MUST emit a gap tick).
+    // Stalled coverage: GPU rows at t=20 and t=35 with no coverage -> lag > 2*5=10s
+    // forces t=20 to emit as incomplete rather than pinning pending indefinitely.
+    fs::write(
+        metrics.join("gpu.jsonl"),
+        format!(
+            "{}{}{}{}",
+            gpu_line(0, "n1", 40),
+            gpu_line(1, "n2", 60),
+            gpu_line(20, "n1", 70),
+            gpu_line(35, "n1", 80),
+        ),
+    )
+    .expect("gpu.jsonl");
+    fs::write(
+        metrics.join("cpu.jsonl"),
+        format!("{}{}", cpu_line(1, "n1", 30.0), cpu_line(1, "n2", 50.0)),
+    )
+    .expect("cpu.jsonl");
+    fs::write(
+        metrics.join("coverage.jsonl"),
+        format!(
+            "{}{}{}{}{}{}",
+            cov_line(2, "gpu", 2, 2),
+            cov_line(2, "cpu", 2, 2),
+            cov_line(8, "gpu", 2, 2),
+            cov_line(8, "cpu", 2, 2),
+            cov_line(15, "gpu", 0, 2),
+            cov_line(15, "cpu", 0, 2),
+        ),
+    )
+    .expect("coverage.jsonl");
+
+    let mut tail = SamplerTail::new(record);
+    let emitted = tail.poll(false);
+    let offsets: Vec<u64> = emitted
+        .iter()
+        .map(|sample| sample.at.expect("ts") - start)
+        .collect();
+    // t=0 coalesced, t=8 phantom skipped, t=15 outage emitted, t=20 emitted via lag bound.
+    assert_eq!(offsets, vec![0, 15, 20], "{emitted:#?}");
+    assert_eq!(emitted[0].gpu_util_pct, Some(50.0));
+    assert_eq!(emitted[0].cpu_util_pct, Some(40.0));
+    assert_eq!(emitted[0].nodes_reporting, 2);
+    assert_eq!(emitted[0].nodes_expected, 2);
+    assert!(!emitted[0].degraded_or_missing);
+
+    assert!(emitted[1].is_gap(), "t=15 observed_nodes=0 must be a gap");
+    assert_eq!(emitted[1].nodes_reporting, 0);
+    assert_eq!(emitted[1].nodes_expected, 2);
+
+    assert_eq!(emitted[2].gpu_util_pct, Some(70.0));
+    assert!(
+        emitted[2].degraded_or_missing,
+        "lag-emitted tick without coverage must be marked incomplete"
+    );
+    assert_eq!(emitted[2].nodes_expected, 2);
+}
+
+#[test]
+fn sampler_tail_flush_does_not_advance_last_emitted_past_unread_chunks() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let record = write_local_watch_job(tmp.path(), "COMPLETED", None);
+    let mut tail = SamplerTail::new(record);
+    tail.interval_seconds = 5;
+    tail.collectors.insert("gpu".into());
+    // Simulate a small coverage file already at EOF (ts=1020) while a >16 MiB
+    // gpu.jsonl only finished its first chunk up to ts=1005 (`at_end = false`).
+    tail.coverage.at_end = true;
+    tail.coverage.newest_ts = Some(1020);
+    tail.cpu.at_end = true;
+    tail.gpu.at_end = false;
+    tail.gpu.newest_ts = Some(1005);
+
+    tail.pending
+        .entry(1000)
+        .or_default()
+        .coverage
+        .insert("gpu".into(), (1, 1));
+    let gpu_row: GpuDeviceSampleRow = serde_json::from_str(
+        r#"{"sampled_at":"2026-12-10T10:16:40Z","node":"n1","index":"0","utilization_gpu":"50"}"#,
+    )
+    .expect("gpu row");
+    tail.pending.entry(1000).or_default().gpu_rows.push(gpu_row);
+    tail.pending
+        .entry(1010)
+        .or_default()
+        .coverage
+        .insert("gpu".into(), (0, 1));
+    tail.pending
+        .entry(1020)
+        .or_default()
+        .coverage
+        .insert("gpu".into(), (0, 1));
+
+    // Even with `flush = true`, only ts=1000 (where gpu.newest_ts 1005 > 1000 + 2)
+    // may emit; ts=1010 and ts=1020 must wait for the unread GPU chunk.
+    let flushed = tail.take_complete(true);
+    assert_eq!(flushed.len(), 1);
+    assert_eq!(flushed[0].at, Some(1000));
+    assert_eq!(tail.last_emitted, Some(1000));
+    assert!(tail.pending.contains_key(&1010));
+    assert!(tail.pending.contains_key(&1020));
+}
+
+#[test]
+fn telemetry_panel_empty_window_hides_stale_now_and_finished_nodes_track_uses_coverage_windows() {
+    // 1. Empty `last 5 min` window must never show stale 20-min-old `now = 95%`.
+    let mut model = telemetry_model();
+    model.telemetry_recent = vec![TelemetryTickSample {
+        at: Some(10_445),
+        gpu_util_pct: Some(95.0),
+        cpu_util_pct: Some(80.0),
+        nodes_reporting: 2,
+        nodes_expected: 2,
+        ..TelemetryTickSample::default()
+    }];
+    model.now = 11_700; // >20 min after 10_445
+    model.telemetry_window = TelemetryWindow::Last5Min;
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
+    let gpu_row = panel_cells(&lines[anchor_line(&lines, "GPU %  ")])[0].clone();
+    assert!(
+        gpu_row.contains("— · — · —"),
+        "empty last 5 min window must show —, not stale 95%: {gpu_row}"
+    );
+    assert!(!gpu_row.contains("95%"), "{gpu_row}");
+
+    // 2. Live GPU-primary NODES track ignores staggered standalone CPU-only ticks
+    //    within `< nominal_interval` so no phantom gap hatches appear.
+    let mut staggered = sample_watch_model();
+    staggered.now = 10_050;
+    staggered.telemetry = Some(WatchTelemetry {
+        gpu_nodes: gpu_nodes(),
+        interval_seconds: Some(5),
+        expected_nodes: 2,
+        ..WatchTelemetry::default()
+    });
+    let mut hist = Vec::new();
+    for step in 0..10u64 {
+        let base = 10_000 + step * 5;
+        hist.push(TelemetryTickSample {
+            at: Some(base),
+            gpu_util_pct: Some(75.0),
+            nodes_reporting: 2,
+            nodes_expected: 2,
+            ..TelemetryTickSample::default()
+        });
+        hist.push(TelemetryTickSample {
+            at: Some(base + 1),
+            cpu_util_pct: Some(40.0),
+            nodes_reporting: 2,
+            nodes_expected: 2,
+            ..TelemetryTickSample::default()
+        });
+    }
+    staggered.telemetry_history = hist;
+    let lines = canonical_frame_lines(&render_watch_frame(&staggered, 120, 30));
+    let track = waveform_of(&lines[anchor_line(&lines, "NODES  ")]);
+    assert!(
+        !track.contains('\u{2571}'),
+        "staggered CPU-only tick 1s from GPU tick must not hatch NODES: {track}"
+    );
+
+    // 3. Finished-run NODES track derives directly from `coverage_windows`.
+    let mut finished_model = sample_watch_model();
+    finished_model.snapshot = completed(finished_model.snapshot);
+    let t0 = 20_000u64;
+    let run = FinishedRun {
+        headline: RunTelemetryHeadline {
+            telemetry_uptime_pct: Some(75.0),
+            largest_gap_s: 30.0,
+            unobserved_seconds: Some(30.0),
+            interval_seconds: 5,
+            sample_count: 18,
+            observed_nodes: 2,
+            expected_nodes: 2,
+            allocation_evidence: Some(AllocationEvidence::LowerBound),
+        },
+        findings: Vec::new(),
+        pattern_interval_seconds: 5,
+        gpu_util: Some(UtilizationSummary {
+            mean: Some(80.0),
+            p95: Some(90.0),
+            max: Some(95.0),
+            min: Some(60.0),
+            sample_count: 18,
+        }),
+        cpu_util: None,
+        energy_wh: Some(50.0),
+        energy_evidence: AllocationEvidence::LowerBound,
+        idle_gpu_seconds: None,
+        idle_evidence: AllocationEvidence::LowerBound,
+        partial_stretches: Vec::new(),
+        coverage_windows: vec![
+            CoverageWindow {
+                start_unix: t0,
+                end_unix: t0 + 30,
+                start_rel_s: 0.0,
+                end_rel_s: 30.0,
+                observed_fraction: 1.0,
+                collector: "gpu".into(),
+                scope: "allocation".into(),
+                degraded: false,
+                reason: None,
+            },
+            // Gap from t0+30..t0+60 (no window).
+            CoverageWindow {
+                start_unix: t0 + 60,
+                end_unix: t0 + 90,
+                start_rel_s: 60.0,
+                end_rel_s: 90.0,
+                observed_fraction: 0.5,
+                collector: "gpu".into(),
+                scope: "allocation".into(),
+                degraded: true,
+                reason: None,
+            },
+            CoverageWindow {
+                start_unix: t0 + 90,
+                end_unix: t0 + 120,
+                start_rel_s: 90.0,
+                end_rel_s: 120.0,
+                observed_fraction: 1.0,
+                collector: "gpu".into(),
+                scope: "allocation".into(),
+                degraded: false,
+                reason: None,
+            },
+        ],
+        wall_seconds: Some(120),
+        t0_unix: t0,
+        t_end_unix: t0 + 120,
+        ticks: vec![
+            TelemetryTickSample {
+                at: Some(t0),
+                gpu_util_pct: Some(80.0),
+                ..TelemetryTickSample::default()
+            },
+            TelemetryTickSample {
+                at: Some(t0 + 120),
+                gpu_util_pct: Some(80.0),
+                ..TelemetryTickSample::default()
+            },
+        ],
+    };
+    finished_model.telemetry_history = run.ticks.clone();
+    finished_model.finished = Some(run);
+    let lines = canonical_frame_lines(&render_watch_frame(&finished_model, 120, 30));
+    let track = waveform_of(&lines[anchor_line(&lines, "NODES  ")]);
+    assert!(track.contains('\u{2588}'), "full coverage missing: {track}");
+    assert!(track.contains('\u{2571}'), "gap window missing: {track}");
+    assert!(
+        track.contains('\u{2592}'),
+        "partial window missing: {track}"
+    );
+}
+
+#[test]
+fn sanitize_plain_text_log_and_renderer_strip_all_unsafe_escapes_controls_and_bidi() {
+    let bidi_all = "\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}\u{200E}\u{200F}\u{061C}";
+    let hostile = format!(
+        "\x1b[31mred\x1b[0m\x1b[2J\x1b]52;c;ZXZpbA==\x07\x1b]0;title\x1b\\\x1bPdcs\x1b\\\x1b_apc\x1b\\\x1b7a\rb\nc\td\x00\u{85}{bidi_all}ok"
+    );
+    assert_eq!(sanitize_plain_text(&hostile), "reda b c dok");
+
+    // Log lines keep SGR color codes but strip all 12 Bidi_Control chars.
+    let log = format!("\x1b[32mhi{bidi_all}there\x1b[0m");
+    assert_eq!(sanitize_log_line(&log), "\x1b[32mhithere\x1b[0m");
+
+    // Defense-in-depth in truncate_cell: ONLY SGR passes through; OSC, 2-byte,
+    // non-SGR CSI, bare ESC, CR/LF, and Bidi are dropped/scrubbed.
+    let cell = truncate_cell(
+        "\x1b[31mA\x1b]52;c;evil\x07\x1b[2J\x1b7\r\n\u{202E}C\x1b[0m\x1b",
+        10,
+    );
+    assert_eq!(cell, "\x1b[31mA C\x1b[0m");
+    assert!(!cell.contains("\x1b]"));
+    assert!(!cell.contains('\u{202E}'));
+
+    // FrameRenderer scrubs hostile rows before storing or writing them.
+    let mut renderer = FrameRenderer::new();
+    renderer
+        .render(
+            "safe\x1b[32mgreen\x1b[0m\x1b]52;c;bad\x07\r\u{202E}tail\nrow2\x1b",
+            (40, 2),
+        )
+        .expect("render");
+    assert_eq!(
+        renderer.previous_lines,
+        vec!["safe\x1b[32mgreen\x1b[0m tail", "row2"]
+    );
+
+    // Untrusted external metadata injected into a WatchModel cannot break row count
+    // or inject OSC/Bidi/control sequences into the rendered frame.
+    let mut model = sample_watch_model();
+    model.snapshot.record.job_id = "123\x1b]52;c;evil\x07\n456\u{202E}".into();
+    model.snapshot.scheduler.state = "RUNNING\x1b[2J\rFAKE".into();
+    model.snapshot.services[0].service_name = "api\x1b[31m\nspoof\u{2066}".into();
+    model.snapshot.services[0].nodelist = Some("node01\x1b]0;pwn\x07".into());
+    model.notice = Some("note\x1b_apc\x1b\\\r\nline".into());
+    let frame = render_watch_frame(&model, 120, 24);
+    assert_frame_fits(&frame, 120, 24);
+    assert_eq!(frame.split('\n').count(), 24);
+    assert!(!frame.contains("\x1b]"));
+    assert!(!frame.contains('\r'));
+    assert!(!frame.contains('\u{202E}'));
+    assert!(!frame.contains('\u{2066}'));
+}
+
+#[test]
+fn post_entry_watch_errors_pager_signal_guard_and_worker_disconnect_work_cleanly() {
+    let pre_entry = anyhow::anyhow!("failed to reach scheduler before entering TUI");
+    assert!(!is_post_entry_watch_error(&pre_entry));
+
+    let sig_err = anyhow::Error::new(WatchTerminatedBySignal { signum: 15 });
+    assert!(is_post_entry_watch_error(&sig_err));
+    assert!(is_post_entry_watch_error(&sig_err.context("outer context")));
+    assert_eq!(
+        WatchTerminatedBySignal { signum: 15 }.to_string(),
+        "watch UI terminated by signal 15"
+    );
+
+    let post_entry =
+        finish_post_entry_result::<()>(Err(anyhow::anyhow!("stdout broken"))).unwrap_err();
+    assert!(is_post_entry_watch_error(&post_entry));
+    assert_eq!(post_entry.to_string(), "stdout broken");
+
+    // When a terminal exit signal arrived during pager execution, skip re-entering
+    // raw mode and alternate screen and return `WatchTerminatedBySignal`.
+    let calls: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
+    let err = hand_terminal_to_pager_with_signal_check(
+        || {
+            calls.borrow_mut().push("leave");
+            Ok(())
+        },
+        || {
+            calls.borrow_mut().push("pager");
+            PagerOutcome::Closed
+        },
+        || Some(15),
+        || {
+            calls.borrow_mut().push("raw");
+            Ok(())
+        },
+        || {
+            calls.borrow_mut().push("screen");
+            Ok(())
+        },
+    )
+    .expect_err("pending signal skips re-entry");
+    assert_eq!(calls.take(), ["leave", "pager"]);
+    assert_eq!(
+        err.downcast_ref::<WatchTerminatedBySignal>(),
+        Some(&WatchTerminatedBySignal { signum: 15 })
+    );
+
+    // Worker disconnect detection distinguishes live idle channel from panicked/dropped worker.
+    let (tx, rx) = mpsc::channel::<WatchWorkerMsg>();
+    let (_, disconnected) = drain_worker_channel(&rx);
+    assert!(!disconnected);
+    drop(tx);
+    let (_, disconnected) = drain_worker_channel(&rx);
+    assert!(disconnected);
+}
+
+#[test]
+fn per_node_gap_survives_compaction_and_live_uptime_detects_stalls_and_floors_100() {
+    // 1. SamplerTail tracks per-node gaps across a partial-node outage in O(nodes).
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let record = write_local_watch_job(tmp.path(), "RUNNING", None);
+    let metrics = runtime_job_root_for_record(&record)
+        .join("attempts")
+        .join("0")
+        .join("metrics");
+    fs::create_dir_all(&metrics).expect("metrics");
+    let start = parse_rfc3339_utc_unix("2026-12-10T10:00:00Z").expect("start");
+    let mut gpu = String::new();
+    let mut cov = String::new();
+    for tick in 0..10u64 {
+        let sec = tick * 5;
+        let at = format!("2026-12-10T10:{:02}:{:02}Z", sec / 60, sec % 60);
+        gpu.push_str(&format!(
+            "{{\"sampled_at\":\"{at}\",\"node\":\"n1\",\"index\":\"0\",\"utilization_gpu\":\"80\"}}\n"
+        ));
+        // n2 drops out for ticks 2..=6 (25s silent) and returns at tick 7.
+        let n2_up = !(2..=6).contains(&tick);
+        if n2_up {
+            gpu.push_str(&format!(
+                "{{\"sampled_at\":\"{at}\",\"node\":\"n2\",\"index\":\"0\",\"utilization_gpu\":\"80\"}}\n"
+            ));
+        }
+        cov.push_str(&format!(
+            "{{\"ts\":{},\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":2,\"observed_nodes\":{}}}\n",
+            start + sec,
+            if n2_up { 2 } else { 1 }
+        ));
+    }
+    fs::write(metrics.join("gpu.jsonl"), gpu).expect("gpu.jsonl");
+    fs::write(metrics.join("coverage.jsonl"), cov).expect("coverage.jsonl");
+    let mut tail = SamplerTail::new(record);
+    let ticks = tail.poll(true);
+    let max_node_gap = tail.max_per_node_gap_seconds(true, Some(start + 45));
+    assert_eq!(max_node_gap, 25);
+
+    let uptime =
+        live_uptime_for(&ticks, 5, Some(start), Some(start + 45), max_node_gap).expect("uptime");
+    assert_eq!(uptime.largest_gap_seconds, 25);
+    assert!(uptime.percent < 100.0);
+
+    // 2. Active sampler stall & startup delay (> 2 * interval) are never "100% · no gaps".
+    let steady = vec![
+        TelemetryTickSample {
+            at: Some(1_030), // 30s startup delay after origin=1_000
+            gpu_util_pct: Some(50.0),
+            nodes_reporting: 1,
+            nodes_expected: 1,
+            ..TelemetryTickSample::default()
+        },
+        TelemetryTickSample {
+            at: Some(1_035),
+            gpu_util_pct: Some(50.0),
+            nodes_reporting: 1,
+            nodes_expected: 1,
+            ..TelemetryTickSample::default()
+        },
+    ];
+    let stalled = live_uptime_for(&steady, 5, Some(1_000), Some(1_080), 0).expect("stalled");
+    assert!(stalled.percent < 100.0, "{stalled:?}");
+    assert!(stalled.missing_seconds >= 70, "{stalled:?}");
+    assert!(stalled.largest_gap_seconds >= 40, "{stalled:?}");
+
+    // 3. Floor helper never displays 100% when any unobserved time exists.
+    assert_eq!(floor_uptime_percent(99.99, 1.0), 99);
+    assert_eq!(floor_uptime_percent(100.0, 5.0), 99);
+    assert_eq!(floor_uptime_percent(100.0, 0.0), 100);
+}
+
+#[test]
+fn valid_reading_gpu_util_denominator_and_current_vs_historical_evidence_gating() {
+    // 1. Valid-reading denominator: node1 has 4 GPUs (only 1 valid = 40%), node2
+    //    has 1 GPU (valid = 100%) -> valid-reading mean is 70.0% (not 52.0%).
+    let dev = |node: &str, idx: &str, util: Option<&str>| hpc_compose::job::GpuDeviceSample {
+        node: Some(node.into()),
+        rank: None,
+        local_rank: None,
+        service: None,
+        collector: Some("nvidia-smi".into()),
+        vendor: Some("nvidia".into()),
+        device_kind: Some("physical".into()),
+        parent_uuid: None,
+        mig_gi_id: None,
+        mig_ci_id: None,
+        mig_profile: None,
+        index: Some(idx.into()),
+        uuid: Some(format!("GPU-{node}-{idx}")),
+        name: Some("H100".into()),
+        utilization_gpu: util.map(str::to_string),
+        utilization_memory: None,
+        memory_used_mib: None,
+        memory_total_mib: None,
+        temperature_c: None,
+        power_draw_w: None,
+        power_limit_w: None,
+    };
+    let fleet_util = fleet_gpu_util_from_devices(&[
+        dev("n1", "0", Some("40")),
+        dev("n1", "1", Some("N/A")),
+        dev("n1", "2", None),
+        dev("n1", "3", Some("N/A")),
+        dev("n2", "0", Some("100")),
+    ]);
+    assert_eq!(fleet_util, Some(70.0));
+
+    // 2. Recovered historical gap must NOT put `≥` on live VRAM or live POWER;
+    //    current partial coverage MUST put `≥` on BOTH live VRAM and live POWER.
+    let mut recovered = sample_watch_model();
+    recovered.telemetry = Some(WatchTelemetry {
+        gpu_nodes: gpu_nodes(),
+        expected_nodes: 2,
+        collector_coverages: vec![CollectorCoverageSummary {
+            collector: "gpu".into(),
+            coverage: CollectorCoverage {
+                scope: CollectorCoverageScope::Allocation,
+                expected_nodes: 2,
+                observed_nodes: 2,
+                degraded: true,
+                currently_degraded: Some(false),
+                degraded_ticks: Some(3),
+                reason: None,
+            },
+        }],
+        ..WatchTelemetry::default()
+    });
+    let lines = canonical_frame_lines(&render_watch_frame(&recovered, 140, 30));
+    assert!(
+        !lines[1].contains('\u{2265}'),
+        "recovered gap: {}",
+        lines[1]
+    );
+
+    let mut active_partial = recovered.clone();
+    active_partial
+        .telemetry
+        .as_mut()
+        .expect("tel")
+        .expected_nodes = 3;
+    active_partial
+        .telemetry
+        .as_mut()
+        .expect("tel")
+        .collector_coverages[0]
+        .coverage
+        .expected_nodes = 3;
+    active_partial
+        .telemetry
+        .as_mut()
+        .expect("tel")
+        .collector_coverages[0]
+        .coverage
+        .currently_degraded = Some(true);
+    let lines = canonical_frame_lines(&render_watch_frame(&active_partial, 140, 30));
+    assert!(lines[1].contains("\u{2265}4/117 GiB"), "{}", lines[1]);
+    assert!(lines[1].contains("\u{2265}400/1500W"), "{}", lines[1]);
+
+    // 3. `collector_status_lines` uses `is_incomplete_now()` (BatchNode on 2-node job
+    //    is incomplete now even if `currently_degraded` is Some(false)).
+    let batch_only = CollectorCoverageSummary {
+        collector: "gpu".into(),
+        coverage: CollectorCoverage {
+            scope: CollectorCoverageScope::BatchNode,
+            expected_nodes: 2,
+            observed_nodes: 1,
+            degraded: false,
+            currently_degraded: Some(false),
+            degraded_ticks: None,
+            reason: None,
+        },
+    };
+    let g = Glyphs::for_style(&plain_style());
+    let status = collector_status_lines(&batch_only, true, &g, &plain_style(), 80).join("\n");
+    assert!(status.contains("incomplete now"), "{status}");
+
+    // 4. Fallback `terminal_summary` renders `—` for PartialNodeScope and hides
+    //    ENERGY/IDLE on CPU-only jobs.
+    let mut partial_scope = sample_watch_model();
+    partial_scope.telemetry = Some(WatchTelemetry {
+        gpu_nodes: gpu_nodes(),
+        expected_nodes: 2,
+        terminal_summary: Some(WatchTerminalSummary {
+            gpu_energy_wh: Some(42.0),
+            gpu_idle_seconds: Some(30),
+            energy_evidence: Some(AllocationEvidence::PartialNodeScope),
+            idle_evidence: Some(AllocationEvidence::PartialNodeScope),
+            ..WatchTerminalSummary::default()
+        }),
+        ..WatchTelemetry::default()
+    });
+    let lines = canonical_frame_lines(&render_watch_frame(&partial_scope, 160, 30));
+    assert!(lines[1].contains("ENERGY —"), "{}", lines[1]);
+    assert!(lines[1].contains("IDLE —"), "{}", lines[1]);
+
+    let mut cpu_only = sample_watch_model();
+    cpu_only.gpu_requested = Some(false);
+    cpu_only.telemetry = Some(WatchTelemetry {
+        cpu_util_pct: Some(50.0),
+        terminal_summary: Some(WatchTerminalSummary {
+            gpu_energy_wh: Some(10.0),
+            gpu_idle_seconds: Some(20),
+            ..WatchTerminalSummary::default()
+        }),
+        ..WatchTelemetry::default()
+    });
+    let lines = canonical_frame_lines(&render_watch_frame(&cpu_only, 160, 30));
+    assert!(!lines[1].contains("ENERGY"), "{}", lines[1]);
+    assert!(!lines[1].contains("IDLE"), "{}", lines[1]);
+}
+
+#[test]
+fn gpu_node_lines_filters_selected_service_reads_node_coverage_and_unifies_truncation() {
+    let mut model = sample_watch_model();
+    model.snapshot.services[0].nodelist = Some("node01".into());
+    model.telemetry = Some(WatchTelemetry {
+        gpu_nodes: gpu_nodes(),
+        expected_nodes: 0, // intentionally 0: node_coverage() must supply expected=3
+        collector_coverages: vec![CollectorCoverageSummary {
+            collector: "gpu".into(),
+            coverage: CollectorCoverage {
+                scope: CollectorCoverageScope::Allocation,
+                expected_nodes: 3,
+                observed_nodes: 2,
+                degraded: true,
+                currently_degraded: Some(true),
+                degraded_ticks: None,
+                reason: None,
+            },
+        }],
+        ..WatchTelemetry::default()
+    });
+    let g = Glyphs::for_style(&plain_style());
+    let fm = WatchFrameModel::from(&model);
+
+    // Selected service on `node01` scopes to `node01` only, titled "GPU per node".
+    let scoped = gpu_node_lines(&fm, Some(&model.snapshot.services[0]), &g, 60, 12, true);
+    assert_eq!(scoped[0], "GPU per node");
+    assert_eq!(scoped.len(), 2, "{scoped:#?}");
+    assert!(scoped[1].starts_with("node01 "));
+
+    // Selected service with no nodelist falls back to blank separator + "Allocation GPUs"
+    // and reads expected=3 from `node_coverage()` (surfacing +1 silent node).
+    let alloc = gpu_node_lines(&fm, Some(&model.snapshot.services[1]), &g, 60, 12, true);
+    assert_eq!(alloc[0], "");
+    assert_eq!(alloc[1], "Allocation GPUs");
+    assert!(
+        alloc[2].contains("+1 node") && alloc[2].contains("no samples"),
+        "{alloc:#?}"
+    );
+
+    // Unified truncation under tight height budget (`max_lines = 5`):
+    // 2 silent + 5 reporting = 7 total nodes; blank + title = 2 overhead,
+    // leaving 3 rows -> 2 visible + `(+5 more nodes)`.
+    let mut big = sample_watch_model();
+    big.snapshot.services[0].nodelist = Some("node[01-07]".into());
+    big.snapshot.services[1].nodelist = None;
+    let five_nodes = (1..=5)
+        .map(|i| GpuNodeSummary {
+            node: Some(format!("node0{i}")),
+            gpu_count: 4,
+            avg_utilization_gpu: Some(50.0),
+            memory_used_mib: Some(1024),
+            memory_total_mib: Some(40960),
+            power_draw_w: Some(200.0),
+            power_limit_w: Some(400.0),
+        })
+        .collect();
+    big.telemetry = Some(WatchTelemetry {
+        gpu_nodes: five_nodes,
+        expected_nodes: 7,
+        ..WatchTelemetry::default()
+    });
+    let big_fm = WatchFrameModel::from(&big);
+    let truncated = gpu_node_lines(&big_fm, Some(&big.snapshot.services[1]), &g, 60, 5, true);
+    assert_eq!(truncated.len(), 5, "{truncated:#?}");
+    assert_eq!(truncated[0], "");
+    assert_eq!(truncated[1], "Allocation GPUs");
+    assert_eq!(truncated[4], "  (+5 more nodes)");
+}
+
+#[test]
+fn archive_job_ids_does_not_truncate_and_discover_jobs_handles_relative_and_siblings() {
+    // 1. >48 jobs in `.hpc-compose/jobs` are all returned without pre-sort truncation.
+    let many = tempfile::tempdir().expect("many");
+    let jobs_dir = many.path().join(".hpc-compose").join("jobs");
+    fs::create_dir_all(&jobs_dir).expect("jobs dir");
+    for idx in 1..=60u32 {
+        fs::write(jobs_dir.join(format!("job-{idx:03}.json")), "{}").expect("record");
+    }
+    let ids = archive_job_ids(many.path());
+    assert_eq!(ids.len(), 60);
+    assert!(ids.contains(&"job-060".to_string()));
+
+    // 2. Scoped workspace with sibling compose directories (no `.git`) discovers
+    //    1-level siblings even when `compose_file` is relative, without recursing
+    //    into nested checkpoint subdirectories.
+    let tmp = tempfile::tempdir().expect("workspace");
+    let workspace = tmp.path().join("experiments");
+    let exp_a = workspace.join("exp-a");
+    let exp_b = workspace.join("exp-b");
+    let nested = exp_a.join("checkpoints").join("deep");
+    fs::create_dir_all(&exp_a).expect("exp_a");
+    fs::create_dir_all(&exp_b).expect("exp_b");
+    fs::create_dir_all(&nested).expect("nested");
+
+    let mut rec_a = write_local_watch_job_as(&exp_a, "job-a", "COMPLETED", None);
+    let _rec_b = write_local_watch_job_as(&exp_b, "job-b", "COMPLETED", None);
+    let _rec_nested = write_local_watch_job_as(&nested, "job-nested", "COMPLETED", None);
+
+    // Relative compose_file (`PathBuf::from("compose.yaml")`) must anchor on submit_dir.
+    rec_a.compose_file = PathBuf::from("compose.yaml");
+    rec_a.submit_dir = exp_a.clone();
+    let discovered = discover_jobs(&rec_a, None);
+    let found_ids: Vec<&str> = discovered
+        .iter()
+        .map(|j| j.record.job_id.as_str())
+        .collect();
+    assert!(found_ids.contains(&"job-a"), "{found_ids:?}");
+    assert!(found_ids.contains(&"job-b"), "{found_ids:?}");
+    assert!(
+        !found_ids.contains(&"job-nested"),
+        "must not recursively walk subdirectories: {found_ids:?}"
+    );
+}
+
+#[test]
+fn watch_dag_navigation_overlay_exclusivity_confirm_recheck_log_partials_and_finished_cpu_nodes() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let snapshot = local_snapshot(tmp.path());
+
+    // 1. In DAG view with Logs pane focused, j/k/g/G still navigate services.
+    let run = WatchHarness::new(snapshot.clone()).run([
+        normal(WatchKey::FocusNext),
+        normal(WatchKey::ToggleDag),
+        normal(WatchKey::Down),
+    ]);
+    assert!(run.result.state.show_dag);
+    assert_eq!(run.result.state.selected_service.as_deref(), Some("worker"));
+
+    // 2. Mutually exclusive overlays (`D`, `F`, `v`, `Enter`) clear each other,
+    //    while `?` stays stackable over `show_detail`.
+    let run = WatchHarness::new(snapshot.clone())
+        .run([normal(WatchKey::ToggleDag), normal(WatchKey::ToggleFiles)]);
+    assert!(!run.result.state.show_dag);
+    assert!(run.result.state.show_files);
+    let run = WatchHarness::new(snapshot.clone()).run([
+        normal(WatchKey::ToggleFiles),
+        normal(WatchKey::ToggleEvidence),
+    ]);
+    assert!(!run.result.state.show_files);
+    assert!(run.result.state.show_evidence);
+    let run = WatchHarness::new(snapshot.clone()).run([
+        normal(WatchKey::ToggleEvidence),
+        normal(WatchKey::ShowDetail),
+        normal(WatchKey::Help),
+    ]);
+    assert!(!run.result.state.show_evidence);
+    assert!(run.result.state.show_detail);
+    assert!(run.result.state.show_help);
+
+    // 3. Restart confirmation rechecks terminal state before writing a request.
+    let mut session = session_for(&snapshot.record, snapshot.clone());
+    session.pending_confirm_service = Some("api".into());
+    session.input_mode = InputMode::Confirm(ConfirmAction::RestartService);
+    session.snapshot.scheduler.terminal = true;
+    session.handle_confirm_key(ConfirmAction::RestartService, ConfirmKey::Yes);
+    assert_eq!(
+        session.notice.as_deref(),
+        Some("restart: job already terminal")
+    );
+
+    // 4. `footer_status` in `InputMode::LogSearch` counts matches in `log_partials`.
+    let mut model = sample_watch_model();
+    model.input_mode = InputMode::LogSearch;
+    model.log_query = Some("hit".into());
+    model.search_buffer = "hit".into();
+    model.log_lines = vec!["one hit".into()];
+    model.log_partials = vec!["partial hit".into()];
+    let g = Glyphs::for_style(&plain_style());
+    let status = footer_status(&WatchFrameModel::from(&model), &g).expect("status");
+    assert!(status.contains("2 matching lines"), "{status}");
+
+    // 5. `help_entries` gates `q exit`, `R`, and `r`/`c` on archive/hold/terminal.
+    let mut archive = sample_watch_model();
+    archive.archive_mode = true;
+    let entries = help_entries(&WatchFrameModel::from(&archive));
+    assert!(entries.iter().any(|&(k, a)| k == "q" && a == "exit"));
+    assert!(!entries.iter().any(|&(k, _)| k == "R"));
+    assert!(!entries.iter().any(|&(k, _)| k == "r" || k == "c"));
+
+    let mut held = sample_watch_model();
+    held.hold_state = Some(WatchHoldState { failed: false });
+    let held_entries = help_entries(&WatchFrameModel::from(&held));
+    assert!(held_entries.iter().any(|&(k, a)| k == "q" && a == "exit"));
+    assert!(held_entries.iter().any(|&(k, _)| k == "R"));
+    assert!(!held_entries.iter().any(|&(k, _)| k == "r" || k == "c"));
+
+    // 6. `render_service_detail` respects `queued` and uses `format_duration_human`.
+    let mut svc = sample_snapshot().services[0].clone();
+    svc.status = None;
+    svc.healthy = None;
+    svc.completed_successfully = None;
+    svc.duration_seconds = Some(3_900);
+    let detail = render_service_detail(&svc, &[], true, &plain_style(), 80, 40).join("\n");
+    assert!(detail.contains("[ api ]  QUEUED"), "{detail}");
+    assert!(detail.contains("duration    1h 05m"), "{detail}");
+
+    // 7. `finished_run_from_loaded` preserves `cpu_nodes` from `cpu.jsonl`.
+    let cpu_tmp = tempfile::tempdir().expect("cpu_tmp");
+    let cpu_record = write_local_watch_job(cpu_tmp.path(), "COMPLETED", None);
+    let cpu_metrics = metrics_dir_for_record(&cpu_record);
+    fs::create_dir_all(&cpu_metrics).expect("cpu metrics");
+    let cpu_meta = serde_json::json!({
+        "interval_seconds": 5,
+        "collectors": [{
+            "name": "cpu", "enabled": true, "available": true,
+            "coverage": {
+                "scope": "allocation", "expected_nodes": 2, "observed_nodes": 2,
+                "degraded": false
+            }
+        }]
+    });
+    fs::write(cpu_metrics.join("meta.json"), cpu_meta.to_string()).expect("meta.json");
+    fs::write(
+        cpu_metrics.join("cpu.jsonl"),
+        concat!(
+            "{\"sampled_at\":\"2026-12-10T10:00:00Z\",\"node\":\"n1\",\"cpu_util_pct\":25.0}\n",
+            "{\"sampled_at\":\"2026-12-10T10:00:00Z\",\"node\":\"n2\",\"cpu_util_pct\":75.0}\n",
+            "{\"sampled_at\":\"2026-12-10T10:00:05Z\",\"node\":\"n1\",\"cpu_util_pct\":35.0}\n",
+            "{\"sampled_at\":\"2026-12-10T10:00:05Z\",\"node\":\"n2\",\"cpu_util_pct\":65.0}\n",
+        ),
+    )
+    .expect("cpu.jsonl");
+    let run = load_finished_run(&cpu_record, None).expect("finished run");
+    assert!(!run.ticks.is_empty());
+    assert_eq!(
+        run.ticks[0].cpu_nodes,
+        vec![("n1".to_string(), 25.0), ("n2".to_string(), 75.0)]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn log_and_sampler_readers_skip_fifos_without_blocking() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = tempfile::tempdir().expect("fifo_tmp");
+    let fifo = tmp.path().join("pipe.log");
+    let c_path = CString::new(fifo.as_os_str().as_bytes()).expect("cstring");
+    let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+    assert_eq!(rc, 0, "mkfifo failed");
+
+    let mut log_tail = LogTail::new(fifo.clone());
+    let read = log_tail.poll().expect("LogTail::poll must skip FIFO");
+    assert!(read.lines.is_empty() && read.partial.is_none());
+
+    let (seeded, _) = seed_log_tail(&fifo, 50).expect("seed_log_tail must skip FIFO");
+    assert!(seeded.is_empty());
+
+    let mut cursor = SamplerFileCursor::default();
+    match read_sampler_lines(&fifo, &mut cursor) {
+        SamplerFileRead::Lines(lines) => {
+            assert!(lines.is_empty());
+            assert!(cursor.at_end);
+        }
+        SamplerFileRead::Restart => panic!("FIFO should be skipped, not restarted"),
+    }
 }

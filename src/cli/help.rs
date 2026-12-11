@@ -32,6 +32,7 @@ pub(super) const WORKFLOW_GROUPS: &[(&str, &str, &[&str])] = &[
             "debug",
             "watch",
             "status",
+            "events",
             "logs",
             "ps",
             "stats",
@@ -48,6 +49,7 @@ pub(super) const WORKFLOW_GROUPS: &[(&str, &str, &[&str])] = &[
             "cache",
             "workspace",
             "jobs",
+            "remote",
             "clean",
             "restart",
             "down",
@@ -394,10 +396,14 @@ Examples:
   hpc-compose watch -f compose.yaml --job-id 12345 --lines 200
   hpc-compose watch -f compose.yaml --watch-mode line
   hpc-compose watch -f compose.yaml --hold-on-exit always
+  hpc-compose watch -f compose.yaml --readonly --glyphs ascii
+  hpc-compose watch --archive-root ./bundle --job-id 12345
   hpc-compose watch --remote -f compose.yaml
+  hpc-compose watch --remote -f compose.yaml --watch-mode tui
 
-With --remote, watch runs on the login node in line mode (the alternate-screen
-TUI cannot be relayed over SSH), so --watch-mode tui is rejected.";
+With --remote, watch defaults to line mode over SSH; pass --watch-mode tui on
+an interactive terminal to open the alternate-screen TUI over an SSH PTY
+(preserving laptop-local command hints and glyph/color preferences).";
 
 pub(super) const DEBUG_HELP: &str = "\
 Examples:
@@ -559,7 +565,23 @@ Examples:
   hpc-compose jobs
   hpc-compose jobs list --disk-usage
   hpc-compose jobs list --lineage
-  hpc-compose jobs list --format json";
+  hpc-compose jobs list --format json
+  hpc-compose jobs list --with-status --format json
+  hpc-compose jobs list --all-profiles --with-status --mux-only --format json";
+
+pub(super) const EVENTS_HELP: &str = "\
+Examples:
+  hpc-compose events
+  hpc-compose events --job-id 123456 --since 4 --format json
+  hpc-compose events --service server --limit 20
+  hpc-compose events --archive-root ./bundle --format json";
+
+pub(super) const REMOTE_HELP: &str = "\
+Examples:
+  hpc-compose remote status
+  hpc-compose remote status --all-profiles --format json
+  hpc-compose remote login --remote=user@login.cluster.example
+  hpc-compose remote logout";
 
 pub(super) const JOBS_EXPORT_HELP: &str = "\
 Examples:
@@ -691,7 +713,7 @@ mod tests {
     /// bump the budget intentionally in the same change that adds a command.
     #[test]
     fn top_level_command_count_stays_within_budget() {
-        const MAX_TOP_LEVEL_COMMANDS: usize = 37;
+        const MAX_TOP_LEVEL_COMMANDS: usize = 39;
         let count = real_top_level_commands().len();
         assert!(
             count <= MAX_TOP_LEVEL_COMMANDS,

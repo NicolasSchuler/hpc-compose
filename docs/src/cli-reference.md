@@ -11,7 +11,7 @@ Jump to the section that documents each command group:
 | `context`, `completions` | [Authoring and Setup](#authoring-and-setup) |
 | `--profile`, `--settings-file`, `context`, `validate --strict-env`, `lint`, `schema` | [Settings-aware commands](#settings-aware-commands) |
 | `plan`, `validate`, `lint`, `config`, `schema`, `inspect`, `preflight`, `doctor`, `prepare`, `render`, `explain`, `up`, `test`, `dev`, `alloc`, `run`, `shell`, `notebook` | [Plan and Run](#plan-and-run) |
-| `lint` finding codes (`HPC001`–`HPC014`, `HPC900`) | [Lint Rules](lint-rules.md) |
+| `lint` finding codes (`HPC001`–`HPC016`, `HPC900`) | [Lint Rules](lint-rules.md) |
 | `debug`, `status`, `ps`, `watch`, `logs`, `stats`, `diff`, `artifacts`, `reach`, `pull`, `restart`, `cancel`, `down`, `jobs`, `clean` | [Tracked Runtime](#tracked-runtime) |
 | `cache list`, `cache inspect`, `cache prune` | [Cache Maintenance](#cache-maintenance) |
 | `workspace status`, `workspace allocate`, `workspace extend`, `workspace release` | [Workspace Lifecycle](#workspace-lifecycle) |
@@ -185,7 +185,7 @@ hpc-compose notebook --kind jupyter --format json
 
 ### Lint rules
 
-`hpc-compose lint` emits stable `HPC` finding codes after validation and planning succeed. Warning-level findings fail the command by default; pass `--allow-warnings` to downgrade them to advisory so a warning-only run still succeeds. [Lint Rules](lint-rules.md) lists every rule (`HPC001`–`HPC014` and `HPC900`) with its trigger, recommendation, and the commands that report it.
+`hpc-compose lint` emits stable `HPC` finding codes after validation and planning succeed. Warning-level findings fail the command by default; pass `--allow-warnings` to downgrade them to advisory so a warning-only run still succeeds. [Lint Rules](lint-rules.md) lists every rule (`HPC001`–`HPC016` and `HPC900`) with its trigger, recommendation, and the commands that report it.
 
 #### What static resource checks establish
 
@@ -256,6 +256,8 @@ It does not treat every `SBATCH_*` variable as a resource override or read
 values do not produce a warning. Host-independent lint and editor diagnostics
 do not inspect this submission environment.
 
+`HPC015` warns when multi-node metrics fan-out approaches Slurm's `MaxStepCount` (`40,000`). `HPC016` warns when a `type: log` phase trigger targets a non-Python service that may block-buffer stdout under `srun`; use `stdbuf -oL`, flushing, or `type: marker` (`$HPC_COMPOSE_PHASE_FILE`), and dry-run with `hpc-compose doctor phases --log-file`.
+
 See the [static checks example](examples.md#static-checks-example) for a small
 spec with explicit CPU requests and a completion dependency.
 
@@ -310,8 +312,8 @@ Commands that interact with Slurm or container runtimes accept `--<tool>-bin <PA
 | --- | --- | --- |
 | `--sbatch-bin` | `sbatch` | `up`, `test`, `run`, `notebook`, `preflight`, `debug`, `doctor` |
 | `--srun-bin` | `srun` | `up`, `alloc`, `test`, `run`, `notebook`, `shell`, `preflight`, `debug`, `doctor` |
-| `--squeue-bin` | `squeue` | `up`, `test`, `run`, `notebook`, `shell`, `watch`, `status`, `stats`, `ps`, `diff`, `reach`, `debug`, `restart` |
-| `--sacct-bin` | `sacct` | `up`, `test`, `run`, `notebook`, `shell`, `watch`, `status`, `stats`, `ps`, `diff`, `reach`, `debug`, `restart` |
+| `--squeue-bin` | `squeue` | `up`, `test`, `run`, `notebook`, `shell`, `watch`, `status`, `stats`, `ps`, `diff`, `reach`, `debug`, `restart`, `jobs list` |
+| `--sacct-bin` | `sacct` | `up`, `test`, `run`, `notebook`, `shell`, `watch`, `status`, `stats`, `ps`, `diff`, `reach`, `debug`, `restart`, `jobs list` |
 | `--salloc-bin` | `salloc` | `alloc` |
 | `--scontrol-bin` | `scontrol` | `alloc`, `test`, `preflight`, `debug`, `doctor` |
 | `--scancel-bin` | `scancel` | `test`, `cancel`, `down`, `preflight` |
@@ -511,22 +513,22 @@ Human output is stream-bound: command results go to stdout, while progress, warn
 | `watch` | Reconnect to the live watch UI | Falls back to line-oriented output on non-interactive terminals. The final summary names the failed service, likely cause, and fix. |
 | `reach` | Print the SSH tunnel to reach a tracked service from a laptop | Resolves the compute node from tracked status and the port from the service's TCP/HTTP readiness, then prints an `ssh -L` command (with `ControlMaster` multiplexing so an OTP login node prompts once) or runs it in the foreground with `--open`, printing the local URL to open first. Add `--remote[=<HOST>]` to resolve the compute node on the login node and build or open the tunnel directly on your laptop (preserving `HPC_COMPOSE_REMOTE_SSH_OPTS` and `ControlMaster`). Warns if the service's readiness check targets loopback (`127.0.0.1`/`localhost`) since login-node forwarding requires listening on `0.0.0.0` or the compute node interface. Pass `--port` for services without TCP/HTTP readiness; `--format json` emits `{service, job_id, compute_node, login_host, local_port, remote_port, url, ssh_command, loopback_warning?}`. |
 | `logs` | Print tracked service logs or open a tmux dashboard | Add `--lines <N>`, `--follow`, `--grep <pattern>`, or coarse `--since <duration>` as needed; use `--tmux` (with optional `--session <NAME>`, `--no-attach`, `--tmux-bin <PATH>`, and `--service <SERVICE>`) to tail tracked service logs in local tmux panes, each titled with its service name on the pane border. Session targets use tmux exact matching (`=NAME`), and inside an existing tmux client the dashboard is opened with `switch-client` instead of a nested attach. `--no-attach` prints the session name plus attach, detach, and kill commands. |
-| `stats` | Report tracked runtime metrics, step stats, optional accounting, and run-level summaries | Supports `--accounting`, `--summary` (time-weighted CPU/GPU utilization rollups, GPU energy totals, phase timings, coverage breakdown, and always-on `host.json` facts), `--archive-root <DIR>`, `--format json`, `--format jsonl`, and `--format csv`. |
-| `diff` | Compare two tracked job submissions, an N-way matrix of several runs, or the current spec against a past run | Pairwise: two positional job ids, compact text by default, `--format json` for full detail. N-way matrix: `--jobs a,b,c` compares an explicit list, showing one column per run, one row per differing config/resource/outcome field, plus measured telemetry rows (`metrics` section: `queue_wait_s`, `time_to_ready_s`, `wall_s`, `gpu_util_mean_pct`, `gpu_mem_peak_mib`, `idle_gpu_s`, `gpu_energy_j`, `gpu_energy_wh`, `observed_s`, `uncovered_s`) when telemetry is present; pick `--format text\|csv\|json` (CSV emits `section,field,<job_id>...` for spreadsheets; matrix-only). Pre-submit: `--against-spec` compares the current compose file's effective config (interpolated and profile-merged) against the snapshot recorded on a tracked run (`--job-id <ID>`, default: the latest tracked run); `--fail-on-change` exits non-zero when anything differs. Supports `--archive-root <DIR>` for read-only offline replay. |
+| `stats` | Report tracked runtime metrics, step stats, optional accounting, and run-level summaries | Supports `--accounting`, `--summary` (time-weighted CPU/GPU utilization rollups, GPU energy totals, phase timings, telemetry uptime, and always-on `host.json` facts; totals carry their evidence class, `≥` for a lower bound), `--by-phase` (per-phase table with telemetry uptime, idle GPU time, energy, and a conservation check), `--window <start_unix>..<end_unix>` (clip the summary to a time window), `--html <FILE>` / `--svg <FILE>` (offline HTML report and SVG figure, see [Offline HTML/SVG Reports](runtime-observability.md#n-way-comparison-matrix--offline-htmlsvg-reports)), `--archive-root <DIR>`, `--format json`, `--format jsonl`, and `--format csv`. |
+| `diff` | Compare two tracked job submissions, an N-way matrix of several runs, or the current spec against a past run | Pairwise: two positional job ids, compact text by default, `--format json` for full detail. N-way matrix: `--jobs a,b,c` compares an explicit list, showing one column per run, one row per differing config/resource/outcome field, plus measured telemetry rows (`metrics` section: `queue_wait_s`, `time_to_ready_s`, `wall_s`, `gpu_util_mean_pct`, `gpu_mem_peak_mib`, `idle_gpu_s`, `gpu_energy_j`, `gpu_energy_wh`, `observed_s`, `uncovered_s`) when telemetry is present; pick `--format text\|csv\|json` (CSV emits `section,field,<job_id>...` for spreadsheets; matrix-only). With `--jobs`, `--by-phase` adds phase-aligned rows, `--factor <PATH>` names the setting under study, and `--html <FILE>` / `--svg <FILE>` write the comparison report and figure, whose verdict gives a 95 % confidence interval from 3 counted runs per level (the observed range with 2). Pre-submit: `--against-spec` compares the current compose file's effective config (interpolated and profile-merged) against the snapshot recorded on a tracked run (`--job-id <ID>`, default: the latest tracked run); `--fail-on-change` exits non-zero when anything differs. Supports `--archive-root <DIR>` for read-only offline replay. |
 | `artifacts` | Export tracked artifact bundles after a run | Use `--bundle <name>`, `--tarball`, and `--remote[=<HOST>]` when needed. |
 | `pull` | Print the `rsync` command to copy a tracked job's artifacts to a laptop | Resolves the artifact payload directory (or the populated `export_dir` including tarballs and `.sha256` sidecars with `--exported`) from tracked state and prints an `rsync` line (with `ControlMaster` multiplexing so an OTP login node prompts once); `--into <DIR>` sets the local destination, `--remote[=<HOST>]` preserves the laptop's SSH destination and effective `HPC_COMPOSE_REMOTE_SSH_OPTS`/`ControlMaster` options, and `--format json` emits `{job_id, exported?, bundles, login_host, cluster_path, into, files, bytes, suggested_command, ssh_multiplex_hint}`. Read-only: copies nothing and opens no connection (other than resolving metadata over SSH when `--remote` is passed). |
 | `cancel` | Stop the latest tracked job or an explicit job id | Non-destructive: keeps tracked metadata, logs, and the runtime root so `logs`/`debug` still work afterwards. Add `--graceful` to request an in-allocation graceful stop via the job's shared file-based control directory (`<job>/control/stop.request`, zero daemon/sockets) so `cleanup()`, artifact collection, and stage-out finish before exit instead of immediately running `scancel`. Prompts for confirmation when omitting `--job-id` (latest job), passing an untracked `--job-id`, or using `--purge-cache`; `--yes` is required when stdin or stderr is not a terminal. |
 | `restart` | Restart one or more running services inside an active allocation | Non-TUI counterpart to `watch`'s `r restart`: writes a file-based restart request under `<job>/control/restart/` (zero login-node daemon) so the in-allocation supervisor stops and relaunches the named `SERVICE`s (or `--all`). Pass `--wait` (with optional `--timeout`, default `30s`) to wait for the supervisor's acknowledgement file, or `--remote[=<HOST>]` to delegate over ControlMaster SSH. |
 | `down` | Stop a tracked job, export artifacts, and remove tracked state | Destructive: deletes tracked metadata, logs, and the runtime root after exporting artifacts (skip with `--no-export`). Add `--graceful` to request file-based in-allocation shutdown (`stop.request`) and wait for supervisor `cleanup()` / artifact collection before auto-exporting and reaping metadata. Supports `--purge-cache` when the tracked snapshot names concrete cache artifacts. The prompt lists what will be deleted and its size. |
-| `jobs` / `jobs list` | Scan the current repo tree or remote profiles for tracked runs | Start here when you need to rediscover an older run. Bare `jobs` is the same as `jobs list`. Pass `--lineage` to display parent-child resume/rerun edges, `--remote[=<HOST>]` to inspect one remote cluster, or `--all-profiles` to query every configured remote profile in `.hpc-compose/settings.toml` with explicit per-profile `ok` / `unreachable` / `version_skew` status. |
-| `jobs export` | Export one or more tracked jobs into a publish-safe, `--archive-root`-replayable bundle | Requires `--out <DIR>` (must not already exist) unless `--verify <DIR>` is passed. Select a single run with `--job-id <ID>` (default: latest tracked run) or multiple runs with `--jobs a,b` (consistent cross-run node/GPU pseudonyms). Allowlists redacted `SubmissionRecord`, sealed `#SBATCH` script, `host.json`, `state.json`, and `metrics/` (strictly excluding `metrics/diagnostics/**`, `gpu_processes.jsonl`, `control/`, and `.env`), seals `bundle-receipt.json`, `redaction-report.json`, `SHA256SUMS`, optional `--ro-crate`, and optional `--tarball`, and self-checks `--archive-root` replay. Pass `--include-logs` / `--include-artifacts` to opt in, or `--verify <DIR>` to verify an existing bundle offline. |
+| `jobs` / `jobs list` | Scan the current repo tree or remote profiles for tracked runs | Start here when you need to rediscover an older run. Bare `jobs` is the same as `jobs list`. Pass `--lineage` to display parent-child resume/rerun edges, `--remote[=<HOST>]` to inspect one remote cluster, or `--all-profiles` to query every configured remote profile in `.hpc-compose/settings.toml` with explicit per-profile `ok` / `unreachable` / `version_skew` status. `--with-status` probes the scheduler once for all listed jobs and adds `attention`, `freshness`, and compact telemetry and per-service briefs (see [Lifecycle Events](runtime-observability.md#lifecycle-events-attention--zero-packet-2fa-polling)); `--mux-only` fails closed instead of opening a new SSH connection. |
+| `jobs export` | Export tracked job(s) into a publish-safe, `--archive-root`-replayable bundle | Requires `--out <DIR>` (unless `--verify <DIR>`). Select via `--job-id` or `--jobs a,b`. Allowlists redacted `SubmissionRecord`, `#SBATCH` script, `host.json`, `state.json`, `events.jsonl`, and `metrics/` (excluding `metrics/diagnostics/**`, `gpu_processes.jsonl`, `phases/`, `annotations.jsonl`, `control/`, `.env`); seals `bundle-receipt.json`, `redaction-report.json`, `SHA256SUMS`, optional `--report` (`report.html`), `--ro-crate`, and `--tarball`, and self-checks `--archive-root` replay. Opt in to `--include-logs` / `--include-artifacts` / `--include-annotations`, or verify offline via `--verify <DIR>`. |
 | `clean` | Remove old tracked job directories for one compose context | Use `--dry-run` first when you are unsure. Add `--deep` to also report/reap orphaned per-job enroot runtime dirs under the active cache. |
 
-Add `--remote[=<HOST>]` to `status`, `ps`, `stats`, `logs`, `diff`, `artifacts`, `pull`, `reach`, `restart`, `shell --service`, `watch`, `debug`, `cancel`, `down`, `jobs list`, `jobs export`, or `doctor cluster-report` to operate on the login node over SSH. With no value it uses the configured `login_host` from the active `--profile` or `[defaults]` (respecting per-profile `remote_dir` and `ssh_opts`); pass `user@host` to override. `diff --remote --against-spec` fetches the remote run's redacted config snapshot read-only over SSH (never rsyncing or clobbering the stage) and compares it against your local laptop edits. `reach --remote` resolves the compute node remotely and prints or opens the foreground `ssh -L` tunnel locally on your laptop. `shell --service --remote` allocates an interactive PTY (`ssh -t`) over the active ControlMaster socket. `pull --remote` forwards your laptop's SSH destination and `HPC_COMPOSE_REMOTE_SSH_OPTS` so the emitted `rsync` command works verbatim over the active single-OTP ControlMaster. `watch --remote` always streams in line mode (`--watch-mode tui` is rejected). `cancel --remote` and `down --remote` ask for confirmation on your laptop, then forward `--yes`. `HPC_COMPOSE_PROFILE` and `HPC_COMPOSE_SETTINGS_FILE` do not cross SSH, so they are forwarded as `--profile` and `--settings-file`.
+Add `--remote[=<HOST>]` to `status`, `ps`, `stats`, `logs`, `diff`, `artifacts`, `pull`, `reach`, `restart`, `shell --service`, `watch`, `debug`, `cancel`, `down`, `jobs list`, `jobs export`, or `doctor cluster-report` to operate on the login node over SSH. With no value it uses the configured `login_host` from the active `--profile` or `[defaults]` (respecting per-profile `remote_dir` and `ssh_opts`); pass `user@host` to override. `diff --remote --against-spec` fetches the remote run's redacted config snapshot read-only over SSH (never rsyncing or clobbering the stage) and compares it against your local laptop edits. `reach --remote` resolves the compute node remotely and prints or opens the foreground `ssh -L` tunnel locally on your laptop. `shell --service --remote` allocates an interactive PTY (`ssh -t`) over the active ControlMaster socket. `pull --remote` forwards your laptop's SSH destination and `HPC_COMPOSE_REMOTE_SSH_OPTS` so the emitted `rsync` command works verbatim over the active single-OTP ControlMaster. `watch --remote` defaults to line mode over SSH; pass `--watch-mode tui` on an interactive terminal to open the alternate-screen TUI over an SSH PTY (`ssh -t`, preserving laptop-local command hints and glyph/color preferences). `cancel --remote` and `down --remote` ask for confirmation on your laptop, then forward `--yes`. `HPC_COMPOSE_PROFILE` and `HPC_COMPOSE_SETTINGS_FILE` do not cross SSH, so they are forwarded as `--profile` and `--settings-file`.
 
 `logs` also takes the service positionally (`hpc-compose logs app --follow` is the same as `--service app`). In `hpc-compose`, `-f` always selects the compose file; use `--follow` to stream logs. `reach --local-port <PORT>` binds a different laptop-side port when the service port is already in use locally.
 
-Pass `--archive-root <DIR>` to the read-only inspection commands (`status`, `ps`, `stats`, `logs`, `diff`) to replay a moved or archived run directory offline without writing to disk or requiring live Slurm tools (`--offline --archive-root <DIR>` is supported). Mutating commands (`up`, `down`, `cancel`, `clean`, `artifacts`) intentionally do not accept `--archive-root`.
+Pass `--archive-root <DIR>` to the read-only inspection commands (`status`, `ps`, `stats`, `logs`, `events`, `debug`, `watch`, `diff`) to replay a moved or archived run directory offline without writing to disk or requiring live Slurm tools (`--offline --archive-root <DIR>` is supported); `jobs export --archive-root <DIR>` reads its source job records from such a directory. Mutating commands (`up`, `down`, `cancel`, `clean`, `artifacts`) intentionally do not accept `--archive-root`.
 
 ```bash
 hpc-compose debug -f compose.yaml
@@ -538,6 +540,9 @@ hpc-compose status -f compose.yaml --job-id 12345_7 --array
 hpc-compose ps -f compose.yaml
 hpc-compose watch -f compose.yaml --watch-mode line
 hpc-compose watch -f compose.yaml --hold-on-exit always
+hpc-compose events -f compose.yaml --since 0 --format json
+hpc-compose events --archive-root ./bundle --format json
+hpc-compose debug --archive-root ./bundle --format json
 hpc-compose logs -f compose.yaml --service app --follow
 hpc-compose logs -f compose.yaml --grep 'error|oom' --since 30m
 hpc-compose stats -f compose.yaml --format jsonl
@@ -547,12 +552,24 @@ hpc-compose diff --jobs 12345,12346,12347 --format json
 hpc-compose diff --against-spec --job-id 12345 -f compose.yaml
 hpc-compose diff --against-spec --fail-on-change && hpc-compose up
 hpc-compose artifacts -f compose.yaml --bundle checkpoints --tarball
-hpc-compose down -f compose.yaml --yes
-hpc-compose cancel -f compose.yaml --yes
+hpc-compose jobs list --with-status --format json
+hpc-compose jobs list --all-profiles --with-status --mux-only --format json
+hpc-compose down -f compose.yaml --graceful --timeout 60s --yes
+hpc-compose cancel -f compose.yaml --graceful --timeout 60s --yes
 hpc-compose clean -f compose.yaml --age 7 --dry-run
 hpc-compose clean -f compose.yaml --age 7 --deep --dry-run --disk-usage
 hpc-compose clean -f compose.yaml --age 7 --deep --yes
 ```
+
+## Remote ControlMaster Sessions
+
+Manage the local SSH ControlMaster session reused by `--remote` without unexpected 2FA prompts:
+
+| Command | Purpose | Notes |
+| --- | --- | --- |
+| `remote status` | Zero-packet local socket check | `--remote=<host>` / `--all-profiles`, `--format json`; reports `authenticated` or `auth_required`. |
+| `remote login` | Open/reuse `ssh -MNf` master | Removes stale socket files so one OTP prompt authenticates cleanly. |
+| `remote logout` | Close master (`ssh -O exit`) | `--remote=<host>` / `--all-profiles`; idempotent when closed. |
 
 ## Cache Maintenance
 

@@ -7,6 +7,42 @@ x-slurm:
   cpus_per_task: 8
   gpus: 1
   cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
+  metrics:
+    enabled: true
+    interval_seconds: 5
+    collectors:
+      - gpu
+      - slurm
+      - cpu
+  watchdog:
+    enabled: true
+    action: warn
+  phases:
+    - name: model_load
+      enter:
+        type: service
+        service: vllm
+        on: started
+      exit:
+        type: service
+        service: vllm
+        on: healthy
+      expect_seconds: 180
+      warn_after_seconds: 600
+      expect_idle:
+        - gpu
+    - name: eval
+      enter:
+        type: service
+        service: client
+        on: started
+      exit:
+        type: service
+        service: client
+        on: exited
+      min_seconds: 10
+      expect_seconds: 1200
+      warn_after_seconds: 2400
   complete_on:
     - client
   artifacts:

@@ -119,7 +119,8 @@ fn scheduler_vs_runtime_check(
     let scheduler_state = JobState::parse(&snapshot.scheduler.state);
     let scheduler_terminal = snapshot.scheduler.terminal || scheduler_state.is_terminal();
     let scheduler_live = scheduler_state.is_live();
-    let mut active_evidence = Vec::new();
+    let mut live_state_file_evidence = Vec::new();
+    let mut active_service_evidence = Vec::new();
     let mut terminal_evidence = Vec::new();
 
     if let Some(state) = runtime_state.state()
@@ -127,7 +128,7 @@ fn scheduler_vs_runtime_check(
     {
         let parsed = JobState::parse(job_status);
         if parsed.is_live() {
-            active_evidence.push(format!(
+            live_state_file_evidence.push(format!(
                 "latest state.json job_status is {}",
                 parsed.as_str()
             ));
@@ -140,27 +141,46 @@ fn scheduler_vs_runtime_check(
     }
 
     for service in &snapshot.services {
-        if let Some(status) = service.status.as_deref()
-            && is_active_service_status(status)
+        if let Some(status) = service.parsed_status()
+            && status.is_active()
         {
-            active_evidence.push(format!(
+            active_service_evidence.push(format!(
                 "service '{}' status is {}",
-                service.service_name, status
+                service.service_name,
+                status.as_str()
             ));
         }
     }
 
-    if scheduler_terminal && !active_evidence.is_empty() {
-        return check(
-            "scheduler-vs-runtime",
-            SEVERITY_ERROR,
-            STATUS_FAILED,
-            "scheduler is terminal but runtime still appears active",
-            Some(active_evidence.join("; ")),
-            Some(
-                "Inspect the latest state.json and service logs before treating the job as fully reconciled.",
-            ),
-        );
+    if scheduler_terminal {
+        if !active_service_evidence.is_empty()
+            || (!live_state_file_evidence.is_empty() && scheduler_state.is_success())
+        {
+            let mut active_evidence = live_state_file_evidence;
+            active_evidence.extend(active_service_evidence);
+            return check(
+                "scheduler-vs-runtime",
+                SEVERITY_ERROR,
+                STATUS_FAILED,
+                "scheduler is terminal but runtime still appears active",
+                Some(active_evidence.join("; ")),
+                Some(
+                    "Inspect the latest state.json and service logs before treating the job as fully reconciled.",
+                ),
+            );
+        }
+        if !live_state_file_evidence.is_empty() {
+            return check(
+                "scheduler-vs-runtime",
+                SEVERITY_WARNING,
+                STATUS_WARNING,
+                "scheduler terminated before runtime cleanup flushed terminal state.json",
+                Some(live_state_file_evidence.join("; ")),
+                Some(
+                    "Abrupt scheduler termination (such as SIGKILL, TIMEOUT, or OOM) can prevent supervisor cleanup from flushing final state.json.",
+                ),
+            );
+        }
     }
 
     if scheduler_live && !terminal_evidence.is_empty() {
@@ -432,13 +452,6 @@ fn check(
     }
 }
 
-fn is_active_service_status(status: &str) -> bool {
-    matches!(
-        status.trim().to_ascii_lowercase().as_str(),
-        "running" | "ready" | "starting"
-    )
-}
-
 fn scheduler_is_terminal(status: &SchedulerStatus) -> bool {
     status.terminal || JobState::parse(&status.state).is_terminal()
 }
@@ -578,6 +591,10 @@ mod tests {
             attempt: None,
             is_resume: None,
             resume_dir: None,
+            attention: Default::default(),
+            freshness: Default::default(),
+            phase_strip: None,
+            job_started_at_unix: None,
         }
     }
 

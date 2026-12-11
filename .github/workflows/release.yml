@@ -44,33 +44,52 @@ jobs:
           rustflags: ""
           cache-bin: false
 
-      - name: Verify release tag matches Cargo package version
+      # The browser-parity tests run the JavaScript of the HTML report in
+      # Node.js and fail without it.
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: "20"
+
+      - name: Verify release tag matches Cargo package versions
         shell: bash
         run: |
           set -euo pipefail
-          crate_version="$(awk '
-            BEGIN { in_pkg = 0 }
-            $0 == "[package]" { in_pkg = 1; next }
-            /^\[/ && in_pkg { in_pkg = 0 }
-            in_pkg && $1 == "version" {
-              gsub(/"/, "", $3)
-              print $3
-              exit
-            }
-          ' Cargo.toml)"
-          if [ -z "${crate_version}" ]; then
-            echo "failed to read [package].version from Cargo.toml" >&2
-            exit 1
-          fi
-          expected_tag="v${crate_version}"
-          if [ "${RELEASE_TAG}" != "${expected_tag}" ]; then
-            echo "release tag/version mismatch: RELEASE_TAG=${RELEASE_TAG}, Cargo.toml version=${crate_version}" >&2
-            echo "expected release tag ${expected_tag}" >&2
-            exit 1
-          fi
+          read_pkg_version() {
+            awk '
+              BEGIN { in_pkg = 0 }
+              $0 == "[package]" { in_pkg = 1; next }
+              /^\[/ && in_pkg { in_pkg = 0 }
+              in_pkg && $1 == "version" {
+                gsub(/"/, "", $3)
+                print $3
+                exit
+              }
+            ' "$1"
+          }
+          for manifest in Cargo.toml companions/hpc-compose-bar/Cargo.toml companions/hpc-compose-mcp/Cargo.toml; do
+            crate_version="$(read_pkg_version "${manifest}")"
+            if [ -z "${crate_version}" ]; then
+              echo "failed to read [package].version from ${manifest}" >&2
+              exit 1
+            fi
+            expected_tag="v${crate_version}"
+            if [ "${RELEASE_TAG}" != "${expected_tag}" ]; then
+              echo "release tag/version mismatch: RELEASE_TAG=${RELEASE_TAG}, ${manifest} version=${crate_version}" >&2
+              echo "expected release tag ${expected_tag}" >&2
+              exit 1
+            fi
+          done
 
       - name: Run test suite
         run: cargo test --workspace --locked
+
+      - name: Run companion test suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd companions/hpc-compose-bar && cargo test --locked)
+          (cd companions/hpc-compose-mcp && cargo test --locked && cargo run --locked -- benchmark)
 
   dev-cluster:
     name: Dev cluster suites

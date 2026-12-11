@@ -14,6 +14,7 @@
 #   HPC_SLURM_ACCOUNT=kastel ...              override the account
 #   HPC_SLURM_PARTITION=normal ...            override the partition
 #   HPC_SLURM_GRES=gpu:1 ...                  override the GPU gres request
+#   HPC_SLURM_EXCLUSIVE=1 ...                 request an exclusive node
 #   HPC_COMPOSE_BIN=/path/to/hpc-compose      use a specific host binary
 #   HPC_REMOTE_EXTRA_SSH_OPTS="-i ~/.ssh/id"  extra ssh opts (appended)
 #
@@ -46,6 +47,7 @@ host="${HPC_REMOTE_HOST:-haicore}"
 account="${HPC_SLURM_ACCOUNT:-kastel}"
 partition="${HPC_SLURM_PARTITION:-normal}"
 gres="${HPC_SLURM_GRES:-gpu:1}"
+exclusive="${HPC_SLURM_EXCLUSIVE:-0}"
 extra_ssh_opts="${HPC_REMOTE_EXTRA_SSH_OPTS:-}"
 
 # Per-run work dir: its basename includes `$$`, so the hashed remote stage dir
@@ -154,6 +156,10 @@ pass "ControlMaster live; every later ssh/rsync/--remote reuses it (no further O
 # one-shot Slurm job, with the HAICORE account/partition/gres baked in. The
 # service loops nvidia-smi for ~30s so the 5s-interval sampler captures several
 # real GPU rows (an idle GPU still yields non-null utilization/memory).
+exclusive_line=""
+if [[ "$exclusive" == "1" ]]; then
+  exclusive_line="  exclusive: true"
+fi
 mkdir -p "$work_dir" "$pulled_dir"
 cat >"$spec" <<YAML
 name: remote-gpu-e2e
@@ -170,7 +176,8 @@ x-slurm:
   account: "$account"
   partition: "$partition"
   gres: "$gres"
-  metrics:
+${exclusive_line:+$exclusive_line
+}  metrics:
     enabled: true
     interval_seconds: 5
 
@@ -183,6 +190,23 @@ services:
       echo "CUDA_VISIBLE_DEVICES=\${CUDA_VISIBLE_DEVICES:-}"
       echo "SLURM_JOB_ID=\${SLURM_JOB_ID:-}"
       nvidia-smi -L
+      nvidia-smi --query-gpu=name,power.draw --format=csv,noheader || true
+      if command -v python3 >/dev/null 2>&1; then
+        python3 - <<'PY' || true
+      import ctypes
+      try:
+          nvml = ctypes.CDLL("libnvidia-ml.so.1")
+          assert nvml.nvmlInit_v2() == 0
+          handle = ctypes.c_void_p()
+          assert nvml.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(handle)) == 0
+          energy = ctypes.c_ulonglong(0)
+          rc = nvml.nvmlDeviceGetTotalEnergyConsumption(handle, ctypes.byref(energy))
+          print(f"nvml_total_energy_rc={rc} energy_mj={energy.value}")
+          nvml.nvmlShutdown()
+      except Exception as exc:
+          print(f"nvml_total_energy_err={exc}")
+      PY
+      fi
       # Keep the GPU allocated long enough for several sampler ticks.
       for i in \$(seq 1 6); do
         nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader

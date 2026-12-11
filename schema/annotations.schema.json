@@ -1,0 +1,303 @@
+{
+  "$defs": {
+    "AnnotationCitation": {
+      "description": "One Numbers-by-Reference binding from a `[ref:<token>]` prose placeholder to\nan exact `(call_id, json_pointer)` value in a verified tool result.",
+      "properties": {
+        "call_id": {
+          "description": "Identifier of the tool call in `tool_calls` (or `\"stats\"`/`\"facts\"`).",
+          "type": "string"
+        },
+        "formatted": {
+          "description": "Deterministic formatted display string (e.g. `\"41.2 Wh\"`).",
+          "type": "string"
+        },
+        "json_pointer": {
+          "description": "RFC 6901 JSON Pointer inside the tool result (e.g. `\"/summary/gpu_energy_wh\"`).",
+          "type": "string"
+        },
+        "provenance": {
+          "$ref": "#/$defs/ProvenanceClass",
+          "description": "Epistemic provenance class of the cited value."
+        },
+        "resolved_value": {
+          "description": "Exact JSON value resolved at `(call_id, json_pointer)`."
+        },
+        "token": {
+          "description": "Placeholder key referenced inside `summary` as `[ref:<token>]`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "token",
+        "call_id",
+        "json_pointer",
+        "provenance",
+        "resolved_value",
+        "formatted"
+      ],
+      "type": "object"
+    },
+    "AnnotationDraftArtifact": {
+      "description": "Drafted declarative `x-slurm.phases` or `extract:` YAML artifact.",
+      "properties": {
+        "cache_key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DraftCacheKey"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Cache key for zero-token reuse on subsequent repetitions."
+        },
+        "kind": {
+          "$ref": "#/$defs/DraftArtifactKind",
+          "description": "Whether this draft proposes `x-slurm.phases` or `extract:` rules."
+        },
+        "verification_summary": {
+          "description": "Concise summary of local verification (match counts, monotonicity, warnings).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verified_locally": {
+          "description": "Whether local deterministic self-verification passed (`doctor phases` / `extract`).",
+          "type": "boolean"
+        },
+        "yaml": {
+          "description": "Canonical re-serialized YAML fragment (never unapplied raw model comments).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "yaml",
+        "verified_locally"
+      ],
+      "type": "object"
+    },
+    "AnnotationKind": {
+      "description": "Kind of non-authoritative entry stored in `annotations.jsonl`.",
+      "oneOf": [
+        {
+          "const": "triage",
+          "description": "Anomaly triage explanation grounded in Numbers-by-Reference citations.",
+          "type": "string"
+        },
+        {
+          "const": "draft_spec",
+          "description": "Locally self-verified declarative `x-slurm.phases` or `extract:` draft.",
+          "type": "string"
+        },
+        {
+          "const": "snooze",
+          "description": "Operator notification snooze mirrored from `hpc-compose-bar`.",
+          "type": "string"
+        },
+        {
+          "const": "note",
+          "description": "Local human operator note.",
+          "type": "string"
+        }
+      ]
+    },
+    "AnnotationToolCallReceipt": {
+      "description": "Receipt of one read-only tool invocation disclosed under `[What was sent?]`.",
+      "properties": {
+        "args_summary": {
+          "description": "Bounded human-readable summary of tool arguments (zero secrets).",
+          "type": "string"
+        },
+        "call_id": {
+          "description": "Session-scoped monotonic call identifier (e.g. `c1`, `c2`).",
+          "type": "string"
+        },
+        "included_log_text": {
+          "default": false,
+          "description": "Whether any raw log lines left the local machine in this call.",
+          "type": "boolean"
+        },
+        "payload_bytes": {
+          "description": "Byte size of the returned JSON payload passed to the model.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "result_sha256": {
+          "description": "Optional SHA-256 hex digest of the canonical JSON tool result.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool": {
+          "description": "Read-only MCP tool name (e.g. `status`, `stats`, `events`, `extract`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "call_id",
+        "tool",
+        "args_summary",
+        "payload_bytes"
+      ],
+      "type": "object"
+    },
+    "DraftArtifactKind": {
+      "description": "Declarative artifact kind proposed by the adaptive monitor.",
+      "oneOf": [
+        {
+          "const": "phases",
+          "description": "Proposed `x-slurm.phases` YAML fragment verified via `doctor phases`.",
+          "type": "string"
+        },
+        {
+          "const": "extract",
+          "description": "Proposed deterministic `extract:` log-series regex rule.",
+          "type": "string"
+        }
+      ]
+    },
+    "DraftCacheKey": {
+      "description": "Deterministic cache key for reusing verified drafts across repetitions `2..N`.",
+      "properties": {
+        "command_sha256": {
+          "description": "SHA-256 hex digest of the canonical service command.",
+          "type": "string"
+        },
+        "image_digest": {
+          "description": "Digest of the container image (`sha256:...` or resolved image token).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "image_digest",
+        "command_sha256"
+      ],
+      "type": "object"
+    },
+    "ProvenanceClass": {
+      "description": "Epistemic provenance class of an annotation or cited evidence value.",
+      "oneOf": [
+        {
+          "const": "measured",
+          "description": "Directly observed by the telemetry sampler, Slurm accounting, or supervisor.",
+          "type": "string"
+        },
+        {
+          "const": "declared",
+          "description": "Declared in the user's compose/Slurm specification YAML.",
+          "type": "string"
+        },
+        {
+          "const": "app_reported",
+          "description": "Extracted deterministically from service logs by a linear-time regex rule.",
+          "type": "string"
+        },
+        {
+          "const": "inferred",
+          "description": "Model-authored explanation prose (must carry zero bare unbound numbers).",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/annotations.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One append-only JSONL record inside `<job_root>/annotations.jsonl`.",
+  "properties": {
+    "author": {
+      "description": "Producer identity (e.g. `\"human\"`, `\"hpc-compose-bar\"`, `\"hpc-compose-mcp\"`).",
+      "type": "string"
+    },
+    "citations": {
+      "description": "Verified Numbers-by-Reference citation bindings referenced in `summary`.",
+      "items": {
+        "$ref": "#/$defs/AnnotationCitation"
+      },
+      "type": "array"
+    },
+    "created_at_unix": {
+      "description": "Unix timestamp (seconds) when the annotation was recorded.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "draft": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AnnotationDraftArtifact"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional locally verified declarative YAML draft (`x-slurm.phases` / `extract:`)."
+    },
+    "id": {
+      "description": "Stable identifier for this annotation record.",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/AnnotationKind",
+      "description": "Category of annotation."
+    },
+    "model_id": {
+      "description": "Optional model identifier disclosed when `author` invoked an LLM.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "provenance": {
+      "$ref": "#/$defs/ProvenanceClass",
+      "description": "Provenance class of the annotation itself."
+    },
+    "schema_version": {
+      "description": "Schema version (currently [`ANNOTATION_SCHEMA_VERSION`] = `1`).",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "snooze_until_unix": {
+      "description": "Optional snooze expiry Unix timestamp when `kind == AnnotationKind::Snooze`.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "summary": {
+      "description": "Non-authoritative prose summary; numeric claims must use `[ref:<token>]`.",
+      "type": "string"
+    },
+    "tool_calls": {
+      "description": "Disclosure ledger of read-only tool calls sent to produce this entry.",
+      "items": {
+        "$ref": "#/$defs/AnnotationToolCallReceipt"
+      },
+      "type": "array"
+    },
+    "trigger": {
+      "description": "Optional deterministic trigger that woke the monitor (e.g. `\"phase.overrun\"`).",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "created_at_unix",
+    "author",
+    "kind",
+    "summary",
+    "provenance"
+  ],
+  "title": "JobAnnotationRecord",
+  "type": "object"
+}

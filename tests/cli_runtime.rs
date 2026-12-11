@@ -964,6 +964,110 @@ services:
 }
 
 #[test]
+fn status_reads_scheduler_times_in_utc_when_the_caller_runs_in_another_time_zone() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache_dir = tmpdir.path().join("cache");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    let local_image = tmpdir.path().join("image.sqsh");
+    fs::write(&local_image, "sqsh").expect("image");
+    let compose = write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        &format!(
+            r#"
+name: scheduler-time-zone
+x-slurm:
+  cache_dir: {}
+  time: "01:00:00"
+services:
+  app:
+    image: {}
+    command: ["echo", "task"]
+"#,
+            cache_dir.display(),
+            local_image.display()
+        ),
+    );
+    let plan = runtime_plan(&compose);
+    let record = build_submission_record(
+        &compose,
+        tmpdir.path(),
+        &tmpdir.path().join("job.sbatch"),
+        &plan,
+        "12345",
+    )
+    .expect("record");
+    write_submission_record(&record).expect("write record");
+
+    // Like the real tools, the fake scheduler prints times in the zone and
+    // format its environment asks for: UTC with a trailing `Z` only when both
+    // `TZ=UTC` and the ISO `SLURM_TIME_FORMAT` are set, otherwise the same
+    // instants as zone-less local time at UTC+14.
+    let zone_aware_times = r#"if [[ "${TZ:-}" == "UTC" && "${SLURM_TIME_FORMAT:-}" == "%Y-%m-%dT%H:%M:%SZ" ]]; then
+  eligible='2026-04-10T11:00:00Z'
+  start='2026-04-10T12:00:00Z'
+else
+  eligible='2026-04-11T01:00:00'
+  start='2026-04-11T02:00:00'
+fi
+"#;
+    let squeue_running = tmpdir.path().join("squeue-running");
+    write_script(
+        &squeue_running,
+        &format!(
+            "#!/bin/bash\nset -euo pipefail\n{zone_aware_times}printf 'RUNNING|None|%s\\n' \"$start\"\n"
+        ),
+    );
+    let squeue_empty = tmpdir.path().join("squeue-empty");
+    write_script(&squeue_empty, "#!/bin/bash\nexit 0\n");
+    let sacct_running = tmpdir.path().join("sacct-running");
+    write_script(
+        &sacct_running,
+        &format!(
+            "#!/bin/bash\nset -euo pipefail\n{zone_aware_times}printf 'RUNNING|%s|%s|None\\n' \"$eligible\" \"$start\"\n"
+        ),
+    );
+
+    // The start is read from squeue first, and from sacct when the job is not
+    // in the queue listing; both go through the same pinned environment.
+    for (squeue, expected_source) in [(&squeue_running, "squeue"), (&squeue_empty, "sacct")] {
+        let status = run_cli_with_env(
+            tmpdir.path(),
+            &[
+                "status",
+                "-f",
+                compose.to_str().expect("path"),
+                "--format",
+                "json",
+                "--squeue-bin",
+                squeue.to_str().expect("path"),
+                "--sacct-bin",
+                sacct_running.to_str().expect("path"),
+            ],
+            &[
+                ("TZ", "Pacific/Kiritimati"),
+                ("SLURM_TIME_FORMAT", "relative"),
+            ],
+        );
+        assert_success(&status);
+        let value: Value = serde_json::from_str(&stdout_text(&status)).expect("status json");
+        assert_eq!(value["scheduler"]["state"], Value::from("RUNNING"));
+        assert_eq!(value["scheduler"]["source"], Value::from(expected_source));
+        assert_eq!(
+            value["queue_diagnostics"]["start_time"],
+            Value::from("2026-04-10T12:00:00Z"),
+            "{expected_source} start time"
+        );
+        // 2026-04-10T12:00:00Z, not fourteen hours later.
+        assert_eq!(
+            value["job_started_at_unix"],
+            Value::from(1_775_822_400_u64),
+            "{expected_source} job start"
+        );
+    }
+}
+
+#[test]
 fn status_and_stats_surface_idle_resource_watchdog_warning() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let cache_dir = tmpdir.path().join("cache");
@@ -2616,6 +2720,10 @@ fn status_reports_pending_queue_diagnostics_in_text_and_json() {
         value["queue_diagnostics"]["start_time"],
         Value::from("2026-04-07T12:34:56")
     );
+    assert!(
+        value.get("job_started_at_unix").is_none(),
+        "a pending job has not started; squeue's start time is only an estimate"
+    );
     assert_eq!(value["record"]["job_id"], "12345");
 
     let status_verify_json = run_cli(
@@ -2937,16 +3045,24 @@ fn watch_command_falls_back_to_line_mode_on_non_tty() {
 }
 
 fn write_watch_fixture(tmpdir: &tempfile::TempDir) -> (std::path::PathBuf, SubmissionRecord) {
+    write_watch_fixture_with_options(tmpdir, &SubmissionRecordBuildOptions::default())
+}
+
+fn write_watch_fixture_with_options(
+    tmpdir: &tempfile::TempDir,
+    options: &SubmissionRecordBuildOptions,
+) -> (std::path::PathBuf, SubmissionRecord) {
     let cache_root = safe_cache_dir();
     let cache_dir = cache_root.path().to_path_buf();
     let compose = write_prepare_compose(tmpdir.path(), &cache_dir);
     let plan = runtime_plan(&compose);
-    let mut record = build_submission_record(
+    let mut record = build_submission_record_with_options(
         &compose,
         tmpdir.path(),
         &tmpdir.path().join("watch.sbatch"),
         &plan,
         "12345",
+        options,
     )
     .expect("record");
     record.submitted_at = 100;
@@ -3010,6 +3126,87 @@ esac
     assert!(stdout.contains("scheduler state: COMPLETED"));
     assert!(!stdout.contains('\x1b'));
     assert!(!stderr_text(&watch).contains('\x1b'));
+}
+
+#[test]
+fn watch_line_mode_counts_walltime_from_the_supervisor_start_when_squeue_reports_none() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    // The job requests ten minutes and was submitted long ago (`submitted_at`
+    // 100); the supervisor recorded the start two minutes ago.
+    let (compose, record) = write_watch_fixture_with_options(
+        &tmpdir,
+        &SubmissionRecordBuildOptions {
+            requested_walltime: Some(hpc_compose::job::RequestedWalltime {
+                original: "00:10:00".to_string(),
+                seconds: 600,
+            }),
+            ..SubmissionRecordBuildOptions::default()
+        },
+    );
+    let started_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after the epoch")
+        .as_secs()
+        - 120;
+    fs::write(
+        state_path_for_record(&record),
+        format!(r#"{{"job_started_at": {started_at}, "services": []}}"#),
+    )
+    .expect("state");
+    let count = tmpdir.path().join("queue-polls");
+    let squeue = tmpdir.path().join("squeue");
+    write_script(
+        &squeue,
+        &format!(
+            r#"#!/bin/bash
+set -euo pipefail
+count="$(cat '{count}' 2>/dev/null || echo 0)"
+count=$((count + 1))
+printf '%s\n' "$count" > '{count}'
+case "$count" in
+  1|2) printf 'RUNNING|None|N/A\n' ;;
+esac
+"#,
+            count = count.display(),
+        ),
+    );
+    let sacct = tmpdir.path().join("sacct");
+    write_script(
+        &sacct,
+        "#!/bin/bash\nprintf 'COMPLETED|Unknown|Unknown|None\\n'\n",
+    );
+
+    let watch = run_cli_with_env(
+        tmpdir.path(),
+        &[
+            "watch",
+            "-f",
+            compose.to_str().expect("path"),
+            "--watch-mode",
+            "line",
+            "--lines",
+            "0",
+            "--squeue-bin",
+            squeue.to_str().expect("path"),
+            "--sacct-bin",
+            sacct.to_str().expect("path"),
+        ],
+        &[("TERM", "dumb"), ("NO_COLOR", "1")],
+    );
+    assert_success(&watch);
+    let stdout = stdout_text(&watch);
+    assert!(stdout.contains("scheduler state: RUNNING"), "{stdout}");
+    let walltime = stdout
+        .lines()
+        .find(|line| line.starts_with("walltime: "))
+        .unwrap_or_else(|| panic!("no walltime line in:\n{stdout}"));
+    // Two minutes of ten; counting from the submission time would show 100%.
+    assert!(
+        walltime.starts_with("walltime: 2")
+            && walltime.contains("% 00:02:")
+            && walltime.contains(" / 00:10:00 remaining 00:0"),
+        "{walltime}"
+    );
 }
 
 /// Output of a CLI run stopped with one Ctrl-C (SIGINT to the CLI only).
@@ -3155,6 +3352,272 @@ printf 'RUNNING|None|N/A\n'
         run.stderr
     );
     assert!(!run.stdout.contains("detached"), "{}", run.stdout);
+}
+
+/// A `watch` TUI running on a pseudo-terminal whose master side the test
+/// holds. A reader thread drains the TUI's output (a full pseudo-terminal
+/// buffer would block its writes) and closes the master side on request.
+/// Dropping it stops the process with SIGKILL if it is still running.
+struct PtyWatch {
+    child: std::process::Child,
+    output: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    close_master: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    drain_and_finish: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    reader: Option<thread::JoinHandle<()>>,
+}
+
+impl PtyWatch {
+    /// Starts `watch` for the tracked job of `compose` on a new 120×36
+    /// pseudo-terminal. With `controlling_terminal` the process leads its own
+    /// session with the pseudo-terminal as its controlling terminal, as under
+    /// a terminal emulator or SSH, so closing the master side also sends it
+    /// SIGHUP; without, closing the master side sends no signal at all.
+    fn start(cwd: &Path, compose: &Path, controlling_terminal: bool) -> Self {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::process::CommandExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let squeue = cwd.join("squeue-running");
+        write_script(&squeue, "#!/bin/bash\nprintf 'RUNNING|None|N/A\\n'\n");
+        let sacct = cwd.join("sacct-empty");
+        write_script(&sacct, "#!/bin/bash\nexit 0\n");
+
+        let mut master: libc::c_int = -1;
+        let mut slave: libc::c_int = -1;
+        let mut size = libc::winsize {
+            ws_row: 36,
+            ws_col: 120,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let rc = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        };
+        assert_eq!(rc, 0, "openpty: {}", std::io::Error::last_os_error());
+        // `openpty` does not set close-on-exec. A master side inherited by
+        // any child would keep the terminal open after the test closes it.
+        for fd in [master, slave] {
+            unsafe {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+        }
+        let master = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(master) });
+        let slave = unsafe { OwnedFd::from_raw_fd(slave) };
+
+        let mut command = Command::new(bin_path());
+        command
+            .current_dir(cwd)
+            .args([
+                "watch",
+                "-f",
+                compose.to_str().expect("path"),
+                "--watch-mode",
+                "tui",
+                "--squeue-bin",
+                squeue.to_str().expect("path"),
+                "--sacct-bin",
+                sacct.to_str().expect("path"),
+            ])
+            .env("TERM", "xterm-256color")
+            .env_remove("HPC_COMPOSE_DISABLE_WATCH_UI")
+            .env_remove("HPC_COMPOSE_FORCE_WATCH_UI")
+            .stdin(slave.try_clone().expect("slave for stdin"))
+            .stdout(slave.try_clone().expect("slave for stdout"))
+            .stderr(slave.try_clone().expect("slave for stderr"));
+        clear_global_option_env(&mut command);
+        if controlling_terminal {
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        } else {
+            command.process_group(0);
+        }
+        let child = command.spawn().expect("spawn watch");
+        drop(slave);
+
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let close_master = Arc::new(AtomicBool::new(false));
+        let drain_and_finish = Arc::new(AtomicBool::new(false));
+        let reader = {
+            let output = Arc::clone(&output);
+            let close_master = Arc::clone(&close_master);
+            let drain_and_finish = Arc::clone(&drain_and_finish);
+            thread::spawn(move || {
+                use std::io::Read;
+                let mut master = master;
+                let mut buffer = [0u8; 8192];
+                while !close_master.load(Ordering::SeqCst) {
+                    let finishing = drain_and_finish.load(Ordering::SeqCst);
+                    let mut pollfd = libc::pollfd {
+                        fd: master.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    let ready = unsafe { libc::poll(&mut pollfd, 1, 50) };
+                    if ready <= 0 {
+                        if finishing {
+                            break;
+                        }
+                        continue;
+                    }
+                    if (pollfd.revents & libc::POLLIN) != 0 {
+                        match master.read(&mut buffer) {
+                            Ok(read) if read > 0 => {
+                                output
+                                    .lock()
+                                    .expect("output lock")
+                                    .extend_from_slice(&buffer[..read]);
+                                continue;
+                            }
+                            _ if finishing => break,
+                            // End-of-file or EIO once the process has exited.
+                            _ => thread::sleep(Duration::from_millis(50)),
+                        }
+                    } else if finishing {
+                        break;
+                    } else {
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                }
+                drop(master);
+            })
+        };
+        Self {
+            child,
+            output,
+            close_master,
+            drain_and_finish,
+            reader: Some(reader),
+        }
+    }
+
+    /// Drains any remaining buffered PTY output after the child has exited and
+    /// joins the reader thread before inspecting `output_text()`.
+    fn drain_output(&mut self) {
+        self.drain_and_finish
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(reader) = self.reader.take() {
+            reader.join().expect("pty reader");
+        }
+    }
+
+    fn output_text(&self) -> String {
+        String::from_utf8_lossy(&self.output.lock().expect("output lock")).into_owned()
+    }
+
+    /// Waits until the TUI has entered the alternate screen and drawn the
+    /// tracked job.
+    fn wait_until_drawn(&mut self, job_id: &str) {
+        let started = std::time::Instant::now();
+        loop {
+            let text = self.output_text();
+            if let Some(screen) = text.split("\x1b[?1049h").nth(1)
+                && screen.contains(job_id)
+            {
+                return;
+            }
+            if let Some(status) = self.child.try_wait().expect("poll watch") {
+                panic!("watch exited with {status} before it drew the TUI:\n{text}");
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "watch never drew the TUI:\n{text}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Closes the master side, as a terminal emulator or SSH server does when
+    /// its window or connection goes away.
+    fn close_master(&mut self) {
+        self.close_master
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(reader) = self.reader.take() {
+            reader.join().expect("pty reader");
+        }
+    }
+
+    /// The exit status once the process has ended, or a panic (after SIGKILL)
+    /// when it is still running after `within`.
+    fn wait_for_exit(&mut self, within: Duration, what: &str) -> std::process::ExitStatus {
+        let started = std::time::Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().expect("poll watch") {
+                return status;
+            }
+            if started.elapsed() > within {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!("watch was still running {within:?} after {what}");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for PtyWatch {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        self.close_master();
+    }
+}
+
+#[test]
+fn watch_ui_exits_promptly_when_its_controlling_terminal_closes() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let (compose, _record) = write_watch_fixture(&tmpdir);
+    let mut watch = PtyWatch::start(tmpdir.path(), &compose, true);
+    watch.wait_until_drawn("12345");
+    watch.close_master();
+    let status = watch.wait_for_exit(Duration::from_secs(3), "its terminal closed");
+    assert_eq!(status.code(), Some(129), "{status}");
+}
+
+#[test]
+fn watch_ui_exits_promptly_when_a_terminal_without_hangup_signal_closes() {
+    // Outside the terminal's session no SIGHUP arrives: only the terminal
+    // itself (end-of-file, POLLHUP) says that it is gone.
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let (compose, _record) = write_watch_fixture(&tmpdir);
+    let mut watch = PtyWatch::start(tmpdir.path(), &compose, false);
+    watch.wait_until_drawn("12345");
+    watch.close_master();
+    let status = watch.wait_for_exit(Duration::from_secs(3), "its terminal closed");
+    assert_eq!(status.code(), Some(129), "{status}");
+}
+
+#[test]
+fn watch_ui_exits_with_status_143_on_sigterm_while_idle() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let (compose, _record) = write_watch_fixture(&tmpdir);
+    let mut watch = PtyWatch::start(tmpdir.path(), &compose, true);
+    watch.wait_until_drawn("12345");
+    let rc = unsafe { libc::kill(watch.child.id() as libc::pid_t, libc::SIGTERM) };
+    assert_eq!(rc, 0, "failed to send SIGTERM");
+    let status = watch.wait_for_exit(Duration::from_secs(3), "SIGTERM");
+    assert_eq!(status.code(), Some(143), "{status}");
+    watch.drain_output();
+    let output = watch.output_text();
+    let after_screen = output.rsplit("\x1b[?1049h").next().unwrap_or_default();
+    assert!(
+        after_screen.contains("\x1b[?1049l"),
+        "the terminal was not restored before the exit"
+    );
 }
 
 #[test]
@@ -13350,4 +13813,2452 @@ fn up_submits_private_staged_script_immune_to_public_script_out_mutation_and_kee
         2,
         "duplicate hf.repo entries with distinct revisions/targets must both be preserved: {staged:?}"
     );
+}
+
+#[test]
+fn smoke_test_submit_evaluates_leaf_service_readiness_after_exit() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let fake_bin = root.join("bin");
+    fs::create_dir_all(&fake_bin).expect("fake bin");
+
+    let fake_srun = fake_bin.join("srun");
+    write_script(
+        &fake_srun,
+        "#!/usr/bin/env bash\nwhile (( $# > 0 )); do case \"$1\" in sh|/bin/sh|bash|/bin/bash) exec \"$@\" ;; *) shift ;; esac; done\nexit 0\n",
+    );
+    let fake_squeue = fake_bin.join("squeue");
+    write_script(&fake_squeue, "#!/usr/bin/env bash\nexit 0\n");
+    let fake_sacct = fake_bin.join("sacct");
+    write_script(&fake_sacct, "#!/usr/bin/env bash\necho 'COMPLETED|0:0'\n");
+    let fake_scontrol = fake_bin.join("scontrol");
+    write_script(&fake_scontrol, "#!/usr/bin/env bash\nexit 0\n");
+    let fake_scancel = fake_bin.join("scancel");
+    write_script(&fake_scancel, "#!/usr/bin/env bash\nexit 0\n");
+
+    let bash_bin = if Path::new("/opt/homebrew/bin/bash").is_file() {
+        "/opt/homebrew/bin/bash"
+    } else if Path::new("/usr/local/bin/bash").is_file() {
+        "/usr/local/bin/bash"
+    } else {
+        "bash"
+    };
+
+    let make_sbatch = |name: &str, job_id: &str| {
+        let path = fake_bin.join(name);
+        write_script(
+            &path,
+            &format!(
+                "#!/usr/bin/env bash\nset -euo pipefail\nscript=\"${{@: -1}}\"\nSLURM_JOB_ID={job_id} SLURM_SUBMIT_DIR=\"{root}\" HPC_COMPOSE_INTERNAL_POLL_SECONDS=0.1 PATH=\"{bin}:$PATH\" \"{bash}\" \"$script\" >/dev/null 2>&1 || true\necho 'Submitted batch job {job_id}'\n",
+                job_id = job_id,
+                root = root.display(),
+                bin = fake_bin.display(),
+                bash = bash_bin,
+            ),
+        );
+        path
+    };
+
+    // 1. Leaf service prints READY before exiting 0 -> readiness passes and healthy=true is preserved after exit.
+    let pass_compose = write_compose(
+        root,
+        "pass.yaml",
+        r#"
+runtime:
+  backend: host
+services:
+  leaf:
+    command: ["bash", "-lc", "echo READY; sleep 0.2"]
+    readiness:
+      type: log
+      pattern: READY
+      timeout_seconds: 5
+"#,
+    );
+    let sbatch_pass = make_sbatch("sbatch-pass", "77101");
+    let pass_out = run_cli(
+        root,
+        &[
+            "test",
+            "--submit",
+            "--skip-prepare",
+            "--no-preflight",
+            "--timeout",
+            "15s",
+            "--format",
+            "json",
+            "-f",
+            pass_compose.to_str().expect("pass compose"),
+            "--sbatch-bin",
+            sbatch_pass.to_str().expect("sbatch pass"),
+            "--srun-bin",
+            fake_srun.to_str().expect("srun"),
+            "--squeue-bin",
+            fake_squeue.to_str().expect("squeue"),
+            "--sacct-bin",
+            fake_sacct.to_str().expect("sacct"),
+            "--scontrol-bin",
+            fake_scontrol.to_str().expect("scontrol"),
+            "--scancel-bin",
+            fake_scancel.to_str().expect("scancel"),
+        ],
+    );
+    assert_success(&pass_out);
+    let pass_json: Value = serde_json::from_str(&stdout_text(&pass_out)).expect("pass json");
+    assert_eq!(pass_json["ok"], true);
+    assert_eq!(pass_json["services"][0]["ready"], true);
+    assert_eq!(pass_json["services"][0]["completed_successfully"], true);
+
+    let status_out = run_cli(
+        root,
+        &[
+            "status",
+            "--job-id",
+            "77101",
+            "--format",
+            "json",
+            "--squeue-bin",
+            fake_squeue.to_str().expect("squeue"),
+            "--sacct-bin",
+            fake_sacct.to_str().expect("sacct"),
+        ],
+    );
+    assert_success(&status_out);
+    let status_json: Value = serde_json::from_str(&stdout_text(&status_out)).expect("status json");
+    assert_eq!(status_json["services"][0]["healthy"], true);
+
+    // 2. Leaf service exits 0 without printing READY -> smoke test must still flag unreadiness.
+    let fail_compose = write_compose(
+        root,
+        "fail.yaml",
+        r#"
+runtime:
+  backend: host
+services:
+  leaf:
+    command: ["bash", "-lc", "echo NOT_MATCHING"]
+    readiness:
+      type: log
+      pattern: READY
+      timeout_seconds: 5
+"#,
+    );
+    let sbatch_fail = make_sbatch("sbatch-fail", "77102");
+    let fail_out = run_cli(
+        root,
+        &[
+            "test",
+            "--submit",
+            "--skip-prepare",
+            "--no-preflight",
+            "--timeout",
+            "15s",
+            "--format",
+            "json",
+            "-f",
+            fail_compose.to_str().expect("fail compose"),
+            "--sbatch-bin",
+            sbatch_fail.to_str().expect("sbatch fail"),
+            "--srun-bin",
+            fake_srun.to_str().expect("srun"),
+            "--squeue-bin",
+            fake_squeue.to_str().expect("squeue"),
+            "--sacct-bin",
+            fake_sacct.to_str().expect("sacct"),
+            "--scontrol-bin",
+            fake_scontrol.to_str().expect("scontrol"),
+            "--scancel-bin",
+            fake_scancel.to_str().expect("scancel"),
+        ],
+    );
+    assert_failure(&fail_out);
+    let fail_json: Value = serde_json::from_str(&stdout_text(&fail_out)).expect("fail json");
+    assert_eq!(fail_json["ok"], false);
+    assert_eq!(fail_json["services"][0]["ready"], false);
+    assert!(
+        fail_json["failure_reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("configured readiness did not pass"),
+        "expected readiness failure reason, got: {fail_json}"
+    );
+}
+
+#[test]
+fn watch_archive_root_renders_offline_summary_without_scheduler() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let archive = root.join("bundle");
+    let jobs_dir = archive.join(".hpc-compose/jobs");
+    let runtime_dir = archive.join(".hpc-compose/88901");
+    let logs_dir = runtime_dir.join("logs");
+    fs::create_dir_all(&jobs_dir).expect("jobs dir");
+    fs::create_dir_all(&logs_dir).expect("logs dir");
+    fs::write(logs_dir.join("app.log"), "archived output line\n").expect("app log");
+    fs::write(
+        runtime_dir.join("state.json"),
+        r#"{
+  "state_schema_version": 1,
+  "backend": "slurm",
+  "job_status": "COMPLETED",
+  "lifecycle": "terminal",
+  "services": [
+    {
+      "service_name": "app",
+      "healthy": true,
+      "completed_successfully": true,
+      "readiness_configured": true,
+      "last_exit_code": 0,
+      "started_at": 1700000100,
+      "ready_at": 1700000102,
+      "finished_at": 1700000120
+    }
+  ]
+}"#,
+    )
+    .expect("state.json");
+    fs::write(
+        jobs_dir.join("88901.json"),
+        r#"{
+  "schema_version": 3,
+  "backend": "slurm",
+  "kind": "main",
+  "job_id": "88901",
+  "submitted_at": 1700000090,
+  "compose_file": "compose.yaml",
+  "submit_dir": ".",
+  "script_path": "hpc-compose.sbatch",
+  "cache_dir": "cache",
+  "batch_log": ".hpc-compose/logs/hpc-compose-88901.out",
+  "service_logs": {
+    "app": ".hpc-compose/88901/logs/app.log"
+  }
+}"#,
+    )
+    .expect("job record");
+
+    let out = run_cli(
+        root,
+        &[
+            "--offline",
+            "watch",
+            "--archive-root",
+            archive.to_str().expect("archive"),
+            "--job-id",
+            "88901",
+            "--watch-mode",
+            "line",
+            "--squeue-bin",
+            "/nonexistent/squeue",
+            "--sacct-bin",
+            "/nonexistent/sacct",
+        ],
+    );
+    assert_success(&out);
+    let stdout = stdout_text(&out);
+    assert!(stdout.contains("88901"), "{stdout}");
+    assert!(stdout.contains("COMPLETED"), "{stdout}");
+    assert!(stdout.contains("app"), "{stdout}");
+}
+
+#[test]
+fn events_debug_archive_status_attention_and_jobs_list_with_status_work_end_to_end() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let archive = root.join("archive");
+    let jobs_dir = archive.join(".hpc-compose/jobs");
+    let job_dir = archive.join(".hpc-compose/88902");
+    fs::create_dir_all(&jobs_dir).expect("jobs dir");
+    fs::create_dir_all(job_dir.join("logs")).expect("logs dir");
+    fs::write(job_dir.join("logs/app.log"), "hello app\n").expect("app log");
+    fs::write(
+        job_dir.join("state.json"),
+        r#"{
+  "state_schema_version": 1,
+  "revision": 3,
+  "updated_at_unix": 1700000120,
+  "backend": "slurm",
+  "job_status": "COMPLETED",
+  "lifecycle": "terminal",
+  "job_exit_code": 0,
+  "job_started_at": 1700000100,
+  "job_finished_at": 1700000120,
+  "services": [
+    {
+      "service_name": "app",
+      "log_path": ".hpc-compose/88902/logs/app.log",
+      "launcher_pid": 0,
+      "healthy": true,
+      "completed_successfully": true,
+      "readiness_configured": true,
+      "last_exit_code": 0,
+      "started_at": 1700000100,
+      "ready_at": 1700000105,
+      "finished_at": 1700000120
+    }
+  ]
+}"#,
+    )
+    .expect("state.json");
+    fs::write(
+        job_dir.join("events.jsonl"),
+        concat!(
+            "{\"seq\":1,\"ts_unix\":1700000100,\"attempt\":0,\"kind\":\"job.started\",\"is_resume\":false}\n",
+            "{\"seq\":2,\"ts_unix\":1700000101,\"attempt\":0,\"kind\":\"service.started\",\"service\":\"app\",\"log_offset\":0}\n",
+            "{\"seq\":3,\"ts_unix\":1700000105,\"attempt\":0,\"kind\":\"service.ready\",\"service\":\"app\",\"log_offset\":10}\n",
+            "{\"seq\":4,\"ts_unix\":1700000120,\"attempt\":0,\"kind\":\"job.finished\",\"job_status\":\"COMPLETED\",\"exit_code\":0}\n",
+        ),
+    )
+    .expect("events.jsonl");
+    fs::write(
+        jobs_dir.join("88902.json"),
+        r#"{
+  "schema_version": 3,
+  "backend": "slurm",
+  "kind": "main",
+  "job_id": "88902",
+  "submitted_at": 1700000090,
+  "compose_file": "compose.yaml",
+  "submit_dir": ".",
+  "script_path": "hpc-compose.sbatch",
+  "cache_dir": "cache",
+  "batch_log": ".hpc-compose/logs/hpc-compose-88902.out",
+  "service_logs": {
+    "app": ".hpc-compose/88902/logs/app.log"
+  }
+}"#,
+    )
+    .expect("record");
+
+    // 1. Offline events --archive-root --since 1 --format json
+    let events_out = run_cli(
+        root,
+        &[
+            "--offline",
+            "events",
+            "--archive-root",
+            archive.to_str().expect("archive"),
+            "--job-id",
+            "88902",
+            "--since",
+            "1",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&events_out);
+    let ev_json: Value = serde_json::from_str(&stdout_text(&events_out)).expect("events json");
+    assert_eq!(ev_json["schema_version"], 1);
+    assert_eq!(ev_json["latest_seq"], 4);
+    assert_eq!(ev_json["events"].as_array().map(Vec::len), Some(3));
+    assert_eq!(ev_json["events"][1]["log_offset"], 10);
+
+    // 2. Offline status --archive-root carries orthogonal attention & freshness + cursor
+    let status_out = run_cli(
+        root,
+        &[
+            "--offline",
+            "status",
+            "--archive-root",
+            archive.to_str().expect("archive"),
+            "--job-id",
+            "88902",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&status_out);
+    let st_json: Value = serde_json::from_str(&stdout_text(&status_out)).expect("status json");
+    assert_eq!(st_json["attention"]["level"], "completed");
+    assert_eq!(st_json["freshness"]["state"], "live");
+    assert_eq!(st_json["freshness"]["cursor"]["seq"], 4);
+
+    // 3. Offline debug --archive-root works without touching Slurm
+    let debug_out = run_cli(
+        root,
+        &[
+            "--offline",
+            "debug",
+            "--archive-root",
+            archive.to_str().expect("archive"),
+            "--job-id",
+            "88902",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&debug_out);
+    let dbg_json: Value = serde_json::from_str(&stdout_text(&debug_out)).expect("debug json");
+    assert_eq!(dbg_json["tracked"], true);
+    assert_eq!(dbg_json["job_id"], "88902");
+    assert_eq!(dbg_json["status"]["attention"]["level"], "completed");
+
+    // 4. Local jobs list --with-status batches scheduler probing and populates attention/freshness
+    let proj = root.join("proj");
+    let compose = proj.join("compose.yaml");
+    fs::create_dir_all(&proj).expect("proj");
+    fs::write(
+        &compose,
+        "services:\n  app:\n    image: alpine\n    command: echo hi\n",
+    )
+    .expect("compose");
+    let squeue_state = root.join("squeue-list.state");
+    let sacct_state = root.join("sacct-list.state");
+    fs::write(&squeue_state, "RUNNING\n").expect("squeue state");
+    fs::write(&sacct_state, "NONE\n").expect("sacct state");
+    let squeue = write_fake_squeue(root, &squeue_state);
+    let sacct = write_fake_sacct(root, &sacct_state);
+    let proj_jobs_dir = proj.join(".hpc-compose/jobs");
+    fs::create_dir_all(&proj_jobs_dir).expect("proj jobs");
+    fs::write(
+        proj_jobs_dir.join("77001.json"),
+        serde_json::json!({
+            "schema_version": 3,
+            "backend": "slurm",
+            "kind": "main",
+            "job_id": "77001",
+            "submitted_at": 1700000100,
+            "compose_file": compose,
+            "submit_dir": proj,
+            "script_path": proj.join("run.sbatch"),
+            "cache_dir": root.join("cache"),
+            "batch_log": proj.join(".hpc-compose/logs/hpc-compose-77001.out"),
+            "batch_log_managed": true,
+            "service_logs": {
+                "app": proj.join(".hpc-compose/77001/logs/app.log")
+            }
+        })
+        .to_string(),
+    )
+    .expect("write 77001");
+    let list_out = run_cli(
+        &proj,
+        &[
+            "jobs",
+            "list",
+            "--with-status",
+            "--format",
+            "json",
+            "--squeue-bin",
+            squeue.to_str().expect("squeue"),
+            "--sacct-bin",
+            sacct.to_str().expect("sacct"),
+        ],
+    );
+    assert_success(&list_out);
+    let list_json: Value = serde_json::from_str(&stdout_text(&list_out)).expect("list json");
+    assert_eq!(list_json["jobs"][0]["job_id"], "77001");
+    assert_eq!(list_json["jobs"][0]["scheduler_state"], "RUNNING");
+    assert_eq!(list_json["jobs"][0]["attention"]["level"], "running");
+    assert_eq!(list_json["jobs"][0]["freshness"]["state"], "live");
+
+    // 5. cancel --graceful --timeout rejects invalid duration cleanly
+    let bad_timeout = run_cli(
+        &proj,
+        &[
+            "cancel",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "77001",
+            "--graceful",
+            "--timeout",
+            "notaduration",
+            "--yes",
+        ],
+    );
+    assert_failure(&bad_timeout);
+}
+
+#[test]
+fn jobs_list_with_status_carries_histories_findings_and_service_insight_for_running_jobs() {
+    // 2026-12-01T10:00:00Z; sample `tick` is stamped 5 s × tick later.
+    const BASE_UNIX: u64 = 1_796_119_200;
+    let stamp = |tick: u64| {
+        let offset = tick * 5;
+        format!("2026-12-01T10:{:02}:{:02}Z", offset / 60, offset % 60)
+    };
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let proj = root.join("proj");
+    fs::create_dir_all(proj.join(".hpc-compose/jobs")).expect("jobs dir");
+    let compose = write_compose(
+        &proj,
+        "compose.yaml",
+        r#"
+services:
+  api:
+    image: alpine
+    command: sleep 600
+    readiness: { type: tcp, port: 8000 }
+  trainer:
+    image: alpine
+    command: sleep 600
+    readiness: { type: log, pattern: "epoch 1" }
+    depends_on: { api: { condition: service_healthy } }
+  eval:
+    image: alpine
+    command: sleep 600
+    depends_on: { trainer: { condition: service_healthy } }
+"#,
+    );
+    let write_record = |job_id: &str, services: &[&str]| {
+        let service_logs: BTreeMap<String, PathBuf> = services
+            .iter()
+            .map(|name| {
+                (
+                    name.to_string(),
+                    proj.join(format!(".hpc-compose/{job_id}/logs/{name}.log")),
+                )
+            })
+            .collect();
+        fs::write(
+            proj.join(format!(".hpc-compose/jobs/{job_id}.json")),
+            serde_json::json!({
+                "schema_version": 3,
+                "backend": "slurm",
+                "kind": "main",
+                "job_id": job_id,
+                "submitted_at": BASE_UNIX - 60,
+                "compose_file": compose,
+                "submit_dir": proj,
+                "script_path": proj.join("run.sbatch"),
+                "cache_dir": root.join("cache"),
+                "batch_log": proj.join(format!(".hpc-compose/logs/hpc-compose-{job_id}.out")),
+                "batch_log_managed": true,
+                "service_logs": service_logs,
+            })
+            .to_string(),
+        )
+        .expect("write record");
+    };
+
+    // Job 77002: two GPUs on one node, sampled every 5 s for 200 ticks. Both
+    // follow a 30 s sawtooth (four busy ticks, two starved ones). `api` is
+    // ready, `trainer` holds both GPUs and has not passed its readiness
+    // probe, so `eval` has not been launched.
+    write_record("77002", &["api", "trainer", "eval"]);
+    let gpu_job = proj.join(".hpc-compose/77002");
+    let metrics = gpu_job.join("metrics");
+    fs::create_dir_all(&metrics).expect("metrics dir");
+    fs::write(
+        gpu_job.join("state.json"),
+        serde_json::json!({
+            "state_schema_version": 1,
+            "revision": 9,
+            "updated_at_unix": BASE_UNIX + 1_000,
+            "backend": "slurm",
+            "job_status": "RUNNING",
+            "lifecycle": "running",
+            "job_started_at": BASE_UNIX,
+            "services": [
+                {
+                    "service_name": "api",
+                    "step_name": "hpc-compose:api",
+                    "launcher_pid": 4101,
+                    "healthy": true,
+                    "readiness_configured": true,
+                    "started_at": BASE_UNIX + 1,
+                    "ready_at": BASE_UNIX + 4,
+                    "nodelist": "node01"
+                },
+                {
+                    "service_name": "trainer",
+                    "step_name": "hpc-compose:trainer",
+                    "launcher_pid": 4102,
+                    "healthy": false,
+                    "readiness_configured": true,
+                    "started_at": BASE_UNIX + 5,
+                    "nodelist": "node01"
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("state.json");
+    fs::write(metrics.join("meta.json"), r#"{"interval_seconds": 5}"#).expect("meta.json");
+    // Rows as the sampler writes them.
+    let gpu_row = |tick: u64, index: u32, util: u32| {
+        let row = serde_json::json!({
+            "sampled_at": stamp(tick),
+            "node": "node01",
+            "collector": "nvidia-smi",
+            "vendor": "nvidia",
+            "device_kind": "gpu",
+            "index": index.to_string(),
+            "uuid": format!("GPU-node01-{index}"),
+            "name": "NVIDIA A100-SXM4-80GB",
+            "utilization_gpu": util.to_string(),
+            "utilization_memory": "40",
+            "memory_used_mib": "40000",
+            "memory_total_mib": "81920",
+            "temperature_c": "60",
+            "power_draw_w": "250.0",
+            "power_limit_w": "400.0",
+        });
+        format!("{row}\n")
+    };
+    let coverage_row = |tick: u64, collector: &str, observed_nodes: u32| {
+        let row = serde_json::json!({
+            "sampled_at": stamp(tick),
+            "ts": BASE_UNIX + tick * 5,
+            "collector": collector,
+            "scope": "allocation",
+            "expected_nodes": 1,
+            "observed_nodes": observed_nodes,
+            "degraded": observed_nodes < 1,
+        });
+        format!("{row}\n")
+    };
+    let (mut gpu_rows, mut cpu_rows, mut coverage_rows) =
+        (String::new(), String::new(), String::new());
+    for tick in 1..=200_u64 {
+        let busy = tick % 6 < 4;
+        gpu_rows.push_str(&gpu_row(tick, 0, if busy { 95 } else { 30 }));
+        gpu_rows.push_str(&gpu_row(tick, 1, if busy { 85 } else { 20 }));
+        let cpu = serde_json::json!({
+            "sampled_at": stamp(tick),
+            "node": "node01",
+            "cpu_util_pct": 40.0,
+            "core_count": 76,
+            "loadavg_1m": 12.5,
+        });
+        cpu_rows.push_str(&format!("{cpu}\n"));
+        for collector in ["gpu", "cpu"] {
+            coverage_rows.push_str(&coverage_row(tick, collector, 1));
+        }
+    }
+    fs::write(metrics.join("gpu.jsonl"), gpu_rows).expect("gpu.jsonl");
+    fs::write(metrics.join("cpu.jsonl"), &cpu_rows).expect("cpu.jsonl");
+    fs::write(metrics.join("coverage.jsonl"), coverage_rows).expect("coverage.jsonl");
+    // The sampler saw one process of the trainer's step on each GPU.
+    let mut process_rows = String::new();
+    for (index, pid) in [(0, 4201), (1, 4202)] {
+        let row = serde_json::json!({
+            "sampled_at": stamp(200),
+            "node": "node01",
+            "gpu_uuid": format!("GPU-node01-{index}"),
+            "pid": pid.to_string(),
+            "cgroup": "0::/system.slice/slurmstepd.scope/job_77002/step_1/user/task_0",
+        });
+        process_rows.push_str(&format!("{row}\n"));
+    }
+    fs::write(metrics.join("gpu_processes.jsonl"), process_rows).expect("gpu_processes.jsonl");
+    fs::write(
+        metrics.join("steps.jsonl"),
+        concat!(
+            "{\"step_id\":\"77002.0\",\"step_name\":\"hpc-compose:api\"}\n",
+            "{\"step_id\":\"77002.1\",\"step_name\":\"hpc-compose:trainer\"}\n",
+        ),
+    )
+    .expect("steps.jsonl");
+
+    // Job 77003: no GPU, three minutes of CPU samples.
+    write_record("77003", &["api"]);
+    let cpu_job_metrics = proj.join(".hpc-compose/77003/metrics");
+    fs::create_dir_all(&cpu_job_metrics).expect("cpu job metrics dir");
+    fs::write(
+        cpu_job_metrics.join("meta.json"),
+        r#"{"interval_seconds": 5}"#,
+    )
+    .expect("meta.json");
+    let young_cpu_rows: String = cpu_rows
+        .lines()
+        .take(36)
+        .map(|row| format!("{row}\n"))
+        .collect();
+    fs::write(cpu_job_metrics.join("cpu.jsonl"), young_cpu_rows).expect("cpu.jsonl");
+
+    // Jobs 77004 and 77005: one steady GPU whose samples stop for a minute
+    // (ticks 100 to 111). Only the sampler of 77004 recorded the outage in
+    // its coverage records, which the attention summary reports.
+    let mut gapped_gpu_rows = String::new();
+    let mut outage_coverage_rows = String::new();
+    for tick in 1..=200_u64 {
+        let sampled = !(100..=111).contains(&tick);
+        if sampled {
+            gapped_gpu_rows.push_str(&gpu_row(tick, 0, 90));
+        }
+        outage_coverage_rows.push_str(&coverage_row(tick, "gpu", u32::from(sampled)));
+    }
+    for (job_id, records_coverage) in [("77004", true), ("77005", false)] {
+        write_record(job_id, &["api"]);
+        let metrics = proj.join(format!(".hpc-compose/{job_id}/metrics"));
+        fs::create_dir_all(&metrics).expect("metrics dir");
+        fs::write(metrics.join("gpu.jsonl"), &gapped_gpu_rows).expect("gpu.jsonl");
+        if records_coverage {
+            fs::write(
+                metrics.join("meta.json"),
+                serde_json::json!({
+                    "interval_seconds": 5,
+                    "collectors": [{
+                        "name": "gpu",
+                        "enabled": true,
+                        "available": true,
+                        "note": null,
+                        "last_sampled_at": stamp(200),
+                        "coverage": {
+                            "scope": "allocation",
+                            "expected_nodes": 1,
+                            "observed_nodes": 1,
+                            "degraded": false
+                        }
+                    }]
+                })
+                .to_string(),
+            )
+            .expect("meta.json");
+            fs::write(metrics.join("coverage.jsonl"), &outage_coverage_rows)
+                .expect("coverage.jsonl");
+        } else {
+            fs::write(metrics.join("meta.json"), r#"{"interval_seconds": 5}"#).expect("meta.json");
+        }
+    }
+
+    let squeue_state = root.join("squeue.state");
+    let sacct_state = root.join("sacct.state");
+    fs::write(&squeue_state, "RUNNING\n").expect("squeue state");
+    fs::write(&sacct_state, "NONE\n").expect("sacct state");
+    let squeue = write_fake_squeue(root, &squeue_state);
+    let sacct = write_fake_sacct(root, &sacct_state);
+    let list_args = [
+        "jobs",
+        "list",
+        "--with-status",
+        "--format",
+        "json",
+        "--squeue-bin",
+        squeue.to_str().expect("squeue"),
+        "--sacct-bin",
+        sacct.to_str().expect("sacct"),
+    ];
+    let list_out = run_cli(&proj, &list_args);
+    assert_success(&list_out);
+    let list_json: Value = serde_json::from_str(&stdout_text(&list_out)).expect("list json");
+    let job = |job_id: &str| -> &Value {
+        list_json["jobs"]
+            .as_array()
+            .expect("jobs")
+            .iter()
+            .find(|job| job["job_id"] == job_id)
+            .unwrap_or_else(|| panic!("job {job_id} is listed"))
+    };
+    let sorted_keys = |value: &Value| -> Vec<String> {
+        let mut keys: Vec<String> = value.as_object().expect("object").keys().cloned().collect();
+        keys.sort_unstable();
+        keys
+    };
+    let assert_history = |history: &Value, slots: usize, expected: u64| {
+        let history = history.as_array().expect("history");
+        assert_eq!(history.len(), slots);
+        assert!(history.iter().all(|slot| slot.as_u64() == Some(expected)));
+    };
+
+    let gpu_job = job("77002");
+    assert_eq!(gpu_job["scheduler_state"], "RUNNING");
+    let telemetry = &gpu_job["telemetry"];
+    // Each 30 s slot holds one sawtooth period of the two-GPU mean:
+    // (4 × 90 + 2 × 25) / 6.
+    assert_history(&telemetry["gpu_util_history"], 30, 68);
+    assert_history(&telemetry["cpu_util_history"], 30, 40);
+    assert_eq!(telemetry["history_interval_seconds"], 30);
+    assert_eq!(telemetry["history_end_unix"], BASE_UNIX + 1_000);
+    assert_eq!(telemetry["gpu_count"], 2);
+    assert_eq!(telemetry["gpu_util_pct"], 90.0);
+    assert_eq!(telemetry["telemetry_uptime_pct"], 100.0);
+    assert_eq!(telemetry["pattern_window_seconds"], 900);
+    let findings = telemetry["pattern_findings"].as_array().expect("findings");
+    assert!((1..=6).contains(&findings.len()));
+    for finding in findings {
+        assert_eq!(
+            sorted_keys(finding),
+            ["id", "severity", "short_summary", "summary", "title"]
+        );
+        for field in ["id", "severity"] {
+            let text = finding[field].as_str().expect("identifier");
+            assert!(
+                (1..=64).contains(&text.len())
+                    && text
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+                "{field}: {text}"
+            );
+        }
+        assert!(
+            ["info", "warn", "critical"].contains(&finding["severity"].as_str().expect("severity"))
+        );
+        let short = finding["short_summary"].as_str().expect("short summary");
+        assert!((1..=40).contains(&short.chars().count()), "{short}");
+        assert!(finding["title"].as_str().expect("title").chars().count() <= 60);
+        assert!(
+            finding["summary"]
+                .as_str()
+                .expect("summary")
+                .chars()
+                .count()
+                <= 400
+        );
+    }
+    let dips = findings
+        .iter()
+        .find(|finding| finding["id"] == "periodic_dips")
+        .expect("the sawtooth is reported");
+    assert_eq!(dips["severity"], "warn");
+    assert_eq!(dips["short_summary"], "dips to 25% about every 30s");
+    // The first sample of the run lies before the 15 minute window.
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding["id"] != "startup_idle" && finding["id"] != "vram_growth")
+    );
+
+    let services = gpu_job["services"].as_array().expect("services");
+    assert_eq!(
+        services
+            .iter()
+            .map(|service| service["name"].as_str().expect("name"))
+            .collect::<Vec<_>>(),
+        ["api", "trainer", "eval"]
+    );
+    let (api, trainer, eval) = (&services[0], &services[1], &services[2]);
+    assert_eq!(api["status"], "ready");
+    assert_eq!(trainer["status"], "starting");
+    // Measured attribution: both GPUs run only the trainer's processes.
+    assert_eq!(trainer["gpu_count"], 2);
+    assert_eq!(trainer["gpu_util_pct"], 90.0);
+    assert_eq!(eval["waiting_on"], serde_json::json!(["trainer"]));
+    assert_eq!(eval["depends_on"], serde_json::json!(["trainer"]));
+    // Absent, not null and not zero, where nothing is known.
+    for (service, absent) in [
+        (api, ["gpu_count", "gpu_util_pct", "waiting_on"].as_slice()),
+        (trainer, ["waiting_on"].as_slice()),
+        (eval, ["gpu_count", "gpu_util_pct"].as_slice()),
+    ] {
+        for key in absent {
+            assert!(service.get(key).is_none(), "{}: {key}", service["name"]);
+        }
+    }
+
+    // The CPU-only job: a CPU history of its three minutes, no GPU field.
+    let cpu_job = job("77003");
+    let telemetry = &cpu_job["telemetry"];
+    assert_history(&telemetry["cpu_util_history"], 6, 40);
+    assert_eq!(telemetry["history_interval_seconds"], 30);
+    assert_eq!(telemetry["history_end_unix"], BASE_UNIX + 180);
+    assert_eq!(telemetry["pattern_window_seconds"], 180);
+    assert_eq!(
+        sorted_keys(telemetry),
+        [
+            "cpu_util_history",
+            "cpu_util_pct",
+            "expected_nodes",
+            "history_end_unix",
+            "history_interval_seconds",
+            "observed_nodes",
+            "pattern_window_seconds",
+        ]
+    );
+    for service in cpu_job["services"].as_array().expect("services") {
+        for key in ["gpu_count", "gpu_util_pct", "waiting_on"] {
+            assert!(service.get(key).is_none(), "{key}");
+        }
+    }
+
+    // The sampling outage. Without coverage records the gap is a finding.
+    let finding_ids = |job: &Value| -> Vec<String> {
+        job["telemetry"]["pattern_findings"]
+            .as_array()
+            .map(|findings| {
+                findings
+                    .iter()
+                    .map(|finding| finding["id"].as_str().expect("id").to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let attention_kinds = |job: &Value| -> Vec<String> {
+        job["attention"]["reasons"]
+            .as_array()
+            .map(|reasons| {
+                reasons
+                    .iter()
+                    .map(|reason| reason["kind"].as_str().expect("kind").to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let unreported = job("77005");
+    assert_eq!(finding_ids(unreported), ["telemetry_gaps"]);
+    assert_eq!(
+        unreported["telemetry"]["pattern_findings"][0]["short_summary"],
+        "1 gap, 1m unobserved"
+    );
+    assert!(
+        !attention_kinds(unreported)
+            .iter()
+            .any(|kind| kind.starts_with("coverage_"))
+    );
+    // With them the attention summary states the interruption, and the brief
+    // does not state it a second time in other numbers.
+    let reported = job("77004");
+    assert_eq!(attention_kinds(reported), ["coverage_interrupted_earlier"]);
+    assert!(finding_ids(reported).is_empty());
+    assert_eq!(reported["telemetry"]["pattern_window_seconds"], 900);
+    // 12 of the 180 ticks of the window were not covered.
+    let uptime = reported["telemetry"]["telemetry_uptime_pct"]
+        .as_f64()
+        .expect("uptime");
+    assert!((uptime - 168.0 * 100.0 / 180.0).abs() < 1e-9, "{uptime}");
+    for gapped in [reported, unreported] {
+        // The one slot that lies wholly inside the minute without samples
+        // is a gap, never 0 %.
+        let history = gapped["telemetry"]["gpu_util_history"]
+            .as_array()
+            .expect("history");
+        assert_eq!(history.len(), 30);
+        assert_eq!(history.iter().filter(|slot| slot.is_null()).count(), 1);
+        assert!(
+            history
+                .iter()
+                .all(|slot| slot.is_null() || slot.as_u64() == Some(90))
+        );
+    }
+
+    // The scheduler reports the jobs as queued again (a requeue): nothing is
+    // said about what they are doing now, so there are no findings and no
+    // waiting service. What was measured stays.
+    fs::write(&squeue_state, "PENDING\n").expect("squeue state");
+    let requeued_out = run_cli(&proj, &list_args);
+    assert_success(&requeued_out);
+    let requeued: Value = serde_json::from_str(&stdout_text(&requeued_out)).expect("list json");
+    let requeued_jobs = requeued["jobs"].as_array().expect("jobs");
+    assert_eq!(requeued_jobs.len(), 4);
+    for job in requeued_jobs {
+        assert_eq!(job["scheduler_state"], "PENDING");
+        let telemetry = &job["telemetry"];
+        assert!(telemetry.get("pattern_findings").is_none());
+        assert!(telemetry.get("pattern_window_seconds").is_none());
+        assert_eq!(telemetry["history_interval_seconds"], 30);
+        for service in job["services"].as_array().expect("services") {
+            assert!(service.get("waiting_on").is_none());
+        }
+    }
+    let requeued_trainer = requeued_jobs
+        .iter()
+        .find(|job| job["job_id"] == "77002")
+        .map(|job| &job["services"][1])
+        .expect("trainer");
+    assert_eq!(requeued_trainer["gpu_count"], 2);
+
+    // The jobs have finished. Every tracked job is read on every poll, so a
+    // finished job gets one bounded read of each file: the latest values, and
+    // a history whose older slots are gaps (the job did run then), never left
+    // out as if it had not.
+    fs::write(&squeue_state, "NONE\n").expect("squeue state");
+    fs::write(&sacct_state, "COMPLETED\n").expect("sacct state");
+    let finished_out = run_cli(&proj, &list_args);
+    assert_success(&finished_out);
+    let finished: Value = serde_json::from_str(&stdout_text(&finished_out)).expect("list json");
+    let finished_gpu_job = finished["jobs"]
+        .as_array()
+        .expect("jobs")
+        .iter()
+        .find(|job| job["job_id"] == "77002")
+        .expect("job 77002 is listed");
+    assert_eq!(finished_gpu_job["scheduler_terminal"], true);
+    let telemetry = &finished_gpu_job["telemetry"];
+    assert_eq!(telemetry["gpu_util_pct"], 90.0);
+    assert_eq!(telemetry["gpu_count"], 2);
+    assert!(telemetry.get("pattern_findings").is_none());
+    let history = telemetry["gpu_util_history"].as_array().expect("history");
+    assert_eq!(history.len(), 30);
+    let unread = history.iter().take_while(|slot| slot.is_null()).count();
+    assert!((5..25).contains(&unread), "{unread} unread slots");
+    // The oldest slot that was read may hold part of a sawtooth period.
+    assert!(
+        history[unread + 1..]
+            .iter()
+            .all(|slot| slot.as_u64() == Some(68))
+    );
+}
+
+#[test]
+fn stats_and_diff_by_phase_conserve_canonical_and_declared_phases_across_formats() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let proj = tmpdir.path();
+    let compose = write_compose(
+        proj,
+        "compose.yaml",
+        r#"
+runtime:
+  backend: host
+x-slurm:
+  cache_dir: /tmp/cache
+services:
+  server:
+    command: ["bash", "-lc", "sleep 1"]
+  client:
+    command: ["bash", "-lc", "sleep 1"]
+"#,
+    );
+
+    let jobs_dir = proj.join(".hpc-compose/jobs");
+    fs::create_dir_all(&jobs_dir).expect("jobs dir");
+
+    // Job 88001: canonical built-in phases (no x-slurm.phases declared).
+    let j1_root = proj.join(".hpc-compose/88001");
+    fs::create_dir_all(j1_root.join("metrics")).expect("j1 metrics");
+    fs::write(
+        jobs_dir.join("88001.json"),
+        serde_json::json!({
+            "schema_version": 3,
+            "backend": "slurm",
+            "kind": "main",
+            "job_id": "88001",
+            "submitted_at": 1_765_100_000u64,
+            "compose_file": compose,
+            "submit_dir": proj,
+            "script_path": proj.join("job1.sbatch"),
+            "cache_dir": proj.join("cache"),
+            "batch_log": proj.join("hpc-compose-88001.out"),
+            "batch_log_managed": false,
+            "service_logs": {}
+        })
+        .to_string(),
+    )
+    .expect("write 88001.json");
+    fs::write(
+        j1_root.join("state.json"),
+        serde_json::json!({
+            "state_schema_version": 1,
+            "backend": "slurm",
+            "job_status": "COMPLETED",
+            "job_exit_code": 0,
+            "job_started_at": 1_765_100_010u64,
+            "job_finished_at": 1_765_100_055u64,
+            "services": [
+                {
+                    "service_name": "server",
+                    "started_at": 1_765_100_010u64,
+                    "ready_at": 1_765_100_020u64,
+                    "finished_at": 1_765_100_050u64,
+                    "stop_reason": "completed_trigger"
+                },
+                {
+                    "service_name": "client",
+                    "started_at": 1_765_100_020u64,
+                    "finished_at": 1_765_100_045u64,
+                    "completed_successfully": true
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write j1 state");
+    fs::write(
+        j1_root.join("metrics/meta.json"),
+        serde_json::json!({
+            "interval_seconds": 5,
+            "collectors": [
+                { "name": "gpu", "enabled": true, "available": true, "last_sampled_at": "2025-12-07T09:34:10Z" }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write j1 meta");
+    // Samples at t=10 (idle 2%, 50W), t=20 (busy 80%, 250W), t=50 (busy 80%, 250W).
+    fs::write(
+        j1_root.join("metrics/gpu.jsonl"),
+        concat!(
+            "{\"sampled_at\":\"2025-12-07T09:33:30Z\",\"node\":\"n0\",\"uuid\":\"GPU-0\",\"utilization_gpu\":\"2\",\"memory_used_mib\":\"1024\",\"power_draw_w\":\"50.0\"}\n",
+            "{\"sampled_at\":\"2025-12-07T09:33:40Z\",\"node\":\"n0\",\"uuid\":\"GPU-0\",\"utilization_gpu\":\"80\",\"memory_used_mib\":\"12000\",\"power_draw_w\":\"250.0\"}\n",
+            "{\"sampled_at\":\"2025-12-07T09:34:10Z\",\"node\":\"n0\",\"uuid\":\"GPU-0\",\"utilization_gpu\":\"80\",\"memory_used_mib\":\"12000\",\"power_draw_w\":\"250.0\"}\n"
+        ),
+    )
+    .expect("write j1 gpu");
+
+    // Job 88002: declared x-slurm.phases with expect_idle + sub-interval warmup + secondary track: io.
+    let j2_root = proj.join(".hpc-compose/88002");
+    fs::create_dir_all(j2_root.join("metrics")).expect("j2 metrics");
+    let config_snapshot_yaml = r#"
+runtime:
+  backend: host
+x-slurm:
+  cache_dir: /tmp/cache
+  phases:
+    - name: model_load
+      enter: { type: service, service: server, on: started }
+      exit: { type: service, service: server, on: healthy }
+      expect_idle: [gpu]
+    - name: warmup
+      enter: { type: marker }
+    - name: eval
+      enter: { type: marker }
+    - name: checkpoint_flush
+      track: io
+      enter: { type: marker }
+      exit: { type: marker }
+      expect_idle: [gpu]
+services:
+  server:
+    x-slurm:
+      failure_policy:
+        mode: fail_job
+"#;
+    fs::write(
+        jobs_dir.join("88002.json"),
+        serde_json::json!({
+            "schema_version": 3,
+            "backend": "slurm",
+            "kind": "main",
+            "job_id": "88002",
+            "submitted_at": 1_765_100_000u64,
+            "compose_file": compose,
+            "submit_dir": proj,
+            "script_path": proj.join("job2.sbatch"),
+            "cache_dir": proj.join("cache"),
+            "batch_log": proj.join("hpc-compose-88002.out"),
+            "batch_log_managed": false,
+            "service_logs": {},
+            "config_snapshot_yaml": config_snapshot_yaml
+        })
+        .to_string(),
+    )
+    .expect("write 88002.json");
+    fs::write(
+        j2_root.join("state.json"),
+        serde_json::json!({
+            "state_schema_version": 1,
+            "backend": "slurm",
+            "job_status": "COMPLETED",
+            "job_exit_code": 0,
+            "job_started_at": 1_765_100_010u64,
+            "job_finished_at": 1_765_100_050u64,
+            "services": [
+                { "service_name": "server", "started_at": 1_765_100_010u64, "ready_at": 1_765_100_020u64, "finished_at": 1_765_100_050u64 }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write j2 state");
+    fs::write(
+        j2_root.join("events.jsonl"),
+        concat!(
+            "{\"seq\":1,\"ts_unix\":1765100010,\"attempt\":0,\"kind\":\"phase.entered\",\"phase\":\"model_load\",\"track\":\"main\",\"phase_iteration\":1,\"trigger_type\":\"service\"}\n",
+            "{\"seq\":2,\"ts_unix\":1765100020,\"attempt\":0,\"kind\":\"phase.exited\",\"phase\":\"model_load\",\"track\":\"main\",\"phase_iteration\":1,\"trigger_type\":\"service\",\"elapsed_seconds\":10}\n",
+            "{\"seq\":3,\"ts_unix\":1765100020,\"attempt\":0,\"kind\":\"phase.entered\",\"phase\":\"warmup\",\"track\":\"main\",\"phase_iteration\":1,\"trigger_type\":\"marker\"}\n",
+            "{\"seq\":4,\"ts_unix\":1765100022,\"attempt\":0,\"kind\":\"phase.exited\",\"phase\":\"warmup\",\"track\":\"main\",\"phase_iteration\":1,\"trigger_type\":\"implicit\",\"elapsed_seconds\":2}\n",
+            "{\"seq\":5,\"ts_unix\":1765100022,\"attempt\":0,\"kind\":\"phase.entered\",\"phase\":\"eval\",\"track\":\"main\",\"phase_iteration\":1,\"trigger_type\":\"marker\"}\n",
+            "{\"seq\":6,\"ts_unix\":1765100030,\"attempt\":0,\"kind\":\"phase.entered\",\"phase\":\"checkpoint_flush\",\"track\":\"io\",\"phase_iteration\":1,\"trigger_type\":\"marker\"}\n",
+            "{\"seq\":7,\"ts_unix\":1765100040,\"attempt\":0,\"kind\":\"phase.exited\",\"phase\":\"checkpoint_flush\",\"track\":\"io\",\"phase_iteration\":1,\"trigger_type\":\"marker\",\"elapsed_seconds\":10}\n",
+            "{\"seq\":8,\"ts_unix\":1765100050,\"attempt\":0,\"kind\":\"phase.exited\",\"phase\":\"eval\",\"track\":\"main\",\"phase_iteration\":1,\"trigger_type\":\"job_end\",\"elapsed_seconds\":28}\n"
+        ),
+    )
+    .expect("write j2 events");
+    fs::write(
+        j2_root.join("metrics/meta.json"),
+        serde_json::json!({
+            "interval_seconds": 5,
+            "collectors": [
+                { "name": "gpu", "enabled": true, "available": true, "last_sampled_at": "2025-12-07T09:34:10Z" }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write j2 meta");
+    fs::write(
+        j2_root.join("metrics/gpu.jsonl"),
+        concat!(
+            "{\"sampled_at\":\"2025-12-07T09:33:30Z\",\"node\":\"n0\",\"uuid\":\"GPU-0\",\"utilization_gpu\":\"1\",\"memory_used_mib\":\"1024\",\"power_draw_w\":\"50.0\"}\n",
+            "{\"sampled_at\":\"2025-12-07T09:33:40Z\",\"node\":\"n0\",\"uuid\":\"GPU-0\",\"utilization_gpu\":\"85\",\"memory_used_mib\":\"16000\",\"power_draw_w\":\"250.0\"}\n",
+            "{\"sampled_at\":\"2025-12-07T09:33:50Z\",\"node\":\"n0\",\"uuid\":\"GPU-0\",\"utilization_gpu\":\"2\",\"memory_used_mib\":\"16000\",\"power_draw_w\":\"80.0\"}\n",
+            "{\"sampled_at\":\"2025-12-07T09:34:00Z\",\"node\":\"n0\",\"uuid\":\"GPU-0\",\"utilization_gpu\":\"90\",\"memory_used_mib\":\"16000\",\"power_draw_w\":\"260.0\"}\n",
+            "{\"sampled_at\":\"2025-12-07T09:34:10Z\",\"node\":\"n0\",\"uuid\":\"GPU-0\",\"utilization_gpu\":\"90\",\"memory_used_mib\":\"16000\",\"power_draw_w\":\"260.0\"}\n"
+        ),
+    )
+    .expect("write j2 gpu");
+
+    // 1. Canonical built-in stats --by-phase (JSON, Text, CSV, JSONL).
+    let s1_json_out = run_cli(
+        proj,
+        &[
+            "--offline",
+            "stats",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--archive-root",
+            proj.to_str().expect("proj"),
+            "--job-id",
+            "88001",
+            "--summary",
+            "--by-phase",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&s1_json_out);
+    let s1: Value = serde_json::from_str(&stdout_text(&s1_json_out)).expect("s1 json");
+    assert_eq!(s1["phases"]["source"], "canonical_builtin");
+    assert_eq!(
+        s1["phases"]["conservation"]["conserved_within_tolerance"],
+        true
+    );
+    let pnames: Vec<&str> = s1["phases"]["phases"]
+        .as_array()
+        .expect("phases")
+        .iter()
+        .filter_map(|p| p["name"].as_str())
+        .collect();
+    assert_eq!(
+        pnames,
+        vec![
+            "queue",
+            "boot_to_ready",
+            "active_run",
+            "teardown",
+            "unobserved_tail"
+        ]
+    );
+
+    let s1_csv_out = run_cli(
+        proj,
+        &[
+            "--offline",
+            "stats",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--archive-root",
+            proj.to_str().expect("proj"),
+            "--job-id",
+            "88001",
+            "--by-phase",
+            "--format",
+            "csv",
+        ],
+    );
+    assert_success(&s1_csv_out);
+    let csv = stdout_text(&s1_csv_out);
+    assert!(csv.starts_with("job_id,phase,track,kind,iterations,"));
+    assert!(csv.contains("boot_to_ready"));
+    assert!(csv.contains("unobserved_tail"));
+
+    let s1_jsonl_out = run_cli(
+        proj,
+        &[
+            "--offline",
+            "stats",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--archive-root",
+            proj.to_str().expect("proj"),
+            "--job-id",
+            "88001",
+            "--by-phase",
+            "--format",
+            "jsonl",
+        ],
+    );
+    assert_success(&s1_jsonl_out);
+    let jsonl = stdout_text(&s1_jsonl_out);
+    assert!(jsonl.contains("\"record_type\":\"phase\""));
+    assert!(jsonl.contains("\"record_type\":\"phase_conservation\""));
+
+    // 2. Declared phases stats --by-phase: sub-interval warmup withheld + secondary track declared idle.
+    let s2_json_out = run_cli(
+        proj,
+        &[
+            "--offline",
+            "stats",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--archive-root",
+            proj.to_str().expect("proj"),
+            "--job-id",
+            "88002",
+            "--summary",
+            "--by-phase",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&s2_json_out);
+    let s2: Value = serde_json::from_str(&stdout_text(&s2_json_out)).expect("s2 json");
+    assert_eq!(s2["phases"]["source"], "declared");
+    assert_eq!(
+        s2["phases"]["conservation"]["conserved_within_tolerance"],
+        true
+    );
+    let s2_phases = s2["phases"]["phases"].as_array().expect("s2 phases");
+    let warmup = s2_phases
+        .iter()
+        .find(|p| p["name"] == "warmup")
+        .expect("warmup");
+    assert_eq!(warmup["sub_interval"], true);
+    assert!(
+        warmup["gpu_energy_wh"].is_null(),
+        "sub-interval energy must be null: {warmup}"
+    );
+    let eval_row = s2_phases
+        .iter()
+        .find(|p| p["name"] == "eval")
+        .expect("eval");
+    // During [30, 40], track: io checkpoint_flush has expect_idle: [gpu], so eval's 10s idle is declared!
+    assert_eq!(eval_row["declared_idle_gpu_seconds"], 10.0);
+    assert_eq!(eval_row["undeclared_idle_gpu_seconds"], 0.0);
+
+    let s2_text_out = run_cli(
+        proj,
+        &[
+            "--offline",
+            "stats",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--archive-root",
+            proj.to_str().expect("proj"),
+            "--job-id",
+            "88002",
+            "--by-phase",
+        ],
+    );
+    assert_success(&s2_text_out);
+    let s2_text = stdout_text(&s2_text_out);
+    assert!(s2_text.contains("Phases (declared, sampler 5s)"));
+    assert!(s2_text.contains("— (<5s)"));
+
+    // 3. diff --jobs 88001,88002 --by-phase in JSON, CSV, and Text.
+    let diff_out = run_cli(
+        proj,
+        &[
+            "--offline",
+            "diff",
+            "--jobs",
+            "88001,88002",
+            "--by-phase",
+            "--archive-root",
+            proj.to_str().expect("proj"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&diff_out);
+    let diff_json: Value = serde_json::from_str(&stdout_text(&diff_out)).expect("diff json");
+    assert!(
+        diff_json["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .any(|r| r["section"] == "phases" && r["path"] == "phases.model_load.duration_seconds"),
+        "expected phases section rows in diff --jobs --by-phase: {diff_json}"
+    );
+    assert_eq!(
+        diff_json["phase_summaries"]
+            .as_array()
+            .expect("phase_summaries")
+            .len(),
+        2
+    );
+
+    let diff_csv_out = run_cli(
+        proj,
+        &[
+            "--offline",
+            "diff",
+            "--jobs",
+            "88001,88002",
+            "--by-phase",
+            "--archive-root",
+            proj.to_str().expect("proj"),
+            "--format",
+            "csv",
+        ],
+    );
+    assert_success(&diff_csv_out);
+    assert!(
+        stdout_text(&diff_csv_out).contains("\"phases\",\"phases.eval.duration_seconds\""),
+        "diff csv:\n{}",
+        stdout_text(&diff_csv_out)
+    );
+}
+
+#[test]
+fn phases_runtime_end_to_end_markers_logs_overrun_and_export_replay() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let proj = tmpdir.path();
+    let cache = tmpdir.path().join("cache");
+    let compose = write_compose(
+        proj,
+        "compose.yaml",
+        &format!(
+            r#"
+runtime:
+  backend: host
+x-slurm:
+  cache_dir: {}
+  metrics:
+    enabled: false
+  phases:
+    - name: boot
+      enter: {{ type: service, service: app, on: started }}
+      exit: {{ type: marker, service: app }}
+      warn_after_seconds: 1
+      expect_idle: [gpu]
+    - name: compute
+      enter: {{ type: log, service: app, pattern: "^compute: start" }}
+      exit: {{ type: log, service: app, pattern: "^compute: done" }}
+    - name: flush
+      track: io
+      enter: {{ type: marker, service: app }}
+      exit: {{ type: marker, service: app }}
+      expect_idle: [gpu]
+services:
+  app:
+    command:
+      - /bin/bash
+      - -lc
+      - |
+        set -euo pipefail
+        sleep 2
+        printf '{{"phase":"boot","event":"exit"}}\n' >> "$$HPC_COMPOSE_PHASE_FILE"
+        printf '0%%|   |\rcompute: start\n'
+        printf '{{"phase":"flush","event":"enter"}}\n' >> "$$HPC_COMPOSE_PHASE_FILE"
+        sleep 1
+        printf '{{"phase":"flush","event":"exit"}}\n' >> "$$HPC_COMPOSE_PHASE_FILE"
+        printf 'compute: done\n'
+"#,
+            cache.display()
+        ),
+    );
+
+    // Run end-to-end using fake sbatch + fake srun so the real rendered Bash
+    // supervisor phase engine executes on both macOS and Linux.
+    let bin_dir = tmpdir.path().join("bin");
+    fs::create_dir_all(&bin_dir).expect("bin dir");
+    let fake_srun = bin_dir.join("srun");
+    write_script(
+        &fake_srun,
+        r#"#!/bin/bash
+set -euo pipefail
+while (( $# > 0 )); do
+  case "$1" in
+    --*) shift ;;
+    *) break ;;
+  esac
+done
+exec "$@"
+"#,
+    );
+    let fake_sbatch = bin_dir.join("sbatch");
+    write_script(
+        &fake_sbatch,
+        &format!(
+            r#"#!/bin/bash
+set -euo pipefail
+script=""
+for arg in "$@"; do
+  script="$arg"
+done
+export PATH="{}:$PATH"
+export SLURM_JOB_ID="99001"
+export SLURM_JOB_NUM_NODES="1"
+export SLURM_JOB_NODELIST="node0"
+bash "$script" >/dev/null 2>&1
+echo "Submitted batch job 99001"
+"#,
+            bin_dir.display()
+        ),
+    );
+    let fake_squeue = bin_dir.join("squeue");
+    write_script(&fake_squeue, "#!/bin/bash\nexit 0\n");
+    let fake_sacct = bin_dir.join("sacct");
+    write_script(&fake_sacct, "#!/bin/bash\necho '99001|COMPLETED|0:0'\n");
+
+    let up_out = run_cli(
+        proj,
+        &[
+            "up",
+            "--detach",
+            "--no-preflight",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--sbatch-bin",
+            fake_sbatch.to_str().expect("sbatch"),
+            "--srun-bin",
+            fake_srun.to_str().expect("srun"),
+            "--squeue-bin",
+            fake_squeue.to_str().expect("squeue"),
+            "--sacct-bin",
+            fake_sacct.to_str().expect("sacct"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&up_out);
+    let up_json: Value = serde_json::from_str(&stdout_text(&up_out)).expect("up json");
+    let job_id = up_json["job_id"].as_str().expect("job_id").to_string();
+    assert_eq!(job_id, "99001");
+
+    // Verify phase events in events.jsonl (zero raw log text leaked).
+    let ev_out = run_cli(
+        proj,
+        &[
+            "events",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            &job_id,
+            "--kind",
+            "phase.",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&ev_out);
+    let ev_json: Value = serde_json::from_str(&stdout_text(&ev_out)).expect("events json");
+    let events = ev_json["events"].as_array().expect("events");
+    let kinds_and_phases: Vec<(&str, &str)> = events
+        .iter()
+        .map(|e| {
+            (
+                e["kind"].as_str().unwrap_or(""),
+                e["phase"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert!(
+        kinds_and_phases.contains(&("phase.entered", "boot"))
+            && kinds_and_phases.contains(&("phase.overrun", "boot"))
+            && kinds_and_phases.contains(&("phase.exited", "boot"))
+            && kinds_and_phases.contains(&("phase.entered", "compute"))
+            && kinds_and_phases.contains(&("phase.entered", "flush"))
+            && kinds_and_phases.contains(&("phase.exited", "flush"))
+            && kinds_and_phases.contains(&("phase.exited", "compute")),
+        "missing expected phase transitions: {kinds_and_phases:?}\nraw={ev_json}"
+    );
+
+    // Export bundle and verify raw phases/ marker files are excluded while --archive-root replays phases cleanly.
+    let bundle_dir = proj.join("exported-phases-bundle");
+    let exp_out = run_cli(
+        proj,
+        &[
+            "jobs",
+            "export",
+            "--job-id",
+            &job_id,
+            "--out",
+            bundle_dir.to_str().expect("bundle"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&exp_out);
+    let exp_json: Value = serde_json::from_str(&stdout_text(&exp_out)).expect("export json");
+    assert!(
+        exp_json["export"]["receipt"]["omissions"]
+            .as_array()
+            .expect("omissions")
+            .iter()
+            .any(|o| o["category"] == "phases"),
+        "expected phases omission in export receipt: {exp_json}"
+    );
+    assert!(
+        !bundle_dir
+            .join(format!(".hpc-compose/{job_id}/phases"))
+            .exists()
+    );
+
+    let ver_out = run_cli(
+        proj,
+        &[
+            "jobs",
+            "export",
+            "--verify",
+            bundle_dir.to_str().expect("bundle"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&ver_out);
+
+    let replay_stats = run_cli(
+        proj,
+        &[
+            "--offline",
+            "stats",
+            "--archive-root",
+            bundle_dir.to_str().expect("bundle"),
+            "--job-id",
+            &job_id,
+            "--by-phase",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&replay_stats);
+    let replay_json: Value =
+        serde_json::from_str(&stdout_text(&replay_stats)).expect("replay json");
+    assert_eq!(replay_json["phases"]["source"], "declared");
+    assert_eq!(
+        replay_json["phases"]["conservation"]["conserved_within_tolerance"],
+        true
+    );
+}
+
+/// Replaces every spelling of the directory a bundle sits in with the
+/// `<archive-root>` placeholder a report states instead, in all strings of
+/// `value`.
+fn state_bundle_dir_as_archive_root(value: &mut Value, spellings: &[String]) {
+    match value {
+        Value::String(text) => {
+            for spelling in spellings {
+                if text.contains(spelling.as_str()) {
+                    *text = text.replace(spelling.as_str(), "<archive-root>");
+                }
+            }
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| state_bundle_dir_as_archive_root(item, spellings)),
+        Value::Object(fields) => fields
+            .values_mut()
+            .for_each(|field| state_bundle_dir_as_archive_root(field, spellings)),
+        _ => {}
+    }
+}
+
+fn extract_tag_inner<'a>(html: &'a str, open_prefix: &str, close_tag: &str) -> &'a str {
+    let start_idx = html
+        .find(open_prefix)
+        .unwrap_or_else(|| panic!("missing tag {open_prefix}"));
+    let after_open = &html[start_idx + open_prefix.len()..];
+    let gt = after_open.find('>').expect("closing '>' of opening tag");
+    let body = &after_open[gt + 1..];
+    let end = body
+        .find(close_tag)
+        .unwrap_or_else(|| panic!("missing closing tag {close_tag}"));
+    &body[..end]
+}
+
+fn sha256_base64_for_test(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let digest = Sha256::digest(bytes);
+    let mut out = String::new();
+    for chunk in digest.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let t = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((t >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((t >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((t >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(t & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn assert_zero_cdn_and_valid_csp(html: &str) {
+    assert!(
+        html.contains("default-src 'none'"),
+        "HTML must enforce CSP default-src 'none'"
+    );
+    assert!(html.contains("base-uri 'none'"));
+    assert!(html.contains("form-action 'none'"));
+    assert!(
+        html.contains("Leon Sorokin"),
+        "must preserve uPlot MIT attribution"
+    );
+    assert!(html.contains("The MIT License (MIT)"));
+
+    let uplot_body = extract_tag_inner(html, "<script id=\"hpc-uplot-lib\"", "</script>");
+    let app_body = extract_tag_inner(html, "<script id=\"hpc-report-app\"", "</script>");
+    let expected_uplot = format!("'sha256-{}'", sha256_base64_for_test(uplot_body.as_bytes()));
+    let expected_app = format!("'sha256-{}'", sha256_base64_for_test(app_body.as_bytes()));
+    assert!(
+        html.contains(&expected_uplot),
+        "CSP script-src missing exact uPlot sha256 {expected_uplot}"
+    );
+    assert!(
+        html.contains(&expected_app),
+        "CSP script-src missing exact app sha256 {expected_app}"
+    );
+
+    // Zero external URLs / CDN loaders / network APIs.
+    for forbidden in [
+        "<script src=",
+        "<link rel=\"stylesheet\"",
+        "@import",
+        "fetch(",
+        "XMLHttpRequest",
+        "WebSocket(",
+        "EventSource(",
+    ] {
+        assert!(
+            !html.contains(forbidden),
+            "offline HTML must not contain network primitive `{forbidden}`"
+        );
+    }
+    // Every `http://` or `https://` occurrence must be strictly the SVG XML namespace
+    // or uPlot's MIT banner comment URL.
+    for (idx, _) in html.match_indices("http") {
+        let slice = &html[idx..];
+        if slice.starts_with("http://") || slice.starts_with("https://") {
+            assert!(
+                slice.starts_with("http://www.w3.org/2000/svg")
+                    || slice.starts_with("https://github.com/leeoniya/uPlot"),
+                "unexpected external URL in offline HTML: {}",
+                &slice[..slice.len().min(60)]
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_stage4_tracked_job(
+    proj: &Path,
+    compose: &Path,
+    job_id: &str,
+    gpu_model: &str,
+    tp_size: &str,
+    failed: bool,
+    with_outage: bool,
+    power_w: f64,
+    hostname: &str,
+) {
+    let meta = proj.join(".hpc-compose");
+    let jobs_dir = meta.join("jobs");
+    let job_dir = meta.join(job_id);
+    let metrics_dir = job_dir.join("metrics");
+    fs::create_dir_all(&jobs_dir).expect("jobs dir");
+    fs::create_dir_all(&metrics_dir).expect("metrics dir");
+
+    let config_yaml = format!(
+        "name: stage4-bench\nservices:\n  app:\n    image: busybox\n    environment:\n      TP_SIZE: \"{tp_size}\"\n      NOTE: \"</script><script>alert(1)</script>\"\n"
+    );
+    let record = serde_json::json!({
+        "schema_version": 1,
+        "backend": "slurm",
+        "kind": "main",
+        "job_id": job_id,
+        "submitted_at": 1765100000_u64,
+        "compose_file": compose,
+        "submit_dir": proj,
+        "script_path": proj.join("job.sbatch"),
+        "cache_dir": proj.join("cache"),
+        "batch_log": meta.join("logs").join(format!("hpc-compose-{job_id}.out")),
+        "service_logs": { "app": job_dir.join("logs/app.log") },
+        "config_snapshot_yaml": config_yaml
+    });
+    fs::write(
+        jobs_dir.join(format!("{job_id}.json")),
+        serde_json::to_string_pretty(&record).unwrap(),
+    )
+    .expect("write job record");
+    fs::write(
+        meta.join("latest.json"),
+        serde_json::to_string_pretty(&record).unwrap(),
+    )
+    .expect("write latest");
+
+    let host_json = serde_json::json!({
+        "schema_version": 1,
+        "captured_at": "2025-12-07T09:33:20Z",
+        "hostname": hostname,
+        "kernel_release": "6.8.0",
+        "slurm_version": "25.11.2",
+        "gpu_driver_version": "560.35.03",
+        "gpus": [{
+            "index": "0",
+            "uuid": "GPU-SECRET-UUID-0001",
+            "name": gpu_model,
+            "memory_total_mib": 81920_u64
+        }]
+    });
+    fs::write(
+        job_dir.join("host.json"),
+        serde_json::to_string_pretty(&host_json).unwrap(),
+    )
+    .expect("write host.json");
+
+    let state_json = serde_json::json!({
+        "state_schema_version": 1,
+        "revision": 2,
+        "updated_at_unix": 1765100060_u64,
+        "backend": "slurm",
+        "job_status": if failed { "failed" } else { "completed" },
+        "lifecycle_stage": "finished",
+        "job_started_at": 1765100000_u64,
+        "job_finished_at": 1765100060_u64,
+        "services": [{
+            "service_name": "app",
+            "started_at": 1765100000_u64,
+            "ready_at": 1765100005_u64,
+            "finished_at": 1765100060_u64,
+            "healthy": !failed,
+            "completed_successfully": !failed,
+            "last_exit_code": if failed { 1 } else { 0 }
+        }]
+    });
+    fs::write(
+        job_dir.join("state.json"),
+        serde_json::to_string_pretty(&state_json).unwrap(),
+    )
+    .expect("write state.json");
+
+    let events = concat!(
+        "{\"seq\":1,\"ts_unix\":1765100000,\"attempt\":0,\"kind\":\"job.started\"}\n",
+        "{\"seq\":2,\"ts_unix\":1765100000,\"attempt\":0,\"kind\":\"phase.entered\",\"phase\":\"model_load\",\"track\":\"main\",\"phase_iteration\":1}\n",
+        "{\"seq\":3,\"ts_unix\":1765100015,\"attempt\":0,\"kind\":\"phase.exited\",\"phase\":\"model_load\",\"track\":\"main\",\"phase_iteration\":1}\n",
+        "{\"seq\":4,\"ts_unix\":1765100015,\"attempt\":0,\"kind\":\"phase.entered\",\"phase\":\"eval\",\"track\":\"main\",\"phase_iteration\":1}\n",
+        "{\"seq\":5,\"ts_unix\":1765100060,\"attempt\":0,\"kind\":\"phase.exited\",\"phase\":\"eval\",\"track\":\"main\",\"phase_iteration\":1}\n",
+    );
+    fs::write(job_dir.join("events.jsonl"), events).expect("write events.jsonl");
+
+    let meta_json = serde_json::json!({
+        "interval_seconds": 5,
+        "collectors": [
+            {
+                "name": "gpu",
+                "enabled": true,
+                "available": true,
+                "coverage": {
+                    "scope": "allocation",
+                    "expected_nodes": 1,
+                    "observed_nodes": 1,
+                    "degraded": with_outage,
+                    "notes": []
+                }
+            },
+            {
+                "name": "cpu",
+                "enabled": true,
+                "available": true,
+                "coverage": {
+                    "scope": "allocation",
+                    "expected_nodes": 1,
+                    "observed_nodes": 1,
+                    "degraded": false,
+                    "notes": []
+                }
+            }
+        ]
+    });
+    fs::write(
+        metrics_dir.join("meta.json"),
+        serde_json::to_string_pretty(&meta_json).unwrap(),
+    )
+    .expect("write meta.json");
+
+    // Timestamps from 1765100000 (2025-12-07T09:33:20Z) to 1765100060 (2025-12-07T09:34:20Z).
+    let ts_iso = |off: u64| -> String {
+        let total_s = 20 + off;
+        let min = 33 + total_s / 60;
+        let sec = total_s % 60;
+        format!("2025-12-07T09:{min:02}:{sec:02}Z")
+    };
+    let mut gpu_lines = String::new();
+    let mut cpu_lines = String::new();
+    let mut cov_lines = String::new();
+    for step in (0..=60_u64).step_by(5) {
+        let in_outage = with_outage && (25..=40).contains(&step);
+        let ts = 1765100000 + step;
+        let iso = ts_iso(step);
+        if in_outage {
+            cov_lines.push_str(&format!(
+                "{{\"sampled_at\":\"{iso}\",\"ts\":{ts},\"collector\":\"gpu\",\"scope\":\"unknown\",\"expected_nodes\":1,\"observed_nodes\":0,\"degraded\":true,\"reason\":\"sampler_timeout\"}}\n"
+            ));
+        } else {
+            cov_lines.push_str(&format!(
+                "{{\"sampled_at\":\"{iso}\",\"ts\":{ts},\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}}\n"
+            ));
+            let util = if step < 15 { 2 } else { 85 };
+            let pwr = if step < 15 { 40.0 } else { power_w };
+            gpu_lines.push_str(&format!(
+                "{{\"sampled_at\":\"{iso}\",\"node\":\"{hostname}\",\"index\":\"0\",\"uuid\":\"GPU-SECRET-UUID-0001\",\"name\":\"{gpu_model}\",\"utilization_gpu\":\"{util}\",\"utilization_memory\":\"40\",\"memory_used_mib\":\"4096\",\"memory_total_mib\":\"81920\",\"temperature_c\":\"55\",\"power_draw_w\":\"{pwr:.1}\",\"power_limit_w\":\"400.0\"}}\n"
+            ));
+        }
+        cpu_lines.push_str(&format!(
+            "{{\"sampled_at\":\"{iso}\",\"node\":\"{hostname}\",\"cpu_util_pct\":45.0}}\n"
+        ));
+    }
+    fs::write(metrics_dir.join("gpu.jsonl"), gpu_lines).expect("write gpu.jsonl");
+    fs::write(metrics_dir.join("cpu.jsonl"), cpu_lines).expect("write cpu.jsonl");
+    fs::write(metrics_dir.join("coverage.jsonl"), cov_lines).expect("write coverage.jsonl");
+}
+
+#[test]
+fn stage4_single_run_html_svg_window_csp_node_self_verify_and_bundle_report() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let proj = tmp.path();
+    let compose = write_compose(
+        proj,
+        "compose.yaml",
+        "name: stage4-bench\nservices:\n  app:\n    image: busybox\n    command: [\"sh\", \"-c\", \"true\"]\n",
+    );
+    write_stage4_tracked_job(
+        proj,
+        &compose,
+        "77001",
+        "NVIDIA A100-80GB",
+        "1",
+        false,
+        true,
+        250.0,
+        "gpu-secret-node-99",
+    );
+
+    // 1. Export bundle with --report --ro-crate and verify SHA256SUMS + tamper rejection.
+    let bundle_dir = proj.join("bundle-77001");
+    let exp = run_cli(
+        proj,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            compose.to_str().unwrap(),
+            "--job-id",
+            "77001",
+            "--out",
+            bundle_dir.to_str().unwrap(),
+            "--report",
+            "--ro-crate",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&exp);
+    let exp_json: Value = serde_json::from_str(&stdout_text(&exp)).expect("export json");
+    assert_eq!(exp_json["export"]["receipt"]["report_included"], true);
+    let report_in_bundle = bundle_dir.join("report.html");
+    assert!(report_in_bundle.is_file());
+    let sums = fs::read_to_string(bundle_dir.join("SHA256SUMS")).expect("SHA256SUMS");
+    assert!(sums.contains("  report.html\n"));
+
+    let ver = run_cli(
+        proj,
+        &["jobs", "export", "--verify", bundle_dir.to_str().unwrap()],
+    );
+    assert_success(&ver);
+
+    // Tamper 1 byte of report.html -> verify MUST fail, then restore.
+    let orig_report = fs::read(&report_in_bundle).expect("orig report");
+    let mut tampered = orig_report.clone();
+    tampered.push(b' ');
+    fs::write(&report_in_bundle, &tampered).expect("write tampered");
+    let ver_fail = run_cli(
+        proj,
+        &["jobs", "export", "--verify", bundle_dir.to_str().unwrap()],
+    );
+    assert_failure(&ver_fail);
+    fs::write(&report_in_bundle, &orig_report).expect("restore report");
+
+    // 2. Deterministic offline stats --html & --svg.
+    let h1 = proj.join("run1.html");
+    let h2 = proj.join("run2.html");
+    let s1 = proj.join("run1.svg");
+    let s2 = proj.join("run2.svg");
+    for (hp, sp) in [(&h1, &s1), (&h2, &s2)] {
+        let out = run_cli(
+            proj,
+            &[
+                "--offline",
+                "stats",
+                "--archive-root",
+                bundle_dir.to_str().unwrap(),
+                "--job-id",
+                "77001",
+                "--html",
+                hp.to_str().unwrap(),
+                "--svg",
+                sp.to_str().unwrap(),
+            ],
+        );
+        assert_success(&out);
+    }
+    let html1 = fs::read_to_string(&h1).expect("html1");
+    let html2 = fs::read_to_string(&h2).expect("html2");
+    let svg1 = fs::read_to_string(&s1).expect("svg1");
+    let svg2 = fs::read_to_string(&s2).expect("svg2");
+    assert_eq!(
+        html1, html2,
+        "offline HTML must be byte-for-byte deterministic"
+    );
+    assert_eq!(svg1, svg2, "SVG figure must be byte-for-byte deterministic");
+
+    // 3. CSP, zero-CDN, MIT attribution, XSS escaping, and SVG contract assertions.
+    assert_zero_cdn_and_valid_csp(&html1);
+    assert!(!html1.contains("gpu-secret-node-99"));
+    assert!(svg1.contains("id=\"hpc-hatch-unobserved\""));
+    assert!(svg1.contains("<metadata>"));
+    assert!(svg1.contains("Power W"));
+    assert!(svg1.matches("M").count() >= 2);
+
+    // 4. Verbatim CLI JSON equality: embedded model.stats_output == stats --summary --by-phase --format json.
+    let data_raw = extract_tag_inner(&html1, "<script id=\"hpc-report-data\"", "</script>");
+    assert!(!data_raw.contains("</script>"));
+    let embedded: Value = serde_json::from_str(data_raw).expect("embedded payload json");
+    let cli_stats = run_cli(
+        proj,
+        &[
+            "--offline",
+            "stats",
+            "--archive-root",
+            bundle_dir.to_str().unwrap(),
+            "--job-id",
+            "77001",
+            "--summary",
+            "--by-phase",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&cli_stats);
+    let mut cli_stats_json: Value =
+        serde_json::from_str(&stdout_text(&cli_stats)).expect("cli stats");
+    // The CLI names the directory the bundle sits in; the page states it as
+    // `<archive-root>`, so the same bundle renders the same bytes anywhere.
+    // Everything else is equal verbatim.
+    let bundle_spellings = [
+        fs::canonicalize(&bundle_dir)
+            .expect("canonical bundle dir")
+            .to_string_lossy()
+            .into_owned(),
+        bundle_dir.to_string_lossy().into_owned(),
+    ];
+    assert!(stdout_text(&cli_stats).contains(&bundle_spellings[0]));
+    assert!(
+        bundle_spellings
+            .iter()
+            .all(|spelling| !html1.contains(spelling))
+    );
+    state_bundle_dir_as_archive_root(&mut cli_stats_json, &bundle_spellings);
+    assert_eq!(
+        embedded["model"]["stats_output"], cli_stats_json,
+        "embedded stats_output must equal CLI --format json with the bundle directory stated as <archive-root>"
+    );
+
+    // 5. Execute the embedded JS self-verification integrator in Node.js.
+    // Without Node.js this step fails the test unless skipping the
+    // browser-parity tests was asked for (see `run_node_script`); the steps
+    // after it do not need Node.js and run either way.
+    let app_js = extract_tag_inner(&html1, "<script id=\"hpc-report-app\"", "</script>");
+    let runner = proj.join("verify_js.mjs");
+    let model_json = serde_json::to_string(&embedded["model"]).unwrap();
+    fs::write(
+        &runner,
+        format!(
+            "{app_js}\nconst m = {model_json};\nconst ok = globalThis.__hpcVerifySingleRun(m);\nif (!ok.verified) {{ console.error('expected verified', ok); process.exit(1); }}\nm.stats_output.summary.gpu_energy_wh = (m.stats_output.summary.gpu_energy_wh || 0) + 5.0;\nconst bad = globalThis.__hpcVerifySingleRun(m);\nif (bad.verified) {{ console.error('expected mismatch on tamper', bad); process.exit(2); }}\n"
+        ),
+    )
+    .expect("write runner");
+    if let Some(node_out) = run_node_script(
+        "cli_runtime::stage4_single_run_html_svg_window_csp_node_self_verify_and_bundle_report",
+        &runner,
+    ) {
+        assert!(
+            node_out.status.success(),
+            "JS self-verification failed: {}",
+            String::from_utf8_lossy(&node_out.stderr)
+        );
+    }
+
+    // 6. Verify stats --window <start>..<end> works on the archive.
+    let win_out = run_cli(
+        proj,
+        &[
+            "--offline",
+            "stats",
+            "--archive-root",
+            bundle_dir.to_str().unwrap(),
+            "--job-id",
+            "77001",
+            "--window",
+            "1765100000..1765100020",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&win_out);
+    let win_json: Value = serde_json::from_str(&stdout_text(&win_out)).expect("win json");
+    assert!(win_json["notes"].as_array().unwrap().iter().any(|n| {
+        n.as_str()
+            .unwrap_or("")
+            .contains("window clipped to 1765100000..1765100020")
+    }));
+
+    // 7. Live unredacted stats --html inherits publish-safe redaction (no raw hostname).
+    let live_html_path = proj.join("live.html");
+    let live_out = run_cli(
+        proj,
+        &[
+            "stats",
+            "-f",
+            compose.to_str().unwrap(),
+            "--job-id",
+            "77001",
+            "--html",
+            live_html_path.to_str().unwrap(),
+        ],
+    );
+    assert_success(&live_out);
+    let live_html = fs::read_to_string(&live_html_path).expect("live html");
+    assert!(!live_html.contains("gpu-secret-node-99"));
+    assert!(!live_html.contains("GPU-SECRET-UUID-0001"));
+}
+
+#[test]
+fn stage4_multi_run_comparison_html_svg_confounders_ci_range_and_bundle_report() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let proj = tmp.path();
+    let compose = write_compose(
+        proj,
+        "compose.yaml",
+        "name: stage4-bench\nservices:\n  app:\n    image: busybox\n    command: [\"sh\", \"-c\", \"true\"]\n",
+    );
+    write_stage4_tracked_job(
+        proj,
+        &compose,
+        "88001",
+        "NVIDIA A100-80GB",
+        "1",
+        false,
+        false,
+        200.0,
+        "node-a",
+    );
+    write_stage4_tracked_job(
+        proj,
+        &compose,
+        "88002",
+        "NVIDIA A100-80GB",
+        "2",
+        false,
+        false,
+        240.0,
+        "node-b",
+    );
+    write_stage4_tracked_job(
+        proj,
+        &compose,
+        "88003",
+        "NVIDIA H100-80GB",
+        "2",
+        false,
+        false,
+        280.0,
+        "node-c",
+    );
+    write_stage4_tracked_job(
+        proj,
+        &compose,
+        "88004",
+        "NVIDIA A100-80GB",
+        "2",
+        true,
+        true,
+        210.0,
+        "node-d",
+    );
+
+    // Multi-job export with --report seals comparison report.html.
+    let bundle_dir = proj.join("bundle-multi");
+    let exp = run_cli(
+        proj,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            compose.to_str().unwrap(),
+            "--jobs",
+            "88001,88002,88003,88004",
+            "--out",
+            bundle_dir.to_str().unwrap(),
+            "--report",
+        ],
+    );
+    assert_success(&exp);
+    let ver = run_cli(
+        proj,
+        &["jobs", "export", "--verify", bundle_dir.to_str().unwrap()],
+    );
+    assert_success(&ver);
+    let bundle_html = fs::read_to_string(bundle_dir.join("report.html")).expect("bundle html");
+    assert_zero_cdn_and_valid_csp(&bundle_html);
+
+    // 4-run diff --html & --svg: determinism + confounder + n=3 of 4 CI.
+    let c1 = proj.join("cmp1.html");
+    let c2 = proj.join("cmp2.html");
+    let s1 = proj.join("cmp1.svg");
+    for (hp, sp) in [(&c1, Some(&s1)), (&c2, None)] {
+        let mut args = vec![
+            "--offline",
+            "diff",
+            "--jobs",
+            "88001,88002,88003,88004",
+            "--archive-root",
+            bundle_dir.to_str().unwrap(),
+            "--factor",
+            "services.app.environment.TP_SIZE",
+            "--html",
+            hp.to_str().unwrap(),
+        ];
+        if let Some(sp) = sp {
+            args.push("--svg");
+            args.push(sp.to_str().unwrap());
+        }
+        assert_success(&run_cli(proj, &args));
+    }
+    let cmp1 = fs::read_to_string(&c1).expect("cmp1");
+    let cmp2 = fs::read_to_string(&c2).expect("cmp2");
+    assert_eq!(
+        cmp1, cmp2,
+        "comparison HTML must be byte-for-byte deterministic"
+    );
+    assert_zero_cdn_and_valid_csp(&cmp1);
+
+    let data_raw = extract_tag_inner(&cmp1, "<script id=\"hpc-report-data\"", "</script>");
+    let payload: Value = serde_json::from_str(data_raw).expect("comparison json");
+    assert_eq!(payload["mode"], "comparison");
+    assert!(
+        payload["model"]["confounder_count"].as_u64().unwrap_or(0) >= 1,
+        "A100 vs H100 host difference must be flagged as an uncontrolled confounder"
+    );
+    let incs = payload["model"]["run_inclusions"].as_array().unwrap();
+    assert_eq!(incs.len(), 4);
+    assert_eq!(incs[0]["included_by_default"], true);
+    assert_eq!(incs[1]["included_by_default"], true);
+    assert_eq!(incs[2]["included_by_default"], true);
+    assert_eq!(incs[3]["included_by_default"], false);
+
+    let energy_agg = payload["model"]["aggregates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["metric"] == "gpu_energy_wh" && a["group_label"] == "all included runs")
+        .expect("overall energy aggregate");
+    assert_eq!(energy_agg["included_count"], 3);
+    assert_eq!(energy_agg["total_count"], 4);
+    assert_eq!(energy_agg["summary_kind"], "ci95");
+    assert!(energy_agg["ci95_half_width"].as_f64().is_some());
+
+    // The figure states n per level and its evidence rule: with fewer than
+    // three counted runs per level it draws ranges and claims no CI.
+    let svg = fs::read_to_string(&s1).expect("cmp svg");
+    assert!(
+        svg.contains("n per level: TP_SIZE=1: 1 of 1 run · TP_SIZE=2: 2 of 3 runs."),
+        "{svg}"
+    );
+    assert!(svg.contains("Dotted bars: observed range"), "{svg}");
+    assert!(!svg.contains("Student-t CI"), "{svg}");
+
+    // 2-run diff --html must emit range_only and NEVER a 95% CI.
+    let c_two = proj.join("cmp_two.html");
+    assert_success(&run_cli(
+        proj,
+        &[
+            "--offline",
+            "diff",
+            "--jobs",
+            "88001,88002",
+            "--archive-root",
+            bundle_dir.to_str().unwrap(),
+            "--html",
+            c_two.to_str().unwrap(),
+        ],
+    ));
+    let cmp_two = fs::read_to_string(&c_two).expect("cmp_two");
+    let data_two = extract_tag_inner(&cmp_two, "<script id=\"hpc-report-data\"", "</script>");
+    let p_two: Value = serde_json::from_str(data_two).expect("cmp_two json");
+    let e2 = p_two["model"]["aggregates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["metric"] == "gpu_energy_wh" && a["group_label"] == "all included runs")
+        .expect("n=2 energy aggregate");
+    assert_eq!(e2["included_count"], 2);
+    assert_eq!(e2["summary_kind"], "range_only");
+    assert!(e2.get("ci95_half_width").is_none());
+}
+
+#[test]
+fn stage5b1_annotations_default_omission_opt_in_export_and_tier3_html_quarantine() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let proj = tmpdir.path();
+    let cache_root = safe_cache_dir();
+    let compose = write_prepare_compose(proj, cache_root.path());
+    write_stage4_tracked_job(
+        proj,
+        &compose,
+        "89001",
+        "NVIDIA A100-SXM4-80GB",
+        "1",
+        false,
+        false,
+        200.0,
+        "hkn0421",
+    );
+    let job_root = proj.join(".hpc-compose/89001");
+    let stats_out = run_cli(
+        proj,
+        &[
+            "stats",
+            "-f",
+            compose.to_str().unwrap(),
+            "--job-id",
+            "89001",
+            "--summary",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&stats_out);
+    let stats_json: Value = serde_json::from_str(&stdout_text(&stats_out)).expect("stats json");
+    let expected_wh = stats_json["summary"]["gpu_energy_wh"]
+        .as_f64()
+        .expect("gpu_energy_wh");
+
+    let valid_ann = hpc_compose::job::JobAnnotationRecord {
+        schema_version: hpc_compose::job::ANNOTATION_SCHEMA_VERSION,
+        id: "ann-ok".to_string(),
+        created_at_unix: 1_765_100_070,
+        author: "hpc-compose-mcp".to_string(),
+        kind: hpc_compose::job::AnnotationKind::Triage,
+        trigger: Some("phase.overrun".to_string()),
+        summary: "Observed GPU energy during steady compute was [ref:energy].".to_string(),
+        provenance: hpc_compose::job::ProvenanceClass::Inferred,
+        model_id: Some("offline-fixture".to_string()),
+        citations: vec![hpc_compose::job::AnnotationCitation {
+            token: "energy".to_string(),
+            call_id: "c1".to_string(),
+            json_pointer: "/summary/gpu_energy_wh".to_string(),
+            provenance: hpc_compose::job::ProvenanceClass::Measured,
+            resolved_value: serde_json::json!(expected_wh),
+            formatted: format!("{expected_wh:.2} Wh"),
+        }],
+        tool_calls: vec![hpc_compose::job::AnnotationToolCallReceipt {
+            call_id: "c1".to_string(),
+            tool: "stats".to_string(),
+            args_summary: "--summary --by-phase --node hkn0421".to_string(),
+            payload_bytes: 256,
+            included_log_text: false,
+            result_sha256: Some("deadbeef".to_string()),
+        }],
+        draft: Some(hpc_compose::job::AnnotationDraftArtifact {
+            kind: hpc_compose::job::DraftArtifactKind::Phases,
+            yaml: "x-slurm:\n  phases: []\n".to_string(),
+            verified_locally: true,
+            verification_summary: Some("doctor phases matched cleanly".to_string()),
+            cache_key: None,
+        }),
+        snooze_until_unix: None,
+    };
+    let bad_ann = hpc_compose::job::JobAnnotationRecord {
+        id: "ann-bad".to_string(),
+        summary: "Hallucinated energy was 999.9 Wh with no citation.".to_string(),
+        citations: Vec::new(),
+        ..valid_ann.clone()
+    };
+    let ann_path = job_root.join("annotations.jsonl");
+    hpc_compose::job::append_annotation_jsonl(&ann_path, &valid_ann).expect("append valid");
+    hpc_compose::job::append_annotation_jsonl(&ann_path, &bad_ann).expect("append bad");
+
+    // 1. Default jobs export --report MUST omit annotations.jsonl.
+    let def_bundle = proj.join("bundle-default");
+    assert_success(&run_cli(
+        proj,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            compose.to_str().unwrap(),
+            "--job-id",
+            "89001",
+            "--out",
+            def_bundle.to_str().unwrap(),
+            "--report",
+        ],
+    ));
+    assert!(
+        !def_bundle
+            .join(".hpc-compose/89001/annotations.jsonl")
+            .exists()
+    );
+    let def_html = fs::read_to_string(def_bundle.join("report.html")).expect("default report");
+    let def_data: Value = serde_json::from_str(extract_tag_inner(
+        &def_html,
+        "<script id=\"hpc-report-data\"",
+        "</script>",
+    ))
+    .expect("default payload");
+    assert!(
+        def_data["model"].get("annotations").is_none(),
+        "default report.html must omit annotations"
+    );
+
+    // 2. Opt-in jobs export --report --include-annotations seals & scrubs annotations.jsonl.
+    let opt_bundle = proj.join("bundle-optin");
+    assert_success(&run_cli(
+        proj,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            compose.to_str().unwrap(),
+            "--job-id",
+            "89001",
+            "--out",
+            opt_bundle.to_str().unwrap(),
+            "--report",
+            "--include-annotations",
+        ],
+    ));
+    assert!(
+        opt_bundle
+            .join(".hpc-compose/89001/annotations.jsonl")
+            .exists()
+    );
+    assert_success(&run_cli(
+        proj,
+        &["jobs", "export", "--verify", opt_bundle.to_str().unwrap()],
+    ));
+    let opt_html = fs::read_to_string(opt_bundle.join("report.html")).expect("opt-in report");
+    assert_zero_cdn_and_valid_csp(&opt_html);
+    assert!(
+        !opt_html.contains("hkn0421"),
+        "raw hostname in annotations must be scrubbed before embedding"
+    );
+    let opt_data: Value = serde_json::from_str(extract_tag_inner(
+        &opt_html,
+        "<script id=\"hpc-report-data\"",
+        "</script>",
+    ))
+    .expect("opt-in payload");
+    let anns = opt_data["model"]["annotations"]
+        .as_array()
+        .expect("annotations array");
+    assert_eq!(anns.len(), 2);
+    assert_eq!(anns[0]["verification"]["valid"], true, "anns={anns:?}");
+    assert_eq!(anns[1]["verification"]["valid"], false);
+    assert_eq!(anns[1]["verification"]["unbound_numbers"][0], "999.9");
+}
+
+#[test]
+fn test_cli_runs_drop_exactly_the_environment_names_the_cli_treats_as_credentials() {
+    // The harness strips inherited credential-named variables (see
+    // `clear_global_option_env`); its list must be the CLI's own list.
+    let domain = include_str!("../src/domain.rs");
+    let start = domain
+        .find("const SENSITIVE_NAME_NEEDLES: &[&str] = &[")
+        .expect("needle list in src/domain.rs");
+    let end = start + domain[start..].find("];").expect("end of needle list");
+    let cli_needles: Vec<&str> = domain[start..end].split('"').skip(1).step_by(2).collect();
+    assert_eq!(cli_needles, SENSITIVE_ENV_NAME_NEEDLES);
 }

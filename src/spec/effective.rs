@@ -11,8 +11,8 @@ use super::mpi::MpiConfig;
 use super::observability::{
     DEFAULT_CPU_WATCHDOG_COMPUTE_BELOW_PCT, DEFAULT_CPU_WATCHDOG_WINDOW_SECONDS,
     DEFAULT_GPU_WATCHDOG_COMPUTE_BELOW_PCT, DEFAULT_GPU_WATCHDOG_WINDOW_SECONDS,
-    DEFAULT_WATCHDOG_MEMORY_RESIDENT_ABOVE_PCT, MetricsCollector, NotifyEvent, WatchdogAction,
-    WatchdogConfig, WatchdogResourceConfig, normalize_notify_events,
+    DEFAULT_WATCHDOG_MEMORY_RESIDENT_ABOVE_PCT, MetricsCollector, NotifyEvent, PhaseSpec,
+    WatchdogAction, WatchdogConfig, WatchdogResourceConfig, normalize_notify_events,
 };
 use super::service::{CommandSpec, DependencyCondition, ServiceAssertSpec};
 use super::slurm::{
@@ -147,6 +147,8 @@ pub struct EffectiveSlurmConfig {
     pub complete_on: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teardown_grace_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<PhaseSpec>,
 }
 
 /// Stable effective representation of an id-based Slurm dependency.
@@ -668,6 +670,7 @@ impl ComposeSpec {
                 parallelism: self.slurm.parallelism.clone(),
                 complete_on: self.slurm.complete_on.clone().unwrap_or_default(),
                 teardown_grace_seconds: self.slurm.teardown_grace_seconds,
+                phases: self.slurm.phases.clone(),
             },
             services,
         })

@@ -8,7 +8,7 @@ Apply the highest matching authorization tier. `sensitive-output` is an independ
 
 May run automatically when its independent sensitive-output guard is also satisfied.
 
-`cache`, `cache inspect`, `cache list`, `completions`, `config`, `context`, `debug`, `diff`, `doctor`, `doctor fabric-smoke`, `doctor mpi-smoke`, `doctor readiness`, `explain`, `inspect`, `jobs`, `jobs list`, `lint`, `logs`, `plan`, `preflight`, `ps`, `pull`, `reach`, `render`, `schema`, `stats`, `status`, `validate`, `watch`, `workspace`.
+`cache`, `cache inspect`, `cache list`, `completions`, `config`, `context`, `debug`, `diff`, `doctor`, `doctor fabric-smoke`, `doctor mpi-smoke`, `doctor phases`, `doctor readiness`, `events`, `explain`, `inspect`, `jobs`, `jobs list`, `lint`, `logs`, `plan`, `preflight`, `ps`, `pull`, `reach`, `remote`, `remote status`, `render`, `schema`, `stats`, `status`, `validate`, `watch`, `workspace`.
 
 ## 2. `scoped-local-mutation`
 
@@ -20,7 +20,7 @@ Requires authorization for the named local write scope.
 
 Requires explicit authorization before executing workload code or changing an external non-scheduler resource.
 
-`dev`, `prepare`, `restart`, `test`, `workspace allocate`, `workspace extend`.
+`dev`, `prepare`, `remote login`, `remote logout`, `restart`, `test`, `workspace allocate`, `workspace extend`.
 
 ## 4. `explicit-quota`
 
@@ -52,6 +52,8 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `context` | `--show-values` | unchanged | adds `sensitive-output` | Disables redaction of sensitive-looking interpolation values. Agents must not use or ingest this output. |
 | `debug` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the diagnosis over SSH. |
 | `diff` | `--remote` | unchanged | adds `network-or-ssh` | Delegates pairwise/matrix diff over SSH, or fetches the remote snapshot read-only for laptop-side --against-spec comparison. |
+| `diff` | `--html` | `scoped-local-mutation` | adds `local-write` | Writes a standalone offline comparison HTML report to the given path. |
+| `diff` | `--svg` | `scoped-local-mutation` | adds `local-write` | Writes a deterministic comparison SVG figure to the given path. |
 | `doctor cluster-report` | `--diff` | `automatic-read-only` | removes `local-write` | Compares live probed capabilities against a checked-in cluster profile without writing. |
 | `doctor cluster-report` | `--check` | `automatic-read-only` | removes `local-write` | Compares live probed capabilities against a checked-in cluster profile without writing and exits non-zero on drift. |
 | `doctor cluster-report` | `--remote` | `explicit-runtime-or-external-mutation` | adds `network-or-ssh` | Probes cluster capabilities from the configured login node over SSH. |
@@ -62,10 +64,12 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `doctor readiness` | `--run` | `explicit-runtime-or-external-mutation` | adds `executes-user-code`, `network-or-ssh` | Runs the spec-defined readiness probe from the current host. |
 | `down` | `--graceful` | unchanged | adds `polls`; removes `scheduler-cancel` | Writes a shared-storage stop.request control file, waits for supervisor teardown and artifact collection, exports artifacts, and reaps tracked metadata without calling scancel. |
 | `down` | `--remote` | unchanged | adds `network-or-ssh` | Confirms locally, then delegates the teardown to the login node over SSH with --yes. |
+| `events` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the read over SSH. |
 | `jobs export` | `--verify` | `automatic-read-only` | removes `local-write` | Verifies checksums, receipt bindings, and archive replay of an existing bundle without writing. |
 | `jobs export` | `--remote` | `explicit-runtime-or-external-mutation` | adds `network-or-ssh` | Delegates publish-safe bundle export to the login node over SSH. |
 | `jobs list` | `--remote` | unchanged | adds `network-or-ssh` | Queries tracked jobs on the remote cluster over SSH. |
 | `jobs list` | `--all-profiles` | unchanged | adds `network-or-ssh` | Queries tracked jobs across all configured remote cluster profiles over SSH. |
+| `jobs list` | `--with-status` | unchanged | adds `scheduler-read` | Batch-probes scheduler state, attention level, freshness, and brief telemetry for listed jobs. |
 | `lint` | `--fix` | `scoped-local-mutation` | adds `local-write` | Applies auto-fixable findings to the spec. |
 | `lint` | `--dry-run` | `automatic-read-only` | adds `sensitive-output`; removes `local-write` | With --fix, prints a proposed diff without writing. |
 | `logs` | `--follow` | unchanged | adds `polls` | Continues reading appended log data until interrupted. |
@@ -79,12 +83,16 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `pull` | `--remote` | unchanged | adds `network-or-ssh` | Delegates command resolution over SSH. |
 | `reach` | `--open` | `explicit-runtime-or-external-mutation` | adds `network-or-ssh`, `polls` | Opens the SSH tunnel in the foreground. |
 | `reach` | `--remote` | unchanged | adds `network-or-ssh` | Resolves compute node and port on the login node over SSH, then prints or opens the tunnel locally. |
+| `remote logout` | `--remote` | unchanged | adds `network-or-ssh` | Targets an explicit SSH login host ControlMaster socket. |
+| `remote status` | `--remote` | unchanged | adds `network-or-ssh` | Targets an explicit SSH login host ControlMaster socket (0-packet local ssh -O check). |
 | `render` | `--output` | `scoped-local-mutation` | adds `local-write` | Writes the generated script to the requested path. The caller must request an owner-only destination and must not read it back into the conversation. |
 | `restart` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the live service restart to the login node over SSH. |
 | `run` | `--local` | `explicit-runtime-or-external-mutation` | removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel` | Runs workload code through the local launcher instead of Slurm. |
 | `shell` | `--image` | unchanged | adds `network-or-ssh` | May import or pull a remote container image reference (for example docker://...) before launching the interactive container. |
 | `shell` | `--remote` | unchanged | adds `network-or-ssh` | Opens an interactive PTY session for `shell --service` on the login node over the active ControlMaster SSH connection. |
 | `stats` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the read over SSH. |
+| `stats` | `--html` | `scoped-local-mutation` | adds `local-write` | Writes a standalone offline HTML report to the given path. |
+| `stats` | `--svg` | `scoped-local-mutation` | adds `local-write` | Writes a deterministic SVG figure to the given path. |
 | `status` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the read over SSH. |
 | `test` | `--submit` | `explicit-quota` | adds `scheduler-read`, `scheduler-submit` | Submits the finite smoke test to Slurm. |
 | `test` | `--preemption` | `explicit-destructive` | adds `scheduler-read`, `scheduler-submit`, `scheduler-cancel` | Submits, signals, requeues, and observes a synthetic preemption drill. |
@@ -92,7 +100,7 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `up` | `--dry-run` | `scoped-local-mutation` | removes `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls` | Skips preparation and submission but writes an owner-only launcher script to the explicit or default path. |
 | `up` | `--resume-diff-only` | `automatic-read-only` | removes `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls` | Prints only the resume-sensitive diff and exits. |
 | `up` | `--local` | `explicit-runtime-or-external-mutation` | removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel` | Runs workload code through the local launcher instead of Slurm. |
-| `watch` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the watch over SSH in line mode. |
+| `watch` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the watch over SSH (line mode by default, or interactive PTY TUI with --watch-mode tui). |
 
 ## Sensitive-output rule
 

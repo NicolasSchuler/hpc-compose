@@ -222,9 +222,36 @@
       ],
       "type": "object"
     },
+    "AllocationEvidence": {
+      "description": "How far run-wide (allocation-wide) conclusions such as idle GPU time and\nenergy are supported by the recorded telemetry.",
+      "oneOf": [
+        {
+          "const": "complete",
+          "description": "Every expected node was observed for the whole run.",
+          "type": "string"
+        },
+        {
+          "const": "lower_bound",
+          "description": "Every expected node was observed, but some intervals are missing, so\nintegrated totals are lower bounds.",
+          "type": "string"
+        },
+        {
+          "const": "partial_node_scope",
+          "description": "The telemetry never covered the whole allocation, so allocation-wide\ntotals are not supported.",
+          "type": "string"
+        }
+      ]
+    },
     "CollectorCoverage": {
       "description": "Evidence completeness for one node-scoped metrics collector.",
       "properties": {
+        "currently_degraded": {
+          "description": "Whether the most recent coverage ticks are still incomplete. `None` when no\nper-tick coverage events exist (legacy runs); `degraded` keeps meaning\n\"was degraded at some point during the run\".",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "degraded": {
           "default": false,
           "type": "boolean"
@@ -991,6 +1018,391 @@
         }
       ]
     },
+    "PhaseConservationSummary": {
+      "description": "Conservation check proving that disjoint `\"main\"`-track phases +\n`(unattributed)` + withheld sub-interval energy + explicit partial-coverage\nresidual sum to whole-run totals within documented rounding tolerance.",
+      "properties": {
+        "conserved_within_tolerance": {
+          "type": "boolean"
+        },
+        "declared_idle_gpu_seconds_total": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_energy_wh_total": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "idle_gpu_residual_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "idle_gpu_seconds_total": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "main_track_duration_seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "main_track_gpu_energy_wh": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "main_track_idle_gpu_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "partial_coverage_residual_gpu_energy_wh": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "unattributed_duration_seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "unattributed_gpu_energy_wh": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "unattributed_idle_gpu_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "undeclared_idle_gpu_seconds_total": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "wall_seconds_total": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "withheld_sub_interval_gpu_energy_wh": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "main_track_duration_seconds",
+        "unattributed_duration_seconds",
+        "conserved_within_tolerance"
+      ],
+      "type": "object"
+    },
+    "PhaseIdleResource": {
+      "description": "Resource whose idle state is expected during a declared phase.",
+      "oneOf": [
+        {
+          "const": "gpu",
+          "description": "GPU compute is expected to be idle during this phase (still measured as `declared_idle`).",
+          "type": "string"
+        },
+        {
+          "const": "cpu",
+          "description": "Host CPU compute is expected to be idle during this phase.",
+          "type": "string"
+        }
+      ]
+    },
+    "PhaseSourceKind": {
+      "description": "Source of phase boundaries in [`PhaseTelemetryReport`].",
+      "oneOf": [
+        {
+          "const": "canonical_builtin",
+          "description": "Built-in canonical lifecycle partition (`queue`, `boot_to_ready`, `active_run`, `teardown`, `unobserved_tail`).",
+          "type": "string"
+        },
+        {
+          "const": "declared",
+          "description": "User-declared semantic phases from `x-slurm.phases` (and `events.jsonl` `phase.*` events).",
+          "type": "string"
+        }
+      ]
+    },
+    "PhaseTelemetryReport": {
+      "description": "Complete phase-attributed telemetry report returned by `stats --by-phase`.",
+      "properties": {
+        "conservation": {
+          "$ref": "#/$defs/PhaseConservationSummary"
+        },
+        "phases": {
+          "items": {
+            "$ref": "#/$defs/PhaseTelemetryRow"
+          },
+          "type": "array"
+        },
+        "sampler_interval_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/PhaseSourceKind"
+        }
+      },
+      "required": [
+        "source",
+        "sampler_interval_seconds",
+        "phases",
+        "conservation"
+      ],
+      "type": "object"
+    },
+    "PhaseTelemetryRow": {
+      "description": "Per-phase boundary-clipped telemetry rollup row.",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "boundary_energy_uncertainty_wh": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "boundary_uncertainty_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "coverage_ratio": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "cpu_util_pct": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtilizationSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "declared_idle_gpu_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "degraded_coverage": {
+          "type": "boolean"
+        },
+        "duration_seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "end_unix": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expect_idle": {
+          "items": {
+            "$ref": "#/$defs/PhaseIdleResource"
+          },
+          "type": "array"
+        },
+        "expect_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expected_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "gpu_energy_joules": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_energy_wh": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_power_mean_w": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_util_pct": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtilizationSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "idle_gpu_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "iteration_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "min_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "not_before_unix": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "observed_seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "overrun": {
+          "type": "boolean"
+        },
+        "peak_gpu_memory_mib": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "start_unix": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sub_interval": {
+          "type": "boolean"
+        },
+        "too_short": {
+          "type": "boolean"
+        },
+        "track": {
+          "type": "string"
+        },
+        "uncovered_seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "undeclared_idle_gpu_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "unobserved": {
+          "type": "boolean"
+        },
+        "warn_after_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "track",
+        "kind",
+        "iteration_count",
+        "active",
+        "overrun",
+        "too_short",
+        "duration_seconds",
+        "observed_seconds",
+        "uncovered_seconds",
+        "degraded_coverage",
+        "unobserved",
+        "sub_interval"
+      ],
+      "type": "object"
+    },
     "RequestedWalltime": {
       "description": "Parsed requested allocation walltime persisted with a tracked record.",
       "properties": {
@@ -1032,6 +1444,24 @@
     "RunTelemetrySummary": {
       "description": "Deterministic run-level telemetry and phase-timing rollup.",
       "properties": {
+        "allocation_evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AllocationEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How far allocation-wide totals (idle GPU time, energy) are supported by\nthe recorded coverage; absent when no per-tick coverage events exist."
+        },
+        "attempt_scope": {
+          "description": "Human-readable attempt disclosure (`\"attempt k of n only\"`) when metrics\ncover only the latest requeue attempt.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "coverage_ratio": {
           "format": "double",
           "type": [
@@ -1111,6 +1541,13 @@
           "format": "double",
           "type": "number"
         },
+        "parsed_jsonl_lines": {
+          "default": 0,
+          "description": "Total valid JSONL rows parsed across `gpu.jsonl`, `cpu.jsonl`, and `coverage.jsonl`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
         "peak_gpu_memory_mib": {
           "format": "uint64",
           "minimum": 0,
@@ -1127,8 +1564,33 @@
             "null"
           ]
         },
+        "skipped_jsonl_lines": {
+          "default": 0,
+          "description": "Total malformed non-empty JSONL lines skipped instead of silently ignored.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "summarized_attempt": {
+          "description": "1-based attempt ordinal summarized when a job was requeued (`total_attempts > 1`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "time_to_ready_seconds": {
           "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "total_attempts": {
+          "description": "Total number of observed attempts when a job was requeued (`> 1`).",
+          "format": "uint32",
           "minimum": 0,
           "type": [
             "integer",
@@ -1138,6 +1600,15 @@
         "uncovered_seconds": {
           "format": "double",
           "type": "number"
+        },
+        "unobserved_tail_seconds": {
+          "description": "Post-sampler teardown interval (seconds) between the last observed telemetry\nsample and final job completion (`collect_artifacts` / `stage_out_paths`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "wall_seconds": {
           "format": "uint64",
@@ -1834,6 +2305,16 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "phases": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PhaseTelemetryReport"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "reason": {
       "type": [

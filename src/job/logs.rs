@@ -12,6 +12,7 @@ use crate::term::StyleContext;
 use crate::time_util::{system_time_to_unix, unix_timestamp_now};
 
 use super::model::{SchedulerSource, SubmissionBackend, SubmissionRecord};
+use super::runtime_state::load_runtime_state_bounded;
 use super::scheduler::{
     JobState, QueueDiagnostics, SchedulerOptions, SchedulerStatus, format_walltime_duration,
     format_walltime_summary, is_transitional_local_only,
@@ -528,8 +529,13 @@ pub fn watch_submission(
                 .context("failed to flush queue diagnostics")?;
             last_queue_diagnostics = queue_diagnostics.clone();
         }
-        if let Some(progress) = walltime_progress(record, &status, queue_diagnostics.as_ref(), now)
-        {
+        if let Some(progress) = walltime_progress(
+            record,
+            &status,
+            queue_diagnostics.as_ref(),
+            supervisor_job_start_for_walltime(record, &status),
+            now,
+        ) {
             let minute = progress.elapsed_seconds / 60;
             if state_changed || last_progress_minute != Some(minute) {
                 writeln!(
@@ -568,6 +574,20 @@ pub fn watch_submission(
             }
         }
     }
+}
+
+/// The supervisor's recorded job start for the line-mode walltime gauge, which
+/// [`walltime_progress`] falls back to when the scheduler reports no start
+/// time. `state.json` is read only when the gauge can be shown at all: for a
+/// running job with a requested walltime.
+fn supervisor_job_start_for_walltime(
+    record: &SubmissionRecord,
+    status: &SchedulerStatus,
+) -> Option<u64> {
+    if record.requested_walltime.is_none() || JobState::parse(&status.state) != JobState::Running {
+        return None;
+    }
+    load_runtime_state_bounded(record, None).and_then(|state| state.job_started_at)
 }
 
 /// Ctrl-C check at the top of a line-mode watch iteration, after buffered logs
@@ -637,6 +657,7 @@ fn watch_local_submission(
             &snapshot.record,
             &snapshot.scheduler,
             snapshot.queue_diagnostics.as_ref(),
+            snapshot.job_started_at_unix,
             unix_timestamp_now(),
         ) {
             let minute = progress.elapsed_seconds / 60;
@@ -903,7 +924,8 @@ pub(crate) fn tail_lines(path: &Path, lines: usize) -> Result<Vec<String>> {
 
 /// Parses a compact positive duration string (`30s`, `15m`, `1h30m`, or bare
 /// seconds) while naming `flag_name` in validation errors.
-pub(crate) fn parse_compact_duration_for_flag(raw: &str, flag_name: &str) -> Result<u64> {
+/// Parses a compact duration string (e.g. `30s`, `5m`, `1h`) for a named CLI flag.
+pub fn parse_compact_duration_for_flag(raw: &str, flag_name: &str) -> Result<u64> {
     parse_compact_duration(raw, flag_name, false)?
         .ok_or_else(|| anyhow::anyhow!("{flag_name} must be greater than zero"))
 }

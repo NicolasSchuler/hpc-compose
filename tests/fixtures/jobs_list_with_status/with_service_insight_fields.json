@@ -1,0 +1,406 @@
+{
+  "schema_version": 1,
+  "scan_root": "/work/projects/service-insight/proj",
+  "jobs": [
+    {
+      "compose_file": "/work/projects/service-insight/proj/compose.yaml",
+      "compose_metadata_root": "/work/projects/service-insight/proj/.hpc-compose",
+      "job_id": "77002",
+      "kind": "main",
+      "is_latest": false,
+      "submitted_at": 1796119140,
+      "age_seconds": 850126,
+      "submit_dir": "/work/projects/service-insight/proj",
+      "record_path": "/work/projects/service-insight/proj/.hpc-compose/jobs/77002.json",
+      "runtime_job_root": "/work/projects/service-insight/proj/.hpc-compose/77002",
+      "runtime_job_root_present": true,
+      "legacy_runtime_job_root": "/work/projects/service-insight/proj/.hpc-compose/77002",
+      "legacy_runtime_job_root_present": true,
+      "runtime_cache_dir": "/work/projects/service-insight/cache/runtime/77002",
+      "runtime_cache_dir_present": false,
+      "batch_log": "/work/projects/service-insight/proj/.hpc-compose/logs/hpc-compose-77002.out",
+      "batch_log_managed": true,
+      "disk_usage_bytes": null,
+      "scheduler_state": "RUNNING",
+      "scheduler_terminal": false,
+      "attention": {
+        "level": "running",
+        "headline": "RUNNING (starting services)"
+      },
+      "freshness": {
+        "state": "stale",
+        "observed_at_unix": 1796969266,
+        "state_age_seconds": 849066
+      },
+      "wall_elapsed_seconds": 850066,
+      "services": [
+        {
+          "name": "api",
+          "status": "ready",
+          "healthy": true,
+          "node": "node01",
+          "readiness_label": "tcp:8000",
+          "restarts": 0,
+          "completes_job": false
+        },
+        {
+          "name": "trainer",
+          "status": "starting",
+          "healthy": false,
+          "node": "node01",
+          "readiness_label": "log",
+          "depends_on": [
+            "api"
+          ],
+          "restarts": 0,
+          "completes_job": false,
+          "gpu_util_pct": 90.0,
+          "gpu_count": 2
+        },
+        {
+          "name": "eval",
+          "status": "unknown",
+          "depends_on": [
+            "trainer"
+          ],
+          "restarts": 0,
+          "completes_job": false,
+          "waiting_on": [
+            "trainer"
+          ]
+        }
+      ],
+      "telemetry": {
+        "gpu_util_pct": 90.0,
+        "vram_used_mib": 80000,
+        "vram_total_mib": 163840,
+        "power_w": 500.0,
+        "power_limit_w": 800.0,
+        "cpu_util_pct": 40.0,
+        "gpu_util_history": [
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68,
+          68
+        ],
+        "observed_nodes": 1,
+        "expected_nodes": 1,
+        "telemetry_uptime_pct": 100.0,
+        "gpu_count": 2,
+        "history_interval_seconds": 30,
+        "history_end_unix": 1796120200,
+        "cpu_util_history": [
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40,
+          40
+        ],
+        "pattern_findings": [
+          {
+            "id": "periodic_dips",
+            "severity": "warn",
+            "title": "Periodic GPU utilization dips",
+            "short_summary": "dips to 25% about every 30s",
+            "summary": "GPU utilization swings between 25% and 90% about every 30s, a sawtooth typical of data-loader or I/O starvation. Periods shorter than 10s (2×Δt) cannot be resolved at this sampling interval."
+          }
+        ],
+        "pattern_window_seconds": 900
+      }
+    },
+    {
+      "compose_file": "/work/projects/service-insight/proj/compose.yaml",
+      "compose_metadata_root": "/work/projects/service-insight/proj/.hpc-compose",
+      "job_id": "77003",
+      "kind": "main",
+      "is_latest": false,
+      "submitted_at": 1796119140,
+      "age_seconds": 850126,
+      "submit_dir": "/work/projects/service-insight/proj",
+      "record_path": "/work/projects/service-insight/proj/.hpc-compose/jobs/77003.json",
+      "runtime_job_root": "/work/projects/service-insight/proj/.hpc-compose/77003",
+      "runtime_job_root_present": true,
+      "legacy_runtime_job_root": "/work/projects/service-insight/proj/.hpc-compose/77003",
+      "legacy_runtime_job_root_present": true,
+      "runtime_cache_dir": "/work/projects/service-insight/cache/runtime/77003",
+      "runtime_cache_dir_present": false,
+      "batch_log": "/work/projects/service-insight/proj/.hpc-compose/logs/hpc-compose-77003.out",
+      "batch_log_managed": true,
+      "disk_usage_bytes": null,
+      "scheduler_state": "RUNNING",
+      "scheduler_terminal": false,
+      "attention": {
+        "level": "running",
+        "headline": "RUNNING (starting services)"
+      },
+      "freshness": {
+        "state": "live",
+        "observed_at_unix": 1796969266
+      },
+      "services": [
+        {
+          "name": "api",
+          "status": "unknown",
+          "readiness_label": "tcp:8000",
+          "restarts": 0,
+          "completes_job": false
+        }
+      ],
+      "telemetry": {
+        "cpu_util_pct": 40.0,
+        "observed_nodes": 1,
+        "expected_nodes": 1,
+        "history_interval_seconds": 30,
+        "history_end_unix": 1796119380,
+        "cpu_util_history": [
+          40,
+          40,
+          40,
+          40,
+          40,
+          40
+        ],
+        "pattern_window_seconds": 180
+      }
+    },
+    {
+      "compose_file": "/work/projects/service-insight/proj/compose.yaml",
+      "compose_metadata_root": "/work/projects/service-insight/proj/.hpc-compose",
+      "job_id": "77004",
+      "kind": "main",
+      "is_latest": false,
+      "submitted_at": 1796119140,
+      "age_seconds": 850126,
+      "submit_dir": "/work/projects/service-insight/proj",
+      "record_path": "/work/projects/service-insight/proj/.hpc-compose/jobs/77004.json",
+      "runtime_job_root": "/work/projects/service-insight/proj/.hpc-compose/77004",
+      "runtime_job_root_present": true,
+      "legacy_runtime_job_root": "/work/projects/service-insight/proj/.hpc-compose/77004",
+      "legacy_runtime_job_root_present": true,
+      "runtime_cache_dir": "/work/projects/service-insight/cache/runtime/77004",
+      "runtime_cache_dir_present": false,
+      "batch_log": "/work/projects/service-insight/proj/.hpc-compose/logs/hpc-compose-77004.out",
+      "batch_log_managed": true,
+      "disk_usage_bytes": null,
+      "scheduler_state": "RUNNING",
+      "scheduler_terminal": false,
+      "attention": {
+        "level": "running",
+        "headline": "RUNNING (starting services)",
+        "reasons": [
+          {
+            "kind": "coverage_interrupted_earlier",
+            "summary": "gpu telemetry was interrupted earlier (1/1 nodes reporting)",
+            "evidence": "collector=gpu,observed_nodes=1,expected_nodes=1,coverage_ratio=1.000",
+            "next_command": "hpc-compose stats --job-id 77004",
+            "authorization_tier": "automatic-read-only"
+          }
+        ]
+      },
+      "freshness": {
+        "state": "live",
+        "observed_at_unix": 1796969266
+      },
+      "services": [
+        {
+          "name": "api",
+          "status": "unknown",
+          "readiness_label": "tcp:8000",
+          "restarts": 0,
+          "completes_job": false
+        }
+      ],
+      "telemetry": {
+        "gpu_util_pct": 90.0,
+        "vram_used_mib": 40000,
+        "vram_total_mib": 81920,
+        "power_w": 250.0,
+        "power_limit_w": 400.0,
+        "gpu_util_history": [
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          null,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90
+        ],
+        "observed_nodes": 1,
+        "expected_nodes": 1,
+        "telemetry_uptime_pct": 93.33333333333333,
+        "gpu_count": 1,
+        "history_interval_seconds": 30,
+        "history_end_unix": 1796120200,
+        "pattern_window_seconds": 900
+      }
+    },
+    {
+      "compose_file": "/work/projects/service-insight/proj/compose.yaml",
+      "compose_metadata_root": "/work/projects/service-insight/proj/.hpc-compose",
+      "job_id": "77005",
+      "kind": "main",
+      "is_latest": true,
+      "submitted_at": 1796119140,
+      "age_seconds": 850126,
+      "submit_dir": "/work/projects/service-insight/proj",
+      "record_path": "/work/projects/service-insight/proj/.hpc-compose/jobs/77005.json",
+      "runtime_job_root": "/work/projects/service-insight/proj/.hpc-compose/77005",
+      "runtime_job_root_present": true,
+      "legacy_runtime_job_root": "/work/projects/service-insight/proj/.hpc-compose/77005",
+      "legacy_runtime_job_root_present": true,
+      "runtime_cache_dir": "/work/projects/service-insight/cache/runtime/77005",
+      "runtime_cache_dir_present": false,
+      "batch_log": "/work/projects/service-insight/proj/.hpc-compose/logs/hpc-compose-77005.out",
+      "batch_log_managed": true,
+      "disk_usage_bytes": null,
+      "scheduler_state": "RUNNING",
+      "scheduler_terminal": false,
+      "attention": {
+        "level": "running",
+        "headline": "RUNNING (starting services)"
+      },
+      "freshness": {
+        "state": "live",
+        "observed_at_unix": 1796969266
+      },
+      "services": [
+        {
+          "name": "api",
+          "status": "unknown",
+          "readiness_label": "tcp:8000",
+          "restarts": 0,
+          "completes_job": false
+        }
+      ],
+      "telemetry": {
+        "gpu_util_pct": 90.0,
+        "vram_used_mib": 40000,
+        "vram_total_mib": 81920,
+        "power_w": 250.0,
+        "power_limit_w": 400.0,
+        "gpu_util_history": [
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          null,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90,
+          90
+        ],
+        "observed_nodes": 1,
+        "expected_nodes": 1,
+        "telemetry_uptime_pct": 93.33333333333333,
+        "gpu_count": 1,
+        "history_interval_seconds": 30,
+        "history_end_unix": 1796120200,
+        "pattern_findings": [
+          {
+            "id": "telemetry_gaps",
+            "severity": "info",
+            "title": "Telemetry gaps",
+            "short_summary": "1 gap, 1m unobserved",
+            "summary": "1 gap without samples totalling 1m (7% of the run); the largest lasted 1m. Conclusions about those windows are not supported."
+          }
+        ],
+        "pattern_window_seconds": 900
+      }
+    }
+  ]
+}

@@ -15,6 +15,22 @@ pub(crate) const CONTROL_MASTER_SSH_OPTS: [&str; 6] = [
     "ControlPersist=10m",
 ];
 
+/// Fail-closed ssh options for non-interactive mux-only polling (`--mux-only` /
+/// `HPC_COMPOSE_REMOTE_MUX_ONLY=1`). Prepended ahead of `CONTROL_MASTER_SSH_OPTS`
+/// so OpenSSH's first-value-wins precedence forces reuse of an existing
+/// ControlMaster socket and executes `ProxyCommand=false` locally (0 network
+/// packets to `sshd`) if the master socket vanishes mid-poll.
+pub(crate) const FAIL_CLOSED_MUX_ONLY_SSH_OPTS: [&str; 8] = [
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ControlMaster=no",
+    "-o",
+    "ProxyCommand=false",
+    "-o",
+    "ConnectTimeout=5",
+];
+
 /// ssh options that neutralize an interactive Host alias for non-interactive
 /// automation. A `~/.ssh/config` block tailored for human use (e.g.
 /// `RemoteCommand tmux new -A ...` + `RequestTTY yes`) otherwise hijacks the

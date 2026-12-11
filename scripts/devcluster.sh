@@ -9,6 +9,7 @@
 #   scripts/devcluster.sh exec [--node NODE] [--root] CMD [ARGS...]
 #                                              run a command on login (default), node1 or node2
 #   scripts/devcluster.sh sinfo                show node/partition state
+#   scripts/devcluster.sh simgpu {all|default} toggle 2-node simulated GPUs
 #   scripts/devcluster.sh logs                 follow the daemon logs of all nodes
 #   scripts/devcluster.sh down                 stop + remove the cluster and its volumes
 #
@@ -24,7 +25,7 @@ container="hpc-compose-devcluster"
 die() { printf 'devcluster: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 cmd="${1:-}"
@@ -173,10 +174,90 @@ case "$cmd" in
   sinfo)
     engine_exec "$DEVCLUSTER_USER" login sinfo "$@"
     ;;
+  simgpu)
+    mode="${1:-}"
+    case "$mode" in
+      all|default) ;;
+      *) die "usage: devcluster.sh simgpu {all|default}" ;;
+    esac
+    for node in login node1 node2; do
+      if [[ "$mode" == "all" ]]; then
+        engine_exec root "$node" bash -euo pipefail -c '
+          sed -i \
+            -e "s|^NodeName=node1 .*|NodeName=node1 CPUs=4 RealMemory=2048 Feature=cpu,simgpu Gres=gpu:simgpu:2 State=UNKNOWN|" \
+            -e "s|^PartitionName=gpu Nodes=node2 |PartitionName=gpu Nodes=node[1-2] |" \
+            /etc/slurm/slurm.conf
+          if ! grep -q "^NodeName=node1 " /etc/slurm/gres.conf; then
+            printf "NodeName=node1 Name=gpu Type=simgpu File=/var/lib/simgpu/dev/simgpu[0-1]\n" >> /etc/slurm/gres.conf
+          fi
+        '
+      else
+        engine_exec root "$node" bash -euo pipefail -c '
+          sed -i \
+            -e "s|^NodeName=node1 .*|NodeName=node1 CPUs=4 RealMemory=2048 Feature=cpu State=UNKNOWN|" \
+            -e "s|^PartitionName=gpu Nodes=node\[1-2\] |PartitionName=gpu Nodes=node2 |" \
+            /etc/slurm/slurm.conf
+          sed -i "/^NodeName=node1 /d" /etc/slurm/gres.conf
+        '
+      fi
+    done
+    if [[ "$mode" == "all" ]]; then
+      engine_exec root node1 bash -euo pipefail -c '
+        install -d -m 0755 /var/lib/simgpu/dev
+        ln -sfn /dev/null /var/lib/simgpu/dev/simgpu0
+        ln -sfn /dev/null /var/lib/simgpu/dev/simgpu1
+        install -d -m 1777 /run/simgpu/claims
+        ln -sf /usr/local/libexec/simgpu/nvidia-smi /usr/local/bin/nvidia-smi
+      '
+    else
+      engine_exec root node1 bash -euo pipefail -c '
+        rm -f /usr/local/bin/nvidia-smi
+        rm -rf /var/lib/simgpu/dev /run/simgpu
+      '
+    fi
+    # $(seq 1 40) belongs to the shell inside the container.
+    # shellcheck disable=SC2016
+    engine_exec root login bash -euo pipefail -c '
+      pkill -TERM -x slurmctld 2>/dev/null || true
+      for _ in $(seq 1 40); do pgrep -x slurmctld >/dev/null 2>&1 || break; sleep 0.25; done
+      slurmctld
+    '
+    for node in node1 node2; do
+      # shellcheck disable=SC2016
+      engine_exec root "$node" bash -euo pipefail -c '
+        pkill -TERM -x slurmd 2>/dev/null || true
+        for _ in $(seq 1 40); do pgrep -x slurmd >/dev/null 2>&1 || break; sleep 0.25; done
+        slurmd
+      '
+    done
+    # Wait for slurmctld to answer and both compute nodes to register before
+    # resuming them; running `scontrol update` once right after daemon restart
+    # can race controller startup or slurmd registration.
+    # shellcheck disable=SC2016
+    engine_exec root login bash -euo pipefail -c '
+      for _ in $(seq 1 40); do
+        states="$(sinfo -h -N -o "%T" 2>/dev/null || true)"
+        if scontrol ping >/dev/null 2>&1 \
+          && [[ "$(printf "%s\n" "$states" | grep -c . || true)" -ge 2 ]] \
+          && ! grep -qF "*" <<<"$states"; then
+          break
+        fi
+        sleep 0.25
+      done
+      for _ in $(seq 1 20); do
+        if scontrol update NodeName="node[1-2]" State=RESUME >/dev/null 2>&1; then
+          break
+        fi
+        sleep 0.25
+      done
+    ' || true
+    wait_until_ready || die "cluster did not become ready after simgpu $mode"
+    printf 'devcluster: simgpu topology set to %s\n' "$mode"
+    ;;
   logs)
     "${compose[@]}" -f "$compose_file" logs -f
     ;;
   *)
-    die "unknown command '$cmd' (try: up, run, exec, sinfo, logs, down)"
+    die "unknown command '$cmd' (try: up, run, exec, sinfo, simgpu, logs, down)"
     ;;
 esac

@@ -184,6 +184,14 @@
             "null"
           ]
         },
+        "total_energy_consumption_mj": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "utilization_gpu_percent": {
           "format": "uint32",
           "minimum": 0,

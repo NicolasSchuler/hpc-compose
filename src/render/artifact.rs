@@ -210,7 +210,7 @@ pub(super) fn render_artifact_helpers(out: &mut String) {
     out.push_str("  local -a matched_source_paths=(\"$@\")\n");
     out.push_str("  local -a copied_relative_paths=(\"${ARTIFACT_COPIED_RELATIVE_PATHS[@]}\")\n");
     out.push_str("  local -a warnings=(\"${ARTIFACT_WARNINGS[@]}\")\n");
-    out.push_str("  local tmp_manifest=\"$ARTIFACTS_MANIFEST_FILE.tmp\"\n");
+    out.push_str("  local tmp_manifest=\"$ARTIFACTS_MANIFEST_FILE.tmp.${BASHPID:-$$}\"\n");
     out.push_str("  {\n");
     out.push_str("    printf '{\\n'\n");
     out.push_str("    printf '  \"schema_version\": 4,\\n'\n");

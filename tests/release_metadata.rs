@@ -442,11 +442,12 @@ fn schema_nested_definitions_match_spec_struct_fields() {
     use hpc_compose::spec::{
         ArtifactBundleSpec, ArtifactsConfig, BurstBufferConfig, CleanupConfig,
         DependsOnConditionSpec, EmailNotifyConfig, HealthcheckSpec, HfStageSource, HostMpiConfig,
-        MetricsConfig, MpiConfig, NotifyConfig, ParallelismConfig, PrepareSpec, ResumeConfig,
-        RuntimeConfig, ScratchConfig, SecretSpec, ServiceAssertSpec, ServiceEnrootConfig,
-        ServiceEventHookSpec, ServiceFailurePolicySpec, ServicePlacementSpec, ServiceRuntimeConfig,
-        ServiceScratchConfig, ServiceSlurmConfig, SignalConfig, SlurmConfig, SoftwareEnvConfig,
-        StageInConfig, StageOutConfig, WatchdogConfig, WatchdogResourceConfig,
+        MetricsConfig, MpiConfig, NotifyConfig, ParallelismConfig, PhaseSpec,
+        PhaseWatchdogOverride, PrepareSpec, ResumeConfig, RuntimeConfig, ScratchConfig, SecretSpec,
+        ServiceAssertSpec, ServiceEnrootConfig, ServiceEventHookSpec, ServiceFailurePolicySpec,
+        ServicePlacementSpec, ServiceRuntimeConfig, ServiceScratchConfig, ServiceSlurmConfig,
+        SignalConfig, SlurmConfig, SoftwareEnvConfig, StageInConfig, StageOutConfig,
+        WatchdogConfig, WatchdogResourceConfig,
     };
 
     let schema: JsonValue = serde_json::from_str(
@@ -483,6 +484,8 @@ fn schema_nested_definitions_match_spec_struct_fields() {
     assert_definition_matches_struct!("/definitions/metrics", MetricsConfig);
     assert_definition_matches_struct!("/definitions/watchdog", WatchdogConfig);
     assert_definition_matches_struct!("/definitions/watchdogResource", WatchdogResourceConfig);
+    assert_definition_matches_struct!("/definitions/phase", PhaseSpec);
+    assert_definition_matches_struct!("/definitions/phaseWatchdog", PhaseWatchdogOverride);
     assert_definition_matches_struct!("/definitions/artifacts", ArtifactsConfig);
     assert_definition_matches_struct!("/definitions/artifactBundle", ArtifactBundleSpec);
     assert_definition_matches_struct!("/definitions/resume", ResumeConfig);

@@ -4,6 +4,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use super::model::SubmissionRecord;
+use super::phases::LivePhaseStrip;
 use super::scheduler::{PsServiceRow, QueueDiagnostics, SchedulerOptions, SchedulerStatus};
 use super::status::{
     StatusSnapshot, build_ps_status_snapshot, build_ps_status_snapshot_with_status,
@@ -23,6 +24,14 @@ pub struct PsSnapshot {
     pub attempt: Option<u32>,
     pub is_resume: Option<bool>,
     pub resume_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_strip: Option<LivePhaseStrip>,
+    /// Unix time the job started, copied from
+    /// [`StatusSnapshot::job_started_at_unix`]: the scheduler start while the
+    /// job is `RUNNING`, otherwise the supervisor's recorded start. Absent
+    /// while the job is queued or when no start is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_started_at_unix: Option<u64>,
 }
 
 /// Builds the tracked per-service snapshot used by `hpc-compose ps`.
@@ -31,7 +40,7 @@ pub fn build_ps_snapshot(
     job_id: Option<&str>,
     options: &SchedulerOptions,
 ) -> Result<PsSnapshot> {
-    build_ps_status_snapshot(spec_path, job_id, options).map(ps_snapshot_from_status)
+    build_ps_status_snapshot(spec_path, job_id, options).map(ps_snapshot_from_owned_status)
 }
 
 /// Builds the `ps` snapshot reusing an already-probed Slurm scheduler status
@@ -44,7 +53,7 @@ pub fn build_ps_snapshot_with_status(
     prefetched: Option<(SchedulerStatus, Option<QueueDiagnostics>)>,
 ) -> Result<PsSnapshot> {
     build_ps_status_snapshot_with_status(spec_path, job_id, options, prefetched)
-        .map(ps_snapshot_from_status)
+        .map(ps_snapshot_from_owned_status)
 }
 
 /// Builds the `ps` snapshot from an already-loaded (e.g. `--archive-root`) record.
@@ -54,10 +63,28 @@ pub fn build_ps_snapshot_from_record(
     archive_mode: bool,
 ) -> Result<PsSnapshot> {
     build_status_snapshot_from_record(record, options, false, None, false, archive_mode)
-        .map(ps_snapshot_from_status)
+        .map(ps_snapshot_from_owned_status)
 }
 
-fn ps_snapshot_from_status(status: StatusSnapshot) -> PsSnapshot {
+/// Converts an already-built [`StatusSnapshot`] into a [`PsSnapshot`] without
+/// re-probing the scheduler.
+#[must_use]
+pub fn ps_snapshot_from_status(status: &StatusSnapshot) -> PsSnapshot {
+    PsSnapshot {
+        record: status.record.clone(),
+        scheduler: status.scheduler.clone(),
+        queue_diagnostics: status.queue_diagnostics.clone(),
+        log_dir: status.log_dir.clone(),
+        services: status.services.clone(),
+        attempt: status.attempt,
+        is_resume: status.is_resume,
+        resume_dir: status.resume_dir.clone(),
+        phase_strip: status.phase_strip.clone(),
+        job_started_at_unix: status.job_started_at_unix,
+    }
+}
+
+fn ps_snapshot_from_owned_status(status: StatusSnapshot) -> PsSnapshot {
     PsSnapshot {
         record: status.record,
         scheduler: status.scheduler,
@@ -67,5 +94,7 @@ fn ps_snapshot_from_status(status: StatusSnapshot) -> PsSnapshot {
         attempt: status.attempt,
         is_resume: status.is_resume,
         resume_dir: status.resume_dir,
+        phase_strip: status.phase_strip,
+        job_started_at_unix: status.job_started_at_unix,
     }
 }

@@ -5,14 +5,15 @@ use anyhow::{Context, Result, bail};
 use hpc_compose::cli::{CsvOutputFormat, HoldOnExit, OutputFormat, StatsOutputFormat, WatchMode};
 use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::{
-    ArtifactExportOptions, MetricsProbeOptions, SchedulerOptions, StatsOptions,
+    ArtifactExportOptions, JobEventsQuery, MetricsProbeOptions, SchedulerOptions, StatsOptions,
     build_array_status_snapshot, build_job_diff_report_with_archive_mode,
-    build_job_matrix_report_with_archive_mode, build_metrics_probe_report, build_ps_snapshot,
+    build_job_matrix_report_with_options, build_metrics_probe_report, build_ps_snapshot,
     build_ps_snapshot_from_record, build_spec_diff_report, build_stats_snapshot,
-    build_stats_snapshot_from_record, build_status_snapshot_from_record,
-    build_status_snapshot_with_array, load_submission_record_from_archive_root,
-    load_submission_records_from_archive_root, parse_log_since_duration, print_logs,
-    serialize_metrics_probe_report, validate_metrics_probe_options,
+    build_stats_snapshot_from_record_bounded, build_status_snapshot_from_record,
+    build_status_snapshot_with_array, load_job_events_bounded,
+    load_submission_record_from_archive_root, load_submission_records_from_archive_root,
+    parse_log_since_duration, print_logs, serialize_metrics_probe_report,
+    validate_metrics_probe_options,
 };
 
 use super::{resolve_tracked_record, watch_with_fallback};
@@ -123,6 +124,33 @@ pub(crate) fn status(
     Ok(())
 }
 
+fn parse_stats_window(raw: &str) -> Result<(u64, u64)> {
+    let Some((left, right)) = raw.split_once("..") else {
+        return Err(crate::exit::UsageError::new(format!(
+            "invalid --window '{raw}'; expected '<start_unix>..<end_unix>'"
+        ))
+        .into());
+    };
+    let start: u64 = left.trim().parse().map_err(|_| {
+        crate::exit::UsageError::new(format!(
+            "invalid --window start '{left}'; expected Unix timestamp in seconds"
+        ))
+    })?;
+    let end: u64 = right.trim().parse().map_err(|_| {
+        crate::exit::UsageError::new(format!(
+            "invalid --window end '{right}'; expected Unix timestamp in seconds"
+        ))
+    })?;
+    if end <= start {
+        return Err(crate::exit::UsageError::new(format!(
+            "invalid --window '{raw}'; end timestamp ({end}) must be greater than start ({start})"
+        ))
+        .into());
+    }
+    Ok((start, end))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn stats(
     context: ResolvedContext,
     job_id: Option<String>,
@@ -130,7 +158,13 @@ pub(crate) fn stats(
     format: Option<StatsOutputFormat>,
     accounting: bool,
     summary: bool,
+    by_phase: bool,
+    window: Option<String>,
+    html_out: Option<PathBuf>,
+    svg_out: Option<PathBuf>,
+    include_annotations: bool,
 ) -> Result<()> {
+    let parsed_window = window.as_deref().map(parse_stats_window).transpose()?;
     let stats_options = StatsOptions {
         scheduler: SchedulerOptions {
             squeue_bin: context.binaries.squeue.value.clone(),
@@ -138,22 +172,80 @@ pub(crate) fn stats(
         },
         sstat_bin: context.binaries.sstat.value.clone(),
         accounting,
-        summary,
+        summary: summary || parsed_window.is_some(),
+        by_phase,
+        window: parsed_window,
     };
-    let snapshot = if let Some(archive_root) = archive_root.as_deref() {
-        let record = load_submission_record_from_archive_root(archive_root, job_id.as_deref())?;
-        build_stats_snapshot_from_record(record, &stats_options, true)?
+    let (record_for_report, snapshot) = if let Some(archive_root) = archive_root.as_deref() {
+        let canonical = std::fs::canonicalize(archive_root).with_context(|| {
+            format!(
+                "failed to canonicalize archive root {}",
+                archive_root.display()
+            )
+        })?;
+        let record = load_submission_record_from_archive_root(&canonical, job_id.as_deref())?;
+        let snap = build_stats_snapshot_from_record_bounded(
+            record.clone(),
+            &stats_options,
+            true,
+            Some(&canonical),
+        )?;
+        (Some(record), snap)
     } else {
         let record = match job_id.as_deref() {
             Some(_) => resolve_tracked_record(&context, job_id.as_deref())?,
-            None => None,
+            None => resolve_tracked_record(&context, None)?,
         };
         let compose_file = record
             .as_ref()
             .map(|record| record.compose_file.as_path())
             .unwrap_or(context.compose_file.value.as_path());
-        build_stats_snapshot(compose_file, job_id.as_deref(), &stats_options)?
+        let snap = build_stats_snapshot(compose_file, job_id.as_deref(), &stats_options)?;
+        (record, snap)
     };
+    if html_out.is_some() || svg_out.is_some() {
+        let rec = record_for_report.as_ref().with_context(|| {
+            format!(
+                "job {} has no tracked submission record for offline HTML/SVG export",
+                snapshot.job_id
+            )
+        })?;
+        let known_secrets = super::lifecycle::collect_publish_secrets(
+            Some(&context),
+            std::slice::from_ref(rec),
+            archive_root.is_some(),
+        );
+        let quoted_job_id = crate::shell_quote::quote_if_needed_for_display(&rec.job_id);
+        let window_flag = parsed_window
+            .map(|(from, to)| format!(" --window {from}..{to}"))
+            .unwrap_or_default();
+        let cli_base =
+            format!("hpc-compose stats --job-id {quoted_job_id} --summary --by-phase{window_flag}");
+        if let Some(path) = html_out.as_deref() {
+            crate::report::write_single_run_html_in_window(
+                rec,
+                archive_root.as_deref(),
+                known_secrets.clone(),
+                include_annotations,
+                path,
+                &format!("{cli_base} --html <FILE>"),
+                parsed_window,
+            )?;
+            println!("Wrote offline HTML report to {}", path.display());
+        }
+        if let Some(path) = svg_out.as_deref() {
+            crate::report::write_single_run_svg_in_window(
+                rec,
+                archive_root.as_deref(),
+                known_secrets,
+                path,
+                &format!("{cli_base} --svg <FILE>"),
+                parsed_window,
+            )?;
+            println!("Wrote deterministic SVG figure to {}", path.display());
+        }
+        return Ok(());
+    }
     match output::resolve_stats_output_format(format) {
         StatsOutputFormat::Text => {
             output::print_stats_snapshot(&snapshot).context("failed to write stats output")?;
@@ -227,11 +319,15 @@ pub(crate) fn artifacts(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn diff(
     context: ResolvedContext,
     job_id_1: Option<String>,
     job_id_2: Option<String>,
     archive_root: Option<PathBuf>,
+    factor: Option<String>,
+    html_out: Option<PathBuf>,
+    svg_out: Option<PathBuf>,
     format: Option<OutputFormat>,
 ) -> Result<()> {
     let (Some(job_id_1), Some(job_id_2)) = (job_id_1, job_id_2) else {
@@ -240,6 +336,18 @@ pub(crate) fn diff(
         )
         .into());
     };
+    if html_out.is_some() || svg_out.is_some() {
+        return diff_matrix(
+            context,
+            vec![job_id_1, job_id_2],
+            archive_root,
+            true,
+            factor,
+            html_out,
+            svg_out,
+            None,
+        );
+    }
     let archive_mode = archive_root.is_some();
     let (left, right) = if let Some(archive_root) = archive_root.as_deref() {
         (
@@ -347,10 +455,15 @@ pub(crate) fn diff_against_spec(
 
 /// Builds an N-way comparison matrix over an explicit list of tracked job ids
 /// (`--jobs`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn diff_matrix(
     context: ResolvedContext,
     jobs: Vec<String>,
     archive_root: Option<PathBuf>,
+    by_phase: bool,
+    factor: Option<String>,
+    html_out: Option<PathBuf>,
+    svg_out: Option<PathBuf>,
     format: Option<CsvOutputFormat>,
 ) -> Result<()> {
     let options = SchedulerOptions {
@@ -375,8 +488,46 @@ pub(crate) fn diff_matrix(
             records.len()
         );
     }
+    if html_out.is_some() || svg_out.is_some() {
+        let known_secrets = super::lifecycle::collect_publish_secrets(
+            Some(&context),
+            &records,
+            archive_root.is_some(),
+        );
+        let joined_jobs = jobs.join(",");
+        let cli_base = format!(
+            "hpc-compose diff --jobs {} --by-phase",
+            quote_job_list_for_display(&joined_jobs)
+        );
+        if let Some(path) = html_out.as_deref() {
+            crate::report::write_comparison_html(
+                &records,
+                archive_root.as_deref(),
+                known_secrets.clone(),
+                factor.as_deref(),
+                path,
+                &format!("{cli_base} --html <FILE>"),
+            )?;
+            println!("Wrote offline comparison HTML report to {}", path.display());
+        }
+        if let Some(path) = svg_out.as_deref() {
+            crate::report::write_comparison_svg(
+                &records,
+                archive_root.as_deref(),
+                known_secrets,
+                factor.as_deref(),
+                path,
+                &format!("{cli_base} --svg <FILE>"),
+            )?;
+            println!(
+                "Wrote deterministic comparison SVG figure to {}",
+                path.display()
+            );
+        }
+        return Ok(());
+    }
 
-    let report = build_job_matrix_report_with_archive_mode(&records, &options, archive_mode);
+    let report = build_job_matrix_report_with_options(&records, &options, archive_mode, by_phase);
 
     match output::resolve_diff_matrix_format(format) {
         CsvOutputFormat::Text => {
@@ -500,6 +651,16 @@ pub(crate) fn ps(
     Ok(())
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct WatchCommandOptions {
+    pub(crate) archive_root: Option<PathBuf>,
+    pub(crate) readonly: bool,
+    pub(crate) glyphs: hpc_compose::cli::WatchGlyphMode,
+    pub(crate) hint_remote: Option<String>,
+    pub(crate) hint_files: Vec<String>,
+    pub(crate) hint_profile: Option<String>,
+}
+
 pub(crate) fn watch(
     context: ResolvedContext,
     job_id: Option<String>,
@@ -507,10 +668,84 @@ pub(crate) fn watch(
     lines: usize,
     watch_mode: WatchMode,
     hold_on_exit: HoldOnExit,
+    options: WatchCommandOptions,
 ) -> Result<()> {
+    let mut watch_prefs = watch_ui::WatchPrefs::from_context(&context);
+    watch_prefs.readonly = options.readonly || options.archive_root.is_some();
+    watch_prefs.archive_mode = options.archive_root.is_some();
+    watch_prefs.glyphs = options.glyphs;
+    watch_prefs.hint_remote = options.hint_remote;
+    watch_prefs.hint_files = options.hint_files;
+    watch_prefs.hint_profile = options.hint_profile;
+    watch_prefs.archive_root = options.archive_root.clone();
+
+    if let Some(archive_root) = options.archive_root.as_deref() {
+        let canonical = std::fs::canonicalize(archive_root).with_context(|| {
+            format!(
+                "failed to canonicalize archive root {}",
+                archive_root.display()
+            )
+        })?;
+        let scheduler_options = SchedulerOptions::default();
+        let record = load_submission_record_from_archive_root(&canonical, job_id.as_deref())?;
+        let ps_snapshot = build_ps_snapshot_from_record(record.clone(), &scheduler_options, true)?;
+        let stats_snapshot = build_stats_snapshot_from_record_bounded(
+            record.clone(),
+            &StatsOptions {
+                scheduler: scheduler_options,
+                sstat_bin: context.binaries.sstat.value.clone(),
+                accounting: false,
+                summary: true,
+                by_phase: false,
+                window: None,
+            },
+            true,
+            Some(&canonical),
+        )
+        .ok();
+        let use_tui = match watch_mode {
+            WatchMode::Line => false,
+            WatchMode::Tui => true,
+            WatchMode::Auto => !watch_ui::watch_ui_disabled() && watch_ui::can_use_watch_ui(),
+        };
+        if use_tui {
+            match watch_ui::run_watch_archive_ui(
+                ps_snapshot,
+                stats_snapshot.as_ref(),
+                service.as_deref(),
+                lines,
+                watch_prefs,
+            ) {
+                Ok(_outcome) => return Ok(()),
+                Err(err) => {
+                    if let Some(sig) = err
+                        .chain()
+                        .find_map(|cause| cause.downcast_ref::<watch_ui::WatchTerminatedBySignal>())
+                    {
+                        watch_ui::exit_for_terminal_signal(sig.signum);
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        output::print_ps_snapshot(
+            &ps_snapshot,
+            false,
+            Some(output::DiagnosisContext::Archive(archive_root)),
+        )
+        .context("failed to write archived watch summary")?;
+        if let Some(stats) = stats_snapshot.as_ref() {
+            output::print_stats_snapshot(stats).context("failed to write archived watch stats")?;
+        }
+        output::print_next_steps(&output::archive_inspect_next_commands(
+            Some(record.job_id.as_str()),
+            archive_root,
+        ));
+        return Ok(());
+    }
+
     let record = resolve_tracked_record(&context, job_id.as_deref())?
         .with_context(|| tracked_job_hint(job_id.as_deref()))?;
-    let watch_prefs = watch_ui::WatchPrefs::from_context(&context);
     output::finish_watch(
         &record,
         watch_with_fallback(
@@ -527,6 +762,67 @@ pub(crate) fn watch(
         )?,
         &output::command_context_args(&context, &record.compose_file),
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn events(
+    context: ResolvedContext,
+    job_id: Option<String>,
+    archive_root: Option<PathBuf>,
+    since: Option<u64>,
+    service: Option<String>,
+    kind: Option<String>,
+    attempt: Option<u32>,
+    limit: Option<usize>,
+    format: Option<OutputFormat>,
+) -> Result<()> {
+    let (record, boundary) = if let Some(archive_root) = archive_root.as_deref() {
+        let canonical = std::fs::canonicalize(archive_root).with_context(|| {
+            format!(
+                "failed to canonicalize archive root {}",
+                archive_root.display()
+            )
+        })?;
+        let record = load_submission_record_from_archive_root(&canonical, job_id.as_deref())?;
+        (record, Some(canonical))
+    } else {
+        let record = resolve_tracked_record(&context, job_id.as_deref())?
+            .with_context(|| tracked_job_hint(job_id.as_deref()))?;
+        (record, None)
+    };
+    let query = JobEventsQuery {
+        since_seq: since,
+        service,
+        kind_prefix: kind,
+        attempt,
+        limit,
+    };
+    let report = load_job_events_bounded(&record, &query, boundary.as_deref())?;
+    match output::resolve_output_format(format) {
+        OutputFormat::Text => {
+            output::print_events_report(&report).context("failed to write events output")?;
+        }
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                crate::output::to_pretty_json(&output::contract::EventsOutput::new(report))
+                    .context("failed to serialize events output")?
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn quote_job_list_for_display(joined: &str) -> String {
+    if !joined.is_empty()
+        && joined
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '/' | '.' | '_' | '-' | ':' | ','))
+    {
+        joined.to_string()
+    } else {
+        crate::shell_quote::quote_if_needed_for_display(joined)
+    }
 }
 
 pub(crate) fn tracked_job_hint(job_id: Option<&str>) -> String {

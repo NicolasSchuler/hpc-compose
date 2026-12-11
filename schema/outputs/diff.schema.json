@@ -292,6 +292,12 @@
       },
       "type": "array"
     },
+    "host_changes": {
+      "items": {
+        "$ref": "#/$defs/JobDiffChange"
+      },
+      "type": "array"
+    },
     "left": {
       "$ref": "#/$defs/JobDiffSide"
     },

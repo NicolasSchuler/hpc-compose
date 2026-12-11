@@ -16,6 +16,9 @@ pub(crate) const ARTIFACT_PAYLOAD_DIR_NAME: &str = "payload";
 pub(crate) const CONTROL_DIR_NAME: &str = "control";
 pub(crate) const ARTIFACT_MANIFEST_FILE_NAME: &str = "manifest.json";
 pub(crate) const STATE_FILE_NAME: &str = "state.json";
+pub(crate) const EVENTS_FILE_NAME: &str = "events.jsonl";
+pub(crate) const ANNOTATIONS_FILE_NAME: &str = "annotations.jsonl";
+pub(crate) const PHASES_DIR_NAME: &str = "phases";
 pub(crate) const HOST_FACTS_FILE_NAME: &str = "host.json";
 pub(crate) const COVERAGE_METRICS_FILE_NAME: &str = "coverage.jsonl";
 pub(crate) const ALLOCATION_DIR_NAME: &str = "allocation";
@@ -214,6 +217,11 @@ pub(crate) fn coverage_metrics_path(metrics_dir: &Path) -> PathBuf {
 #[must_use]
 pub(crate) fn attempt_state_path(attempt_root: &Path) -> PathBuf {
     attempt_root.join(STATE_FILE_NAME)
+}
+
+#[must_use]
+pub(crate) fn attempt_events_path(attempt_root: &Path) -> PathBuf {
+    attempt_root.join(EVENTS_FILE_NAME)
 }
 
 #[must_use]

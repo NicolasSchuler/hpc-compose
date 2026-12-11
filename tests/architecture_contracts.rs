@@ -487,6 +487,13 @@ fn core_pipeline_layering_is_enforced() {
         &["lint", "planner", "runtime_plan", "cache", "preflight"],
     );
     assert_no_edges(&graph, "preflight", &["lint", "submission_environment"]);
+    // `insight` holds pure derivations shared by `watch`, the report, and
+    // `jobs list`, so it must stay below every presentation layer.
+    assert_no_edges(
+        &graph,
+        "insight",
+        &["watch_ui", "report", "commands", "output"],
+    );
 }
 
 fn discover_submodules(dir: &Path) -> BTreeSet<String> {

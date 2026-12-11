@@ -45,9 +45,27 @@ Verification findings are diagnostic only. The command does not remove tracked r
 
 ## Watch UI
 
-On an interactive terminal, `watch` and the default `up` follow mode open a live view. `run` streams line output by default; pass `--watch-mode tui` (or `--hold-on-exit`, which selects `auto`) to get the live view there. The header shows the spec, job ID, scheduler state with elapsed time, a walltime gauge, GPU/CPU/RSS telemetry when the sampler or Slurm reports it, and a one-line health banner (queued reason, failing services, or the remediation for a failed terminal state). A right-aligned badge shows how fresh the scheduler data is: `squeue ✓ 2s` when the last probe succeeded, `… 8s` while a slow probe is still running, and `✗ timeout` when it failed (`ok`, `..`, and `!!` on ASCII terminals). A failed probe or unreadable runtime state never closes the view: the last known state stays on screen with an error line in the footer.
+On an interactive terminal, `watch` and the default `up` follow mode open a live view. `run` streams line output by default; pass `--watch-mode tui` (or `--hold-on-exit`, which selects `auto`) to get the live view there. Use `--readonly` to disable mutating controls (`r` and `c`), `--glyphs ascii` to force 7-bit ASCII glyphs, and `--archive-root <DIR>` to replay a sealed archive offline without scheduler contact. Over SSH, `watch --remote --watch-mode tui` opens the alternate-screen TUI over an interactive PTY (`ssh -t`) while preserving laptop-local `-f` overlays, `--profile`, `--glyphs`, and `NO_COLOR`. The header shows the spec, job ID, scheduler state with elapsed time, a walltime gauge, GPU/VRAM/power/CPU/RSS telemetry when the sampler or Slurm reports it, a dedicated never-truncated attention row (incomplete telemetry, watchdog alerts, probe errors, or factual service state counts), a phase strip (the declared `x-slurm.phases`, otherwise `queue` → `boot_to_ready` → `active_run` → `teardown`), and, on terminals of at least 100×30, a framed telemetry panel with one chart per metric in which stretches without samples are hatched. Elapsed time and the walltime gauge count from the job's start (the scheduler start, else the start the supervisor recorded), never from submission. A right-aligned badge says how current the data is: `● LIVE · updated 3s ago`, `○ DELAYED` with the age of the data or the failed probe (for example `squeue ✗ timeout`), `■ FINAL · completed` once the job ended, and `▶ ARCHIVE · offline replay` under `--archive-root` (`*`, `o`, `#`, and `>` on ASCII terminals). A failed probe or unreadable runtime state never closes the view: the last known state stays on screen with an error line in the attention row and footer.
 
-At 90 columns or wider the services table (state, service, node, uptime, restarts, exit code), the selected service's details, and per-node GPU bars sit to the left of the log pane; narrower terminals such as 80×24 stack the services above the logs. A queued job shows its pending reason, estimated start, and time waited instead of an empty log pane. Services without a readiness probe show a neutral `-` instead of an unhealthy marker. The view holds the final screen on failures by default so the failing service, final scheduler state, and next diagnostic commands stay visible.
+At 90 columns or wider the services table (state, service, the service it starts after, readiness, node, uptime, restarts, exit code), the selected service's details, and per-node GPU bars sit to the left of the log pane; narrower terminals such as 80×24 stack the services above the logs. A queued job shows its pending reason, estimated start, and time waited instead of an empty log pane. Services without a readiness probe show a neutral `-` instead of an unhealthy marker. A service that waits for a dependency reads `WAIT`, and its details say `waiting for <service>`; a service that ended keeps its probe with a muted `—` and reads `ready  - (ended)`. Node names take at most 14 cells and are cut from the front, so the distinguishing tail stays (`…cn[0214-0215]`). Without `--service`, the view opens on the first failing service, else on the first running service whose readiness probe fails, else on the first service. The view holds the final screen on failures by default so the failing service, final scheduler state, and next diagnostic commands stay visible.
+
+A finished or archived run shows the same numbers as the [HTML report](#n-way-comparison-matrix--offline-htmlsvg-reports), because both read one shared derivation of the run's telemetry. The attention row becomes a summary line, the gauges show the run mean and peak, the totals carry their evidence class, and the walltime gauge shows the limit rather than the time taken:
+
+```text
+WALL limit 2h │ GPU ████░░░░ mean 52% · peak 95% │ CPU mean 36% · peak 53% │ ENERGY ≥1.52 kWh │ IDLE ≥2.5 GPU-h
+✓ COMPLETED · 55m 09s · telemetry uptime 97% · largest gap 1m 30s · 1m 53s unobserved · nodes 2/2
+PHASE ▲ stage_weights 16m 49s / 5m (warn after 15m) ▸ ✓ train 38m / 40m
+```
+
+The telemetry panel's statistics column then reads `mean · p95 · peak`; while the job runs it reads `now · p95 · peak`. A phase that ran longer than its `warn_after_seconds` is marked `▲` and names the threshold (`(warn after 15m)`). Idle GPU time is stated in GPU-hours or GPU-minutes (`2.5 GPU-h`).
+
+While the job runs, the telemetry comes from the sampler files at the metrics cadence (every 5 seconds by default), independent of the 30-second minimum between `sstat` queries. The header gauges, the per-node GPU rows, and the panel's `now` column all read the newest sampler tick in which every node reported, so they agree with each other. When only some nodes reported in that tick, the view keeps the last stats refresh, whose totals are lower bounds (`≥`). `t` cycles the charts through the whole run, the last 15 minutes, and the last 5 minutes; the panel title names the window and the time one column covers (`Telemetry · last 5 min · 3s per column`), and a notice confirms the change (`telemetry window: last 5 min`).
+
+When part of the allocation goes unobserved, the panel hatches stretches nobody observed (`╱ not observed`) and gives stretches in which only some nodes reported their own pattern (`▒ partial`); the legend sits in the panel title. Fleet sums that a partial tick cannot support show as `—`, header power becomes a lower bound (`≥277/1600W`), and a node without samples is listed as `╱ no samples` under "GPU per node". A job whose spec requests no GPUs, and which has no GPU reading, shows only a CPU % row: no GPU, VRAM, or power gauges and no per-node GPU rows.
+
+`v` opens a quality overlay: telemetry uptime, the largest gap, unobserved time and node count; how densely the run was sampled and what one chart column covers (`sampled every 5s (645 samples) · charts: 44s per column (whole run)`); the partial stretches; the evidence class of the GPU energy and idle GPU totals; each collector's status with its reason; heuristic pattern findings with their time range; and what the sampling interval cannot resolve (`read at 5s resolution: dips shorter than 10s do not show`).
+
+`watch` exits promptly when its terminal goes away: on a hangup of the terminal or on SIGHUP it ends with status 129, on SIGTERM with status 143, after restoring the terminal where it still can. A dropped SSH session therefore no longer leaves a `watch` process behind.
 
 Keybindings:
 
@@ -55,23 +73,30 @@ Keybindings:
 | --- | --- |
 | `Tab` | Switch focus between the services table and the log pane. |
 | `j` / `Down`, `k` / `Up` | Select the next or previous service; with the log pane focused, scroll the log one line. |
+| `1`–`9` | Jump directly to visible service 1 through 9. |
 | `g` / `G` | Jump to the first or last service; with the log pane focused, to the oldest or newest log line. |
 | `Enter` | Open a detail panel for the selected service (placement, ntasks, nodelist, restart policy, timings, assertions); `Esc` or `Enter` closes it. |
 | `/` | Filter services by name as you type; `Enter` keeps the filter and `Esc` restores the previous one. With the log pane focused, `/` finds in logs instead. |
 | `f` | Find within log content as you type; the view jumps to the newest match, matching lines get a `/` marker, and the log header counts them. |
 | `n` / `N` | Jump to the previous (older) or next (newer) match, wrapping around. |
 | `e` / `E` | Jump to the previous or next error line (`error`, `fatal`, `panic`, `traceback`). |
-| `Space` | Pause or resume log following. While paused the header shows `+N new` for lines that arrived meanwhile. |
+| `Space` / `p` | Pause or resume log following. While paused the header shows `+N new` for lines that arrived meanwhile. |
+| `P` | Cycle the phase strip and telemetry panel (`auto` / `on` / `off`). On `auto` the panel needs at least 100×30; forced `on`, 60×20. |
+| `t` | Cycle the telemetry charts through the whole run, the last 15 minutes, and the last 5 minutes. |
 | `PgUp` / `PgDn` | Scroll the log pane by one visible page. |
 | `Home` / `End` | Jump to the oldest buffered line, or return to live follow. |
 | `a` | Toggle between the selected service log and all tracked service logs merged in arrival order. |
 | `w` | Toggle wrapping of long log lines (otherwise they are cut and marked with `›`). |
 | `z` | Zoom the focused pane to the full screen; the zoomed log drops the severity marker column so copied text is clean. |
 | `o` | Cycle service ordering between spec order and triage (failed, then failing readiness probes, first). |
-| `r` | Request a live restart of the selected service (both Slurm batch jobs and local supervised jobs, via `<job>/control/restart/`). |
+| `v` | Toggle the quality overlay (telemetry uptime, gaps, partial stretches, collector status, and heuristic pattern findings). |
+| `D` / `F` | Toggle the service dependency graph, or the files drawer (logs, artifacts grouped by bundle, telemetry, and the script, with `+N more` per group). |
+| `<` / `>` / `J` | Switch to the previous or next tracked job, or pick one from the list of recent jobs. With two or more tracked jobs and at least 14 rows, a jobs strip under the header lists the recent ones and counts those that do not fit (`‹ N earlier`). |
+| `r` | Open a `y`-only confirmation modal to request a live restart of the selected service (via `<job>/control/restart/`; disabled under `--readonly` and `--archive-root`). |
+| `c` | Open a `y`-only confirmation modal to request a graceful stop (`SIGTERM` → artifacts → stage-out, keeping tracked metadata; never calls `scancel`; disabled under `--readonly` and `--archive-root`). |
 | `R` | Refresh scheduler state now instead of waiting for the next poll. |
-| `d` / `l` / `s` | Show the exact `debug`, `logs`, or `stats` command in the footer and copy it to the clipboard (OSC 52; works over SSH). The last one is also printed after the view closes. |
-| `y` | Copy a ready-to-run `logs` command for the selected service to the clipboard. |
+| `d` / `l` / `s` / `x` / `X` | Show the exact `debug`, `logs`, `stats`, `jobs export`, or `shell --service` command in the footer (preserving `-f` overlays, `--profile`, and `--remote`) and send it to the clipboard (OSC 52; printed on exit as fallback). |
+| `y` | Open the copy menu, then press one key: `l`, `a`, `p`, `s`, `d`, or `h` copies a ready-to-run `logs`, `artifacts`, `pull`, `stats`, `debug`, or `shell` command for the selected service, and `y` copies the log line at the cursor (OSC 52; also printed on exit). In an archive replay, rows that need the live cluster are dimmed and marked `(live only)`. |
 | `L` | Open the selected service log in `$PAGER` (default `less -R +G`); quitting the pager returns to the live view. |
 | `m` | Toggle mouse capture: on, the wheel scrolls the log pane three lines per step; off, the terminal's own text selection works. |
 | `Ctrl-L` | Redraw the whole screen. |
@@ -157,9 +182,33 @@ When `x-slurm.metrics` is enabled, sampler files are written under:
   diagnostics/
 ```
 
-Each GPU and CPU sampler tick also appends a per-interval coverage record to `coverage.jsonl` (`ts`, `collector`, `scope`, `expected_nodes`, `observed_nodes`, `degraded`, `reason`). In `meta.json`, `coverage.degraded` is sticky across the run (`coverage.degraded_ticks` counts degraded ticks and preserves the first degraded reason) so a transient multi-node fanout failure cannot be hidden by a later healthy tick.
+Each GPU and CPU sampler tick also appends a per-interval coverage record to `coverage.jsonl` (`ts`, `collector`, `scope`, `expected_nodes`, `observed_nodes`, `degraded`, `reason`). In `meta.json`, `coverage.degraded` is sticky across the run (`coverage.degraded_ticks` counts degraded ticks and preserves the first degraded reason) so a transient multi-node fanout failure cannot be hidden by a later healthy tick. Next to that sticky `degraded` flag, the collector coverage in `stats`, `status`, and `debug` JSON carries `currently_degraded`: whether any of the collector's last three ticks missed part of the allocation. The text output names the difference. A gap the collector has recovered from reads `TELEMETRY GAPS: GPU telemetry was interrupted earlier (2/2 nodes reporting)`; one that persists reads `TELEMETRY DEGRADED`, for example `TELEMETRY DEGRADED: GPU covers only part of the allocation (1/2)`. Only a running job whose latest ticks are incomplete gets the attention reason `coverage_degraded`. A gap that has recovered, and any gap of a finished job, is the informational reason `coverage_interrupted_earlier`, so a finished job with an earlier gap still reads `completed`.
 
-Pass `--summary` to `hpc-compose stats` to compute a deterministic, timestamp-delta-integrated `RunTelemetrySummary` (`observed_seconds`, `uncovered_seconds`, `coverage_ratio`, time-weighted CPU/GPU utilization `min`/`mean`/`p95`/`max`, `peak_gpu_memory_mib`, `idle_gpu_seconds`, `queue_wait_seconds`, `time_to_ready_seconds`, `wall_seconds`) together with the parsed `host.json` facts.
+Pass `--summary` to `hpc-compose stats` to compute a deterministic, timestamp-delta-integrated `RunTelemetrySummary` (`observed_seconds`, `uncovered_seconds`, `coverage_ratio`, `allocation_evidence`, time-weighted CPU/GPU utilization `min`/`mean`/`p95`/`max`, `peak_gpu_memory_mib`, `idle_gpu_seconds`, `gpu_energy_joules`, `queue_wait_seconds`, `time_to_ready_seconds`, `wall_seconds`) together with the parsed `host.json` facts. The text form states the totals with their evidence class:
+
+```text
+Summary:
+  queue wait:        44s
+  time to ready:     16m 59s
+  wall time:         55m 09s
+  telemetry uptime:  97.0% (53m 18s observed, 1m 53s not observed)
+  unobserved tail:   2s (after sampler stop)
+  cpu util:          min 0.0%  mean 36.4%  p95 52.3%  max 53.0% (1326 samples)
+  gpu util:          min 0.1%  mean 51.8%  p95 91.1%  max 95.2% (645 samples)
+  peak gpu mem:      63173 MiB
+  idle gpu:          ≥ 2.5 GPU-h (lower bound, telemetry uptime 97.0%; <= 5.0%, observed_gpu_intervals (util <= 5%, per-device time-weighted across 8 GPU(s) and 5104 intervals))
+  gpu energy:        ≥ 5483713.75 J (lower bound, telemetry uptime 97.0%; 1523.2538 Wh, mean 214.9 W)
+```
+
+**Telemetry uptime** is the share of the run the sampler observed, counted in node-time, so a stretch in which one of two nodes reported counts half (`coverage_ratio`, from `observed_seconds` and `uncovered_seconds`). A reading speaks for one sampler interval: when the next reading of the same collector or device arrives more than two intervals later, because the sampler stalled, only the first interval is credited and the rest of the stretch counts as not observed. The same rule decides telemetry uptime, GPU energy, idle GPU time, and the per-phase rows; energy and idle time are not interpolated across a stall. `allocation_evidence` says how far the allocation-wide totals (GPU energy and idle GPU time) are supported:
+
+| `allocation_evidence` | Meaning | How totals are shown |
+| --- | --- | --- |
+| `complete` | Every expected node was observed for the whole run. | The value itself. |
+| `lower_bound` | Every expected node was observed, but some stretches are missing (incomplete ticks or a stalled sampler). | `≥ …` with `lower bound, telemetry uptime …`. |
+| `partial_node_scope` | The telemetry never covered the whole allocation. | `not stated (allocation only partly observed; …)` in text, `—` in the reports. |
+
+Scheduler times that `status`, `stats`, `debug`, and `jobs list` take from `squeue`, `sacct`, and `sstat` are UTC and end in `Z`: hpc-compose runs those tools with `TZ=UTC` and `SLURM_TIME_FORMAT=%Y-%m-%dT%H:%M:%SZ`, whatever zone the login node uses, so they line up with the UTC sampler timestamps.
 
 The sampler can collect GPU snapshots through `nvidia-smi`, job-step CPU/memory snapshots through `sstat`, and sampled host CPU utilization from `/proc/stat`. Collector failures are best-effort: missing `nvidia-smi`, missing `sstat`, an unreadable `/proc/stat`, or unsupported queries do not fail the batch job itself.
 
@@ -184,7 +233,7 @@ On a multi-node allocation the collector fans out through `srun` (the same mecha
 - `watch` adds a compact `watchdog: ...` segment to the metrics line only when a warning is active.
 - The watchdog never cancels a job in the current implementation. `action: cancel` is reserved and rejected by validation.
 
-The classifier reads a sustained history window, not just the latest sample. It waits until the scheduler reports `RUNNING`, the grace period has elapsed, and enough sampler timestamps cover the configured `window_seconds`.
+The classifier reads a sustained history window, not just the latest sample. It waits until the scheduler reports `RUNNING`, the grace period has elapsed, and enough sampler timestamps cover the configured `window_seconds`. An idle warning needs telemetry from every allocated node on every tick from the oldest sample in that window onwards: an interruption that ended before the window started does not hold the warning back, while a gap inside the window turns it into an `unavailable` observation that says the partial telemetry cannot support an allocation-wide idle classification.
 
 GPU classifications use:
 
@@ -221,30 +270,88 @@ Per-backend reliability: enroot/pyxis, apptainer/singularity, and host services 
 
 ### Energy, AMD ROCm, MIG, and Telemetry Notes
 
-- **GPU energy integration, AMD ROCm & NVIDIA MIG telemetry:** `stats --summary` integrates per-GPU instantaneous power samples into trapezoidal energy totals (`gpu_energy_joules`, `gpu_energy_wh`, `gpu_power_mean_w`, and `gpu_energy_basis`), subtracting uncovered sampler outage intervals (`coverage.jsonl`) and deduplicating shared physical-board power across NVIDIA MIG instances. In the N-way matrix (`diff --jobs --format csv` / `text` / `json`), energy rows are emitted as `gpu_energy_j` and `gpu_energy_wh`. On AMD GPUs, `host.json`, `doctor`, `preflight`, and the runtime GPU collector support `amd-smi` (with `rocm-smi` fallback), writing the same normalized `gpu.jsonl` schema as NVIDIA GPUs. Each periodic sampler tick runs under a bounded `timeout` wrapper so a wedged NVML/ROCm or `srun` call records a `"sampler_timeout"` degradation event in `coverage.jsonl` instead of hanging the job.
+- **GPU energy integration, AMD ROCm & NVIDIA MIG:** `stats --summary` integrates per-GPU power into trapezoidal energy (`gpu_energy_joules`, `gpu_energy_wh`, `gpu_power_mean_w`, `gpu_energy_basis`), subtracting `coverage.jsonl` outages and counting board power once per physical GPU: MIG slice rows (`device_kind: "mig"` in `gpu.jsonl`) are skipped, because the board row already carries the wattage (`diff --jobs` emits `gpu_energy_j` / `gpu_energy_wh`). When the sampler stalls and the next sample arrives more than two intervals later, the earlier sample counts for one interval at its own power and the rest of the stretch is left out; the total is then not interpolated across the stall and `gpu_energy_basis` names `outage_excluded`, for example `trapezoidal_power_draw_w_covered (1 physical GPU(s), 5 intervals, outage_excluded)`. Telemetry uptime, idle GPU time, `allocation_evidence`, and the per-phase rows use the same rule, so a run with sampler stalls reports lower energy, idle time, and uptime than a straight trapezoid over the stall would. AMD GPUs use `amd-smi` (`rocm-smi` fallback) into the same `gpu.jsonl` schema. Periodic ticks run under `timeout` so wedged NVML/ROCm or `srun` calls record `"sampler_timeout"` in `coverage.jsonl` instead of hanging.
 - **`sstat`-derived GPU utilization and memory require cluster `acct_gather` NVML.** The `slurm.jsonl` collector exposes whatever `sstat` reports, but live per-step GPU accounting depends on the cluster having the NVML `acct_gather` plugin enabled, which is rarely present. The GPU numbers you can rely on come from the `nvidia-smi` / `amd-smi` / `rocm-smi` collector (`gpu.jsonl`), not from `sstat`.
 - **A final sample is flushed at job end.** When the sampler stops during `cleanup()`, it takes one extra synchronous sample before tearing down the periodic loop, so the window between the last interval tick and job teardown is captured. The final sample is time-bounded so a hung `nvidia-smi`/`amd-smi` or `sstat` cannot delay cleanup.
 - **Multi-node GPU fanout degrades to batch-node sampling.** On a multi-node allocation the sampler fans out to every node through `srun`. If that `srun` fails for a tick, the sampler falls back to sampling the batch node's own GPUs and records a degraded note on the GPU collector rather than dropping the whole tick.
 
 Add `--accounting` to `stats` when you need post-run `sacct` rollups for reporting. The accounting summary includes allocated CPU-hours, total CPU-hours when available, allocated GPU-hours, allocation-based memory byte-seconds, and observed maximum RSS. Memory byte-seconds are labeled as allocation-based because Slurm's standard accounting fields do not reliably provide true per-line memory-seconds across all clusters.
 
+### Semantic Phase Attribution (`stats --by-phase` & `diff --jobs --by-phase`)
+
+Pass `--by-phase` to `stats` (`text`/`json`/`csv`/`jsonl`) or `diff --jobs <ids>` for per-phase duration, telemetry uptime, GPU/CPU utilization, `declared_idle_gpu_seconds` vs. `undeclared_idle_gpu_seconds`, and boundary-clipped trapezoidal `gpu_energy_wh`:
+
+```bash
+hpc-compose stats --by-phase --job-id 12345
+hpc-compose diff --jobs 12345,12346 --by-phase --format csv
+hpc-compose doctor phases --log-file ./.hpc-compose/<job-id>/logs/client.log
+```
+
+The text view of a finished run with declared phases looks like this:
+
+```text
+Phases (declared, sampler 5s):
+  PHASE           TRACK      DUR  TELEMETRY UPTIME  GPU MEAN    IDLE (DECL/UNDECL)  ENERGY WH  FLAGS
+  queue           main       44s        unobserved         -                     -          -  —
+  stage_weights   main   16m 49s              100%      0.6%   2.2 GPU-h / 0 GPU-s   132.3374  overrun
+  train           main       38m               95%     74.3%  0 GPU-s / 12 GPU-min  1388.0499  partial_telemetry
+  (unattributed)  main       23s               91%      2.3%   0 GPU-s / 3 GPU-min     2.8666  partial_telemetry
+  conservation: ok  total_wh=1523.2538  unattributed=23s
+```
+
+- **Canonical fallback:** Without `x-slurm.phases`, jobs partition into `queue`, `boot_to_ready`, `active_run`, `teardown`, and `unobserved_tail`.
+- **Flags:** `overrun` marks a phase that ran past its `warn_after_seconds`, `partial_telemetry` a phase with any stretch the sampler did not observe, and `sub_interval` a phase shorter than one sampler interval, whose energy is withheld (`— (<5s)`) rather than guessed. The queue has no telemetry and reads `unobserved`.
+- **Conservation:** Disjoint `"main"` phases plus `(unattributed)`, withheld sub-interval energy, and partial-telemetry residuals add up to the total duration, idle GPU-seconds, and GPU-Wh; the `conservation:` line says whether they do (`ok`) or leave a `residual`.
+- **Live strip:** `watch` shows the active phase with its elapsed time and expected duration, repeat counts (`3/5` or `×2`), phases of other tracks as `[track:name 2m]`, and a phase that ran past its `warn_after_seconds` with `▲` and the threshold (`(warn after 15m)`).
+
 ## Diffing Runs
 
 Use `hpc-compose diff <job-id-1> <job-id-2>` to compare two tracked submissions. The compact text view highlights outcome, resource, and config changes; `--format json` returns the full uncapped diff for notebooks or automation. Older tracked jobs without config snapshots still compare outcome metadata and report a note that config comparison is unavailable.
 
-### N-Way Comparison Matrix
+### N-Way Comparison Matrix & Offline HTML/SVG Reports
 
-To compare more than two runs at once, drop the positional job ids and pass `--jobs a,b,c` (an explicit comma-separated list of tracked job ids). The result is a matrix with one column per run and one row per field that differs in at least one run — fields identical across every run are collapsed and omitted, so the output stays focused on what actually changed. The same outcome, provenance, resource, and config sections as the pairwise diff are projected across all runs, followed by a `metrics` section (`queue_wait_s`, `time_to_ready_s`, `wall_s`, `gpu_util_mean_pct`, `gpu_mem_peak_mib`, `idle_gpu_s`, `gpu_energy_j`, `gpu_energy_wh`, `observed_s`, `uncovered_s`) whenever telemetry or phase timings are recorded on any run.
+Pass `--jobs a,b,c` to compare runs in a diff-only matrix (`--format text|csv|json`; `host` and `evidence` rows highlight hardware/telemetry confounders). The matrix ends with notes such as:
 
-Choose the output with `--format text|csv|json` (default `text`; the older `--matrix-format` spelling still works). `--format csv` emits a `section,field,<job_id>...` table for spreadsheets, while `--format json` serializes the full uncapped matrix (the text view caps the `config` section at 25 rows). This is a pure read-only projection over already-persisted records; like pairwise `diff`, it opens no connection and only probes the scheduler as much as `status` does.
+```text
+note: hardware confounder detected across compared runs (host.gpu_driver)
+note: incomplete telemetry on job(s) 4252211; treat integrated metrics on degraded runs as lower bounds
+note: unequal telemetry uptime across compared runs
+```
+
+Pass `--html <FILE>` or `--svg <FILE>` to `stats` (with optional `--window <start_unix>..<end_unix>` and opt-in `--include-annotations`, which adds a panel of the local, non-authoritative `annotations.jsonl` notes) or to `diff --jobs` (with optional `--factor <path>`), or `--report` to `jobs export`. The HTML page is a single self-contained file that loads nothing from the network (`CSP: default-src 'none'`, the MIT-licensed `uPlot` chart library inline); the SVG is a vector figure for papers. Rendering the same data twice gives byte-identical files:
 
 ```bash
-hpc-compose diff --jobs 12345,12346,12347 --format csv
+hpc-compose --offline stats --archive-root ./archive --job-id 12345 --html run.html --svg run.svg
+hpc-compose --offline diff --jobs 12345,12346,12347 --archive-root ./archive --html cmp.html
+hpc-compose jobs export --jobs 12345,12346 --out ./bundle --report --ro-crate
 ```
+
+**Single-run report** (`stats --html`, `jobs export --report`). The header gives the run date, the scheduler state, and a mode pill: `▶ ARCHIVE` for a page rendered from an archive, `■ FINAL` for a finished job, and `◐ SNAPSHOT` for a job that is still running (render again for newer data). Next to it a self-check pill reports whether the page's own recomputation of GPU energy, idle GPU time, GPU utilization, and telemetry uptime from the raw samples equals the `hpc-compose stats` run summary: `✓ Cross-checked`, `✗ browser ≠ Rust integrator: …` with the differing values, or `○ self-check skipped: …` with the reason. Totals carry their evidence class as in `stats --summary` (`≥` for a lower bound, `not stated · allocation only partly observed`). GPUs are named by node and index (`node-01 · GPU 2`), and a MIG-enabled board carries a `MIG` badge in the GPU heatmap. Services without a readiness probe say so, and the log section shows error and warning counts per log with "Warnings and errors" excerpts and their line numbers.
+
+- **Zoom and shortcuts:** drag across a chart to select a time window and press `z` (or **Zoom to selection**) to zoom in; `0`, Esc, or a double-click on a chart shows the whole run again. `←`/`→` step the cursor, `[`/`]` jump between phases, `g` jumps to the next telemetry gap, and `?` shows or hides the list of shortcuts.
+- **Selected window:** the numbers in the drawer for a selected window are the ones `stats --window <start_unix>..<end_unix>` prints for the same window.
+- **Live and archived pages:** a report rendered from a running or just-finished job (`stats --html` without `--archive-root`) is built from a redacted export like `jobs export` makes, so real node names do not appear in it. It includes the logs, but does not list artifacts; it reads "Artifacts are not listed in a live report" and gives the `hpc-compose artifacts --job-id <id>` command instead. Neither kind of page records a temporary or machine path.
+- **Commands on the page:** a relative `--archive-root` is shown as typed, so the commands run as copied from the directory the report was rendered in; an absolute one is shown as `<archive-root>`, with the note "`<archive-root>` in these commands stands for the directory of this archive."
+- **Log excerpts** are read only from files inside the bundle: a service log must lie in the run's log directory and the batch log in the directory its record names, so a crafted bundle cannot make the report quote a file outside it.
+- **Paper figure** (`--svg`): a summary sentence, phase bands with their durations (`train · 38m · 1.39 kWh`), panels for services, GPU %, VRAM GiB (with the capacity as a dashed line), power, CPU %, and state, and a caption with the date, the sampling interval, and the telemetry uptime, for example `2026-12-10 · 01:50:18–02:45:27 UTC · 55m 09s · GPU energy and idle GPU time: lower bounds` and `Telemetry uptime 97.0% of node-time · largest gap 1m 30s · 2/2 nodes observed`.
+
+**Comparison report** (`diff --jobs … --html/--svg`). The header names the workload, the UTC date range, and every job ID; the run matrix shows only the settings that differ, next to the outcome metrics.
+
+- **Which runs count:** by default a run is left out only when its telemetry uptime is below 95 % or unknown, when telemetry observed only part of its nodes, or when the job did not complete, and the page gives the reason per run (`telemetry uptime 83.0 % is below the 95 % needed`). A run with gaps in which every node was observed counts, and its totals are marked `≥` as lower bounds.
+- **Verdict:** one sentence names what changed, by how much, and either the 95 % confidence interval of the difference (Welch's t-interval, at least 3 counted runs per level) or, with 2 runs, the observed range, plus the number of runs. Percentages are relative to the baseline level's mean: percentage-change 95 % CIs scale the Welch absolute-difference bounds by the observed baseline mean, ignoring denominator variance of the baseline mean (native-unit bounds carry the exact Welch t-interval; metrics that are already percentages report percentage points). An uncontrolled difference between the groups, such as a different GPU model, driver, kernel, Slurm, or runtime version, is named when one exists, and the page says how many runs to add for an interval (`Too few runs for a 95 % CI: add …`). Two verdicts rendered from the example sweep:
+
+  ```text
+  TP_SIZE=2 lowers wall time by 25.9 % compared with TP_SIZE=1 (95 % CI −28.1 … −23.7 %; 3 runs per level).
+  Wall time is 27.2 % lower with TP_SIZE=2 than with TP_SIZE=1 in these runs (range −31.2 … −24.4 %; 2 vs 3 runs), but the GPU driver also differs between the two groups, so the difference cannot be attributed to TP_SIZE alone.
+  ```
+
+- **Measurement quality** counts as an uncontrolled difference only beyond these tolerances: an unobserved tail of at most two sampling intervals or 1 % of the wall time, whichever is larger; telemetry uptimes within 5 percentage points of each other; at most 0.1 % skipped JSONL lines; and at most 5 % of the wall time degraded. An unknown value stays an uncontrolled difference; an unknown tail is never taken as zero.
+- **Exploring:** unticking a run recomputes every number in the browser with the same algorithm as Rust and marks the page `◐ exploratory selection` with a **Reset to default set** button; choosing another `t = 0 at` alignment for the telemetry chart marks it `◐ exploratory alignment`, which does not change the verdict.
+- **Paper figure** (`--svg`): the GPU % traces of all runs plus panels for wall time, GPU energy, and GPU utilization, with capped bars for the 95 % interval or dotted bars for an observed range, and the caption "Value axes start at zero only where 0 is marked."
 
 ### Offline Archive Replay (`--archive-root`)
 
-To inspect moved or published run archives on a laptop or reviewer machine without live Slurm access, pass `--archive-root <DIR>` to `status`, `ps`, `stats`, `logs`, or `diff` (combine with `--offline` to forbid any scheduler contact). `hpc-compose` rebases tracked runtime paths strictly beneath `<DIR>` in memory, falls back cleanly from broken symlinks to the latest recorded `attempts/<n>` directory, and never writes to disk.
+Pass `--archive-root <DIR>` to `status`, `ps`, `stats`, `logs`, `events`, `debug`, `watch`, or `diff` (add `--offline` to forbid scheduler contact) to inspect exported bundles read-only on any machine:
 
 ```bash
 hpc-compose --offline stats --summary --archive-root ./archive --job-id 12345
@@ -253,11 +360,7 @@ hpc-compose --offline diff --jobs 12345,12346 --archive-root ./archive --format 
 
 ### Pre-Submit: What Changed Since a Run
 
-`hpc-compose diff --against-spec` compares the current compose file's effective config against the config snapshot recorded on a tracked run — "you changed the learning rate and the image tag since job 12345" — catching accidental variable changes *before* they cost GPU-hours. Pass `--job-id <ID>` to pick the run; without it the latest tracked run is used.
-
-Both sides are **effective** configs: the current side is recomputed through the same interpolation, resource-profile merging, and secret redaction that produced the snapshot at submit time. That cuts both ways deliberately — changing an interpolated environment variable shows up as a change even when the file on disk is untouched, and because secret values read `<redacted>` on both sides, a changed secret does not appear as a change. Records without a snapshot (`run`-style submissions and records written before config snapshots existed) fail with a clear message instead of a misleading empty diff.
-
-`--fail-on-change` turns the check into a scriptable gate: it exits non-zero when any change is found and `0` when the spec is unchanged, so a pre-submit guard is one line:
+`hpc-compose diff --against-spec [--job-id <ID>]` compares the current effective config (interpolated, profile-merged, secrets `<redacted>`) against a tracked run's config snapshot. Add `--fail-on-change` to exit non-zero on any drift:
 
 ```bash
 hpc-compose diff --against-spec --job-id 12345 -f compose.yaml
@@ -266,11 +369,18 @@ hpc-compose diff --against-spec --fail-on-change && hpc-compose up
 
 ## Live Slurm Control & Interactive Inspection
 
-Every running allocation polls a file-based control directory under `<runtime-root>/<job-id>/control/` on the shared filesystem — no daemon or extra network port is required:
+Running allocations poll `<runtime-root>/<job-id>/control/` on shared storage (no daemon or extra port):
 
-- **Restart a service in-place (`hpc-compose restart <service>... | --all` or `watch` `r` key):** writes a file-based restart request under `<job-root>/control/restart/`. The batch supervisor sends `SIGTERM` to each named service's `srun` step, waits up to `x-slurm.teardown_grace_seconds` before `SIGKILL`, increments per-service `restart_count` and `last_restarted_at` in `state.json`, clears its previous `ready_at` / `finished_at` / `stop_reason` fields, re-invokes its launch function inside the existing Slurm allocation, and publishes an `ack-<request-id>` file so `restart --wait` observes completion deterministically. Pass `--remote` to delegate over ControlMaster SSH.
-- **Graceful stop (`cancel --graceful` / `down --graceful`):** writes `<job-root>/control/stop.request`. Dependency waits and the main supervisor loop both poll `<job-root>/control/`, so teardown starts immediately even while a downstream service is waiting on upstream readiness. The supervisor marks live services with `stop_reason: "graceful_stop"`, executes bounded teardown, flushes final metrics, runs `collect_artifacts`, and writes `<job-root>/control/stopped` at the end of `cleanup()`. `down --graceful` waits for that completion marker (up to `HPC_COMPOSE_GRACEFUL_TIMEOUT_SECONDS`, default `30`) so artifacts can be exported cleanly before reaping metadata without calling `scancel`.
+- **In-place restart (`restart <service>... | --all` or `watch` `r`):** writes `<job-root>/control/restart/`; supervisor terminates (`SIGTERM` → `teardown_grace_seconds` → `SIGKILL`), relaunches inside the same allocation, and writes `ack-<request-id>` for `restart --wait`.
+- **Graceful stop (`cancel --graceful` / `down --graceful`, optional `--timeout <DURATION>`):** writes `<job-root>/control/stop.request`; supervisor runs bounded teardown, flushes final metrics, collects artifacts, and writes `control/stopped`. `cancel --graceful` keeps metadata; `down --graceful` exports artifacts and reaps metadata.
 - **Interactive sibling shell (`hpc-compose shell --service <name> [--remote]`):** opens a fresh interactive `srun --jobid=<id> --overlap --pty --nodes=1 --ntasks=1` step targeting the service's node, image, active attempt directory mount (`/hpc-compose/job`), mounts, environment, and working directory, guarding against local spec drift (`--allow-drift` overrides). With `--remote`, it allocates an interactive PTY (`ssh -t`, `RemoteCommand=none`) over the active ControlMaster socket. Because it is a sibling Slurm step rather than `docker exec`, it prints an explicit notice to stderr and does not attach to the running service's process namespace.
+
+## Lifecycle Events, Attention & Zero-Packet 2FA Polling
+
+- **Append-only `events.jsonl` (`hpc-compose events [--since <SEQ>] [--format json]`):** Only the in-allocation supervisor process appends to `<job-root>/events.jsonl` (symlinked to `attempts/<n>/events.jsonl` on resume-enabled jobs). Every line carries a monotonic `seq`, `ts_unix`, `attempt`, `kind` (`job.started`, `job.requeued`, `service.started`, `service.ready`, `service.backoff`, `service.restarted`, `service.exited`, `job.graceful_stop_requested`, `job.complete_on_triggered`, `job.signal_forwarded`, `job.signal_received`, `job.finished`), and `log_offset` byte cursors into the service's log file without storing raw log text. `jobs export` pseudonymizes node names, scrubs string fields, and seals `events_sha256` into `bundle-receipt.json` (and excludes non-authoritative local `annotations.jsonl` by default).
+- **Orthogonal `attention` and `freshness` contracts:** `status --format json` and `jobs list --with-status --format json` emit two independent summaries under `schema_version: 1`: `attention` (`ok` | `running` | `completed` | `degraded` | `action_required` | `failed`, with priority-sorted `reasons` and chronological `first_failure`) reflects observed job facts only, while `freshness` (`live` | `stale` | `auth_required` | `offline`, with `observed_at_unix`, `state_age_seconds`, and `cursor`) reflects observer transport state only. Expired 2FA or stale transport never upgrades job attention to `failed`, and terminal jobs never go `stale`. A running job with at least 90 % of its walltime used gets a `walltime_imminent` reason that reads `walltime 92% elapsed (5m remaining)` (never 100 % while time remains), `walltime limit of 2h reached`, or, past the limit, `walltime limit of 2h reached 2m ago`; elapsed time counts from `job_started_at_unix`, the scheduler start, else the start the supervisor recorded, never the submission.
+- **`jobs list --with-status` briefs:** each entry carries a compact `telemetry` brief and per-service `services` briefs, read from bounded tails of the local metrics files (at most 4 MiB per file per poll for a running job; a finished job reads only the newest tick). The telemetry brief holds the latest values (`gpu_util_pct`, `cpu_util_pct`, `power_w`, `vram_used_mib`, `observed_nodes` of `expected_nodes`, `telemetry_uptime_pct` over the ticks read), `gpu_count` (distinct physical GPUs; a MIG-enabled board counts once), `gpu_util_history` and `cpu_util_history` (up to 30 slots, oldest first, each `history_interval_seconds` wide and the newest ending at `history_end_unix`; a `null` slot has no reading and must not be drawn as 0 %), and, for running jobs, up to six `pattern_findings` (`id`, `severity` `info`/`warn`/`critical`, `title`, a `short_summary` of at most 40 characters, `summary`) found in the last `pattern_window_seconds`. A service brief adds `gpu_util_pct` and `gpu_count` only when the sampler measured them for that service, and `waiting_on` for a service of a running job that is not launched yet. All of these fields are additive, so older clients ignore them.
+- **Fail-closed 2FA/OTP polling (`remote status|login|logout` & `jobs list --all-profiles --with-status --mux-only`):** `remote status` and `--mux-only` (or `HPC_COMPOSE_REMOTE_MUX_ONLY=1`) run local `ssh -O check` first and inject `-o BatchMode=yes -o ControlMaster=no -o ProxyCommand=false -o ConnectTimeout=5` so expired sessions return structured `reason_kind: "auth_required"` with **zero network packets** to `sshd`.
 
 ## Related Docs
 

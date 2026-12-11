@@ -11,9 +11,10 @@ use hpc_compose::job::{
     ArtifactExportOptions, CleanupMode, CleanupReport, JobInventoryEntry, JobState,
     RunBundleExportOptions, SchedulerOptions, SubmissionBackend, SubmissionRecord,
     build_cleanup_report, build_deep_cleanup_report, export_run_bundle, jobs_dir_for,
-    load_submission_record_from_archive_root, probe_scheduler_status, remove_submission_record,
-    run_cleanup_report, run_deep_cleanup_report, runtime_job_root_for_record, scan_job_inventory,
-    state_path_for_record, verify_run_bundle,
+    load_runtime_state, load_submission_record_from_archive_root, probe_scheduler_status,
+    remove_submission_record, run_cleanup_report, run_deep_cleanup_report,
+    runtime_job_root_for_record, runtime_state_is_terminal as state_file_is_terminal,
+    scan_job_inventory, verify_run_bundle,
 };
 
 use super::local::stop_local_supervisor;
@@ -78,6 +79,7 @@ pub(crate) struct TeardownOptions {
     pub purge_cache: bool,
     pub no_export: bool,
     pub graceful: bool,
+    pub graceful_timeout: Option<Duration>,
 }
 
 const DEFAULT_GRACEFUL_STOP_TIMEOUT_SECONDS: u64 = 30;
@@ -93,24 +95,9 @@ fn graceful_stop_timeout() -> Duration {
 }
 
 fn runtime_state_is_terminal(record: &SubmissionRecord) -> bool {
-    let path = state_path_for_record(record);
-    let Ok(raw) = fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return false;
-    };
-    if value
-        .get("job_exit_code")
-        .and_then(|v| v.as_i64())
-        .is_some()
-    {
-        return true;
-    }
-    value
-        .get("job_status")
-        .and_then(|v| v.as_str())
-        .is_some_and(|status| JobState::parse(status).is_terminal())
+    load_runtime_state(record)
+        .as_ref()
+        .is_some_and(state_file_is_terminal)
 }
 
 fn stopped_marker_completed(
@@ -137,7 +124,10 @@ fn stopped_marker_completed(
 }
 
 fn graceful_cleanup_already_finished(record: &SubmissionRecord, control_dir: &Path) -> bool {
-    control_dir.join("stopped").is_file() && runtime_state_is_terminal(record)
+    crate::runtime_control::graceful_cleanup_already_finished(
+        control_dir,
+        runtime_state_is_terminal(record),
+    )
 }
 
 fn wait_for_graceful_cleanup(
@@ -197,6 +187,7 @@ pub(crate) fn cancel(
     let teardown = match mode {
         CancelMode::StopOnly => TeardownOptions {
             graceful: teardown.graceful,
+            graceful_timeout: teardown.graceful_timeout,
             ..TeardownOptions::default()
         },
         CancelMode::Teardown => teardown,
@@ -231,7 +222,9 @@ pub(crate) fn cancel(
             let had_stopped_before = control_dir.join("stopped").is_file();
             let (req_path, request_id) =
                 crate::runtime_control::write_graceful_stop_request_with_id(&control_dir)?;
-            let timeout = graceful_stop_timeout();
+            let timeout = teardown
+                .graceful_timeout
+                .unwrap_or_else(graceful_stop_timeout);
             if !json && !quiet {
                 hpc_compose::diagnostics::notice(format!(
                     "requested graceful stop for job {resolved_job_id} via {} (waiting up to {}s for supervisor teardown)",
@@ -248,10 +241,13 @@ pub(crate) fn cancel(
                 .as_deref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| control_dir.display().to_string());
+            let timeout = teardown
+                .graceful_timeout
+                .unwrap_or_else(graceful_stop_timeout);
             if mode == CancelMode::Teardown {
                 bail!(
                     "graceful stop was requested at {req_display}, but job {resolved_job_id} did not finish teardown within {}s; wait for it to complete and re-run `hpc-compose down --job-id {resolved_job_id}`, or omit --graceful to force scancel",
-                    graceful_stop_timeout().as_secs()
+                    timeout.as_secs()
                 );
             }
             if !json {
@@ -507,6 +503,40 @@ pub(crate) fn cancel_confirmation_details(
     Ok(details)
 }
 
+/// Collects all known secret values that publish-safe bundle and HTML/SVG
+/// report exports must scrub: explicitly declared `secrets:`, name-matched
+/// sensitive interpolation/environment values of credential length, and any
+/// secrets resolved from the tracked compose files of each exported record.
+pub(super) fn collect_publish_secrets(
+    context: Option<&ResolvedContext>,
+    records: &[SubmissionRecord],
+    archive_mode: bool,
+) -> std::collections::BTreeSet<String> {
+    let collect_context_secrets =
+        |ctx: &ResolvedContext, out: &mut std::collections::BTreeSet<String>| {
+            out.extend(ctx.secret_values());
+            out.extend(hpc_compose::redaction::name_matched_secret_values(
+                &ctx.interpolation_vars,
+            ));
+        };
+    let mut known_secrets = std::collections::BTreeSet::new();
+    if let Some(ctx) = context {
+        collect_context_secrets(ctx, &mut known_secrets);
+        if !archive_mode {
+            for record in records {
+                let tracked_files = record.compose_files();
+                if tracked_files != ctx.effective_compose_files()
+                    && let Ok(tracked_ctx) =
+                        super::debug::resolve_context_for_tracked_compose(ctx, tracked_files)
+                {
+                    collect_context_secrets(&tracked_ctx, &mut known_secrets);
+                }
+            }
+        }
+    }
+    known_secrets
+}
+
 pub(crate) struct JobsExportCliOptions {
     pub(crate) job_id: Option<String>,
     pub(crate) jobs: Vec<String>,
@@ -514,7 +544,9 @@ pub(crate) struct JobsExportCliOptions {
     pub(crate) tarball: bool,
     pub(crate) include_logs: bool,
     pub(crate) include_artifacts: bool,
+    pub(crate) include_annotations: bool,
     pub(crate) ro_crate: bool,
+    pub(crate) report: bool,
     pub(crate) verify: Option<PathBuf>,
     pub(crate) archive_root: Option<PathBuf>,
     pub(crate) format: Option<OutputFormat>,
@@ -531,11 +563,13 @@ pub(crate) fn jobs_export(
             || options.tarball
             || options.include_logs
             || options.include_artifacts
+            || options.include_annotations
             || options.ro_crate
+            || options.report
             || options.archive_root.is_some()
         {
             return crate::commands::usage_error(
-                "jobs export --verify cannot be combined with export flags (--out, --job-id, --jobs, --tarball, --include-logs, --include-artifacts, --ro-crate, --archive-root)",
+                "jobs export --verify cannot be combined with export flags (--out, --job-id, --jobs, --tarball, --include-logs, --include-artifacts, --include-annotations, --ro-crate, --report, --archive-root)",
             );
         }
         let report = verify_run_bundle(&verify_dir)?;
@@ -610,30 +644,8 @@ pub(crate) fn jobs_export(
         }
     };
 
-    let collect_context_secrets =
-        |ctx: &ResolvedContext, out: &mut std::collections::BTreeSet<String>| {
-            out.extend(ctx.secret_values());
-            for (k, v) in &ctx.interpolation_vars {
-                if hpc_compose::redaction::is_sensitive_name(k) && !v.trim().is_empty() {
-                    out.insert(v.clone());
-                }
-            }
-        };
-    let mut known_secrets = std::collections::BTreeSet::new();
-    if let Some(ctx) = context.as_ref() {
-        collect_context_secrets(ctx, &mut known_secrets);
-        if options.archive_root.is_none() {
-            for record in &records {
-                let tracked_files = record.compose_files();
-                if tracked_files != ctx.effective_compose_files()
-                    && let Ok(tracked_ctx) =
-                        super::debug::resolve_context_for_tracked_compose(ctx, tracked_files)
-                {
-                    collect_context_secrets(&tracked_ctx, &mut known_secrets);
-                }
-            }
-        }
-    }
+    let known_secrets =
+        collect_publish_secrets(context.as_ref(), &records, options.archive_root.is_some());
 
     let report = export_run_bundle(
         &records,
@@ -641,10 +653,14 @@ pub(crate) fn jobs_export(
             out_dir,
             include_logs: options.include_logs,
             include_artifacts: options.include_artifacts,
+            include_annotations: options.include_annotations,
             tarball: options.tarball,
             ro_crate: options.ro_crate,
             known_secrets,
             archive_boundary: options.archive_root,
+            report_generator: options
+                .report
+                .then_some(crate::report::render_bundle_report_html),
         },
     )?;
 
@@ -661,6 +677,9 @@ pub(crate) fn jobs_export(
             println!("  checksums:  {}", report.checksums_path.display());
             if let Some(ro_crate) = &report.ro_crate_path {
                 println!("  ro-crate:   {}", ro_crate.display());
+            }
+            if let Some(html_report) = &report.report_path {
+                println!("  report:     {}", html_report.display());
             }
             if let Some(tarball) = &report.tarball_path {
                 println!(
@@ -903,19 +922,14 @@ fn restart_job_terminal_state(
     scheduler_options: &SchedulerOptions,
 ) -> Option<String> {
     if record.backend == SubmissionBackend::Local {
-        let state_path = state_path_for_record(record);
-        if let Ok(raw) = fs::read_to_string(&state_path)
-            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
-        {
-            if let Some(st) = val.get("job_status").and_then(serde_json::Value::as_str)
+        if let Some(state) = load_runtime_state(record) {
+            if let Some(st) = state.job_status.as_deref()
                 && JobState::parse(st).is_terminal()
             {
                 return Some(st.to_string());
             }
-            if let Some(pid) = val
-                .get("supervisor_pid")
-                .and_then(serde_json::Value::as_u64)
-                && !crate::job::pid_is_running(pid as u32)
+            if let Some(pid) = state.supervisor_pid
+                && !crate::job::pid_is_running(pid)
             {
                 return Some("STOPPED".to_string());
             }
@@ -936,14 +950,1147 @@ struct RemoteJobsListEnvelope {
     jobs: Vec<JobInventoryEntry>,
 }
 
+fn enrich_inventory_with_status(
+    report: &mut hpc_compose::job::JobInventoryScan,
+    scheduler_options: &SchedulerOptions,
+) {
+    if report.jobs.is_empty() {
+        return;
+    }
+    let mut loaded: Vec<(usize, SubmissionRecord)> = Vec::with_capacity(report.jobs.len());
+    let mut slurm_ids: Vec<String> = Vec::new();
+    for (idx, entry) in report.jobs.iter().enumerate() {
+        if let Ok(record) =
+            hpc_compose::job::load_submission_record(&entry.compose_file, Some(&entry.job_id))
+        {
+            if record.backend == SubmissionBackend::Slurm {
+                slurm_ids.push(record.job_id.clone());
+            }
+            loaded.push((idx, record));
+        }
+    }
+    slurm_ids.sort();
+    slurm_ids.dedup();
+    let slurm_id_refs: Vec<&str> = slurm_ids.iter().map(String::as_str).collect();
+    let batched = if slurm_id_refs.is_empty() {
+        std::collections::BTreeMap::new()
+    } else {
+        hpc_compose::job::probe_scheduler_status_many(&slurm_id_refs, scheduler_options)
+    };
+    let now = crate::time_util::unix_timestamp_now();
+    for (idx, record) in loaded {
+        let prefetched = (record.backend == SubmissionBackend::Slurm)
+            .then(|| batched.get(&record.job_id).cloned())
+            .flatten();
+        if let Ok(snapshot) = hpc_compose::job::build_status_snapshot_from_record(
+            record,
+            scheduler_options,
+            false,
+            prefetched,
+            true,
+            false,
+        ) {
+            let entry = &mut report.jobs[idx];
+            apply_status_briefs(entry, &snapshot, now);
+            entry.scheduler_state = Some(snapshot.scheduler.state);
+            entry.scheduler_terminal = Some(snapshot.scheduler.terminal);
+            entry.attention = Some(snapshot.attention);
+            entry.freshness = Some(snapshot.freshness);
+        }
+    }
+}
+
+/// Bytes of the first read from the end of a local metrics file for
+/// `--with-status`; [`read_metrics_tail`] extends the read until the history
+/// window is covered.
+const STATUS_METRICS_TAIL_INITIAL_BYTES: u64 = 64 * 1024;
+/// Hard cap on the bytes read from the end of one metrics file. A 5 s sampler
+/// writes about 70 KiB per GPU in 15 minutes, so the cap holds the history
+/// window of a job with up to about 56 GPUs; a larger fleet gets a shorter
+/// history, see [`telemetry_brief_from_tails`].
+const STATUS_METRICS_TAIL_MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// Reads one metrics tail may take: the first one plus its extensions.
+const STATUS_METRICS_TAIL_MAX_READS: usize = 4;
+/// Bytes read from the end of a failing service log for its last error line.
+const STATUS_ERROR_LOG_TAIL_BYTES: u64 = 64 * 1024;
+/// Supervisor events kept in a failure's event chain.
+const STATUS_EVENT_CHAIN_LEN: usize = 8;
+/// Slots kept in the telemetry utilization histories.
+const STATUS_GPU_HISTORY_LEN: usize = 30;
+/// Shortest history slot in seconds, so the histories span at least 15
+/// minutes at any sampler interval.
+const STATUS_HISTORY_MIN_SLOT_SECONDS: u64 = 30;
+/// Pattern findings kept in the telemetry brief.
+const STATUS_PATTERN_FINDINGS_MAX: usize = 6;
+/// Characters kept from a failing service's last error line.
+const STATUS_ERROR_LINE_CHARS: usize = 200;
+
+/// Fills the `--with-status` briefs (services, telemetry, failure, wall time,
+/// phase) from an already-built status snapshot plus bounded tails of local
+/// files. Never contacts the scheduler.
+fn apply_status_briefs(
+    entry: &mut JobInventoryEntry,
+    snapshot: &hpc_compose::job::StatusSnapshot,
+    now: u64,
+) {
+    use hpc_compose::job::LivePhaseStripItemState as PhaseState;
+
+    let record = &snapshot.record;
+    let names: Vec<String> = snapshot
+        .services
+        .iter()
+        .map(|row| row.service_name.clone())
+        .collect();
+    let graph = crate::insight::service_graph::build_service_graph(record, &names);
+    let runtime = load_runtime_state(record);
+    let main_phases = snapshot
+        .phase_strip
+        .as_ref()
+        .map(|strip| strip.main_phases.as_slice())
+        .unwrap_or_default();
+
+    entry.display_name = graph.job_name.clone();
+    entry.active_phase = main_phases
+        .iter()
+        .find(|phase| matches!(phase.state, PhaseState::Active | PhaseState::Overrun))
+        .map(|phase| phase.name.clone());
+    entry.wall_limit_seconds = record.requested_walltime.as_ref().map(|w| w.seconds);
+    entry.wall_elapsed_seconds = wall_elapsed_seconds(snapshot, runtime.as_ref(), now);
+    let gpu_attribution = runtime
+        .as_ref()
+        .map(|state| hpc_compose::job::latest_service_gpu_attribution(record, state))
+        .unwrap_or_default();
+    // What a job is doing now (which dependency a service waits for, which
+    // telemetry patterns show) is only stated while it runs.
+    let job_running = matches!(
+        JobState::parse(&snapshot.scheduler.state),
+        JobState::Running
+    );
+    entry.services = service_briefs(&snapshot.services, &graph, &gpu_attribution, job_running);
+
+    let metrics_dir = hpc_compose::job::metrics_dir_for_record(record);
+    let expected_nodes =
+        hpc_compose::job::expected_nodes_for_record(&record.compose_file, record) as usize;
+    let interval_seconds = fs::read_to_string(metrics_dir.join("meta.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|meta| meta.get("interval_seconds")?.as_u64())
+        .filter(|seconds| *seconds > 0);
+    // `jobs list` reads every tracked job on every poll. Nothing reads the
+    // history of a finished job as a trend, so its files are read only as far
+    // as the latest values need; the full window is read while the job can
+    // still change.
+    let tail_seconds = if snapshot.scheduler.terminal {
+        metrics_latest_tick_window_seconds(interval_seconds)
+    } else {
+        metrics_tail_window_seconds(interval_seconds)
+    };
+    let tail = |file: &str| read_metrics_tail(&metrics_dir.join(file), tail_seconds);
+    let declared_idle_gpu = |t_end_unix: u64| {
+        crate::insight::run_telemetry::declared_idle_gpu_intervals(record, t_end_unix)
+    };
+    let patterns = job_running.then_some(PatternBriefInputs {
+        coverage_already_reported: snapshot.attention.reasons.iter().any(|reason| {
+            matches!(
+                reason.kind.as_str(),
+                "coverage_degraded" | "coverage_interrupted_earlier"
+            )
+        }),
+        declared_idle_gpu: &declared_idle_gpu,
+    });
+    entry.telemetry = telemetry_brief_from_tails(
+        &tail("gpu.jsonl"),
+        &tail("cpu.jsonl"),
+        &tail("coverage.jsonl"),
+        &TelemetryBriefInputs {
+            expected_nodes,
+            interval_seconds,
+            patterns,
+        },
+    );
+
+    let failed = snapshot.scheduler.terminal
+        && (snapshot.scheduler.failed
+            || snapshot.attention.level == hpc_compose::job::AttentionLevel::Failed);
+    if !failed {
+        return;
+    }
+    let events: Vec<hpc_compose::job::JobEvent> = hpc_compose::job::tail_lines(
+        &hpc_compose::job::events_path_for_record(record),
+        STATUS_EVENT_CHAIN_LEN,
+    )
+    .unwrap_or_default()
+    .iter()
+    .filter_map(|line| serde_json::from_str(line).ok())
+    .collect();
+    let first = snapshot.attention.first_failure.as_ref();
+    let service = first.map(|f| f.service.clone()).or_else(|| {
+        snapshot
+            .services
+            .iter()
+            .find(|row| row.status.as_deref() == Some("failed"))
+            .map(|row| row.service_name.clone())
+    });
+    let exit_code = first
+        .and_then(|f| f.exit_code)
+        .or_else(|| runtime.as_ref().and_then(|state| state.job_exit_code));
+    let signal = events.iter().rev().find_map(|event| event.signal.clone());
+    let error_log_line = service
+        .as_deref()
+        .and_then(|name| record.service_logs.get(name))
+        .map(PathBuf::as_path)
+        .or(Some(record.batch_log.as_path()))
+        .and_then(last_error_line);
+    let job_started_at = runtime.as_ref().and_then(|state| state.job_started_at);
+    entry.failure = Some(hpc_compose::job::InventoryFailureBrief {
+        scheduler_state: snapshot.scheduler.state.clone(),
+        exit_code,
+        likely_cause: likely_failure_cause(
+            &snapshot.scheduler.state,
+            exit_code,
+            signal.as_deref(),
+            error_log_line.as_deref(),
+            service.as_deref(),
+        ),
+        signal,
+        first_failure_node: first.and_then(|f| f.node.clone()),
+        first_failure_service: service,
+        phase_at_failure: main_phases
+            .iter()
+            .rev()
+            .find(|phase| phase.state != PhaseState::Pending)
+            .map(|phase| phase.name.clone()),
+        error_log_line,
+        next_command: Some(
+            snapshot
+                .attention
+                .reasons
+                .iter()
+                .filter(|reason| {
+                    reason.authorization_tier.as_deref() == Some("automatic-read-only")
+                })
+                .find_map(|reason| reason.next_command.clone())
+                .unwrap_or_else(|| format!("hpc-compose debug --job-id {}", record.job_id)),
+        ),
+        event_chain: events
+            .iter()
+            .map(|event| format_event_link(event, job_started_at))
+            .collect(),
+    });
+}
+
+/// Seconds the job has been (or was) running. Counts from the snapshot's
+/// resolved job start ([`hpc_compose::job::StatusSnapshot::job_started_at_unix`]:
+/// the scheduler start while running, otherwise the supervisor's recorded
+/// start), falling back to the earliest service start. Ends at the
+/// supervisor's recorded finish, falling back to the latest service finish, or
+/// at `now` while the job is still active. `None` while the job is queued
+/// (state left over from an attempt before a requeue is not counted) or when
+/// no start is known.
+fn wall_elapsed_seconds(
+    snapshot: &hpc_compose::job::StatusSnapshot,
+    runtime: Option<&hpc_compose::job::ServiceRuntimeStateFile>,
+    now: u64,
+) -> Option<u64> {
+    if JobState::parse(&snapshot.scheduler.state).is_queued() {
+        return None;
+    }
+    let started = snapshot.job_started_at_unix.or_else(|| {
+        snapshot
+            .services
+            .iter()
+            .filter_map(|row| row.started_at)
+            .min()
+    })?;
+    let end = if snapshot.scheduler.terminal {
+        runtime
+            .and_then(|state| state.job_finished_at)
+            .or_else(|| {
+                snapshot
+                    .services
+                    .iter()
+                    .filter_map(|row| row.finished_at)
+                    .max()
+            })?
+    } else {
+        now
+    };
+    Some(end.saturating_sub(started))
+}
+
+/// Service rows in dependency (topological) order with graph metadata.
+///
+/// `gpu_attribution` is the measured per-service GPU use
+/// ([`hpc_compose::job::latest_service_gpu_attribution`]); a service absent
+/// from it gets no GPU fields. `job_running` says the scheduler reports the
+/// job as running: the services of a queued job wait for the scheduler and
+/// those of a finished job for nothing, so `waiting_on` is only filled for a
+/// service that has not been launched in a running job.
+fn service_briefs(
+    rows: &[hpc_compose::job::PsServiceRow],
+    graph: &crate::insight::service_graph::ServiceGraph,
+    gpu_attribution: &std::collections::BTreeMap<String, hpc_compose::job::ServiceGpuAttribution>,
+    job_running: bool,
+) -> Vec<hpc_compose::job::InventoryServiceBrief> {
+    use crate::insight::service_graph::{service_was_launched, unmet_dependencies};
+
+    let position = |name: &str| {
+        graph
+            .nodes
+            .iter()
+            .position(|node| node.name == name)
+            .unwrap_or(usize::MAX)
+    };
+    let mut ordered: Vec<&hpc_compose::job::PsServiceRow> = rows.iter().collect();
+    ordered.sort_by_key(|row| position(&row.service_name));
+    ordered
+        .into_iter()
+        .map(|row| {
+            let node = graph.node(&row.service_name);
+            let gpu = gpu_attribution.get(&row.service_name);
+            let waiting_on = if job_running && !service_was_launched(row) {
+                unmet_dependencies(graph, &row.service_name, rows)
+                    .into_iter()
+                    .map(|edge| edge.from.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            hpc_compose::job::InventoryServiceBrief {
+                name: row.service_name.clone(),
+                status: row.status.clone().unwrap_or_else(|| "unknown".to_string()),
+                healthy: row.healthy,
+                node: row.nodelist.clone(),
+                readiness_label: node.and_then(|n| n.readiness_label.clone()),
+                depends_on: graph
+                    .upstream_of(&row.service_name)
+                    .map(|edge| edge.from.clone())
+                    .collect(),
+                restarts: row.restart_count.unwrap_or(0),
+                exit_code: row.last_exit_code,
+                completes_job: node.is_some_and(|n| n.completes_job),
+                gpu_util_pct: gpu
+                    .and_then(|gpu| gpu.gpu_util_pct)
+                    .map(|pct| pct.clamp(0.0, 100.0)),
+                gpu_count: gpu.map(|gpu| gpu.gpu_count).filter(|count| *count > 0),
+                waiting_on,
+            }
+        })
+        .collect()
+}
+
+/// The complete lines at the end of a metrics file, see
+/// [`read_metrics_tail`].
+#[derive(Debug, Default)]
+struct MetricsTail {
+    /// Complete lines, oldest first.
+    lines: Vec<String>,
+    /// True when `lines` begins with the first line of the file: nothing
+    /// older was recorded.
+    reaches_file_start: bool,
+}
+
+/// Seconds a metrics tail has to span for a sampler interval: the history
+/// window (see [`history_slot_seconds`]) plus two sampler ticks, because the
+/// oldest tick of a tail is dropped and the files of one sampler tick are
+/// stamped up to a tick apart.
+fn metrics_tail_window_seconds(interval_seconds: Option<u64>) -> u64 {
+    let interval = interval_seconds
+        .unwrap_or(crate::insight::run_telemetry::DEFAULT_SAMPLER_INTERVAL_SECONDS)
+        .max(1);
+    history_slot_seconds(interval) * STATUS_GPU_HISTORY_LEN as u64 + 2 * interval
+}
+
+/// Seconds a metrics tail has to span to hold the newest tick complete: two
+/// sampler ticks, because the oldest tick of a tail is dropped.
+fn metrics_latest_tick_window_seconds(interval_seconds: Option<u64>) -> u64 {
+    let interval = interval_seconds
+        .unwrap_or(crate::insight::run_telemetry::DEFAULT_SAMPLER_INTERVAL_SECONDS)
+        .max(1);
+    2 * interval
+}
+
+/// Unix time of one metrics row: its `ts`, else its `sampled_at`.
+fn metrics_line_timestamp(line: &str) -> Option<u64> {
+    #[derive(serde::Deserialize)]
+    struct Stamp {
+        #[serde(default)]
+        ts: Option<u64>,
+        #[serde(default)]
+        sampled_at: Option<String>,
+    }
+    let stamp: Stamp = serde_json::from_str(line).ok()?;
+    stamp.ts.or_else(|| {
+        stamp
+            .sampled_at
+            .as_deref()
+            .and_then(hpc_compose::job::parse_scheduler_timestamp)
+    })
+}
+
+/// Seconds between the first and the last timestamped complete line of
+/// `bytes`. `first_line_cut` says the bytes start in the middle of a file,
+/// where the first line is usually cut and never read.
+fn metrics_tail_span_seconds(bytes: &[u8], first_line_cut: bool) -> Option<u64> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut lines = text.lines();
+    if first_line_cut {
+        lines.next();
+    }
+    let first = lines.clone().find_map(metrics_line_timestamp)?;
+    let last = lines.rev().find_map(metrics_line_timestamp)?;
+    Some(last.saturating_sub(first))
+}
+
+/// Reads the complete lines at the end of the metrics file `path` that span
+/// at least `window_seconds`.
+///
+/// The first read takes [`STATUS_METRICS_TAIL_INITIAL_BYTES`]. While the rows
+/// held span less than the window, the bytes per second of that span (rows
+/// per tick × row size, measured on the tail itself) give the size of the
+/// next read, which fetches only the bytes before those already held. Reading
+/// stops at the start of the file, at [`STATUS_METRICS_TAIL_MAX_BYTES`], or
+/// after [`STATUS_METRICS_TAIL_MAX_READS`] reads; the file is never scanned
+/// as a whole.
+///
+/// A tail that does not begin at the start of the file loses its first line
+/// (usually cut) and the rows of its oldest timestamp, a tick the read may
+/// have cut: an incomplete tick is never passed on as a complete one. A
+/// missing, empty, or unreadable file yields no lines.
+fn read_metrics_tail(path: &Path, window_seconds: u64) -> MetricsTail {
+    use std::io::{Read, Seek, SeekFrom};
+
+    if !fs::metadata(path).ok().is_some_and(|meta| meta.is_file()) {
+        return MetricsTail::default();
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return MetricsTail::default();
+    };
+    let Ok(meta) = file.metadata() else {
+        return MetricsTail::default();
+    };
+    if !meta.is_file() {
+        return MetricsTail::default();
+    }
+    let len = meta.len();
+    // Nothing before `floor` is ever read.
+    let floor = len.saturating_sub(STATUS_METRICS_TAIL_MAX_BYTES);
+    let mut start = len;
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut wanted = STATUS_METRICS_TAIL_INITIAL_BYTES;
+    for _ in 0..STATUS_METRICS_TAIL_MAX_READS {
+        let next_start = len.saturating_sub(wanted).max(floor);
+        if next_start >= start {
+            break;
+        }
+        let step = start - next_start;
+        let mut extended = Vec::with_capacity(step as usize + bytes.len());
+        if file.seek(SeekFrom::Start(next_start)).is_err()
+            || (&mut file).take(step).read_to_end(&mut extended).is_err()
+            || extended.len() as u64 != step
+        {
+            return MetricsTail::default();
+        }
+        extended.extend_from_slice(&bytes);
+        bytes = extended;
+        start = next_start;
+        if start == floor {
+            break;
+        }
+        let held = len - start;
+        wanted = match metrics_tail_span_seconds(&bytes, true) {
+            Some(span) if span >= window_seconds => break,
+            // Bytes per covered second, with a fifth of headroom.
+            Some(span) if span > 0 => {
+                let estimate =
+                    u128::from(held) * u128::from(window_seconds) * 6 / (u128::from(span) * 5);
+                u64::try_from(estimate)
+                    .unwrap_or(u64::MAX)
+                    .max(held + STATUS_METRICS_TAIL_INITIAL_BYTES / 4)
+            }
+            _ => held.saturating_mul(2),
+        };
+    }
+
+    let reaches_file_start = start == 0;
+    let text = String::from_utf8_lossy(&bytes);
+    let mut lines: Vec<&str> = text
+        .lines()
+        .skip(usize::from(!reaches_file_start))
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    if !reaches_file_start
+        && let Some(oldest) = lines.iter().find_map(|line| metrics_line_timestamp(line))
+    {
+        let complete_from = lines
+            .iter()
+            .position(|line| metrics_line_timestamp(line).is_some_and(|ts| ts != oldest))
+            .unwrap_or(lines.len());
+        lines.drain(..complete_from);
+    }
+    MetricsTail {
+        lines: lines.into_iter().map(str::to_string).collect(),
+        reaches_file_start,
+    }
+}
+
+/// Reads the complete lines inside the last `max_bytes` of `path`. A missing
+/// or unreadable file yields no lines.
+fn read_tail_lines(path: &Path, max_bytes: u64) -> Vec<String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    if !fs::metadata(path).ok().is_some_and(|meta| meta.is_file()) {
+        return Vec::new();
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(meta) = file.metadata() else {
+        return Vec::new();
+    };
+    if !meta.is_file() {
+        return Vec::new();
+    }
+    let len = meta.len();
+    let start = len.saturating_sub(max_bytes);
+    let mut bytes = Vec::new();
+    if file.seek(SeekFrom::Start(start)).is_err()
+        || file.take(max_bytes).read_to_end(&mut bytes).is_err()
+    {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let mut lines = text.lines();
+    if start > 0 {
+        // The first line of a mid-file window is usually cut.
+        lines.next();
+    }
+    lines.map(str::to_string).collect()
+}
+
+/// Number from a JSON number or string such as `"88.5 %"`; finite only.
+fn metric_value(value: Option<&serde_json::Value>) -> Option<f64> {
+    let value = value?;
+    let number = match value.as_f64() {
+        Some(number) => number,
+        None => {
+            let text = value.as_str()?.trim();
+            text.strip_suffix('%').unwrap_or(text).trim().parse().ok()?
+        }
+    };
+    number.is_finite().then_some(number)
+}
+
+#[derive(Default)]
+struct GpuTickTotals {
+    physical_utils: Vec<f64>,
+    mig_utils: Vec<f64>,
+    vram_used_mib: Option<f64>,
+    vram_total_mib: Option<f64>,
+    power_w: Option<f64>,
+    power_limit_w: Option<f64>,
+    nodes: std::collections::BTreeSet<String>,
+}
+
+impl GpuTickTotals {
+    /// Mean utilization, preferring MIG slices so a MIG-enabled board's
+    /// parent row is not counted twice.
+    fn mean_util(&self) -> Option<f64> {
+        let utils = if self.mig_utils.is_empty() {
+            &self.physical_utils
+        } else {
+            &self.mig_utils
+        };
+        (!utils.is_empty()).then(|| utils.iter().sum::<f64>() / utils.len() as f64)
+    }
+}
+
+fn add_optional(slot: &mut Option<f64>, value: Option<f64>) {
+    if let Some(value) = value {
+        *slot = Some(slot.unwrap_or(0.0) + value);
+    }
+}
+
+/// What `--with-status` knows about a job besides its metrics tails.
+struct TelemetryBriefInputs<'a> {
+    /// Nodes in the allocation.
+    expected_nodes: usize,
+    /// Sampler interval from `meta.json`.
+    interval_seconds: Option<u64>,
+    /// `Some` for a running job: pattern findings are derived for it.
+    patterns: Option<PatternBriefInputs<'a>>,
+}
+
+/// Job facts the pattern findings of a telemetry brief depend on.
+struct PatternBriefInputs<'a> {
+    /// The attention summary already carries a coverage reason, so a
+    /// `telemetry_gaps` finding would state the same fact a second time in
+    /// other numbers.
+    coverage_already_reported: bool,
+    /// Yields the intervals in which a declared phase expects an idle GPU.
+    /// The argument is the unix time of the newest tick, where a phase that
+    /// is still open ends.
+    declared_idle_gpu: &'a dyn Fn(u64) -> Vec<crate::insight::run_telemetry::PhaseInterval>,
+}
+
+/// Width of one history slot for a sampler interval: the interval itself
+/// when it is at least [`STATUS_HISTORY_MIN_SLOT_SECONDS`], else its smallest
+/// multiple that is (5, 10, 15 and 30 s samplers get 30 s slots).
+fn history_slot_seconds(sampler_interval_seconds: u64) -> u64 {
+    let interval = sampler_interval_seconds.max(1);
+    interval * STATUS_HISTORY_MIN_SLOT_SECONDS.div_ceil(interval).max(1)
+}
+
+/// The typed form of a `gpu.jsonl` row for the shared telemetry derivation.
+/// The sampler writes every reading as a string; a number from another
+/// writer is read as that string, the way [`metric_value`] accepts both.
+fn gpu_sample_row(mut row: serde_json::Value) -> Option<crate::job::GpuDeviceSampleRow> {
+    for value in row.as_object_mut()?.values_mut() {
+        if value.is_number() {
+            *value = serde_json::Value::String(value.to_string());
+        }
+    }
+    serde_json::from_value(row).ok()
+}
+
+/// The typed form of a `cpu.jsonl` row for the shared telemetry derivation,
+/// with the utilization as [`metric_value`] read it.
+fn cpu_sample_row(
+    row: &serde_json::Value,
+    cpu_util_pct: Option<f64>,
+) -> Option<crate::job::CpuSampleRow> {
+    serde_json::from_value(serde_json::json!({
+        "sampled_at": row.get("sampled_at"),
+        "node": row.get("node"),
+        "cpu_util_pct": cpu_util_pct,
+    }))
+    .ok()
+}
+
+/// Lower median of the spacing between the distinct timestamps of `rows`,
+/// which gaps can only lengthen: the sampler interval of a job whose
+/// `meta.json` records none.
+fn observed_tick_spacing(rows: &[(u64, serde_json::Value)]) -> Option<u64> {
+    let stamps: std::collections::BTreeSet<u64> = rows.iter().map(|(ts, _)| *ts).collect();
+    let stamps: Vec<u64> = stamps.into_iter().collect();
+    let mut deltas: Vec<u64> = stamps.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    deltas.sort_unstable();
+    deltas.get(deltas.len().saturating_sub(1) / 2).copied()
+}
+
+/// One utilization history of `slots` slots, oldest first.
+///
+/// Slot `k` (0 is the newest) covers `(end − (k + 1)·slot, end − k·slot]`.
+/// Its value is the mean of `value` over the ticks inside it, rounded and
+/// clamped to 0–100. A slot in which no tick carries a reading is `None`: a
+/// gap, never 0 %.
+fn slot_history(
+    ticks: &[crate::insight::run_telemetry::AlignedTick],
+    end_unix: u64,
+    slot_seconds: u64,
+    slots: usize,
+    value: impl Fn(&crate::insight::run_telemetry::AlignedTick) -> Option<f64>,
+) -> Vec<Option<u8>> {
+    let mut sums = vec![(0.0_f64, 0_u32); slots];
+    for tick in ticks.iter().filter(|tick| tick.ts_unix <= end_unix) {
+        let Some(reading) = value(tick).filter(|reading| reading.is_finite()) else {
+            continue;
+        };
+        let slots_back = ((end_unix - tick.ts_unix) / slot_seconds.max(1)) as usize;
+        if slots_back < slots {
+            let slot = &mut sums[slots - 1 - slots_back];
+            slot.0 += reading;
+            slot.1 += 1;
+        }
+    }
+    sums.into_iter()
+        .map(|(sum, count)| {
+            (count > 0).then(|| (sum / f64::from(count)).round().clamp(0.0, 100.0) as u8)
+        })
+        .collect()
+}
+
+/// Share of the expected sampler ticks that carry a GPU utilization reading,
+/// for a job without coverage records. A jump of at least 1.5 sampling
+/// intervals between two ticks counts the ticks missing in between as
+/// expected.
+fn sampled_tick_share_pct<'a>(
+    ticks: impl Iterator<Item = (u64, &'a GpuTickTotals)>,
+    interval_seconds: u64,
+) -> Option<f64> {
+    let (mut expected, mut sampled) = (0_u64, 0_u64);
+    let mut previous: Option<u64> = None;
+    for (ts, tick) in ticks {
+        if let Some(previous) = previous {
+            let steps = ((ts - previous) as f64 / interval_seconds.max(1) as f64).round() as u64;
+            expected += steps.saturating_sub(1);
+        }
+        expected += 1;
+        sampled += u64::from(tick.mean_util().is_some());
+        previous = Some(ts);
+    }
+    (expected > 0).then(|| sampled as f64 * 100.0 / expected as f64)
+}
+
+/// The brief form of one pattern finding.
+fn pattern_finding_brief(
+    finding: &crate::insight::patterns::PatternFinding,
+) -> hpc_compose::job::InventoryPatternFindingBrief {
+    hpc_compose::job::InventoryPatternFindingBrief {
+        id: finding.id.clone(),
+        // The lowercase name the detector serialises: `info`, `warn`, or
+        // `critical`.
+        severity: serde_json::to_value(finding.severity)
+            .ok()
+            .and_then(|severity| severity.as_str().map(str::to_string))
+            .unwrap_or_default(),
+        title: finding.title.clone(),
+        short_summary: finding.short_summary.clone(),
+        summary: finding.summary.clone(),
+    }
+}
+
+/// Builds the telemetry brief from metrics-file tails. Returns `None` when no
+/// GPU or CPU sample was recorded.
+///
+/// The latest-sample fields come from the newest tick of each file. The
+/// histories, the telemetry uptime, and the pattern findings cover the
+/// history window: [`STATUS_GPU_HISTORY_LEN`] slots of
+/// [`history_slot_seconds`] back from the newest tick. The per-tick fleet
+/// means and the findings of that window come from
+/// [`crate::insight::run_telemetry::derive_run_telemetry`], the derivation
+/// the report and `watch` use, so no surface computes them a second way.
+///
+/// A history has one entry per slot since the first sample of the run, at
+/// most [`STATUS_GPU_HISTORY_LEN`]. `None` means no reading in that slot: the
+/// sampler wrote none, or the bounded read
+/// ([`STATUS_METRICS_TAIL_MAX_BYTES`]) did not reach back that far.
+fn telemetry_brief_from_tails(
+    gpu: &MetricsTail,
+    cpu: &MetricsTail,
+    coverage: &MetricsTail,
+    inputs: &TelemetryBriefInputs<'_>,
+) -> Option<hpc_compose::job::InventoryTelemetryBrief> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use crate::insight::run_telemetry::{
+        DEFAULT_SAMPLER_INTERVAL_SECONDS, RunTelemetryInput, derive_run_telemetry,
+        physical_gpu_count,
+    };
+
+    let parse = |line: &String| serde_json::from_str::<serde_json::Value>(line).ok();
+    let timestamp = |row: &serde_json::Value| {
+        row.get("sampled_at")
+            .and_then(serde_json::Value::as_str)
+            .and_then(hpc_compose::job::parse_scheduler_timestamp)
+    };
+    let stamped = |lines: &[String]| -> Vec<(u64, serde_json::Value)> {
+        lines
+            .iter()
+            .filter_map(parse)
+            .filter_map(|row| Some((timestamp(&row)?, row)))
+            .collect()
+    };
+    let gpu_parsed = stamped(&gpu.lines);
+    let cpu_parsed = stamped(&cpu.lines);
+    let newest = |rows: &[(u64, serde_json::Value)]| rows.iter().map(|(ts, _)| *ts).max();
+    let latest_gpu_unix = newest(&gpu_parsed);
+    // Newest tick of either file: where both histories end.
+    let end_unix = latest_gpu_unix.max(newest(&cpu_parsed))?;
+
+    let interval = inputs
+        .interval_seconds
+        .or_else(|| {
+            observed_tick_spacing(if gpu_parsed.is_empty() {
+                &cpu_parsed
+            } else {
+                &gpu_parsed
+            })
+        })
+        .unwrap_or(DEFAULT_SAMPLER_INTERVAL_SECONDS)
+        .max(1);
+    let slot_seconds = history_slot_seconds(interval);
+    let window_seconds = slot_seconds * STATUS_GPU_HISTORY_LEN as u64;
+    let window_start = end_unix.saturating_sub(window_seconds);
+    let in_window = |ts: u64| ts > window_start;
+
+    let mut gpu_ticks: BTreeMap<u64, GpuTickTotals> = BTreeMap::new();
+    let mut window_gpu_rows = Vec::new();
+    let mut latest_gpu_rows = Vec::new();
+    let mut gpu_rows_before_window = false;
+    for (ts, row) in gpu_parsed {
+        let tick = gpu_ticks.entry(ts).or_default();
+        if let Some(node) = row.get("node").and_then(serde_json::Value::as_str) {
+            tick.nodes.insert(node.to_string());
+        }
+        let is_mig = row.get("device_kind").and_then(serde_json::Value::as_str) == Some("mig");
+        if let Some(util) = metric_value(row.get("utilization_gpu")).filter(|u| *u >= 0.0) {
+            if is_mig {
+                tick.mig_utils.push(util);
+            } else {
+                tick.physical_utils.push(util);
+            }
+        }
+        if !is_mig {
+            add_optional(
+                &mut tick.vram_used_mib,
+                metric_value(row.get("memory_used_mib")),
+            );
+            add_optional(
+                &mut tick.vram_total_mib,
+                metric_value(row.get("memory_total_mib")),
+            );
+            add_optional(&mut tick.power_w, metric_value(row.get("power_draw_w")));
+            add_optional(
+                &mut tick.power_limit_w,
+                metric_value(row.get("power_limit_w")),
+            );
+        }
+        if Some(ts) == latest_gpu_unix {
+            latest_gpu_rows.extend(gpu_sample_row(row.clone()));
+        }
+        if in_window(ts) {
+            window_gpu_rows.extend(gpu_sample_row(row));
+        } else {
+            gpu_rows_before_window = true;
+        }
+    }
+
+    let mut cpu_ticks: BTreeMap<u64, (Vec<f64>, BTreeSet<String>)> = BTreeMap::new();
+    let mut window_cpu_rows = Vec::new();
+    for (ts, row) in &cpu_parsed {
+        let tick = cpu_ticks.entry(*ts).or_default();
+        let util = metric_value(row.get("cpu_util_pct"));
+        tick.0.extend(util);
+        if let Some(node) = row.get("node").and_then(serde_json::Value::as_str) {
+            tick.1.insert(node.to_string());
+        }
+        if in_window(*ts) {
+            window_cpu_rows.extend(cpu_sample_row(row, util));
+        }
+    }
+
+    let latest_gpu = gpu_ticks.values().next_back();
+    let latest_cpu = cpu_ticks.values().next_back();
+    let observed_nodes = latest_gpu
+        .map(|tick| tick.nodes.len())
+        .filter(|count| *count > 0)
+        .or_else(|| latest_cpu.map(|tick| tick.1.len()))
+        .unwrap_or(0);
+
+    // Coverage records of the history window, counted back from the newest
+    // of them. A record without a timestamp cannot be placed and is kept.
+    let coverage: Vec<serde_json::Value> = coverage.lines.iter().filter_map(parse).collect();
+    let coverage_ts = |row: &serde_json::Value| row.get("ts").and_then(serde_json::Value::as_u64);
+    let coverage_window_start = coverage
+        .iter()
+        .filter_map(coverage_ts)
+        .max()
+        .map(|newest| newest.saturating_sub(window_seconds));
+    let coverage: Vec<&serde_json::Value> = coverage
+        .iter()
+        .filter(|row| match (coverage_ts(row), coverage_window_start) {
+            (Some(ts), Some(start)) => ts > start,
+            _ => true,
+        })
+        .collect();
+    let gpu_coverage: Vec<&serde_json::Value> = coverage
+        .iter()
+        .copied()
+        .filter(|row| row.get("collector").and_then(serde_json::Value::as_str) == Some("gpu"))
+        .collect();
+    let considered: &[&serde_json::Value] = if gpu_coverage.is_empty() {
+        &coverage
+    } else {
+        &gpu_coverage
+    };
+    let telemetry_uptime_pct = if considered.is_empty() {
+        sampled_tick_share_pct(
+            gpu_ticks
+                .iter()
+                .map(|(ts, tick)| (*ts, tick))
+                .filter(|(ts, _)| in_window(*ts)),
+            interval,
+        )
+    } else {
+        let row_complete = |row: &serde_json::Value| {
+            let degraded = row
+                .get("degraded")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let count = |key: &str| row.get(key).and_then(serde_json::Value::as_u64);
+            let expected = count("expected_nodes").unwrap_or(1).max(1);
+            !degraded && count("observed_nodes").unwrap_or(expected) >= expected
+        };
+        let mut by_ts: BTreeMap<u64, bool> = BTreeMap::new();
+        for row in considered {
+            if let Some(ts) = coverage_ts(row) {
+                let complete = row_complete(row);
+                by_ts
+                    .entry(ts)
+                    .and_modify(|ok| *ok &= complete)
+                    .or_insert(complete);
+            }
+        }
+        if by_ts.len() >= 2 {
+            let ticks: Vec<(u64, bool)> = by_ts.into_iter().collect();
+            let mut credited_stretches = Vec::with_capacity(ticks.len().saturating_sub(1));
+            let mut observed_secs = 0_u64;
+            let mut total_secs = 0_u64;
+            for pair in ticks.windows(2) {
+                let (start, start_complete) = pair[0];
+                let (end, _) = pair[1];
+                let stretch = end.saturating_sub(start);
+                let credited =
+                    crate::job::coverage_event_credited_seconds(stretch, inputs.interval_seconds);
+                credited_stretches.push(credited);
+                total_secs = total_secs.saturating_add(stretch);
+                if start_complete {
+                    observed_secs = observed_secs.saturating_add(credited);
+                }
+            }
+            // Credit the final tick for one nominal interval (capped by the
+            // observed tick spacing so sub-interval fixtures stay proportional).
+            credited_stretches.sort_unstable();
+            let median_credited = credited_stretches[credited_stretches.len() / 2];
+            let tail_dt = inputs
+                .interval_seconds
+                .map_or(median_credited, |iv| median_credited.min(iv))
+                .max(1);
+            total_secs = total_secs.saturating_add(tail_dt);
+            if ticks.last().is_some_and(|(_, complete)| *complete) {
+                observed_secs = observed_secs.saturating_add(tail_dt);
+            }
+            Some(observed_secs as f64 * 100.0 / total_secs as f64)
+        } else {
+            let complete = considered.iter().filter(|&&row| row_complete(row)).count();
+            Some(complete as f64 * 100.0 / considered.len() as f64)
+        }
+    };
+
+    // The window as the shared derivation sees it: aligned ticks with their
+    // fleet means, and the pattern findings.
+    let oldest_gpu_unix = gpu_ticks.keys().copied().find(|ts| in_window(*ts));
+    let oldest_cpu_unix = cpu_ticks.keys().copied().find(|ts| in_window(*ts));
+    let window_first_unix = [oldest_gpu_unix, oldest_cpu_unix]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(end_unix);
+    let coverage_events: Vec<hpc_compose::job::CoverageEvent> = coverage
+        .iter()
+        .copied()
+        .filter(|row| coverage_ts(row).is_some_and(in_window))
+        .filter_map(|row| {
+            <hpc_compose::job::CoverageEvent as serde::Deserialize>::deserialize(row).ok()
+        })
+        .collect();
+    let declared_idle_gpu_windows: Vec<(f64, f64)> = match &inputs.patterns {
+        Some(patterns) if oldest_gpu_unix.is_some() => (patterns.declared_idle_gpu)(end_unix)
+            .iter()
+            // An interval that ended before the window says nothing about it.
+            .filter(|interval| interval.end_unix >= window_first_unix)
+            .map(|interval| interval.rel_window(window_first_unix))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let telemetry = derive_run_telemetry(&RunTelemetryInput {
+        gpu_rows: &window_gpu_rows,
+        cpu_rows: &window_cpu_rows,
+        coverage_events: &coverage_events,
+        t0_unix: window_first_unix,
+        t_end_unix: end_unix,
+        interval_seconds: interval,
+        sampler_interval_seconds: inputs.interval_seconds,
+        coverage_ratio: None,
+        declared_idle_gpu_windows: &declared_idle_gpu_windows,
+    });
+
+    // Slots before the first tick of the run are not emitted: a job younger
+    // than the window sends a shorter history. A read that was cut before it
+    // reached the window (a very large fleet, or the single read of a
+    // finished job) is another matter: the job did run then, so the slots the
+    // read did not reach are sent as gaps, never left out.
+    let read_was_cut = [gpu, cpu]
+        .iter()
+        .any(|tail| !tail.reaches_file_start && !tail.lines.is_empty());
+    let slots = if read_was_cut {
+        STATUS_GPU_HISTORY_LEN
+    } else {
+        (((end_unix - window_first_unix) / slot_seconds) as usize + 1).min(STATUS_GPU_HISTORY_LEN)
+    };
+    let gpu_util_history = if oldest_gpu_unix.is_some() {
+        slot_history(&telemetry.ticks, end_unix, slot_seconds, slots, |tick| {
+            tick.gpu_util_mean_pct
+        })
+    } else {
+        Vec::new()
+    };
+    let cpu_util_history = if oldest_cpu_unix.is_some() {
+        slot_history(&telemetry.ticks, end_unix, slot_seconds, slots, |tick| {
+            tick.cpu_util_mean_pct
+        })
+    } else {
+        Vec::new()
+    };
+    let has_history = !gpu_util_history.is_empty() || !cpu_util_history.is_empty();
+
+    let (pattern_findings, pattern_window_seconds) = match &inputs.patterns {
+        Some(patterns) => {
+            // Startup idle and growing GPU memory are measured from the
+            // first sample of the run; a tail that starts later cannot show
+            // them.
+            let reaches_run_start = gpu.reaches_file_start && !gpu_rows_before_window;
+            let findings = telemetry
+                .findings
+                .iter()
+                .filter(|finding| reaches_run_start || !finding.needs_run_start())
+                .filter(|finding| {
+                    !(patterns.coverage_already_reported && finding.id == "telemetry_gaps")
+                })
+                .take(STATUS_PATTERN_FINDINGS_MAX)
+                .map(pattern_finding_brief)
+                .collect();
+            (findings, Some(end_unix - window_first_unix + interval))
+        }
+        None => (Vec::new(), None),
+    };
+
+    Some(hpc_compose::job::InventoryTelemetryBrief {
+        gpu_util_pct: latest_gpu.and_then(GpuTickTotals::mean_util),
+        vram_used_mib: latest_gpu
+            .and_then(|tick| tick.vram_used_mib)
+            .map(|mib| mib.round() as u64),
+        vram_total_mib: latest_gpu
+            .and_then(|tick| tick.vram_total_mib)
+            .map(|mib| mib.round() as u64),
+        power_w: latest_gpu.and_then(|tick| tick.power_w),
+        power_limit_w: latest_gpu.and_then(|tick| tick.power_limit_w),
+        cpu_util_pct: latest_cpu
+            .filter(|tick| !tick.0.is_empty())
+            .map(|tick| tick.0.iter().sum::<f64>() / tick.0.len() as f64),
+        gpu_util_history,
+        observed_nodes,
+        expected_nodes: inputs.expected_nodes.max(1),
+        telemetry_uptime_pct,
+        gpu_count: u32::try_from(physical_gpu_count(&latest_gpu_rows))
+            .ok()
+            .filter(|count| *count > 0),
+        history_interval_seconds: has_history.then_some(slot_seconds),
+        history_end_unix: has_history.then_some(end_unix),
+        cpu_util_history,
+        pattern_findings,
+        pattern_window_seconds,
+    })
+}
+
+/// Last error-looking line in the tail of a log, ANSI-stripped, scrubbed for
+/// credentials/tokens/DSNs/sensitive-env values, and trimmed.
+fn last_error_line(path: &Path) -> Option<String> {
+    use std::collections::BTreeMap;
+
+    use crate::insight::files::{LogSeverity, log_severity, strip_ansi_sequences};
+
+    let raw_line = read_tail_lines(path, STATUS_ERROR_LOG_TAIL_BYTES)
+        .iter()
+        .rev()
+        .map(|line| strip_ansi_sequences(line))
+        .find(|line| log_severity(line) == Some(LogSeverity::Error))?;
+    let env_vars: BTreeMap<String, String> = env::vars().collect();
+    let known_secrets = crate::redaction::name_matched_secret_values(&env_vars);
+    let mut redactor = crate::redaction::PublishRedactor::new();
+    let (scrubbed, _) = redactor.scrub_text(&raw_line, &known_secrets);
+    Some(
+        scrubbed
+            .trim()
+            .chars()
+            .take(STATUS_ERROR_LINE_CHARS)
+            .collect(),
+    )
+}
+
+/// Best-effort cause of a failed job, most specific evidence first.
+fn likely_failure_cause(
+    scheduler_state: &str,
+    exit_code: Option<i32>,
+    signal: Option<&str>,
+    error_line: Option<&str>,
+    service: Option<&str>,
+) -> Option<String> {
+    let state = scheduler_state.to_ascii_uppercase();
+    let line = error_line.unwrap_or_default().to_ascii_lowercase();
+    let signal = signal.unwrap_or_default().to_ascii_uppercase();
+    let cause = if line.contains("cuda out of memory")
+        || line.contains("outofmemoryerror")
+        || line.contains("cuda error: out of memory")
+    {
+        "GPU out of memory".to_string()
+    } else if state.contains("OUT_OF_MEMORY") {
+        "host out of memory (Slurm OUT_OF_MEMORY)".to_string()
+    } else if state.contains("TIMEOUT") {
+        "walltime limit reached".to_string()
+    } else if state.contains("NODE_FAIL") {
+        "node failure".to_string()
+    } else if state.contains("PREEMPTED") {
+        "preempted by the scheduler".to_string()
+    } else if exit_code == Some(137) || signal.contains("KILL") {
+        "killed by SIGKILL (often out of memory)".to_string()
+    } else if exit_code == Some(139) || signal.contains("SEGV") {
+        "segmentation fault (SIGSEGV)".to_string()
+    } else if exit_code == Some(143) || signal.contains("TERM") {
+        "terminated by SIGTERM".to_string()
+    } else if state.contains("CANCELLED") {
+        "cancelled".to_string()
+    } else if line.contains("traceback") {
+        format!("Python exception in {}", service.unwrap_or("a service"))
+    } else {
+        let code = exit_code.filter(|code| *code != 0)?;
+        format!("{} exited with code {code}", service.unwrap_or("a service"))
+    };
+    Some(cause)
+}
+
+/// One event-chain link such as `+6m 12s service.exited api exit=137 on node02`;
+/// the offset from the job start uses
+/// [`hpc_compose::job::format_duration_human`] (`+0s`, `+6m 12s`, `+1h 38m`).
+fn format_event_link(event: &hpc_compose::job::JobEvent, job_started_at: Option<u64>) -> String {
+    let mut parts = Vec::new();
+    if let Some(start) = job_started_at {
+        parts.push(format!(
+            "+{}",
+            hpc_compose::job::format_duration_human(event.ts_unix.saturating_sub(start))
+        ));
+    }
+    parts.push(event.kind.clone());
+    parts.extend(event.service.clone());
+    parts.extend(event.phase.clone());
+    parts.extend(event.exit_code.map(|code| format!("exit={code}")));
+    parts.extend(event.signal.clone());
+    parts.extend(
+        event
+            .stop_reason
+            .as_ref()
+            .map(|reason| format!("reason={reason}")),
+    );
+    parts.extend(event.node.as_ref().map(|node| format!("on {node}")));
+    parts.join(" ")
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn jobs_list_all_profiles(
     settings_file_override: Option<PathBuf>,
     disk_usage: bool,
     lineage: bool,
+    with_status: bool,
+    mux_only: bool,
+    scheduler_options: &SchedulerOptions,
     format: Option<OutputFormat>,
 ) -> Result<()> {
     let cwd = env::current_dir().context("failed to determine current working directory")?;
-    let local_report = scan_job_inventory(&cwd, disk_usage)?;
+    let mut local_report = scan_job_inventory(&cwd, disk_usage)?;
+    if with_status {
+        enrich_inventory_with_status(&mut local_report, scheduler_options);
+    }
 
     let settings_path =
         settings_file_override.or_else(|| hpc_compose::context::discover_settings_path(&cwd));
@@ -989,12 +2136,16 @@ pub(crate) fn jobs_list_all_profiles(
             if disk_usage {
                 remote_args.push("--disk-usage".to_string());
             }
-            match super::remote::run_remote_host_command_capture(
+            if with_status {
+                remote_args.push("--with-status".to_string());
+            }
+            match super::remote::run_remote_host_command_capture_with_options(
                 profile_ssh_bin,
                 &host,
                 Some(&stage),
                 ssh_opts,
                 &remote_args,
+                mux_only,
             ) {
                 super::remote::RemoteHostCaptureOutcome::Ok(stdout) => {
                     match serde_json::from_str::<RemoteJobsListEnvelope>(&stdout) {
@@ -1003,6 +2154,8 @@ pub(crate) fn jobs_list_all_profiles(
                                 profile: profile_name.clone(),
                                 login_host: host,
                                 status: "ok".to_string(),
+                                reason_kind: None,
+                                freshness: Some(hpc_compose::job::FreshnessLevel::Live),
                                 error: None,
                                 jobs: parsed.jobs,
                             });
@@ -1012,6 +2165,8 @@ pub(crate) fn jobs_list_all_profiles(
                                 profile: profile_name.clone(),
                                 login_host: host,
                                 status: "unreachable".to_string(),
+                                reason_kind: Some("parse_error".to_string()),
+                                freshness: Some(hpc_compose::job::FreshnessLevel::Stale),
                                 error: Some(format!(
                                     "failed to parse remote jobs list JSON: {err}"
                                 )),
@@ -1025,16 +2180,32 @@ pub(crate) fn jobs_list_all_profiles(
                         profile: profile_name.clone(),
                         login_host: host,
                         status: "version_skew".to_string(),
+                        reason_kind: Some("version_skew".to_string()),
+                        freshness: Some(hpc_compose::job::FreshnessLevel::Stale),
                         error: Some(msg),
                         jobs: Vec::new(),
                     });
                 }
-                super::remote::RemoteHostCaptureOutcome::Unreachable(msg) => {
+                super::remote::RemoteHostCaptureOutcome::Unreachable {
+                    detail,
+                    reason_kind,
+                } => {
+                    let freshness = match reason_kind.as_deref() {
+                        Some("auth_required") => {
+                            Some(hpc_compose::job::FreshnessLevel::AuthRequired)
+                        }
+                        Some("network" | "timeout") => {
+                            Some(hpc_compose::job::FreshnessLevel::Offline)
+                        }
+                        _ => Some(hpc_compose::job::FreshnessLevel::Offline),
+                    };
                     profile_results.push(output::contract::RemoteProfileJobsEntry {
                         profile: profile_name.clone(),
                         login_host: host,
                         status: "unreachable".to_string(),
-                        error: Some(msg),
+                        reason_kind,
+                        freshness,
+                        error: Some(detail),
                         jobs: Vec::new(),
                     });
                 }
@@ -1085,10 +2256,15 @@ pub(crate) fn jobs_list_all_profiles(
 pub(crate) fn jobs_list(
     disk_usage: bool,
     lineage: bool,
+    with_status: bool,
+    scheduler_options: &SchedulerOptions,
     format: Option<OutputFormat>,
 ) -> Result<()> {
     let cwd = env::current_dir().context("failed to determine current working directory")?;
-    let report = scan_job_inventory(&cwd, disk_usage)?;
+    let mut report = scan_job_inventory(&cwd, disk_usage)?;
+    if with_status {
+        enrich_inventory_with_status(&mut report, scheduler_options);
+    }
     match output::resolve_output_format(format) {
         OutputFormat::Text => {
             output::print_job_inventory_scan(&report, disk_usage, lineage)
@@ -1235,4 +2411,1545 @@ fn active_cleanup_cache_dir(context: &ResolvedContext) -> Result<PathBuf> {
     }
     let runtime_plan = load::load_runtime_plan(load::LoadRequest::from_context(context))?;
     Ok(runtime_plan.cache_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gpu_row(ts: &str, node: &str, util: serde_json::Value) -> String {
+        serde_json::json!({
+            "sampled_at": ts,
+            "node": node,
+            "device_kind": "physical",
+            "utilization_gpu": util,
+            "memory_used_mib": "1000",
+            "memory_total_mib": 40000,
+            "power_draw_w": "150.5",
+            "power_limit_w": 400.0,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn telemetry_brief_reads_float_utilization_gaps_nodes_and_coverage() {
+        let gpu = vec![
+            gpu_row("2026-12-01T10:00:00Z", "node01", serde_json::json!("50")),
+            gpu_row("2026-12-01T10:00:05Z", "node01", serde_json::json!(60)),
+            // 10:00:10 and 10:00:15 were never written: two missed ticks.
+            gpu_row("2026-12-01T10:00:20Z", "node01", serde_json::json!("88.0")),
+            gpu_row(
+                "2026-12-01T10:00:20Z",
+                "node02",
+                serde_json::json!("88.5 %"),
+            ),
+            "not json".to_string(),
+        ];
+        let cpu = vec![
+            serde_json::json!({"sampled_at": "2026-12-01T10:00:20Z", "node": "node01", "cpu_util_pct": 30.0}).to_string(),
+            serde_json::json!({"sampled_at": "2026-12-01T10:00:20Z", "node": "node02", "cpu_util_pct": "50"}).to_string(),
+        ];
+        let coverage = vec![
+            serde_json::json!({"ts": 1, "collector": "gpu", "expected_nodes": 2, "observed_nodes": 2, "degraded": false}).to_string(),
+            serde_json::json!({"ts": 2, "collector": "gpu", "expected_nodes": 2, "observed_nodes": 1, "degraded": false}).to_string(),
+            serde_json::json!({"ts": 3, "collector": "gpu", "expected_nodes": 2, "observed_nodes": 2, "degraded": true}).to_string(),
+            serde_json::json!({"ts": 4, "collector": "gpu", "expected_nodes": 2, "observed_nodes": 2, "degraded": false}).to_string(),
+            serde_json::json!({"ts": 4, "collector": "cpu", "expected_nodes": 2, "observed_nodes": 0, "degraded": true}).to_string(),
+        ];
+        let brief = telemetry_brief_from_lines(&gpu, &cpu, &coverage, 2, Some(5)).expect("brief");
+        assert_eq!(brief.gpu_util_pct, Some(88.25));
+        // All four ticks lie within one 30 s slot: (50 + 60 + 88.25) / 3.
+        assert_eq!(brief.gpu_util_history, vec![Some(66)]);
+        assert_eq!(brief.cpu_util_history, vec![Some(40)]);
+        assert_eq!(brief.history_interval_seconds, Some(30));
+        assert_eq!(
+            brief.history_end_unix,
+            hpc_compose::job::parse_scheduler_timestamp("2026-12-01T10:00:20Z")
+        );
+        // Without meta.json the spacing's lower median (5 s) gives the same slots.
+        let inferred = telemetry_brief_from_lines(&gpu, &cpu, &coverage, 2, None).expect("brief");
+        assert_eq!(inferred.gpu_util_history, brief.gpu_util_history);
+        assert_eq!(inferred.history_interval_seconds, Some(30));
+        assert_eq!(brief.vram_used_mib, Some(2000));
+        assert_eq!(brief.vram_total_mib, Some(80000));
+        assert_eq!(brief.power_w, Some(301.0));
+        assert_eq!(brief.power_limit_w, Some(800.0));
+        assert_eq!(brief.cpu_util_pct, Some(40.0));
+        assert_eq!((brief.observed_nodes, brief.expected_nodes), (2, 2));
+        assert_eq!(brief.telemetry_uptime_pct, Some(50.0));
+        // Two rows without a UUID or index on two nodes: one GPU per node.
+        assert_eq!(brief.gpu_count, Some(2));
+
+        // Without coverage records the uptime is the share of expected
+        // ticks that were sampled: 10:00:10 and 10:00:15 never were.
+        let sampled = telemetry_brief_from_lines(&gpu, &cpu, &[], 2, Some(5)).expect("brief");
+        assert_eq!(sampled.telemetry_uptime_pct, Some(60.0));
+
+        assert!(telemetry_brief_from_lines(&[], &[], &coverage, 1, Some(5)).is_none());
+    }
+
+    /// RFC 3339 time `offset` seconds after 2026-12-01T10:00:00Z.
+    fn stamp(offset: u64) -> String {
+        format!(
+            "2026-12-01T{:02}:{:02}:{:02}Z",
+            10 + offset / 3600,
+            offset / 60 % 60,
+            offset % 60
+        )
+    }
+
+    /// Unix time of `stamp(0)`.
+    fn t0() -> u64 {
+        hpc_compose::job::parse_scheduler_timestamp(&stamp(0)).expect("t0")
+    }
+
+    /// A physical GPU row as the `nvidia-smi` sampler writes it: every
+    /// reading a string.
+    fn sampler_gpu_row_with_memory(
+        offset: u64,
+        node: &str,
+        index: u32,
+        util: u64,
+        memory_used_mib: u64,
+    ) -> String {
+        serde_json::json!({
+            "sampled_at": stamp(offset),
+            "node": node,
+            "collector": "nvidia-smi",
+            "vendor": "nvidia",
+            "device_kind": "gpu",
+            "index": index.to_string(),
+            "uuid": format!("GPU-{node}-{index}"),
+            "name": "NVIDIA A100-SXM4-80GB",
+            "utilization_gpu": util.to_string(),
+            "utilization_memory": "40",
+            "memory_used_mib": memory_used_mib.to_string(),
+            "memory_total_mib": "81920",
+            "temperature_c": "60",
+            "power_draw_w": "250.0",
+            "power_limit_w": "400.0",
+        })
+        .to_string()
+    }
+
+    fn sampler_gpu_row(offset: u64, node: &str, index: u32, util: u64) -> String {
+        sampler_gpu_row_with_memory(offset, node, index, util, 40_000)
+    }
+
+    /// A CPU row as the sampler writes it.
+    fn sampler_cpu_row(offset: u64, node: &str, util: f64) -> String {
+        serde_json::json!({
+            "sampled_at": stamp(offset),
+            "node": node,
+            "cpu_util_pct": util,
+            "core_count": 76,
+            "loadavg_1m": 12.5,
+        })
+        .to_string()
+    }
+
+    /// A coverage record as the sampler writes it.
+    fn sampler_coverage_row(offset: u64, collector: &str, expected: u32, observed: u32) -> String {
+        serde_json::json!({
+            "sampled_at": stamp(offset),
+            "ts": t0() + offset,
+            "collector": collector,
+            "scope": "allocation",
+            "expected_nodes": expected,
+            "observed_nodes": observed,
+            "degraded": observed < expected,
+        })
+        .to_string()
+    }
+
+    fn whole_file(lines: &[String]) -> MetricsTail {
+        MetricsTail {
+            lines: lines.to_vec(),
+            reaches_file_start: true,
+        }
+    }
+
+    /// The brief of a job that is not running, from tails that hold their
+    /// whole file.
+    fn telemetry_brief_from_lines(
+        gpu: &[String],
+        cpu: &[String],
+        coverage: &[String],
+        expected_nodes: usize,
+        interval_seconds: Option<u64>,
+    ) -> Option<hpc_compose::job::InventoryTelemetryBrief> {
+        telemetry_brief_from_tails(
+            &whole_file(gpu),
+            &whole_file(cpu),
+            &whole_file(coverage),
+            &TelemetryBriefInputs {
+                expected_nodes,
+                interval_seconds,
+                patterns: None,
+            },
+        )
+    }
+
+    /// The brief of a running one-node job with a 5 s sampler and no
+    /// declared phases.
+    fn running_brief(
+        gpu: &MetricsTail,
+        cpu: &[String],
+        coverage_already_reported: bool,
+    ) -> hpc_compose::job::InventoryTelemetryBrief {
+        telemetry_brief_from_tails(
+            gpu,
+            &whole_file(cpu),
+            &whole_file(&[]),
+            &TelemetryBriefInputs {
+                expected_nodes: 1,
+                interval_seconds: Some(5),
+                patterns: Some(PatternBriefInputs {
+                    coverage_already_reported,
+                    declared_idle_gpu: &|_| Vec::new(),
+                }),
+            },
+        )
+        .expect("brief")
+    }
+
+    fn finding_ids(brief: &hpc_compose::job::InventoryTelemetryBrief) -> Vec<&str> {
+        brief
+            .pattern_findings
+            .iter()
+            .map(|finding| finding.id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn history_slot_width_is_the_smallest_interval_multiple_of_at_least_thirty_seconds() {
+        for (interval, slot) in [
+            (1, 30),
+            (5, 30),
+            (10, 30),
+            (15, 30),
+            (7, 35),
+            (20, 40),
+            (30, 30),
+            (45, 45),
+            (60, 60),
+            (0, 30),
+        ] {
+            assert_eq!(history_slot_seconds(interval), slot, "interval {interval}");
+        }
+        // 30 slots plus two sampler ticks of slack.
+        assert_eq!(metrics_tail_window_seconds(Some(5)), 910);
+        assert_eq!(metrics_tail_window_seconds(Some(60)), 1920);
+        assert_eq!(metrics_tail_window_seconds(None), 910);
+    }
+
+    #[test]
+    fn a_five_second_sampler_yields_thirty_slots_of_thirty_seconds_holding_slot_means() {
+        // 200 ticks, 5 s apart. The newest 180 (ticks 21..=200) fill the 15
+        // minute window; slot `s` (0 is the oldest) holds six of them.
+        let (mut gpu, mut cpu) = (Vec::new(), Vec::new());
+        for tick in 1..=200_u64 {
+            let (gpu_util, cpu_util) = match tick.checked_sub(21) {
+                Some(in_window) => {
+                    let slot = in_window / 6;
+                    (slot + 2 * (in_window % 2), 2.0 * (slot + 1) as f64)
+                }
+                None => (100, 100.0),
+            };
+            gpu.push(sampler_gpu_row(tick * 5, "node01", 0, gpu_util));
+            cpu.push(sampler_cpu_row(tick * 5, "node01", cpu_util));
+        }
+        let brief = telemetry_brief_from_lines(&gpu, &cpu, &[], 1, Some(5)).expect("brief");
+        // Slot `s` holds the utilizations s, s+2, s, s+2, s, s+2: mean s+1.
+        assert_eq!(
+            brief.gpu_util_history,
+            (1..=30).map(Some).collect::<Vec<Option<u8>>>()
+        );
+        assert_eq!(
+            brief.cpu_util_history,
+            (1..=30)
+                .map(|slot| Some(2 * slot))
+                .collect::<Vec<Option<u8>>>()
+        );
+        assert_eq!(brief.history_interval_seconds, Some(30));
+        assert_eq!(brief.history_end_unix, Some(t0() + 1_000));
+        // The latest-sample fields still describe the newest tick alone.
+        assert_eq!(brief.gpu_util_pct, Some(31.0));
+        assert_eq!(brief.cpu_util_pct, Some(60.0));
+        assert_eq!(brief.gpu_count, Some(1));
+        // Without coverage records: every expected tick of the window was sampled.
+        assert_eq!(brief.telemetry_uptime_pct, Some(100.0));
+    }
+
+    #[test]
+    fn a_sixty_second_sampler_gets_sixty_second_slots() {
+        let gpu: Vec<String> = (1..=40_u64)
+            .map(|tick| sampler_gpu_row(tick * 60, "node01", 0, tick))
+            .collect();
+        let brief = telemetry_brief_from_lines(&gpu, &[], &[], 1, Some(60)).expect("brief");
+        assert_eq!(brief.history_interval_seconds, Some(60));
+        assert_eq!(brief.history_end_unix, Some(t0() + 2_400));
+        assert_eq!(
+            brief.gpu_util_history,
+            (11..=40).map(Some).collect::<Vec<Option<u8>>>()
+        );
+        // Without meta.json the observed spacing gives the same slots.
+        let inferred = telemetry_brief_from_lines(&gpu, &[], &[], 1, None).expect("brief");
+        assert_eq!(inferred.history_interval_seconds, Some(60));
+        assert_eq!(inferred.gpu_util_history, brief.gpu_util_history);
+    }
+
+    #[test]
+    fn a_young_job_sends_fewer_slots_and_a_gap_longer_than_a_slot_sends_null_slots() {
+        // Three minutes of 5 s ticks: 36 ticks, the newest at 180 s.
+        let ticks = |keep: &dyn Fn(u64) -> bool| -> Vec<String> {
+            (1..=36_u64)
+                .map(|tick| tick * 5)
+                .filter(|offset| keep(*offset))
+                .map(|offset| sampler_gpu_row(offset, "node01", 0, 80))
+                .collect()
+        };
+        let young =
+            telemetry_brief_from_lines(&ticks(&|_| true), &[], &[], 1, Some(5)).expect("brief");
+        assert_eq!(young.gpu_util_history, vec![Some(80); 6]);
+        assert_eq!(young.history_interval_seconds, Some(30));
+
+        // Nothing was sampled from 65 s to 150 s: the slots (60, 90],
+        // (90, 120] and (120, 150] hold no tick. They are gaps, never 0 %.
+        let gapped = telemetry_brief_from_lines(
+            &ticks(&|offset| !(65..=150).contains(&offset)),
+            &[],
+            &[],
+            1,
+            Some(5),
+        )
+        .expect("brief");
+        assert_eq!(
+            gapped.gpu_util_history,
+            vec![Some(80), Some(80), None, None, None, Some(80)]
+        );
+        // 18 of the 36 expected ticks were sampled.
+        assert_eq!(gapped.telemetry_uptime_pct, Some(50.0));
+    }
+
+    #[test]
+    fn gpu_and_cpu_histories_share_slots_and_each_marks_only_its_own_gaps() {
+        // CPU samples for four minutes, except from 125 s to 150 s. GPU rows
+        // only start after the first minute.
+        let cpu: Vec<String> = (1..=48_u64)
+            .map(|tick| tick * 5)
+            .filter(|offset| !(125..=150).contains(offset))
+            .map(|offset| sampler_cpu_row(offset, "node01", 40.0))
+            .collect();
+        let gpu: Vec<String> = (13..=48_u64)
+            .map(|tick| sampler_gpu_row(tick * 5, "node01", 0, 90))
+            .collect();
+        let brief = telemetry_brief_from_lines(&gpu, &cpu, &[], 1, Some(5)).expect("brief");
+        // Eight slots back from 240 s; both histories have all of them.
+        assert_eq!(
+            brief.gpu_util_history,
+            vec![
+                None,
+                None,
+                Some(90),
+                Some(90),
+                Some(90),
+                Some(90),
+                Some(90),
+                Some(90)
+            ]
+        );
+        assert_eq!(
+            brief.cpu_util_history,
+            vec![
+                Some(40),
+                Some(40),
+                Some(40),
+                Some(40),
+                None,
+                Some(40),
+                Some(40),
+                Some(40)
+            ]
+        );
+        assert_eq!(brief.history_interval_seconds, Some(30));
+        assert_eq!(brief.history_end_unix, Some(t0() + 240));
+    }
+
+    #[test]
+    fn metrics_tail_covers_the_history_window_for_eight_gpu_and_one_gpu_jobs() {
+        use std::collections::BTreeMap;
+
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let window = metrics_tail_window_seconds(Some(5));
+        // One hour at 5 s: two nodes with four GPUs each, and one GPU.
+        for (nodes, gpus_per_node) in [(vec!["node01", "node02"], 4_u32), (vec!["node01"], 1)] {
+            let rows_per_tick = nodes.len() * gpus_per_node as usize;
+            let mut content = String::new();
+            for tick in 1..=720_u64 {
+                for node in &nodes {
+                    for index in 0..gpus_per_node {
+                        content.push_str(&sampler_gpu_row(tick * 5, node, index, 90));
+                        content.push('\n');
+                    }
+                }
+            }
+            let path = tmp.path().join(format!("gpu-{rows_per_tick}.jsonl"));
+            fs::write(&path, &content).expect("write gpu");
+
+            let tail = read_metrics_tail(&path, window);
+            assert!(!tail.reaches_file_start);
+            let mut rows_by_tick: BTreeMap<u64, usize> = BTreeMap::new();
+            for line in &tail.lines {
+                *rows_by_tick
+                    .entry(metrics_line_timestamp(line).expect("a complete row"))
+                    .or_default() += 1;
+            }
+            let (oldest, newest) = (
+                *rows_by_tick.keys().next().expect("oldest tick"),
+                *rows_by_tick.keys().next_back().expect("newest tick"),
+            );
+            assert_eq!(newest, t0() + 3_600);
+            assert!(
+                newest - oldest >= 900,
+                "{rows_per_tick} rows per tick: the tail spans {} s",
+                newest - oldest
+            );
+            assert!(
+                rows_by_tick.values().all(|rows| *rows == rows_per_tick),
+                "every tick of the tail is complete"
+            );
+            // A bounded read: well under the file and under the cap.
+            let bytes: usize = tail.lines.iter().map(|line| line.len() + 1).sum();
+            assert!(bytes as u64 <= STATUS_METRICS_TAIL_MAX_BYTES);
+            assert!(bytes < content.len() / 2, "{bytes} of {}", content.len());
+
+            // The brief built from it has the full 30 slots of 30 s.
+            let brief = telemetry_brief_from_tails(
+                &tail,
+                &whole_file(&[]),
+                &whole_file(&[]),
+                &TelemetryBriefInputs {
+                    expected_nodes: nodes.len(),
+                    interval_seconds: Some(5),
+                    patterns: None,
+                },
+            )
+            .expect("brief");
+            assert_eq!(brief.gpu_util_history, vec![Some(90); 30]);
+            assert_eq!(brief.gpu_count, Some(rows_per_tick as u32));
+        }
+    }
+
+    #[test]
+    fn metrics_tail_stops_at_the_byte_cap_with_complete_ticks_only() {
+        use std::collections::BTreeMap;
+
+        // Thirty-two nodes with eight GPUs each: 256 rows per tick.
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let path = tmp.path().join("gpu.jsonl");
+        let mut content = String::new();
+        for tick in 1..=120_u64 {
+            for node in 0..32 {
+                for index in 0..8 {
+                    let row = sampler_gpu_row(tick * 5, &format!("node{node:02}"), index, 90);
+                    content.push_str(&row);
+                    content.push('\n');
+                }
+            }
+        }
+        assert!(content.len() as u64 > 2 * STATUS_METRICS_TAIL_MAX_BYTES);
+        fs::write(&path, &content).expect("write gpu");
+
+        let tail = read_metrics_tail(&path, metrics_tail_window_seconds(Some(5)));
+        assert!(!tail.reaches_file_start);
+        let bytes: usize = tail.lines.iter().map(|line| line.len() + 1).sum();
+        assert!(bytes as u64 <= STATUS_METRICS_TAIL_MAX_BYTES);
+        let mut rows_by_tick: BTreeMap<u64, usize> = BTreeMap::new();
+        for line in &tail.lines {
+            *rows_by_tick
+                .entry(metrics_line_timestamp(line).expect("a complete row"))
+                .or_default() += 1;
+        }
+        assert!(rows_by_tick.values().all(|rows| *rows == 256));
+        // The cap holds about 40 of these ticks, far less than 15 minutes.
+        let ticks = rows_by_tick.len();
+        assert!((30..60).contains(&ticks), "{ticks} ticks");
+
+        // What a finished job gets: the newest tick complete, although one
+        // tick of this fleet is larger than the first read, and little more.
+        let latest = read_metrics_tail(&path, metrics_latest_tick_window_seconds(Some(5)));
+        let mut latest_rows_by_tick: BTreeMap<u64, usize> = BTreeMap::new();
+        for line in &latest.lines {
+            *latest_rows_by_tick
+                .entry(metrics_line_timestamp(line).expect("a complete row"))
+                .or_default() += 1;
+        }
+        assert!((1..=4).contains(&latest_rows_by_tick.len()));
+        assert!(latest_rows_by_tick.values().all(|rows| *rows == 256));
+        assert_eq!(
+            latest_rows_by_tick.keys().next_back(),
+            rows_by_tick.keys().next_back()
+        );
+
+        let brief = telemetry_brief_from_tails(
+            &tail,
+            &whole_file(&[]),
+            &whole_file(&[]),
+            &TelemetryBriefInputs {
+                expected_nodes: 32,
+                interval_seconds: Some(5),
+                patterns: None,
+            },
+        )
+        .expect("brief");
+        // The job ran before the oldest tick that was read: the slots the
+        // read did not reach are gaps, neither invented nor left out.
+        let read_slots = (ticks * 5).div_ceil(30);
+        assert_eq!(brief.gpu_util_history.len(), STATUS_GPU_HISTORY_LEN);
+        let (unread, read) = brief
+            .gpu_util_history
+            .split_at(STATUS_GPU_HISTORY_LEN - read_slots);
+        assert!(unread.iter().all(Option::is_none));
+        assert!(read.iter().all(|slot| *slot == Some(90)));
+        assert_eq!(brief.gpu_count, Some(256));
+        // Uptime is judged on what was read.
+        assert_eq!(brief.telemetry_uptime_pct, Some(100.0));
+    }
+
+    #[test]
+    fn metrics_tail_reads_short_empty_and_missing_files_and_never_a_cut_line() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let window = metrics_tail_window_seconds(Some(5));
+
+        // Shorter than the window: the whole file.
+        let short = tmp.path().join("short.jsonl");
+        let rows: Vec<String> = (1..=10_u64)
+            .map(|tick| sampler_gpu_row(tick * 5, "node01", 0, 90))
+            .collect();
+        fs::write(&short, rows.join("\n") + "\n").expect("write short");
+        let tail = read_metrics_tail(&short, window);
+        assert!(tail.reaches_file_start);
+        assert_eq!(tail.lines, rows);
+
+        // Empty and missing files have no lines.
+        let empty = tmp.path().join("empty.jsonl");
+        fs::write(&empty, "").expect("write empty");
+        assert!(read_metrics_tail(&empty, window).lines.is_empty());
+        assert!(
+            read_metrics_tail(&tmp.path().join("missing.jsonl"), window)
+                .lines
+                .is_empty()
+        );
+
+        // A read that starts in the middle of a row: with a 10 s window the
+        // first read is enough, and it begins inside a row.
+        let long = tmp.path().join("long.jsonl");
+        let rows: Vec<String> = (1..=400_u64)
+            .map(|tick| sampler_gpu_row(tick * 5, "node01", 0, 90))
+            .collect();
+        let row_bytes = rows[0].len() as u64 + 1;
+        assert!(rows.iter().all(|row| row.len() as u64 + 1 == row_bytes));
+        assert_ne!(STATUS_METRICS_TAIL_INITIAL_BYTES % row_bytes, 0);
+        fs::write(&long, rows.join("\n") + "\n").expect("write long");
+        let tail = read_metrics_tail(&long, 10);
+        assert!(!tail.reaches_file_start);
+        // The cut row is dropped, and with it the oldest complete tick,
+        // which a read may have cut too.
+        let complete_rows = (STATUS_METRICS_TAIL_INITIAL_BYTES / row_bytes) as usize;
+        assert_eq!(tail.lines.len(), complete_rows - 1);
+        assert_eq!(tail.lines[..], rows[rows.len() - (complete_rows - 1)..]);
+
+        // A last row the sampler is still writing is no sample.
+        let mut torn = rows[..3].to_vec();
+        torn.push(r#"{"sampled_at":"2026-12-01T10:00:20Z","node":"node01","utiliz"#.to_string());
+        let brief = telemetry_brief_from_lines(&torn, &[], &[], 1, Some(5)).expect("brief");
+        assert_eq!(brief.history_end_unix, Some(t0() + 15));
+    }
+
+    /// Two nodes, 5 s sampler, 200 ticks. node02 has a MIG-enabled board with
+    /// two slices next to a plain GPU; node01 has two plain GPUs. Every GPU
+    /// follows the same 30 s sawtooth (four busy ticks, two starved ones).
+    fn rich_running_job_tails() -> (Vec<String>, Vec<String>, Vec<String>) {
+        let (mut gpu, mut cpu, mut coverage) = (Vec::new(), Vec::new(), Vec::new());
+        for tick in 1..=200_u64 {
+            let offset = tick * 5;
+            let util = if tick % 6 < 4 { 95 } else { 30 };
+            gpu.push(sampler_gpu_row(offset, "node01", 0, util));
+            gpu.push(sampler_gpu_row(offset, "node01", 1, util));
+            gpu.push(sampler_gpu_row(offset, "node02", 0, util));
+            gpu.push(sampler_gpu_row(offset, "node02", 1, util));
+            for slice in 0..2 {
+                gpu.push(
+                    serde_json::json!({
+                        "sampled_at": stamp(offset),
+                        "node": "node02",
+                        "collector": "nvidia-smi",
+                        "vendor": "nvidia",
+                        "device_kind": "mig",
+                        "parent_uuid": "GPU-node02-1",
+                        "mig_profile": "3g.40gb",
+                        "index": format!("1:{slice}"),
+                        "uuid": format!("MIG-node02-1-{slice}"),
+                        "name": "NVIDIA A100-SXM4-80GB (MIG 3g.40gb)",
+                        "utilization_gpu": null,
+                        "memory_used_mib": null,
+                        "memory_total_mib": null,
+                        "power_draw_w": null,
+                        "power_limit_w": null,
+                    })
+                    .to_string(),
+                );
+            }
+            for node in ["node01", "node02"] {
+                cpu.push(sampler_cpu_row(offset, node, 40.0));
+            }
+            coverage.push(sampler_coverage_row(offset, "gpu", 2, 2));
+            coverage.push(sampler_coverage_row(offset, "cpu", 2, 2));
+        }
+        (gpu, cpu, coverage)
+    }
+
+    #[test]
+    fn telemetry_brief_of_a_rich_running_job_carries_every_new_field() {
+        let (gpu, cpu, coverage) = rich_running_job_tails();
+        let inputs = TelemetryBriefInputs {
+            expected_nodes: 2,
+            interval_seconds: Some(5),
+            patterns: Some(PatternBriefInputs {
+                coverage_already_reported: false,
+                declared_idle_gpu: &|_| Vec::new(),
+            }),
+        };
+        let brief = telemetry_brief_from_tails(
+            &whole_file(&gpu),
+            &whole_file(&cpu),
+            &whole_file(&coverage),
+            &inputs,
+        )
+        .expect("brief");
+
+        // Four physical GPUs: the MIG board counts once, not once per slice.
+        assert_eq!(brief.gpu_count, Some(4));
+        assert_eq!(brief.history_interval_seconds, Some(30));
+        assert_eq!(brief.history_end_unix, Some(t0() + 1_000));
+        // Each 30 s slot holds one period: (4 × 95 + 2 × 30) / 6.
+        assert_eq!(brief.gpu_util_history, vec![Some(73); 30]);
+        assert_eq!(brief.cpu_util_history, vec![Some(40); 30]);
+        assert_eq!(brief.telemetry_uptime_pct, Some(100.0));
+        assert_eq!(brief.pattern_window_seconds, Some(900));
+        assert_eq!(finding_ids(&brief), ["periodic_dips"]);
+        let dips = &brief.pattern_findings[0];
+        assert_eq!(dips.severity, "warn");
+        assert_eq!(dips.title, "Periodic GPU utilization dips");
+        assert_eq!(dips.short_summary, "dips to 30% about every 30s");
+        assert!(
+            dips.summary
+                .starts_with("GPU utilization swings between 30% and 95%")
+        );
+
+        let json = serde_json::to_value(&brief).expect("json");
+        let object = json.as_object().expect("object");
+        for key in [
+            "gpu_count",
+            "history_interval_seconds",
+            "history_end_unix",
+            "cpu_util_history",
+            "pattern_findings",
+            "pattern_window_seconds",
+        ] {
+            assert!(object.contains_key(key), "missing {key}");
+        }
+        let mut finding_keys: Vec<&str> = json["pattern_findings"][0]
+            .as_object()
+            .expect("finding")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        finding_keys.sort_unstable();
+        assert_eq!(
+            finding_keys,
+            ["id", "severity", "short_summary", "summary", "title"]
+        );
+        for finding in &brief.pattern_findings {
+            assert!(finding.short_summary.chars().count() <= 40);
+            assert!(
+                !finding.id.is_empty()
+                    && finding
+                        .id
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            );
+        }
+        assert!(brief.pattern_findings.len() <= STATUS_PATTERN_FINDINGS_MAX);
+
+        // The same job once it is no longer running: no findings, no window.
+        let finished =
+            telemetry_brief_from_lines(&gpu, &cpu, &coverage, 2, Some(5)).expect("brief");
+        assert!(finished.pattern_findings.is_empty());
+        assert_eq!(finished.pattern_window_seconds, None);
+        assert_eq!(finished.gpu_util_history, brief.gpu_util_history);
+        let json = serde_json::to_value(&finished).expect("json");
+        assert!(json.get("pattern_findings").is_none());
+        assert!(json.get("pattern_window_seconds").is_none());
+    }
+
+    #[test]
+    fn telemetry_brief_of_a_cpu_only_job_has_a_cpu_history_and_no_gpu_fields() {
+        let cpu: Vec<String> = (1..=36_u64)
+            .map(|tick| sampler_cpu_row(tick * 5, "node01", 55.0))
+            .collect();
+        let brief = running_brief(&whole_file(&[]), &cpu, false);
+        assert_eq!(brief.cpu_util_history, vec![Some(55); 6]);
+        assert_eq!(brief.history_interval_seconds, Some(30));
+        assert_eq!(brief.history_end_unix, Some(t0() + 180));
+        assert_eq!(brief.pattern_window_seconds, Some(180));
+        assert!(brief.pattern_findings.is_empty());
+
+        // What is unknown is absent: not null, not zero, not an empty list.
+        let json = serde_json::to_value(&brief).expect("json");
+        let mut keys: Vec<&str> = json
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "cpu_util_history",
+                "cpu_util_pct",
+                "expected_nodes",
+                "history_end_unix",
+                "history_interval_seconds",
+                "observed_nodes",
+                "pattern_window_seconds",
+            ]
+        );
+    }
+
+    #[test]
+    fn start_dependent_findings_need_a_tail_that_reaches_the_first_sample() {
+        // A young job: one idle minute, then four busy ones, with GPU memory
+        // growing by 50 MiB per tick throughout.
+        let young: Vec<String> = (1..=60_u64)
+            .map(|tick| {
+                let util = if tick <= 12 { 1 } else { 90 };
+                sampler_gpu_row_with_memory(tick * 5, "node01", 0, util, 20_000 + 50 * tick)
+            })
+            .collect();
+        let brief = running_brief(&whole_file(&young), &[], false);
+        assert_eq!(finding_ids(&brief), ["startup_idle", "vram_growth"]);
+        assert_eq!(
+            brief.pattern_findings[0].short_summary,
+            "GPUs idle for the first 1m"
+        );
+        assert_eq!(
+            brief.pattern_findings[1].short_summary,
+            "GPU memory +600 MiB/min"
+        );
+        assert_eq!(brief.pattern_window_seconds, Some(300));
+
+        // The same rows as the tail of a longer file: what looks like the
+        // start of the run is only the start of the read.
+        let mid_file = MetricsTail {
+            lines: young.clone(),
+            reaches_file_start: false,
+        };
+        assert!(
+            running_brief(&mid_file, &[], false)
+                .pattern_findings
+                .is_empty()
+        );
+
+        // A file read from its first line whose oldest rows lie before the
+        // 15 minute window: the window does not start with the run either.
+        let old: Vec<String> = (1..=200_u64)
+            .map(|tick| {
+                let util = if (21..=80).contains(&tick) { 1 } else { 90 };
+                sampler_gpu_row_with_memory(tick * 5, "node01", 0, util, 20_000 + 50 * tick)
+            })
+            .collect();
+        assert!(
+            running_brief(&whole_file(&old), &[], false)
+                .pattern_findings
+                .is_empty()
+        );
+        // Exactly the rows of that window, as a whole file, do show both.
+        assert_eq!(
+            finding_ids(&running_brief(&whole_file(&old[20..]), &[], false)),
+            ["startup_idle", "vram_growth"]
+        );
+    }
+
+    #[test]
+    fn telemetry_gaps_finding_is_left_to_the_attention_summary_when_it_reports_coverage() {
+        // One minute without samples in an otherwise steady run.
+        let gpu: Vec<String> = (1..=180_u64)
+            .map(|tick| tick * 5)
+            .filter(|offset| !(300..=355).contains(offset))
+            .map(|offset| sampler_gpu_row(offset, "node01", 0, 90))
+            .collect();
+        let brief = running_brief(&whole_file(&gpu), &[], false);
+        assert_eq!(finding_ids(&brief), ["telemetry_gaps"]);
+        assert_eq!(
+            brief.pattern_findings[0].short_summary,
+            "1 gap, 1m unobserved"
+        );
+        assert_eq!(brief.pattern_findings[0].severity, "info");
+
+        // The attention summary already states the coverage problem with the
+        // uptime: the card must not say it twice in different numbers.
+        let reported = running_brief(&whole_file(&gpu), &[], true);
+        assert!(reported.pattern_findings.is_empty());
+        assert_eq!(
+            reported.pattern_window_seconds,
+            brief.pattern_window_seconds
+        );
+    }
+
+    #[test]
+    fn declared_idle_gpu_phases_do_not_count_as_startup_idle() {
+        let gpu: Vec<String> = (1..=60_u64)
+            .map(|tick| sampler_gpu_row(tick * 5, "node01", 0, if tick <= 12 { 1 } else { 90 }))
+            .collect();
+        let brief_with = |declared_idle_gpu: &dyn Fn(
+            u64,
+        ) -> Vec<
+            crate::insight::run_telemetry::PhaseInterval,
+        >| {
+            telemetry_brief_from_tails(
+                &whole_file(&gpu),
+                &whole_file(&[]),
+                &whole_file(&[]),
+                &TelemetryBriefInputs {
+                    expected_nodes: 1,
+                    interval_seconds: Some(5),
+                    patterns: Some(PatternBriefInputs {
+                        coverage_already_reported: false,
+                        declared_idle_gpu,
+                    }),
+                },
+            )
+            .expect("brief")
+        };
+        assert_eq!(finding_ids(&brief_with(&|_| Vec::new())), ["startup_idle"]);
+
+        // A `stage_weights` phase that expects an idle GPU covers the first
+        // minute; it started before the first sample.
+        let staged = brief_with(&|newest_tick_unix| {
+            assert_eq!(newest_tick_unix, t0() + 300);
+            vec![crate::insight::run_telemetry::PhaseInterval {
+                name: "stage_weights".to_string(),
+                track: "main".to_string(),
+                start_unix: t0() - 20,
+                end_unix: t0() + 60,
+                expect_idle_gpu: true,
+                expect_idle_cpu: false,
+            }]
+        });
+        assert!(staged.pattern_findings.is_empty());
+
+        // A phase that ended before the first sample excuses nothing.
+        let earlier = brief_with(&|_| {
+            vec![crate::insight::run_telemetry::PhaseInterval {
+                name: "stage_weights".to_string(),
+                track: "main".to_string(),
+                start_unix: t0() - 120,
+                end_unix: t0() - 60,
+                expect_idle_gpu: true,
+                expect_idle_cpu: false,
+            }]
+        });
+        assert_eq!(finding_ids(&earlier), ["startup_idle"]);
+    }
+
+    #[test]
+    fn likely_failure_cause_prefers_specific_evidence() {
+        assert_eq!(
+            likely_failure_cause(
+                "FAILED",
+                Some(1),
+                None,
+                Some("torch.OutOfMemoryError: CUDA out of memory"),
+                Some("train")
+            )
+            .as_deref(),
+            Some("GPU out of memory")
+        );
+        assert_eq!(
+            likely_failure_cause("OUT_OF_MEMORY", Some(137), None, None, None).as_deref(),
+            Some("host out of memory (Slurm OUT_OF_MEMORY)")
+        );
+        assert_eq!(
+            likely_failure_cause("TIMEOUT", None, None, None, None).as_deref(),
+            Some("walltime limit reached")
+        );
+        assert_eq!(
+            likely_failure_cause("FAILED", Some(137), None, None, None).as_deref(),
+            Some("killed by SIGKILL (often out of memory)")
+        );
+        assert_eq!(
+            likely_failure_cause("FAILED", None, Some("SIGSEGV"), None, None).as_deref(),
+            Some("segmentation fault (SIGSEGV)")
+        );
+        assert_eq!(
+            likely_failure_cause(
+                "FAILED",
+                Some(1),
+                None,
+                Some("Traceback (most recent call last):"),
+                Some("api")
+            )
+            .as_deref(),
+            Some("Python exception in api")
+        );
+        assert_eq!(
+            likely_failure_cause("FAILED", Some(2), None, None, Some("api")).as_deref(),
+            Some("api exited with code 2")
+        );
+        assert_eq!(
+            likely_failure_cause("FAILED", Some(0), None, None, None),
+            None
+        );
+    }
+
+    /// A `ps` row with the given status; `launched` adds the supervisor's
+    /// start time, which only a launched service has.
+    fn service_row(name: &str, status: &str, launched: bool) -> hpc_compose::job::PsServiceRow {
+        serde_json::from_value(serde_json::json!({
+            "service_name": name,
+            "path": format!("/tmp/{name}.log"),
+            "present": true,
+            "updated_at": null,
+            "updated_age_seconds": null,
+            "status": status,
+            "healthy": status == "ready",
+            "restart_count": 2,
+            "last_exit_code": null,
+            "nodelist": "node01",
+            "started_at": launched.then_some(1_000),
+        }))
+        .expect("service row")
+    }
+
+    /// `client` completes the job and waits for `api` to be healthy.
+    fn client_after_healthy_api_graph() -> crate::insight::service_graph::ServiceGraph {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let mut record: SubmissionRecord = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "job_id": "5",
+            "submitted_at": 1,
+            "compose_file": tmp.path().join("compose.yaml"),
+            "submit_dir": tmp.path(),
+            "script_path": tmp.path().join("job.sbatch"),
+            "cache_dir": tmp.path().join("cache"),
+            "batch_log": tmp.path().join("batch.out"),
+            "service_logs": {}
+        }))
+        .expect("record");
+        record.config_snapshot_yaml = Some(
+            "x-slurm: { complete_on: [client] }\nservices:\n  client:\n    depends_on: { api: { condition: service_healthy } }\n  api:\n    readiness: { type: http, url: \"http://localhost:8000/health\" }\n".to_string(),
+        );
+        crate::insight::service_graph::build_service_graph(
+            &record,
+            &["client".to_string(), "api".to_string()],
+        )
+    }
+
+    #[test]
+    fn service_briefs_follow_dependency_order_with_graph_metadata() {
+        let graph = client_after_healthy_api_graph();
+        let briefs = service_briefs(
+            &[
+                service_row("client", "running", true),
+                service_row("api", "ready", true),
+            ],
+            &graph,
+            &Default::default(),
+            true,
+        );
+        assert_eq!(briefs[0].name, "api");
+        assert_eq!(briefs[0].readiness_label.as_deref(), Some("http:8000"));
+        assert_eq!(briefs[0].healthy, Some(true));
+        assert_eq!(briefs[1].name, "client");
+        assert_eq!(briefs[1].depends_on, vec!["api".to_string()]);
+        assert!(briefs[1].completes_job);
+        assert_eq!(briefs[1].restarts, 2);
+        assert_eq!(briefs[1].node.as_deref(), Some("node01"));
+        // Nothing is waiting and nothing was measured: the keys are absent.
+        for brief in &briefs {
+            let json = serde_json::to_value(brief).expect("json");
+            for key in ["waiting_on", "gpu_util_pct", "gpu_count"] {
+                assert!(json.get(key).is_none(), "{}: {key}", brief.name);
+            }
+        }
+    }
+
+    #[test]
+    fn service_brief_names_the_dependency_an_unlaunched_service_waits_for() {
+        let graph = client_after_healthy_api_graph();
+        let waiting_on = |rows: &[hpc_compose::job::PsServiceRow], job_running: bool| {
+            let briefs = service_briefs(rows, &graph, &Default::default(), job_running);
+            assert_eq!(briefs[1].name, "client");
+            assert!(briefs[0].waiting_on.is_empty(), "api waits for nothing");
+            briefs[1].waiting_on.clone()
+        };
+
+        // `api` was launched but its readiness probe has not passed yet.
+        let blocked = [
+            service_row("client", "unknown", false),
+            service_row("api", "starting", true),
+        ];
+        assert_eq!(waiting_on(&blocked, true), ["api"]);
+        let briefs = service_briefs(&blocked, &graph, &Default::default(), true);
+        assert_eq!(
+            serde_json::to_value(&briefs[1]).expect("json")["waiting_on"],
+            serde_json::json!(["api"])
+        );
+        // The static dependency list is unchanged by it.
+        assert_eq!(briefs[1].depends_on, ["api"]);
+
+        // The dependency is healthy: the launch is imminent, nothing is unmet.
+        let healthy = [
+            service_row("client", "unknown", false),
+            service_row("api", "ready", true),
+        ];
+        assert!(waiting_on(&healthy, true).is_empty());
+
+        // A launched service is not waiting, whatever its dependency does now.
+        let launched = [
+            service_row("client", "running", true),
+            service_row("api", "starting", true),
+        ];
+        assert!(waiting_on(&launched, true).is_empty());
+
+        // A job that is queued or finished has no service waiting for another.
+        assert!(waiting_on(&blocked, false).is_empty());
+    }
+
+    #[test]
+    fn service_brief_carries_gpu_fields_only_for_measured_attribution() {
+        use hpc_compose::job::ServiceGpuAttribution;
+
+        let graph = client_after_healthy_api_graph();
+        let rows = [
+            service_row("client", "running", true),
+            service_row("api", "ready", true),
+        ];
+        let attribution = std::collections::BTreeMap::from([(
+            "api".to_string(),
+            ServiceGpuAttribution {
+                gpu_count: 2,
+                gpu_util_pct: Some(87.5),
+            },
+        )]);
+        let briefs = service_briefs(&rows, &graph, &attribution, true);
+        assert_eq!(briefs[0].name, "api");
+        assert_eq!(briefs[0].gpu_count, Some(2));
+        assert_eq!(briefs[0].gpu_util_pct, Some(87.5));
+        // `client` has no measured attribution: absent, not zero.
+        assert_eq!(briefs[1].gpu_count, None);
+        assert_eq!(briefs[1].gpu_util_pct, None);
+        let client = serde_json::to_value(&briefs[1]).expect("json");
+        assert!(client.get("gpu_count").is_none());
+        assert!(client.get("gpu_util_pct").is_none());
+
+        // Devices attributed without a utilization reading (MIG slices), a
+        // reading out of range, and a count of zero.
+        let odd = std::collections::BTreeMap::from([
+            (
+                "api".to_string(),
+                ServiceGpuAttribution {
+                    gpu_count: 1,
+                    gpu_util_pct: None,
+                },
+            ),
+            (
+                "client".to_string(),
+                ServiceGpuAttribution {
+                    gpu_count: 0,
+                    gpu_util_pct: Some(104.0),
+                },
+            ),
+        ]);
+        let briefs = service_briefs(&rows, &graph, &odd, true);
+        assert_eq!(
+            (briefs[0].gpu_count, briefs[0].gpu_util_pct),
+            (Some(1), None)
+        );
+        assert_eq!(
+            (briefs[1].gpu_count, briefs[1].gpu_util_pct),
+            (None, Some(100.0))
+        );
+    }
+
+    /// The service brief as it was before `gpu_util_pct`, `gpu_count` and
+    /// `waiting_on` existed, as an earlier CLI release reads it.
+    #[derive(Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+    struct ServiceBriefBeforeInsightFields {
+        name: String,
+        status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        healthy: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        readiness_label: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        depends_on: Vec<String>,
+        #[serde(default)]
+        restarts: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        #[serde(default)]
+        completes_job: bool,
+    }
+
+    /// The telemetry brief as it was before the history metadata, the CPU
+    /// history, the GPU count and the pattern findings existed.
+    #[derive(Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+    struct TelemetryBriefBeforeInsightFields {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gpu_util_pct: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vram_used_mib: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vram_total_mib: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        power_w: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        power_limit_w: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cpu_util_pct: Option<f64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        gpu_util_history: Vec<Option<u8>>,
+        #[serde(default)]
+        observed_nodes: usize,
+        #[serde(default)]
+        expected_nodes: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        telemetry_uptime_pct: Option<f64>,
+    }
+
+    /// `jobs list --with-status --format json` of one running two-node GPU
+    /// job, recorded from the release before the insight fields existed.
+    const PAYLOAD_WITHOUT_INSIGHT_FIELDS: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/jobs_list_with_status/without_insight_fields.json"
+    ));
+    /// Recordings with the insight fields: the same job as
+    /// [`PAYLOAD_WITHOUT_INSIGHT_FIELDS`] a few minutes later, and the jobs of
+    /// the `cli_runtime` end-to-end test (measured per-service GPU use, a
+    /// waiting service, a CPU-only job, a sampling gap).
+    const PAYLOADS_WITH_INSIGHT_FIELDS: [&str; 2] = [
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/jobs_list_with_status/with_insight_fields.json"
+        )),
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/jobs_list_with_status/with_service_insight_fields.json"
+        )),
+    ];
+    const SERVICE_INSIGHT_KEYS: [&str; 3] = ["gpu_util_pct", "gpu_count", "waiting_on"];
+    const TELEMETRY_INSIGHT_KEYS: [&str; 6] = [
+        "gpu_count",
+        "history_interval_seconds",
+        "history_end_unix",
+        "cpu_util_history",
+        "pattern_findings",
+        "pattern_window_seconds",
+    ];
+
+    fn recorded_jobs(payload: &str) -> Vec<serde_json::Value> {
+        serde_json::from_str::<serde_json::Value>(payload).expect("payload")["jobs"]
+            .as_array()
+            .expect("jobs")
+            .clone()
+    }
+
+    #[test]
+    fn a_payload_recorded_before_the_insight_fields_reads_and_writes_as_before() {
+        let recorded = recorded_jobs(PAYLOAD_WITHOUT_INSIGHT_FIELDS);
+        let envelope: RemoteJobsListEnvelope =
+            serde_json::from_str(PAYLOAD_WITHOUT_INSIGHT_FIELDS).expect("envelope");
+        assert_eq!(envelope.jobs.len(), recorded.len());
+        assert!(!recorded.is_empty());
+        let mut briefs = 0;
+        for (entry, recorded) in envelope.jobs.iter().zip(&recorded) {
+            // Nothing the earlier release wrote is lost or reinterpreted, and
+            // no key it did not write appears.
+            assert_eq!(&serde_json::to_value(entry).expect("json"), recorded);
+            if let Some(telemetry) = &entry.telemetry {
+                briefs += 1;
+                assert_eq!(telemetry.gpu_count, None);
+                assert_eq!(telemetry.history_interval_seconds, None);
+                assert_eq!(telemetry.history_end_unix, None);
+                assert!(telemetry.cpu_util_history.is_empty());
+                assert!(telemetry.pattern_findings.is_empty());
+                assert_eq!(telemetry.pattern_window_seconds, None);
+                assert!(!telemetry.gpu_util_history.is_empty());
+            }
+            for service in &entry.services {
+                briefs += 1;
+                assert_eq!(service.gpu_util_pct, None);
+                assert_eq!(service.gpu_count, None);
+                assert!(service.waiting_on.is_empty());
+            }
+        }
+        assert!(
+            briefs >= 4,
+            "the recording holds a telemetry and service briefs"
+        );
+    }
+
+    #[test]
+    fn a_payload_with_the_insight_fields_reads_unchanged_through_the_earlier_field_set() {
+        let (mut telemetry_keys, mut service_keys) = (
+            std::collections::BTreeSet::new(),
+            std::collections::BTreeSet::new(),
+        );
+        let mut recorded = Vec::new();
+        let mut entries = Vec::new();
+        for payload in PAYLOADS_WITH_INSIGHT_FIELDS {
+            recorded.extend(recorded_jobs(payload));
+            let envelope: RemoteJobsListEnvelope = serde_json::from_str(payload).expect("envelope");
+            entries.extend(envelope.jobs);
+        }
+        assert_eq!(entries.len(), recorded.len());
+        for (entry, recorded) in entries.iter().zip(&recorded) {
+            // The current reader round-trips it.
+            assert_eq!(&serde_json::to_value(entry).expect("json"), recorded);
+
+            // A reader that knows only the earlier fields gets every one of
+            // them with the value it had, and loses nothing but the new keys.
+            if let Some(telemetry) = recorded.get("telemetry") {
+                let earlier: TelemetryBriefBeforeInsightFields =
+                    serde_json::from_value(telemetry.clone()).expect("earlier telemetry brief");
+                let mut expected = telemetry.clone();
+                let object = expected.as_object_mut().expect("telemetry object");
+                for key in TELEMETRY_INSIGHT_KEYS {
+                    if object.remove(key).is_some() {
+                        telemetry_keys.insert(key);
+                    }
+                }
+                assert_eq!(serde_json::to_value(&earlier).expect("json"), expected);
+            }
+            for service in recorded
+                .get("services")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let earlier: ServiceBriefBeforeInsightFields =
+                    serde_json::from_value(service.clone()).expect("earlier service brief");
+                let mut expected = service.clone();
+                let object = expected.as_object_mut().expect("service object");
+                for key in SERVICE_INSIGHT_KEYS {
+                    if object.remove(key).is_some() {
+                        service_keys.insert(key);
+                    }
+                }
+                assert_eq!(serde_json::to_value(&earlier).expect("json"), expected);
+            }
+        }
+        // The recording exercises every new key.
+        assert_eq!(telemetry_keys.into_iter().collect::<Vec<_>>(), {
+            let mut keys = TELEMETRY_INSIGHT_KEYS.to_vec();
+            keys.sort_unstable();
+            keys
+        });
+        assert_eq!(service_keys.into_iter().collect::<Vec<_>>(), {
+            let mut keys = SERVICE_INSIGHT_KEYS.to_vec();
+            keys.sort_unstable();
+            keys
+        });
+    }
+
+    #[test]
+    fn the_earlier_field_sets_match_the_briefs_minus_the_insight_fields() {
+        // Guards the two frozen structs above: serialising a fully filled
+        // current brief and dropping the new keys leaves exactly their fields.
+        let service = hpc_compose::job::InventoryServiceBrief {
+            name: "api".into(),
+            status: "ready".into(),
+            healthy: Some(true),
+            node: Some("node01".into()),
+            readiness_label: Some("http:8000".into()),
+            depends_on: vec!["db".into()],
+            restarts: 1,
+            exit_code: Some(0),
+            completes_job: true,
+            gpu_util_pct: Some(50.0),
+            gpu_count: Some(1),
+            waiting_on: vec!["db".into()],
+        };
+        let mut json = serde_json::to_value(&service).expect("json");
+        for key in SERVICE_INSIGHT_KEYS {
+            assert!(json.as_object_mut().expect("object").remove(key).is_some());
+        }
+        let earlier: ServiceBriefBeforeInsightFields =
+            serde_json::from_value(json.clone()).expect("earlier");
+        assert_eq!(serde_json::to_value(&earlier).expect("json"), json);
+
+        let telemetry = hpc_compose::job::InventoryTelemetryBrief {
+            gpu_util_pct: Some(90.0),
+            vram_used_mib: Some(1),
+            vram_total_mib: Some(2),
+            power_w: Some(3.0),
+            power_limit_w: Some(4.0),
+            cpu_util_pct: Some(5.0),
+            gpu_util_history: vec![Some(90), None],
+            observed_nodes: 1,
+            expected_nodes: 2,
+            telemetry_uptime_pct: Some(99.0),
+            gpu_count: Some(8),
+            history_interval_seconds: Some(30),
+            history_end_unix: Some(1_800_000_000),
+            cpu_util_history: vec![None, Some(5)],
+            pattern_findings: vec![hpc_compose::job::InventoryPatternFindingBrief {
+                id: "periodic_dips".into(),
+                severity: "warn".into(),
+                title: "Periodic GPU utilization dips".into(),
+                short_summary: "dips to 45% about every 1m".into(),
+                summary: "GPU utilization swings.".into(),
+            }],
+            pattern_window_seconds: Some(900),
+        };
+        let mut json = serde_json::to_value(&telemetry).expect("json");
+        for key in TELEMETRY_INSIGHT_KEYS {
+            assert!(json.as_object_mut().expect("object").remove(key).is_some());
+        }
+        let earlier: TelemetryBriefBeforeInsightFields =
+            serde_json::from_value(json.clone()).expect("earlier");
+        assert_eq!(serde_json::to_value(&earlier).expect("json"), json);
+    }
+
+    #[test]
+    fn tail_reader_drops_the_cut_first_line_and_event_links_are_compact() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let path = tmp.path().join("log");
+        fs::write(&path, "first line\nsecond\nthird\n").expect("write");
+        assert_eq!(
+            read_tail_lines(&path, 1024),
+            vec!["first line", "second", "third"]
+        );
+        assert_eq!(read_tail_lines(&path, 10), vec!["third"]);
+        assert!(read_tail_lines(&tmp.path().join("missing"), 1024).is_empty());
+
+        fs::write(
+            &path,
+            "ok\n\u{1b}[31mERROR\u{1b}[0m disk full\nwarning: retry\n",
+        )
+        .expect("write");
+        assert_eq!(last_error_line(&path).as_deref(), Some("ERROR disk full"));
+
+        let event: hpc_compose::job::JobEvent = serde_json::from_value(serde_json::json!({
+            "seq": 4,
+            "ts_unix": 1_372,
+            "kind": "service.exited",
+            "service": "api",
+            "exit_code": 137,
+            "node": "node02",
+        }))
+        .expect("event");
+        assert_eq!(
+            format_event_link(&event, Some(1_000)),
+            "+6m 12s service.exited api exit=137 on node02"
+        );
+        assert_eq!(
+            format_event_link(&event, Some(1_372)),
+            "+0s service.exited api exit=137 on node02"
+        );
+        let later = hpc_compose::job::JobEvent {
+            ts_unix: 1_000 + 5_916,
+            ..event.clone()
+        };
+        assert_eq!(
+            format_event_link(&later, Some(1_000)),
+            "+1h 38m service.exited api exit=137 on node02"
+        );
+        assert_eq!(
+            format_event_link(&event, None),
+            "service.exited api exit=137 on node02"
+        );
+    }
+
+    /// A status snapshot with one service, for [`wall_elapsed_seconds`].
+    fn wall_time_snapshot(
+        state: &str,
+        terminal: bool,
+        job_started_at_unix: Option<u64>,
+        service_started_at: Option<u64>,
+        service_finished_at: Option<u64>,
+    ) -> hpc_compose::job::StatusSnapshot {
+        let record: SubmissionRecord = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "job_id": "5",
+            "submitted_at": 400,
+            "compose_file": "/tmp/compose.yaml",
+            "submit_dir": "/tmp",
+            "script_path": "/tmp/job.sbatch",
+            "cache_dir": "/tmp/cache",
+            "batch_log": "/tmp/batch.out",
+            "service_logs": {}
+        }))
+        .expect("record");
+        let service: hpc_compose::job::PsServiceRow = serde_json::from_value(serde_json::json!({
+            "service_name": "api",
+            "path": "/tmp/api.log",
+            "present": true,
+            "updated_at": null,
+            "updated_age_seconds": null,
+            "started_at": service_started_at,
+            "finished_at": service_finished_at,
+        }))
+        .expect("service row");
+        hpc_compose::job::StatusSnapshot {
+            scheduler: hpc_compose::job::SchedulerStatus {
+                state: state.into(),
+                source: hpc_compose::job::SchedulerSource::Squeue,
+                terminal,
+                failed: false,
+                detail: None,
+            },
+            queue_diagnostics: None,
+            array: None,
+            verification: None,
+            log_dir: PathBuf::from("/tmp/logs"),
+            batch_log: hpc_compose::job::BatchLogStatus {
+                path: record.batch_log.clone(),
+                present: false,
+                updated_at: None,
+                updated_age_seconds: None,
+            },
+            record,
+            services: vec![service],
+            telemetry_coverage: Vec::new(),
+            watchdog: None,
+            attempt: None,
+            is_resume: None,
+            resume_dir: None,
+            attention: Default::default(),
+            freshness: Default::default(),
+            phase_strip: None,
+            job_started_at_unix,
+        }
+    }
+
+    #[test]
+    fn wall_elapsed_counts_from_the_resolved_job_start_and_never_while_queued() {
+        use hpc_compose::job::ServiceRuntimeStateFile;
+
+        // Running: the snapshot's resolved start wins over the supervisor's
+        // own start and over service starts; submission time is never used.
+        let running = wall_time_snapshot("RUNNING", false, Some(1_000), Some(1_040), None);
+        let supervisor = ServiceRuntimeStateFile {
+            job_started_at: Some(1_030),
+            ..Default::default()
+        };
+        assert_eq!(wall_elapsed_seconds(&running, None, 1_600), Some(600));
+        assert_eq!(
+            wall_elapsed_seconds(&running, Some(&supervisor), 1_600),
+            Some(600)
+        );
+
+        // No resolved start: the earliest service start.
+        let from_service = wall_time_snapshot("RUNNING", false, None, Some(1_040), None);
+        assert_eq!(wall_elapsed_seconds(&from_service, None, 1_600), Some(560));
+
+        // Queued again after a requeue: starts left over from the earlier
+        // attempt are not counted.
+        for state in ["PENDING", "CONFIGURING"] {
+            let queued = wall_time_snapshot(state, false, None, Some(1_040), None);
+            assert_eq!(
+                wall_elapsed_seconds(&queued, Some(&supervisor), 1_600),
+                None
+            );
+        }
+
+        // Finished: ends at the supervisor's finish, else the latest service
+        // finish, never at `now`.
+        let finished = wall_time_snapshot("COMPLETED", true, Some(1_000), Some(1_040), Some(1_300));
+        let finished_supervisor = ServiceRuntimeStateFile {
+            job_finished_at: Some(1_320),
+            ..Default::default()
+        };
+        assert_eq!(
+            wall_elapsed_seconds(&finished, Some(&finished_supervisor), 9_999),
+            Some(320)
+        );
+        assert_eq!(wall_elapsed_seconds(&finished, None, 9_999), Some(300));
+
+        // Nothing recorded at all.
+        let unknown = wall_time_snapshot("RUNNING", false, None, None, None);
+        assert_eq!(wall_elapsed_seconds(&unknown, None, 1_600), None);
+    }
+
+    #[test]
+    fn last_error_line_scrubs_credentials_tokens_dsns_and_sensitive_env_values() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let path = tmp.path().join("trainer.log");
+        fs::write(
+            &path,
+            "INFO started\n\
+             ERROR auth failed with Authorization: Bearer super_secret_token_98765 \
+             dsn=postgres://admin:s3cr3tpass@db.example.org:5432/app \
+             API_KEY=my_live_api_key_value_12345\n",
+        )
+        .expect("write log");
+        let line = last_error_line(&path).expect("error line");
+        assert!(line.starts_with("ERROR auth failed"), "{line}");
+        assert!(!line.contains("super_secret_token_98765"), "{line}");
+        assert!(!line.contains("s3cr3tpass"), "{line}");
+        assert!(!line.contains("my_live_api_key_value_12345"), "{line}");
+        assert!(line.contains("<redacted>"), "{line}");
+    }
+
+    #[test]
+    fn read_tail_lines_skips_directories_and_fifos_without_blocking() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        assert!(read_tail_lines(tmp.path(), 1024).is_empty());
+
+        #[cfg(unix)]
+        {
+            use std::ffi::CString;
+            let fifo = tmp.path().join("hang.fifo");
+            let c_path = CString::new(fifo.to_str().expect("utf8 fifo path")).expect("cstr");
+            let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+            assert_eq!(rc, 0, "mkfifo should succeed");
+            // Opening a FIFO with no writer would block indefinitely unless
+            // `read_tail_lines` verifies `meta.is_file()` first.
+            assert!(read_tail_lines(&fifo, 1024).is_empty());
+            assert!(last_error_line(&fifo).is_none());
+        }
+    }
+
+    #[test]
+    fn coverage_uptime_penalizes_sampler_stalls_using_credited_seconds() {
+        let gpu = vec![
+            sampler_gpu_row(5, "node01", 0, 80),
+            sampler_gpu_row(10, "node01", 0, 80),
+            sampler_gpu_row(610, "node01", 0, 80),
+            sampler_gpu_row(615, "node01", 0, 80),
+        ];
+        // Four "complete" coverage ticks spanning a 10-minute (600 s) stall
+        // with a 5 s sampler interval: only 5 s may be credited to the tick
+        // before the stall, never the entire 600 s unobserved stretch.
+        let coverage = vec![
+            serde_json::json!({"ts": 1005, "collector": "gpu", "expected_nodes": 1, "observed_nodes": 1, "degraded": false}).to_string(),
+            serde_json::json!({"ts": 1010, "collector": "gpu", "expected_nodes": 1, "observed_nodes": 1, "degraded": false}).to_string(),
+            serde_json::json!({"ts": 1610, "collector": "gpu", "expected_nodes": 1, "observed_nodes": 1, "degraded": false}).to_string(),
+            serde_json::json!({"ts": 1615, "collector": "gpu", "expected_nodes": 1, "observed_nodes": 1, "degraded": false}).to_string(),
+        ];
+        let brief = telemetry_brief_from_lines(&gpu, &[], &coverage, 1, Some(5)).expect("brief");
+        let uptime = brief.telemetry_uptime_pct.expect("uptime");
+        // Credited observed = 5 + 5 + 5 + 5 = 20 s out of 5 + 600 + 5 + 5 = 615 s (~3.25%).
+        assert!(
+            uptime < 5.0 && uptime > 2.0,
+            "10-minute stall must not be counted as 100% uptime; got {uptime}%"
+        );
+    }
 }

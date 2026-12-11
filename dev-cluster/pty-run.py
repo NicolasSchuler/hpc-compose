@@ -56,42 +56,91 @@ def main() -> int:
     except OSError:
         pass
 
+    # Make master non-blocking so post-exit draining can never hang if a
+    # grandchild keeps the pty slave open.
+    flags = fcntl.fcntl(master, fcntl.F_GETFL)
+    fcntl.fcntl(master, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+
     captured = bytearray()
     deadline = time.monotonic() + args.timeout
     status = 0
     timed_out = False
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            timed_out = True
-            break
-        readable, _, _ = select.select([master], [], [], min(remaining, 1.0))
-        if master in readable:
-            try:
-                chunk = os.read(master, 65536)
-            except OSError:
-                chunk = b""
-            if not chunk:
+    reaped = False
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
                 break
-            captured.extend(chunk)
-        waited_pid, status = os.waitpid(pid, os.WNOHANG)
-        if waited_pid == pid:
-            # Child exited; drain anything still buffered in the pty.
-            try:
-                while True:
+            readable, _, _ = select.select([master], [], [], min(remaining, 0.25))
+            if master in readable:
+                try:
                     chunk = os.read(master, 65536)
+                except BlockingIOError:
+                    chunk = None
+                except OSError:
+                    chunk = b""
+                if chunk == b"":
+                    break
+                if chunk:
+                    captured.extend(chunk)
+            waited_pid, status = os.waitpid(pid, os.WNOHANG)
+            if waited_pid == pid:
+                reaped = True
+                # Child exited; drain buffered pty output without blocking past
+                # the monotonic deadline (e.g., if a grandchild holds the slave).
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    readable, _, _ = select.select([master], [], [], min(remaining, 0.05))
+                    if master not in readable:
+                        break
+                    try:
+                        chunk = os.read(master, 65536)
+                    except BlockingIOError:
+                        break
+                    except OSError:
+                        break
                     if not chunk:
                         break
                     captured.extend(chunk)
-            except OSError:
-                pass
-            break
+                break
 
-    if timed_out:
+        if not timed_out and not reaped:
+            while True:
+                try:
+                    waited_pid, status = os.waitpid(pid, os.WNOHANG)
+                except ChildProcessError:
+                    reaped = True
+                    break
+                if waited_pid == pid:
+                    reaped = True
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    break
+                time.sleep(min(remaining, 0.05))
+
+        if timed_out and not reaped:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            try:
+                os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
+    finally:
         try:
-            os.kill(pid, signal.SIGKILL)
-            os.waitpid(pid, 0)
-        except (ProcessLookupError, ChildProcessError):
+            os.close(master)
+        except OSError:
             pass
 
     sink = sys.stdout.buffer if args.out == "-" else open(args.out, "wb")

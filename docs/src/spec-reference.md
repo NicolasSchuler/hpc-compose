@@ -621,6 +621,39 @@ x-slurm:
   - CPU compute uses the `cpu` sampler's host utilization rows. CPU memory residency uses `slurm.jsonl` step RSS against memory in `AllocTRES` when Slurm reports both; otherwise CPU warnings are compute-only and say that memory residency is unavailable.
   - The warning is conservative: the scheduler must report `RUNNING`, the grace period must have elapsed, and the configured history window must be covered by sampler timestamps before an idle classification is emitted.
 
+### `x-slurm.phases`
+
+```yaml
+x-slurm:
+  phases:
+    - name: model_load
+      enter: { type: service, service: vllm, on: started }
+      exit: { type: service, service: vllm, on: healthy }
+      expect_seconds: 180
+      warn_after_seconds: 600
+      expect_idle: [gpu]
+    - name: warmup
+      enter: { type: marker }
+      warn_after_seconds: 180
+    - name: eval
+      enter: { type: log, service: client, pattern: "^Running [0-9]+ tasks" }
+      min_seconds: 10
+      expect_seconds: 1200
+      warn_after_seconds: 2400
+      watchdog:
+        gpu: { window_seconds: 300, compute_below_pct: 10 }
+```
+
+- Shape: sequence of phase objects (optional; omitted specs still partition into canonical phases `queue`, `boot_to_ready`, `active_run`, `teardown`, `unobserved_tail` in `stats --by-phase` / `diff --jobs --by-phase`).
+- Observational only: records `phase.entered`, `phase.exited`, `phase.overrun`, `phase.too_short` in `events.jsonl`.
+- `name` (unique) and optional `track` (default `"main"`) match `^[A-Za-z0-9_][A-Za-z0-9_-]*$` (`<= 64` chars). Secondary tracks (e.g. `track: io`) overlay `"main"` without closing it or double-counting `"main"` totals.
+- `enter` (required) and `exit` (optional) triggers:
+  - `service` (`service`, `on: started | healthy | exited`; `healthy` requires `readiness` or `healthcheck`).
+  - `marker` (optional `service`): append `{"phase":"<name>","event":"enter"|"exit"}` (optional `"ts_unix"`) to `$HPC_COMPOSE_PHASE_FILE` (`/hpc-compose/job/phases/<service>.jsonl`). Raw `phases/` files are excluded from `jobs export`; validated transitions stay in `events.jsonl`.
+  - `log` (`service`, `pattern`): incremental byte-offset scan (`\r` → `\n`, early disarm). `pattern` must lie in POSIX ERE ∩ Rust `regex` linear-time subset (no `\d`/`\w`/`\s`/`\b`/`(?...)`/`*?`/`+?`/`\1`–`\9`). Test locally with `hpc-compose doctor phases --log-file <PATH>`.
+- `min_seconds <= expect_seconds <= warn_after_seconds` (positive); `expect_count` requires `repeat: true`.
+- `expect_idle: [gpu | cpu]` suppresses watchdog warnings across active tracks while splitting `declared_idle_gpu_seconds` from `undeclared_idle_gpu_seconds`. Per-phase `watchdog: { gpu, cpu }` overrides thresholds and clips sample windows to `ts >= phase.entered_at`.
+
 ### `x-slurm.artifacts`
 
 ```yaml
@@ -1191,7 +1224,7 @@ services:
             echo "Service $HPC_COMPOSE_SERVICE_NAME restarted (restart $HPC_COMPOSE_RESTART_COUNT)" >> /shared/restart.log
         - on: window_exhausted
           script: |
-            curl -X POST "$WEBHOOK_URL" -d '{"alert": "crash loop detected"}'
+            printf '{"event":"window_exhausted","service":"%s","job":"%s"}\n' "$HPC_COMPOSE_SERVICE_NAME" "${SLURM_JOB_ID:-}" >> /shared/alerts.jsonl
 ```
 
 - Shape: list of mappings with `on`, `script`, and optional `context`.
@@ -1200,6 +1233,7 @@ services:
 - `restart` runs after a non-zero exit has passed the lifetime and rolling-window guards, after restart counters are recorded, and before backoff/relaunch.
 - `window_exhausted` runs only when the rolling-window guard blocks another restart. It does not run for lifetime `max_restarts` exhaustion.
 - Event hooks are best-effort observability hooks. A non-zero hook exit is logged to the service log and does not change the restart or failure-policy outcome.
+- Compute nodes on shared clusters typically lack outbound internet access (and many site policies disallow compute-node webhook egress). Record structured state on shared storage for login-node or laptop `--remote` inspection, or configure Slurm controller mail via [`x-slurm.notify`](#x-slurmnotify).
 - Event hook scripts are emitted as trusted shell and are not Compose-interpolated.
 - Event hooks receive `HPC_COMPOSE_HOOK_PHASE`, `HPC_COMPOSE_SERVICE_NAME`, `HPC_COMPOSE_SERVICE_LOG`, `HPC_COMPOSE_SERVICE_EXIT_CODE`, `HPC_COMPOSE_ATTEMPT`, `HPC_COMPOSE_RESTART_COUNT`, `HPC_COMPOSE_MAX_RESTARTS`, `HPC_COMPOSE_WINDOW_SECONDS`, `HPC_COMPOSE_MAX_RESTARTS_IN_WINDOW`, and `HPC_COMPOSE_RESTART_FAILURES_IN_WINDOW`.
 

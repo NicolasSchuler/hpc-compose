@@ -24,7 +24,7 @@ pub(super) fn sha256_reader(mut reader: impl Read) -> std::io::Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-pub(super) fn sha256_file(path: &Path) -> Result<String> {
+pub(crate) fn sha256_file(path: &Path) -> Result<String> {
     let file = File::open(path).context(format!("failed to open {}", path.display()))?;
     sha256_reader(file).context(format!("failed to read {}", path.display()))
 }

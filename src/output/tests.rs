@@ -934,6 +934,7 @@ fn stats_snapshot_surfaces_cpu_nodes_and_multi_node_summary() {
         first_failure: None,
         watchdog: None,
         summary: None,
+        phases: None,
         host_facts: None,
         attempt: None,
         is_resume: None,
@@ -970,6 +971,583 @@ fn stats_snapshot_surfaces_cpu_nodes_and_multi_node_summary() {
     assert_eq!(summary["mean_util_pct"], 50.0);
     assert_eq!(summary["total_core_count"], 96);
     assert_eq!(json["sampler"]["cpu"]["nodes"][0]["core_count"], 64);
+}
+
+/// A stats snapshot of a finished run that carries nothing but the given
+/// run summary, per-phase report and sampler snapshot.
+fn stats_snapshot_of(
+    summary: Option<hpc_compose::job::RunTelemetrySummary>,
+    phases: Option<hpc_compose::job::PhaseTelemetryReport>,
+    sampler: Option<SamplerSnapshot>,
+) -> StatsSnapshot {
+    StatsSnapshot {
+        job_id: "12345".into(),
+        record: None,
+        metrics_dir: None,
+        scheduler: SchedulerStatus {
+            state: "COMPLETED".into(),
+            source: SchedulerSource::Sacct,
+            terminal: true,
+            failed: false,
+            detail: None,
+        },
+        available: true,
+        reason: None,
+        source: "sampler".into(),
+        notes: vec![],
+        sampler,
+        steps: vec![],
+        accounting: None,
+        first_failure: None,
+        watchdog: None,
+        summary,
+        phases,
+        host_facts: None,
+        attempt: None,
+        is_resume: None,
+        resume_dir: None,
+    }
+}
+
+fn stats_text(snapshot: &StatsSnapshot, style: &StyleContext) -> String {
+    let mut out = Vec::new();
+    write_stats_snapshot(&mut out, style, snapshot).expect("stats");
+    String::from_utf8(out).expect("utf8")
+}
+
+/// Run summary of a 55-minute run on eight GPUs: 8975 GPU-seconds idle and
+/// 1523.2538 Wh, with the given fields added or replaced.
+fn run_summary_with(fields: serde_json::Value) -> hpc_compose::job::RunTelemetrySummary {
+    let mut summary = serde_json::json!({
+        "observed_seconds": 3197.5,
+        "uncovered_seconds": 112.5,
+        "coverage_ratio": 0.97,
+        "idle_gpu_seconds": 8975.0,
+        "idle_gpu_threshold_pct": 5.0,
+        "idle_gpu_basis": "observed_gpu_intervals",
+        "gpu_energy_joules": 5_483_713.75,
+        "gpu_energy_wh": 1523.2538,
+        "gpu_power_mean_w": 214.88,
+        "wall_seconds": 3309
+    });
+    for (key, value) in fields.as_object().expect("fields object") {
+        summary[key.as_str()] = value.clone();
+    }
+    serde_json::from_value(summary).expect("run summary")
+}
+
+/// Sampler snapshot whose only collector is a GPU collector with the given
+/// node scope and node counts.
+fn sampler_with_gpu_collector(
+    scope: CollectorCoverageScope,
+    expected_nodes: u32,
+    observed_nodes: u32,
+) -> SamplerSnapshot {
+    SamplerSnapshot {
+        interval_seconds: 5,
+        collectors: vec![CollectorStatus {
+            name: "gpu".into(),
+            enabled: true,
+            available: true,
+            note: None,
+            last_sampled_at: Some("2026-04-05T10:00:10Z".into()),
+            coverage: Some(CollectorCoverage {
+                scope,
+                expected_nodes,
+                observed_nodes,
+                degraded: observed_nodes < expected_nodes,
+                currently_degraded: None,
+                degraded_ticks: None,
+                reason: None,
+            }),
+        }],
+        gpu: None,
+        slurm: None,
+        cpu: None,
+    }
+}
+
+#[test]
+fn stats_process_table_names_a_gpu_by_its_index_on_the_node_and_keeps_the_uuid_otherwise() {
+    let device = |node: &str, index: Option<&str>, uuid: &str| GpuDeviceSample {
+        node: Some(node.into()),
+        rank: None,
+        local_rank: None,
+        service: None,
+        collector: Some("nvidia-smi".into()),
+        vendor: None,
+        device_kind: None,
+        parent_uuid: None,
+        mig_gi_id: None,
+        mig_ci_id: None,
+        mig_profile: None,
+        index: index.map(Into::into),
+        uuid: Some(uuid.into()),
+        name: Some("A100".into()),
+        utilization_gpu: Some("87".into()),
+        utilization_memory: Some("73".into()),
+        memory_used_mib: Some("4096".into()),
+        memory_total_mib: Some("8192".into()),
+        temperature_c: Some("55".into()),
+        power_draw_w: Some("220".into()),
+        power_limit_w: Some("300".into()),
+    };
+    let process = |pid: &str, node: &str, gpu_uuid: Option<&str>| GpuProcessSample {
+        node: Some(node.into()),
+        rank: None,
+        local_rank: None,
+        service: None,
+        collector: Some("nvidia-smi".into()),
+        gpu_uuid: gpu_uuid.map(Into::into),
+        pid: Some(pid.into()),
+        process_name: Some("python".into()),
+        used_memory_mib: Some("2048".into()),
+    };
+    let snapshot = stats_snapshot_of(
+        None,
+        None,
+        Some(SamplerSnapshot {
+            interval_seconds: 5,
+            collectors: vec![],
+            gpu: Some(GpuSnapshot {
+                sampled_at: "2026-04-05T10:00:10Z".into(),
+                nodes: vec![],
+                gpus: vec![
+                    device("node01", Some("2"), "GPU-aaaa"),
+                    device("node02", Some("0"), "GPU-bbbb"),
+                    device("node02", None, "GPU-cccc"),
+                    device("node02", Some(" "), "GPU-eeee"),
+                ],
+                processes: vec![
+                    process("101", "node01", Some("GPU-aaaa")),
+                    process("102", "node02", Some("GPU-bbbb")),
+                    // The UUID of a device on another node names no GPU here.
+                    process("103", "node02", Some("GPU-aaaa")),
+                    // Devices that recorded no index (or a blank one).
+                    process("104", "node02", Some("GPU-cccc")),
+                    process("105", "node02", Some("GPU-eeee")),
+                    // No sampled device carries this UUID.
+                    process("106", "node02", Some("GPU-dddd")),
+                    process("107", "node02", None),
+                ],
+            }),
+            slurm: None,
+            cpu: None,
+        }),
+    );
+    let text = stats_text(&snapshot, &StyleContext::plain());
+    let lines = normalized_lines(&text);
+    for expected in [
+        "PID PROCESS SERVICE GPU MEMORY",
+        "101 python - GPU 2 2048 MiB",
+        "102 python - GPU 0 2048 MiB",
+        "103 python - GPU-aaaa 2048 MiB",
+        "104 python - GPU-cccc 2048 MiB",
+        "105 python - GPU-eeee 2048 MiB",
+        "106 python - GPU-dddd 2048 MiB",
+        "107 python - - 2048 MiB",
+    ] {
+        assert!(
+            lines.iter().any(|line| line == expected),
+            "{expected}:\n{text}"
+        );
+    }
+
+    // The machine-readable forms keep the UUID.
+    let json = serde_json::to_value(&snapshot).expect("json");
+    let processes = json["sampler"]["gpu"]["processes"]
+        .as_array()
+        .expect("processes");
+    assert_eq!(processes[0]["gpu_uuid"], "GPU-aaaa");
+    assert_eq!(processes[1]["gpu_uuid"], "GPU-bbbb");
+    assert!(!json.to_string().contains("GPU 2"));
+    let mut jsonl_out = Vec::new();
+    write_stats_snapshot_jsonl(&mut jsonl_out, &snapshot).expect("jsonl");
+    let jsonl = String::from_utf8(jsonl_out).expect("utf8");
+    let process_rows: Vec<serde_json::Value> = jsonl
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|row| row["record_type"] == "gpu_process")
+        .collect();
+    assert_eq!(process_rows.len(), 7);
+    assert_eq!(process_rows[0]["process"]["gpu_uuid"], "GPU-aaaa");
+    assert_eq!(process_rows[1]["process"]["gpu_uuid"], "GPU-bbbb");
+    assert!(
+        !jsonl.contains("GPU 2") && !jsonl.contains("GPU 0"),
+        "{jsonl}"
+    );
+}
+
+#[test]
+fn stats_summary_names_telemetry_uptime_and_prints_durations_and_gpu_time_in_the_shared_style() {
+    let complete = stats_snapshot_of(
+        Some(run_summary_with(serde_json::json!({
+            "observed_seconds": 3310.0,
+            "uncovered_seconds": 0.0,
+            "coverage_ratio": 1.0,
+            "allocation_evidence": "complete"
+        }))),
+        None,
+        None,
+    );
+    let text = stats_text(&complete, &StyleContext::plain());
+    assert_eq!(
+        kv_value(&text, "telemetry uptime").as_deref(),
+        Some("100.0% (55m 10s observed, 0s not observed)"),
+        "{text}"
+    );
+    // GPU time (GPU count x time) reads in its natural unit, and a complete
+    // total is stated as it is.
+    assert_eq!(
+        kv_value(&text, "idle gpu").as_deref(),
+        Some("2.5 GPU-h (<= 5.0%, observed_gpu_intervals)"),
+        "{text}"
+    );
+    assert_eq!(
+        kv_value(&text, "gpu energy").as_deref(),
+        Some("5483713.75 J (1523.2538 Wh, mean 214.9 W)"),
+        "{text}"
+    );
+    let lowercase = text.to_ascii_lowercase();
+    assert!(!lowercase.contains("coverage"), "{text}");
+    assert!(!lowercase.contains("uncovered"), "{text}");
+
+    // Fractional seconds are rounded to whole seconds; without a ratio the
+    // line states the two durations alone.
+    let without_ratio = stats_snapshot_of(
+        Some(run_summary_with(serde_json::json!({
+            "coverage_ratio": null,
+            "allocation_evidence": "complete"
+        }))),
+        None,
+        None,
+    );
+    assert_eq!(
+        kv_value(
+            &stats_text(&without_ratio, &StyleContext::plain()),
+            "telemetry uptime"
+        )
+        .as_deref(),
+        Some("53m 18s observed, 1m 53s not observed")
+    );
+
+    // The machine-readable forms keep the recorded numbers.
+    let json = serde_json::to_value(&complete).expect("json");
+    assert_eq!(json["summary"]["observed_seconds"], 3310.0);
+    assert_eq!(json["summary"]["uncovered_seconds"], 0.0);
+    assert_eq!(json["summary"]["coverage_ratio"], 1.0);
+    assert_eq!(json["summary"]["idle_gpu_seconds"], 8975.0);
+    assert_eq!(json["summary"]["gpu_energy_joules"], 5_483_713.75);
+}
+
+#[test]
+fn stats_summary_states_the_allocation_wide_totals_by_their_evidence_class() {
+    let text_for = |fields: serde_json::Value, sampler: Option<SamplerSnapshot>, unicode: bool| {
+        stats_text(
+            &stats_snapshot_of(Some(run_summary_with(fields)), None, sampler),
+            &StyleContext::for_test(false, unicode),
+        )
+    };
+    let idle_and_energy = |text: &str| {
+        (
+            kv_value(text, "idle gpu").expect("idle gpu line"),
+            kv_value(text, "gpu energy").expect("gpu energy line"),
+        )
+    };
+
+    // A lower bound carries the sign and the words, and names the telemetry
+    // uptime the bound comes from.
+    let lower_bound = text_for(
+        serde_json::json!({"allocation_evidence": "lower_bound"}),
+        None,
+        true,
+    );
+    assert_eq!(
+        idle_and_energy(&lower_bound),
+        (
+            "≥ 2.5 GPU-h (lower bound, telemetry uptime 97.0%; <= 5.0%, observed_gpu_intervals)"
+                .to_string(),
+            "≥ 5483713.75 J (lower bound, telemetry uptime 97.0%; 1523.2538 Wh, mean 214.9 W)"
+                .to_string()
+        ),
+        "{lower_bound}"
+    );
+    // A terminal without Unicode gets the ASCII form of the sign.
+    let ascii = text_for(
+        serde_json::json!({"allocation_evidence": "lower_bound"}),
+        None,
+        false,
+    );
+    assert!(
+        idle_and_energy(&ascii)
+            .0
+            .starts_with(">= 2.5 GPU-h (lower bound, "),
+        "{ascii}"
+    );
+    assert!(!ascii.contains('≥'), "{ascii}");
+    // Without a recorded ratio the bound still says why it is one.
+    let no_ratio = text_for(
+        serde_json::json!({"allocation_evidence": "lower_bound", "coverage_ratio": null}),
+        None,
+        true,
+    );
+    assert_eq!(
+        idle_and_energy(&no_ratio).1,
+        "≥ 5483713.75 J (lower bound, gaps excluded; 1523.2538 Wh, mean 214.9 W)",
+        "{no_ratio}"
+    );
+
+    // An allocation that was never observed as a whole gets no total, only
+    // what the observed GPUs showed.
+    let partial = text_for(
+        serde_json::json!({"allocation_evidence": "partial_node_scope"}),
+        None,
+        true,
+    );
+    assert_eq!(
+        idle_and_energy(&partial),
+        (
+            "not stated (allocation only partly observed; the observed GPUs were idle for 2.5 GPU-h; <= 5.0%, observed_gpu_intervals)"
+                .to_string(),
+            "not stated (allocation only partly observed; the observed GPUs used 5483713.75 J; 1523.2538 Wh, mean 214.9 W)"
+                .to_string()
+        ),
+        "{partial}"
+    );
+
+    // A summary without a class (no per-tick coverage events) keeps the
+    // older reading: gaps make both totals lower bounds ...
+    let gaps_without_class = text_for(serde_json::json!({}), None, true);
+    let (idle, energy) = idle_and_energy(&gaps_without_class);
+    assert!(idle.starts_with("≥ 2.5 GPU-h (lower bound, "), "{idle}");
+    assert!(
+        energy.starts_with("≥ 5483713.75 J (lower bound, "),
+        "{energy}"
+    );
+    // ... a run without gaps states them as they are ...
+    let complete_without_class = text_for(
+        serde_json::json!({"coverage_ratio": 1.0, "uncovered_seconds": 0.0}),
+        Some(sampler_with_gpu_collector(
+            CollectorCoverageScope::Allocation,
+            2,
+            2,
+        )),
+        true,
+    );
+    assert_eq!(
+        idle_and_energy(&complete_without_class),
+        (
+            "2.5 GPU-h (<= 5.0%, observed_gpu_intervals)".to_string(),
+            "5483713.75 J (1523.2538 Wh, mean 214.9 W)".to_string()
+        ),
+        "{complete_without_class}"
+    );
+    // ... and a GPU collector that sampled the batch node only supports a
+    // lower bound for the energy and no idle total.
+    let batch_node_without_class = text_for(
+        serde_json::json!({"coverage_ratio": 1.0, "uncovered_seconds": 0.0}),
+        Some(sampler_with_gpu_collector(
+            CollectorCoverageScope::BatchNode,
+            2,
+            1,
+        )),
+        true,
+    );
+    let (idle, energy) = idle_and_energy(&batch_node_without_class);
+    assert!(
+        idle.starts_with("not stated (allocation only partly observed; "),
+        "{idle}"
+    );
+    assert!(
+        energy.starts_with("≥ 5483713.75 J (lower bound, telemetry uptime 100.0%; "),
+        "{energy}"
+    );
+}
+
+#[test]
+fn stats_text_and_the_report_take_the_evidence_class_from_one_rule() {
+    use hpc_compose::job::{AllocationEvidence, allocation_totals_evidence};
+
+    let classes = [
+        None,
+        Some(AllocationEvidence::Complete),
+        Some(AllocationEvidence::LowerBound),
+        Some(AllocationEvidence::PartialNodeScope),
+    ];
+    for class in classes {
+        for ratio in [None, Some(0.5), Some(0.998), Some(0.999), Some(1.0)] {
+            for gpu_covers_allocation in [true, false] {
+                let mut summary = run_summary_with(serde_json::json!({}));
+                summary.allocation_evidence = class;
+                summary.coverage_ratio = ratio;
+                summary.uncovered_seconds = if ratio.is_some_and(|r| r < 0.999) {
+                    112.5
+                } else {
+                    0.0
+                };
+                let shared = allocation_totals_evidence(Some(&summary), gpu_covers_allocation);
+                let report =
+                    crate::report::series::totals_evidence(Some(&summary), gpu_covers_allocation);
+                assert_eq!(
+                    shared,
+                    (report.gpu_energy, report.idle_gpu),
+                    "class {class:?}, ratio {ratio:?}, GPU collector covers the allocation: {gpu_covers_allocation}"
+                );
+                // The class the summary names wins; without one, gaps or a
+                // collector that missed part of the allocation lower it.
+                let expected = match class {
+                    Some(class) => (class, class),
+                    None if !gpu_covers_allocation => (
+                        AllocationEvidence::LowerBound,
+                        AllocationEvidence::PartialNodeScope,
+                    ),
+                    None if ratio.is_some_and(|ratio| ratio < 0.999) => (
+                        AllocationEvidence::LowerBound,
+                        AllocationEvidence::LowerBound,
+                    ),
+                    None => (AllocationEvidence::Complete, AllocationEvidence::Complete),
+                };
+                assert_eq!(shared, expected, "class {class:?}, ratio {ratio:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn stats_phase_table_prints_durations_gpu_time_and_telemetry_uptime() {
+    let phase = |name: &str, fields: serde_json::Value| {
+        let mut row = serde_json::json!({
+            "name": name,
+            "track": "main",
+            "kind": "declared",
+            "iteration_count": 1,
+            "active": false,
+            "overrun": false,
+            "too_short": false,
+            "duration_seconds": 0.0,
+            "observed_seconds": 0.0,
+            "uncovered_seconds": 0.0,
+            "degraded_coverage": false,
+            "unobserved": false,
+            "sub_interval": false
+        });
+        for (key, value) in fields.as_object().expect("fields object") {
+            row[key.as_str()] = value.clone();
+        }
+        row
+    };
+    let report_with = |sampler_interval_seconds: u64, residual_wh: f64| {
+        let report = serde_json::json!({
+            "source": "declared",
+            "sampler_interval_seconds": sampler_interval_seconds,
+            "phases": [
+                phase("queue", serde_json::json!({
+                    "duration_seconds": 44.0,
+                    "uncovered_seconds": 44.0,
+                    "coverage_ratio": 0.0,
+                    "degraded_coverage": true,
+                    "unobserved": true
+                })),
+                phase("stage_weights", serde_json::json!({
+                    "overrun": true,
+                    "duration_seconds": 1009.0,
+                    "observed_seconds": 1009.0,
+                    "coverage_ratio": 1.0,
+                    "gpu_util_pct": {"min": 0.0, "mean": 0.59, "p95": 1.0, "max": 1.0, "sample_count": 1624},
+                    "declared_idle_gpu_seconds": 8072.0,
+                    "undeclared_idle_gpu_seconds": 0.0,
+                    "gpu_energy_wh": 132.3374
+                })),
+                phase("train", serde_json::json!({
+                    "duration_seconds": 2280.0,
+                    "observed_seconds": 2167.5,
+                    "uncovered_seconds": 112.5,
+                    "coverage_ratio": 0.95,
+                    "degraded_coverage": true,
+                    "gpu_util_pct": {"min": 0.0, "mean": 74.3, "p95": 91.0, "max": 95.0, "sample_count": 3000},
+                    "declared_idle_gpu_seconds": 0.0,
+                    "undeclared_idle_gpu_seconds": 743.0,
+                    "gpu_energy_wh": 1388.0499
+                })),
+                phase("checkpoint", serde_json::json!({
+                    "duration_seconds": 3.0,
+                    "observed_seconds": 3.0,
+                    "coverage_ratio": 1.0,
+                    "sub_interval": true
+                }))
+            ],
+            "conservation": {
+                "main_track_duration_seconds": 3289.0,
+                "unattributed_duration_seconds": 65.0,
+                "gpu_energy_wh_total": 1523.2538,
+                "partial_coverage_residual_gpu_energy_wh": residual_wh,
+                "conserved_within_tolerance": true
+            }
+        });
+        serde_json::from_value::<hpc_compose::job::PhaseTelemetryReport>(report)
+            .expect("phase report")
+    };
+
+    let text = stats_text(
+        &stats_snapshot_of(None, Some(report_with(5, 0.0)), None),
+        &StyleContext::plain(),
+    );
+    let lines = normalized_lines(&text);
+    for expected in [
+        "Phases (declared, sampler 5s):",
+        "PHASE TRACK DUR TELEMETRY UPTIME GPU MEAN IDLE (DECL/UNDECL) ENERGY WH FLAGS",
+        "queue main 44s unobserved - - - —",
+        "stage_weights main 16m 49s 100% 0.6% 2.2 GPU-h / 0 GPU-s 132.3374 overrun",
+        "train main 38m 95% 74.3% 0 GPU-s / 12 GPU-min 1388.0499 partial_telemetry",
+        "checkpoint main 3s 100% - - — (<5s) sub_interval",
+        "conservation: ok total_wh=1523.2538 unattributed=1m 05s",
+    ] {
+        assert!(
+            lines.iter().any(|line| line == expected),
+            "{expected}:\n{text}"
+        );
+    }
+    let lowercase = text.to_ascii_lowercase();
+    assert!(!lowercase.contains("coverage"), "{text}");
+    assert!(!lowercase.contains("partial_cov"), "{text}");
+
+    // A sampler interval of a minute or more reads as a duration too, and a
+    // residual left by partly observed phases is named after telemetry.
+    let slow_sampler = stats_text(
+        &stats_snapshot_of(None, Some(report_with(90, 0.5)), None),
+        &StyleContext::plain(),
+    );
+    let lines = normalized_lines(&slow_sampler);
+    for expected in [
+        "Phases (declared, sampler 1m 30s):",
+        "checkpoint main 3s 100% - - — (<1m 30s) sub_interval",
+        "conservation: ok total_wh=1523.2538 partial_telemetry_residual_wh=0.5000 unattributed=1m 05s",
+    ] {
+        assert!(
+            lines.iter().any(|line| line == expected),
+            "{expected}:\n{slow_sampler}"
+        );
+    }
+
+    // The CSV form keeps the seconds and its header.
+    let mut csv_out = Vec::new();
+    write_stats_snapshot_csv(
+        &mut csv_out,
+        &stats_snapshot_of(None, Some(report_with(5, 0.0)), None),
+    )
+    .expect("csv");
+    let csv = String::from_utf8(csv_out).expect("utf8");
+    assert!(
+        csv.starts_with(
+            "job_id,phase,track,kind,iterations,duration_seconds,observed_seconds,uncovered_seconds,coverage_ratio,"
+        ),
+        "{csv}"
+    );
+    assert!(
+        csv.lines().any(|line| line
+            == "\"12345\",\"train\",\"main\",\"declared\",1,2280.00,2167.50,112.50,\"0.95\",\"74.30\",\"91.00\",\"\",\"\",\"\",\"0.00\",\"743.00\",\"1388.0499\",\"\",false,false,false"),
+        "{csv}"
+    );
 }
 
 #[test]
@@ -1070,6 +1648,7 @@ fn writer_helpers_cover_status_stats_artifacts_and_verbose_inspect() {
                 expected_nodes: 4,
                 observed_nodes: 1,
                 degraded: true,
+                currently_degraded: None,
                 degraded_ticks: Some(1),
                 reason: Some("fanout failed".into()),
             },
@@ -1078,6 +1657,10 @@ fn writer_helpers_cover_status_stats_artifacts_and_verbose_inspect() {
         attempt: Some(1),
         is_resume: Some(true),
         resume_dir: Some(PathBuf::from("/shared/runs/demo")),
+        attention: Default::default(),
+        freshness: Default::default(),
+        phase_strip: None,
+        job_started_at_unix: None,
     };
     let mut status_out = Vec::new();
     write_status_snapshot(&mut status_out, &StyleContext::plain(), &status, None).expect("status");
@@ -1213,6 +1796,10 @@ fn writer_helpers_cover_status_stats_artifacts_and_verbose_inspect() {
         attempt: None,
         is_resume: None,
         resume_dir: None,
+        attention: Default::default(),
+        freshness: Default::default(),
+        phase_strip: None,
+        job_started_at_unix: None,
     };
     let mut waiting_out = Vec::new();
     write_status_snapshot(&mut waiting_out, &StyleContext::plain(), &waiting, None)
@@ -1262,6 +1849,7 @@ fn writer_helpers_cover_status_stats_artifacts_and_verbose_inspect() {
                         expected_nodes: 4,
                         observed_nodes: 1,
                         degraded: true,
+                        currently_degraded: None,
                         degraded_ticks: Some(1),
                         reason: Some("fanout failed".into()),
                     }),
@@ -1335,6 +1923,7 @@ fn writer_helpers_cover_status_stats_artifacts_and_verbose_inspect() {
         }),
         watchdog: None,
         summary: None,
+        phases: None,
         host_facts: None,
         attempt: Some(1),
         is_resume: Some(true),
@@ -1426,6 +2015,7 @@ fn writer_helpers_cover_status_stats_artifacts_and_verbose_inspect() {
         first_failure: None,
         watchdog: None,
         summary: None,
+        phases: None,
         host_facts: None,
         source: "sstat".into(),
         notes: Vec::new(),
@@ -1763,6 +2353,10 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
         attempt: Some(1),
         is_resume: Some(false),
         resume_dir: None,
+        attention: Default::default(),
+        freshness: Default::default(),
+        phase_strip: None,
+        job_started_at_unix: None,
     };
 
     let stats = StatsSnapshot {
@@ -1786,6 +2380,7 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
         first_failure: None,
         watchdog: None,
         summary: None,
+        phases: None,
         host_facts: None,
         attempt: Some(1),
         is_resume: Some(false),
@@ -1843,6 +2438,17 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
         batch_log_managed: true,
         disk_usage_bytes: Some(2_048),
         lineage: None,
+        scheduler_state: None,
+        scheduler_terminal: None,
+        attention: None,
+        freshness: None,
+        display_name: None,
+        active_phase: None,
+        wall_elapsed_seconds: None,
+        wall_limit_seconds: None,
+        services: Vec::new(),
+        telemetry: None,
+        failure: None,
     };
     let scan = JobInventoryScan {
         scan_root: tmpdir.path().to_path_buf(),
@@ -2264,6 +2870,7 @@ fn run_command_covers_success_and_error_arms() {
             scancel_bin: scancel_ok.display().to_string(),
             remote: hpc_compose::cli::RemoteArgs { remote: None },
             graceful: false,
+            timeout: None,
             yes: false,
             format: None,
         },
@@ -2278,6 +2885,7 @@ fn run_command_covers_success_and_error_arms() {
             scancel_bin: scancel_ok.display().to_string(),
             remote: hpc_compose::cli::RemoteArgs { remote: None },
             graceful: false,
+            timeout: None,
             yes: true,
             format: None,
         },
@@ -2290,6 +2898,7 @@ fn run_command_covers_success_and_error_arms() {
             scancel_bin: scancel_fail.display().to_string(),
             remote: hpc_compose::cli::RemoteArgs { remote: None },
             graceful: false,
+            timeout: None,
             yes: true,
             format: None,
         },
@@ -2397,6 +3006,10 @@ fn write_status_snapshot_omits_window_for_non_restart_or_legacy_state() {
         attempt: None,
         is_resume: None,
         resume_dir: None,
+        attention: Default::default(),
+        freshness: Default::default(),
+        phase_strip: None,
+        job_started_at_unix: None,
     };
     let mut status_out = Vec::new();
     write_status_snapshot(&mut status_out, &StyleContext::plain(), &status, None).expect("status");
@@ -2490,16 +3103,6 @@ services:
         "{ascii}"
     );
     assert!(ascii.is_ascii(), "{ascii}");
-}
-
-#[test]
-fn format_compact_elapsed_covers_each_duration_band() {
-    assert_eq!(format_compact_elapsed(0), "0s");
-    assert_eq!(format_compact_elapsed(59), "59s");
-    assert_eq!(format_compact_elapsed(61), "1m1s");
-    assert_eq!(format_compact_elapsed(3_600), "1h0m");
-    assert_eq!(format_compact_elapsed(3_661), "1h1m");
-    assert_eq!(format_compact_elapsed(90_000), "1d1h");
 }
 
 #[test]
@@ -2834,6 +3437,10 @@ fn archive_inspect_next_commands_omit_live_and_mutating_hints() {
         attempt: None,
         is_resume: None,
         resume_dir: None,
+        attention: Default::default(),
+        freshness: Default::default(),
+        phase_strip: None,
+        job_started_at_unix: None,
     };
     let mut failed_service = sample_service_status(PathBuf::from("/tmp/logs/app.log"));
     failed_service.service_name = "app".into();
@@ -2872,6 +3479,8 @@ fn archive_inspect_next_commands_omit_live_and_mutating_hints() {
         attempt: None,
         is_resume: None,
         resume_dir: None,
+        phase_strip: None,
+        job_started_at_unix: None,
     };
     let mut ps_out = Vec::new();
     write_ps_snapshot(
@@ -3117,6 +3726,8 @@ fn ps_and_array_tables_end_with_a_newline() {
         attempt: None,
         is_resume: None,
         resume_dir: None,
+        phase_strip: None,
+        job_started_at_unix: None,
     };
     let mut out = Vec::new();
     write_ps_snapshot(&mut out, &StyleContext::plain(), &ps, false, None).expect("ps");
@@ -3412,5 +4023,151 @@ fn interpolation_variables_render_as_a_table_with_human_sources() {
     assert_eq!(
         String::from_utf8(empty).expect("utf8"),
         "the compose file references no interpolation variables\n"
+    );
+}
+
+#[test]
+fn diff_matrix_text_and_json_carry_the_recorded_notes_which_say_telemetry_uptime() {
+    let recorded = [
+        "incomplete telemetry on job(s) 11, 12; treat integrated metrics on degraded runs as lower bounds",
+        "unequal telemetry uptime across compared runs",
+        "jobs were built from different commits",
+    ];
+    let report = JobMatrixReport {
+        runs: Vec::new(),
+        rows: Vec::new(),
+        phase_summaries: Vec::new(),
+        notes: recorded.iter().map(ToString::to_string).collect(),
+        evidence: Vec::new(),
+    };
+
+    let mut out = Vec::new();
+    write_job_matrix_report(&mut out, &StyleContext::plain(), &report).expect("matrix text");
+    let text = String::from_utf8(out).expect("utf8");
+    let note_lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("note: "))
+        .collect();
+    assert_eq!(
+        note_lines,
+        [
+            "note: incomplete telemetry on job(s) 11, 12; treat integrated metrics on degraded runs as lower bounds",
+            "note: unequal telemetry uptime across compared runs",
+            "note: jobs were built from different commits",
+        ],
+        "{text}"
+    );
+    assert!(!text.contains("coverage"), "{text}");
+
+    // The notes are values of `diff --format json` too, word for word; the
+    // numbers behind the evidence rows are not part of the serialized report.
+    let json = serde_json::to_value(&report).expect("matrix json");
+    assert_eq!(json["notes"], serde_json::json!(recorded));
+    assert!(json.get("evidence").is_none(), "{json}");
+}
+
+#[test]
+fn hint_context_only_leaves_exact_job_id_placeholder_unquoted() {
+    let ctx = HintContext::default();
+    assert_eq!(
+        ctx.format_command("status", Some("<job-id>"), &[]),
+        "hpc-compose status --job-id <job-id>"
+    );
+    assert_eq!(
+        ctx.format_command_posix("status", Some("<job-id>"), &[]),
+        "hpc-compose status --job-id <job-id>"
+    );
+    assert_eq!(
+        ctx.format_command("status", Some("<bad;rm -rf />"), &[]),
+        "hpc-compose status --job-id '<bad;rm -rf />'"
+    );
+    assert_eq!(
+        ctx.format_command_posix("status", Some("<bad;rm -rf />"), &[]),
+        "hpc-compose status --job-id '<bad;rm -rf />'"
+    );
+}
+
+#[test]
+fn stats_summary_floors_near_100_uptime_when_unobserved_seconds_exist() {
+    let near_full = stats_snapshot_of(
+        Some(run_summary_with(serde_json::json!({
+            "observed_seconds": 996.0,
+            "uncovered_seconds": 4.0,
+            "coverage_ratio": 0.9998,
+            "allocation_evidence": "lower_bound"
+        }))),
+        None,
+        None,
+    );
+    let text = stats_text(&near_full, &StyleContext::plain());
+    assert_eq!(
+        kv_value(&text, "telemetry uptime").as_deref(),
+        Some("99.9% (16m 36s observed, 4s not observed)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn remote_status_and_logout_text_handle_empty_lists_lower_bound_and_details() {
+    let status = contract::RemoteStatusOutput {
+        schema_version: contract::RemoteStatusOutput::SCHEMA_VERSION,
+        sessions: vec![
+            contract::RemoteSessionStatusEntry {
+                profile: Some("cluster".to_string()),
+                login_host: "alice@login".to_string(),
+                authenticated: true,
+                session_state: "authenticated".to_string(),
+                freshness: hpc_compose::job::FreshnessLevel::Live,
+                reason_kind: None,
+                detail: None,
+                socket_path: Some("/home/alice/.ssh/cm-test".to_string()),
+                socket_present: true,
+                control_persist_seconds: Some(600),
+                socket_age_seconds: Some(30),
+                estimated_expires_in_seconds: Some(570),
+                next_command: None,
+            },
+            contract::RemoteSessionStatusEntry {
+                profile: Some("long".to_string()),
+                login_host: "alice@very-long-login".to_string(),
+                authenticated: false,
+                session_state: "controlpath_too_long".to_string(),
+                freshness: hpc_compose::job::FreshnessLevel::Offline,
+                reason_kind: Some("controlpath_too_long".to_string()),
+                detail: Some("use ControlPath=~/.ssh/cm-%C".to_string()),
+                socket_path: None,
+                socket_present: false,
+                control_persist_seconds: None,
+                socket_age_seconds: None,
+                estimated_expires_in_seconds: None,
+                next_command: None,
+            },
+        ],
+    };
+    let mut status_out = Vec::new();
+    write_remote_status_output(&mut status_out, &status).expect("status text");
+    let status_text = String::from_utf8(status_out).expect("utf8");
+    assert!(
+        status_text.contains("(est. idle window >= 570s remaining)"),
+        "{status_text}"
+    );
+    assert!(
+        status_text.contains("long (alice@very-long-login): controlpath_too_long\n"),
+        "{status_text}"
+    );
+    assert!(
+        status_text.contains("  detail: use ControlPath=~/.ssh/cm-%C\n"),
+        "{status_text}"
+    );
+
+    let empty_logout = contract::RemoteLogoutOutput {
+        schema_version: contract::RemoteLogoutOutput::SCHEMA_VERSION,
+        sessions: Vec::new(),
+    };
+    let mut logout_out = Vec::new();
+    write_remote_logout_output(&mut logout_out, &empty_logout).expect("logout text");
+    assert_eq!(
+        String::from_utf8(logout_out).expect("utf8"),
+        "No remote profiles configured.\n"
     );
 }

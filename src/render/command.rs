@@ -84,6 +84,7 @@ pub(super) fn build_srun_command_for_backend_with_extra_container_env(
         "HPC_COMPOSE_SERVICE_NODELIST_FILE",
         "HPC_COMPOSE_SERVICE_NAME",
         "HPC_COMPOSE_SERVICE_LOG",
+        "HPC_COMPOSE_PHASE_FILE",
         "HPC_COMPOSE_SERVICE_EXIT_CODE",
         "HPC_COMPOSE_RESUME_DIR",
         "HPC_COMPOSE_ATTEMPT",

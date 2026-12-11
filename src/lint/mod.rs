@@ -9,12 +9,17 @@ pub(crate) use crate::findings::{
 };
 use crate::memory::{format_binary_bytes, parse_slurm_memory_request_bytes};
 use crate::path_util::{cache_path_policy_issue, is_node_local_path};
-use crate::planner::{ImageSource, Plan};
+use crate::planner::{ExecutionSpec, ImageSource, Plan};
 use crate::runtime_plan::{RuntimePlan, service_allows_configured_scratch};
-use crate::spec::{DependencyCondition, ScratchScope, ServiceFailureMode};
+use crate::spec::{
+    DependencyCondition, MetricsCollector, PhaseTriggerSpec, ScratchScope, ServiceFailureMode,
+    parse_slurm_time_limit,
+};
 
 const LOW_MEMORY_PER_CPU_BYTES: u64 = 512 * 1_024 * 1_024;
 const HIGH_MEMORY_PER_CPU_BYTES: u64 = 512 * 1_024 * 1_024 * 1_024;
+const SLURM_DEFAULT_MAX_STEP_COUNT: u64 = 40_000;
+const METRICS_STEP_BUDGET_WARNING_THRESHOLD: u64 = 30_000;
 
 /// Runs lint and the shared static checks, preserving non-failing limitations.
 pub(crate) fn analyze_plan(
@@ -32,6 +37,8 @@ pub(crate) fn analyze_plan(
     lint_cache_path_policy(runtime_plan, findings);
     lint_node_local_volumes(runtime_plan, findings);
     lint_image_reproducibility(runtime_plan, findings);
+    lint_metrics_step_budget(runtime_plan, findings);
+    lint_phase_log_buffering(runtime_plan, findings);
     if let Some(profile) = cluster_profile {
         for warning in profile.validate_runtime_plan(runtime_plan) {
             findings.push(LintFinding {
@@ -434,6 +441,159 @@ fn path_is_under(path: &str, root: &str) -> bool {
     path == root || path.starts_with(root)
 }
 
+fn lint_metrics_step_budget(runtime_plan: &RuntimePlan, findings: &mut Vec<LintFinding>) {
+    let nodes = runtime_plan.slurm.nodes.unwrap_or(1);
+    if nodes <= 1 || !runtime_plan.slurm.metrics_enabled() {
+        return;
+    }
+    let fanout_collectors = runtime_plan
+        .slurm
+        .metrics_collectors()
+        .into_iter()
+        .filter(|collector| matches!(collector, MetricsCollector::Gpu | MetricsCollector::Cpu))
+        .count() as u64;
+    if fanout_collectors == 0 {
+        return;
+    }
+    let Some(time_raw) = runtime_plan.slurm.time.as_deref() else {
+        return;
+    };
+    let Ok(wall_seconds) = parse_slurm_time_limit(time_raw) else {
+        return;
+    };
+    if wall_seconds == 0 {
+        return;
+    }
+    let interval = runtime_plan.slurm.metrics_interval_seconds().max(1);
+    let estimated_steps = (wall_seconds / interval).saturating_mul(fanout_collectors);
+    if estimated_steps < METRICS_STEP_BUDGET_WARNING_THRESHOLD {
+        return;
+    }
+    findings.push(LintFinding::warning(
+        "HPC015",
+        format!(
+            "multi-node metrics sampling ({nodes} nodes, interval {interval}s, {fanout_collectors} fan-out collector(s)) across walltime '{time_raw}' can emit ~{estimated_steps} cumulative srun steps, approaching or exceeding Slurm's default MaxStepCount ({SLURM_DEFAULT_MAX_STEP_COUNT})"
+        ),
+        None,
+        Some("x-slurm.metrics.interval_seconds".to_string()),
+        "Increase x-slurm.metrics.interval_seconds (for example 15-30s on multi-hour multi-node runs) or narrow x-slurm.metrics.collectors so cumulative sampler steps stay safely below MaxStepCount.",
+    ));
+}
+
+/// HPC016: a `type: log` phase trigger targets a service whose stdout may
+/// block-buffer under non-TTY `srun` redirection.
+fn lint_phase_log_buffering(runtime_plan: &RuntimePlan, findings: &mut Vec<LintFinding>) {
+    if runtime_plan.slurm.phases.is_empty() {
+        return;
+    }
+    let mut warned_services = std::collections::BTreeSet::new();
+    for (index, phase) in runtime_plan.slurm.phases.iter().enumerate() {
+        for (slot, trigger) in [("enter", Some(&phase.enter)), ("exit", phase.exit.as_ref())] {
+            let Some(PhaseTriggerSpec::Log { service, .. }) = trigger else {
+                continue;
+            };
+            if !warned_services.insert(service.as_str()) {
+                continue;
+            }
+            let Some(svc) = runtime_plan
+                .ordered_services
+                .iter()
+                .find(|candidate| candidate.name == *service)
+            else {
+                continue;
+            };
+            if service_uses_unbuffered_or_python_runtime(svc, &runtime_plan.slurm.software_env) {
+                continue;
+            }
+            let python_disabled = matches!(
+                effective_service_env(svc, &runtime_plan.slurm.software_env, "PYTHONUNBUFFERED"),
+                Some("" | "0")
+            );
+            let message = if python_disabled {
+                format!(
+                    "phase '{}' {slot} uses a type: log trigger on service '{service}', which disables PYTHONUNBUFFERED and may block-buffer stdout when redirected under srun",
+                    phase.name
+                )
+            } else {
+                format!(
+                    "phase '{}' {slot} uses a type: log trigger on service '{service}', whose non-Python command/image may block-buffer stdout when redirected under srun",
+                    phase.name
+                )
+            };
+            findings.push(LintFinding::warning(
+                "HPC016",
+                message,
+                Some(service.clone()),
+                Some(format!("x-slurm.phases[{index}].{slot}")),
+                "Flush stdout per line (e.g. `stdbuf -oL` or explicit `fflush(stdout)`), or switch to a `type: marker` trigger writing JSON lines to `$HPC_COMPOSE_PHASE_FILE`.",
+            ));
+        }
+    }
+}
+
+fn effective_service_env<'a>(
+    service: &'a crate::runtime_plan::RuntimeService,
+    global_software_env: &'a crate::spec::SoftwareEnvConfig,
+    key: &str,
+) -> Option<&'a str> {
+    service
+        .slurm
+        .software_env
+        .env
+        .get(key)
+        .or_else(|| global_software_env.env.get(key))
+        .map(String::as_str)
+        .or_else(|| {
+            service
+                .environment
+                .iter()
+                .rev()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+        })
+}
+
+fn service_uses_unbuffered_or_python_runtime(
+    service: &crate::runtime_plan::RuntimeService,
+    global_software_env: &crate::spec::SoftwareEnvConfig,
+) -> bool {
+    let python_unbuffered = effective_service_env(service, global_software_env, "PYTHONUNBUFFERED");
+    let python_unbuffered_disabled = matches!(python_unbuffered, Some("" | "0"));
+    let has_env_hint = matches!(python_unbuffered, Some(v) if !v.is_empty() && v != "0")
+        || effective_service_env(service, global_software_env, "RUST_LOG")
+            .is_some_and(|v| !v.is_empty())
+        || effective_service_env(service, global_software_env, "_STDBUF_O")
+            .is_some_and(|v| !v.is_empty());
+    if has_env_hint {
+        return true;
+    }
+    let image_lower = match &service.source {
+        ImageSource::Remote(r) => r.to_ascii_lowercase(),
+        ImageSource::LocalSqsh(p) | ImageSource::LocalSif(p) => {
+            p.to_string_lossy().to_ascii_lowercase()
+        }
+        ImageSource::Host => String::new(),
+    };
+    if !python_unbuffered_disabled
+        && (image_lower.contains("python")
+            || image_lower.contains("pytorch")
+            || image_lower.contains("vllm")
+            || image_lower.contains("conda"))
+    {
+        return true;
+    }
+    let cmd_text = match &service.execution {
+        ExecutionSpec::Shell(s) => s.to_ascii_lowercase(),
+        ExecutionSpec::Exec(args) => args.join(" ").to_ascii_lowercase(),
+        ExecutionSpec::ImageDefault => String::new(),
+    };
+    (!python_unbuffered_disabled && cmd_text.contains("python"))
+        || cmd_text.contains("stdbuf")
+        || cmd_text.contains("unbuffer")
+        || cmd_text.contains("echo ")
+        || cmd_text.contains("printf ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,5 +906,115 @@ services:
         assert_eq!(findings[0].code, "HPC009");
         assert_eq!(findings[0].level, LintLevel::Warning);
         assert!(findings[0].message.contains("megabytes"));
+    }
+
+    #[test]
+    fn hpc016_respects_pythonunbuffered_empty_or_zero_and_uses_stdbuf_o() {
+        use std::path::PathBuf;
+
+        use crate::runtime_plan::RuntimeService;
+        use crate::spec::{
+            PhaseSpec, RuntimeConfig, ServiceFailurePolicy, ServiceSlurmConfig, SlurmConfig,
+        };
+
+        let make_plan =
+            |source: ImageSource, execution: ExecutionSpec, environment: Vec<(String, String)>| {
+                let service = RuntimeService {
+                    name: "trainer".into(),
+                    runtime_image: PathBuf::from("/cache/trainer.sqsh"),
+                    execution,
+                    environment,
+                    volumes: Vec::new(),
+                    working_dir: None,
+                    depends_on: Vec::new(),
+                    readiness: None,
+                    assertions: None,
+                    failure_policy: ServiceFailurePolicy::default(),
+                    placement: crate::planner::ServicePlacement::default(),
+                    slurm: ServiceSlurmConfig::default(),
+                    prepare: None,
+                    source,
+                };
+                let phase = PhaseSpec {
+                    name: "train".into(),
+                    track: None,
+                    enter: PhaseTriggerSpec::Log {
+                        service: "trainer".into(),
+                        pattern: "^epoch 1".into(),
+                    },
+                    exit: None,
+                    expect_idle: Vec::new(),
+                    min_seconds: None,
+                    expect_seconds: None,
+                    warn_after_seconds: None,
+                    repeat: false,
+                    expect_count: None,
+                    watchdog: None,
+                };
+                RuntimePlan {
+                    name: "hpc016-test".into(),
+                    cache_dir: PathBuf::from("/cache"),
+                    runtime: RuntimeConfig::default(),
+                    slurm: SlurmConfig {
+                        phases: vec![phase],
+                        ..SlurmConfig::default()
+                    },
+                    ordered_services: vec![service],
+                }
+            };
+        let run = |plan: &RuntimePlan| {
+            let mut findings = Vec::new();
+            lint_phase_log_buffering(plan, &mut findings);
+            findings
+        };
+
+        // Native binary with PYTHONUNBUFFERED="" must still warn (empty disables it).
+        let empty_unbuf = make_plan(
+            ImageSource::Host,
+            ExecutionSpec::Exec(vec!["/usr/local/bin/train-native".into()]),
+            vec![("PYTHONUNBUFFERED".into(), String::new())],
+        );
+        assert_eq!(run(&empty_unbuf).len(), 1);
+        assert_eq!(run(&empty_unbuf)[0].code, "HPC016");
+
+        // Python image with explicit PYTHONUNBUFFERED=0 must NOT be suppressed.
+        let py_zero = make_plan(
+            ImageSource::Remote("docker://python:3.12".into()),
+            ExecutionSpec::Exec(vec!["python".into(), "train.py".into()]),
+            vec![("PYTHONUNBUFFERED".into(), "0".into())],
+        );
+        assert_eq!(run(&py_zero).len(), 1);
+        assert_eq!(run(&py_zero)[0].code, "HPC016");
+
+        // Python image with explicit PYTHONUNBUFFERED="" must NOT be suppressed.
+        let py_empty = make_plan(
+            ImageSource::Remote("docker://python:3.12".into()),
+            ExecutionSpec::ImageDefault,
+            vec![("PYTHONUNBUFFERED".into(), String::new())],
+        );
+        assert_eq!(run(&py_empty).len(), 1);
+
+        // Python image without explicit override gets automatic PYTHONUNBUFFERED=1 -> no warning.
+        let py_default = make_plan(
+            ImageSource::Remote("docker://python:3.12".into()),
+            ExecutionSpec::ImageDefault,
+            Vec::new(),
+        );
+        assert!(run(&py_default).is_empty());
+
+        // Bogus STDBUF env var must NOT suppress HPC016, while real _STDBUF_O=L suppresses it.
+        let bogus_stdbuf = make_plan(
+            ImageSource::Host,
+            ExecutionSpec::Exec(vec!["/usr/local/bin/train-native".into()]),
+            vec![("STDBUF".into(), "1".into())],
+        );
+        assert_eq!(run(&bogus_stdbuf).len(), 1);
+
+        let real_stdbuf = make_plan(
+            ImageSource::Host,
+            ExecutionSpec::Exec(vec!["/usr/local/bin/train-native".into()]),
+            vec![("_STDBUF_O".into(), "L".into())],
+        );
+        assert!(run(&real_stdbuf).is_empty());
     }
 }

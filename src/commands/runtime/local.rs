@@ -9,10 +9,11 @@ use anyhow::{Context, Result, bail};
 use hpc_compose::cli::OutputFormat;
 use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::{
+    FailurePolicyMode, LifecycleStage, ServiceRuntimeStateEntry, ServiceRuntimeStateFile,
     SubmissionBackend, SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
     build_submission_record_with_backend_and_options, remove_submission_record,
-    runtime_job_root_for_record, sha256_bytes, state_path_for_record,
-    write_submission_record_with_script_bytes,
+    runtime_job_root_for_record, runtime_state_is_terminal, sha256_bytes, state_path_for_record,
+    try_load_runtime_state, write_submission_record_with_script_bytes,
 };
 use hpc_compose::planner::ServicePlacementMode;
 use hpc_compose::preflight::Options as PreflightOptions;
@@ -147,49 +148,60 @@ pub(super) fn write_local_runtime_state_stub(
         return Ok(());
     }
 
+    let now = crate::time_util::unix_timestamp_now();
     let services = plan
         .ordered_services
         .iter()
         .enumerate()
-        .map(|(index, service)| {
-            serde_json::json!({
-                "service_name": service.name,
-                "step_name": service_step_name(&service.name),
-                "log_path": record
+        .map(|(index, service)| ServiceRuntimeStateEntry {
+            service_name: service.name.clone(),
+            step_name: Some(service_step_name(&service.name)),
+            log_path: Some(
+                record
                     .service_logs
                     .get(&service.name)
                     .cloned()
                     .unwrap_or_else(|| log_dir.join(log_file_name_for_service(&service.name))),
-                "launch_index": index,
-                "launcher_pid": serde_json::Value::Null,
-                "healthy": false,
-                "completed_successfully": false,
-                "readiness_configured": service.readiness.is_some(),
-                "failure_policy_mode": service.failure_policy.mode.label(),
-                "restart_count": 0,
-                "max_restarts": service.failure_policy.max_restarts,
-                "window_seconds": service.failure_policy.window_seconds,
-                "max_restarts_in_window": service.failure_policy.max_restarts_in_window,
-                "last_exit_code": serde_json::Value::Null,
-                "placement_mode": service.placement.mode.label(),
-                "nodes": service.placement.nodes,
-                "ntasks": service.placement.ntasks,
-                "ntasks_per_node": service.placement.ntasks_per_node,
-                "nodelist": "127.0.0.1",
-            })
+            ),
+            launch_index: Some(index as u32),
+            launcher_pid: None,
+            healthy: Some(false),
+            completed_successfully: Some(false),
+            readiness_configured: Some(service.readiness.is_some()),
+            failure_policy_mode: Some(FailurePolicyMode::parse(
+                service.failure_policy.mode.label(),
+            )),
+            restart_count: Some(0),
+            failure_restart_count: Some(0),
+            max_restarts: Some(service.failure_policy.max_restarts),
+            window_seconds: Some(service.failure_policy.window_seconds),
+            max_restarts_in_window: Some(service.failure_policy.max_restarts_in_window),
+            last_exit_code: None,
+            placement_mode: Some(service.placement.mode.label().to_string()),
+            nodes: Some(service.placement.nodes),
+            ntasks: service.placement.ntasks,
+            ntasks_per_node: service.placement.ntasks_per_node,
+            nodelist: Some("127.0.0.1".to_string()),
+            ..ServiceRuntimeStateEntry::default()
         })
         .collect::<Vec<_>>();
 
-    let state = serde_json::json!({
-        "backend": SubmissionBackend::Local,
-        "job_status": "RUNNING",
-        "job_exit_code": serde_json::Value::Null,
-        "supervisor_pid": supervisor_pid,
-        "attempt": serde_json::Value::Null,
-        "is_resume": serde_json::Value::Null,
-        "resume_dir": serde_json::Value::Null,
-        "services": services,
-    });
+    let state = ServiceRuntimeStateFile {
+        state_schema_version: Some(1),
+        revision: Some(0),
+        updated_at_unix: Some(now),
+        backend: Some(SubmissionBackend::Local),
+        job_status: Some("RUNNING".to_string()),
+        lifecycle: Some(LifecycleStage::Bootstrapping),
+        job_exit_code: None,
+        supervisor_pid: Some(supervisor_pid),
+        job_started_at: Some(now),
+        job_finished_at: None,
+        attempt: None,
+        is_resume: None,
+        resume_dir: None,
+        services,
+    };
     let serialized =
         serde_json::to_vec_pretty(&state).context("failed to serialize local runtime state")?;
     crate::secure_io::write_atomic(&state_path, &serialized, true)
@@ -457,16 +469,7 @@ pub(super) fn print_tracked_submission(
 }
 
 pub(super) fn read_local_supervisor_pid(record: &SubmissionRecord) -> Result<Option<u32>> {
-    let state_path = state_path_for_record(record);
-    let Ok(raw) = fs::read_to_string(&state_path) else {
-        return Ok(None);
-    };
-    let value: serde_json::Value = serde_json::from_str(&raw)
-        .with_context(|| format!("failed to parse {}", state_path.display()))?;
-    Ok(value
-        .get("supervisor_pid")
-        .and_then(|value| value.as_u64())
-        .and_then(|value| u32::try_from(value).ok()))
+    Ok(try_load_runtime_state(record)?.and_then(|state| state.supervisor_pid))
 }
 
 /// Stops a recorded local supervisor, returning whether a signal was sent.
@@ -565,16 +568,16 @@ fn record_cancellation_if_supervisor_exited_silently(
     }
 
     let state_path = state_path_for_record(record);
-    let raw = fs::read_to_string(&state_path)
+    let mut state = try_load_runtime_state(record)?
         .with_context(|| format!("failed to read {}", state_path.display()))?;
-    let mut state: serde_json::Value = serde_json::from_str(&raw)
-        .with_context(|| format!("failed to parse {}", state_path.display()))?;
-    let Some(fields) = state.as_object_mut() else {
-        bail!("{} does not hold a JSON object", state_path.display());
-    };
-    fields.insert("job_status".into(), "CANCELLED".into());
+    let now = crate::time_util::unix_timestamp_now();
+    state.job_status = Some("CANCELLED".to_string());
+    state.lifecycle = Some(LifecycleStage::Terminal);
     // 128 + SIGTERM, the exit code the supervisor's own TERM trap records.
-    fields.insert("job_exit_code".into(), 143.into());
+    state.job_exit_code = Some(143);
+    state.job_finished_at = Some(now);
+    state.updated_at_unix = Some(now);
+    state.revision = Some(state.revision.unwrap_or(0) + 1);
     let serialized =
         serde_json::to_vec_pretty(&state).context("failed to serialize local runtime state")?;
     crate::secure_io::write_atomic(&state_path, &serialized, true)
@@ -585,20 +588,9 @@ fn record_cancellation_if_supervisor_exited_silently(
 /// terminal `job_status` or a `job_exit_code`), in which case the supervisor
 /// has finished and its recorded PID must not be signaled.
 pub(super) fn local_runtime_state_is_terminal(record: &SubmissionRecord) -> Result<bool> {
-    let state_path = state_path_for_record(record);
-    let Ok(raw) = fs::read_to_string(&state_path) else {
-        return Ok(false);
-    };
-    let value: serde_json::Value = serde_json::from_str(&raw)
-        .with_context(|| format!("failed to parse {}", state_path.display()))?;
-    let terminal_status = value
-        .get("job_status")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|status| hpc_compose::job::JobState::parse(status).is_terminal());
-    let exit_recorded = value
-        .get("job_exit_code")
-        .is_some_and(|code| !code.is_null());
-    Ok(terminal_status || exit_recorded)
+    Ok(try_load_runtime_state(record)?
+        .as_ref()
+        .is_some_and(runtime_state_is_terminal))
 }
 
 pub(super) struct PreparedLocalLaunch {

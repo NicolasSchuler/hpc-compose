@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -8,10 +7,11 @@ use hpc_compose::cli::CsvOutputFormat;
 use hpc_compose::cluster::ClusterProfile;
 use hpc_compose::diagnostics::Report;
 use hpc_compose::job::{
-    ArtifactExportReport, CleanupReport, JobDiffChange, JobDiffReport, JobInventoryScan,
-    JobMatrixReport, JobMatrixRow, PsSnapshot, SpecDiffReport, StatsSnapshot, StatusSnapshot,
-    StatusVerificationReport, SubmissionBackend, WatchOutcome, WatchdogSnapshot,
-    collector_coverage_summaries, scheduler_source_label, telemetry_coverage_warnings,
+    AllocationEvidence, ArtifactExportReport, CleanupReport, JobDiffChange, JobDiffReport,
+    JobInventoryScan, JobMatrixReport, JobMatrixRow, PsSnapshot, SpecDiffReport, StatsSnapshot,
+    StatusSnapshot, StatusVerificationReport, SubmissionBackend, WatchOutcome, WatchdogSnapshot,
+    allocation_totals_evidence, collector_coverage_summaries, scheduler_source_label,
+    telemetry_coverage_warnings,
 };
 use hpc_compose::planner::{ExecutionSpec, ImageSource, Plan, ServicePlacementMode};
 use hpc_compose::prepare::{ArtifactAction, PrepareSummary};
@@ -27,9 +27,11 @@ use serde::Serialize;
 use crate::cache::observation::{
     ReuseExpectation, artifact_presence, rebuild_reason as cache_rebuild_reason, reuse_expectation,
 };
+use crate::insight::run_telemetry::device_display_name;
 use crate::memory::format_binary_bytes;
 use crate::readiness_analysis::readiness_endpoint;
 use crate::shell_quote::quote_if_needed_for_display;
+use crate::time_util::{format_duration_human, format_gpu_time};
 
 pub(crate) mod cache;
 pub(crate) mod common;
@@ -43,8 +45,8 @@ mod workspace;
 
 pub(crate) use layout::format_age_seconds;
 use layout::{
-    PLACEHOLDER, format_compact_elapsed, format_decimal, format_human_timestamp,
-    value_or_placeholder, write_empty_state, write_kv_block, write_section, write_verdict_line,
+    PLACEHOLDER, format_decimal, format_human_timestamp, value_or_placeholder, write_empty_state,
+    write_kv_block, write_section, write_verdict_line,
 };
 use table::{Cell, Column, Shrink, Table};
 
@@ -236,6 +238,142 @@ pub(crate) fn archive_inspect_next_commands(
     ]
 }
 
+/// Shared invocation context used to format copy-pasteable follow-up commands
+/// across `watch` TUI hints and `up --remote` follow-up summaries without
+/// dropping `-f` overlays, `--profile`, `--remote`, or `--archive-root`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct HintContext {
+    pub(crate) remote: Option<String>,
+    pub(crate) files: Vec<String>,
+    pub(crate) profile: Option<String>,
+    pub(crate) archive_root: Option<String>,
+}
+
+impl HintContext {
+    /// Builds a hint context from a tracked submission record, preserving the
+    /// full Compose file stack (`compose_file` + `overlay_files`) and profile.
+    #[must_use]
+    pub(crate) fn from_record(record: &hpc_compose::job::SubmissionRecord) -> Self {
+        Self {
+            remote: None,
+            files: record
+                .compose_files()
+                .into_iter()
+                .map(|path| path.display().to_string())
+                .collect(),
+            profile: record.cluster_profile.clone(),
+            archive_root: None,
+        }
+    }
+
+    /// Applies explicit remote-forwarded or archive-replay overrides on top of
+    /// the record defaults.
+    pub(crate) fn apply_overrides(
+        &mut self,
+        remote: Option<String>,
+        files: &[String],
+        profile: Option<String>,
+        archive_root: Option<&Path>,
+    ) {
+        if let Some(remote) = remote.filter(|value| !value.trim().is_empty()) {
+            self.remote = Some(remote);
+        }
+        if !files.is_empty() {
+            self.files = files.to_vec();
+        }
+        if let Some(profile) = profile.filter(|value| !value.trim().is_empty()) {
+            self.profile = Some(profile);
+        }
+        if let Some(archive_root) = archive_root {
+            self.archive_root = Some(archive_root.display().to_string());
+        }
+    }
+
+    /// Formats a copy-pasteable `hpc-compose <subcommand> ...` command line
+    /// using the display quoter (`'\''` for embedded apostrophes).
+    #[must_use]
+    pub(crate) fn format_command(
+        &self,
+        subcommand: &str,
+        job_id: Option<&str>,
+        extra_args: &[String],
+    ) -> String {
+        self.format_command_with(subcommand, job_id, extra_args, format_hint_word_display)
+    }
+
+    /// Formats a copy-pasteable `hpc-compose <subcommand> ...` command line
+    /// using the canonical POSIX quoter (`'"'"'` for embedded apostrophes).
+    #[must_use]
+    pub(crate) fn format_command_posix(
+        &self,
+        subcommand: &str,
+        job_id: Option<&str>,
+        extra_args: &[String],
+    ) -> String {
+        self.format_command_with(subcommand, job_id, extra_args, format_hint_word_posix)
+    }
+
+    fn format_command_with(
+        &self,
+        subcommand: &str,
+        job_id: Option<&str>,
+        extra_args: &[String],
+        quote_word: fn(&str) -> String,
+    ) -> String {
+        let mut parts = vec!["hpc-compose".to_string(), subcommand.to_string()];
+        if let Some(remote) = self.remote.as_deref() {
+            parts.push(format!("--remote={}", quote_word(remote)));
+        }
+        if let Some(archive_root) = self.archive_root.as_deref() {
+            parts.push("--archive-root".to_string());
+            parts.push(quote_word(archive_root));
+        } else {
+            for file in &self.files {
+                parts.push("-f".to_string());
+                parts.push(quote_word(file));
+            }
+            if let Some(profile) = self.profile.as_deref() {
+                parts.push("--profile".to_string());
+                parts.push(quote_word(profile));
+            }
+        }
+        if let Some(job_id) = job_id {
+            parts.push("--job-id".to_string());
+            if job_id == "<job-id>" {
+                parts.push(job_id.to_string());
+            } else {
+                parts.push(quote_word(job_id));
+            }
+        }
+        parts.extend(extra_args.iter().cloned());
+        parts.join(" ")
+    }
+}
+
+fn is_bare_hint_word(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().all(|ch| {
+            ch.is_ascii_alphanumeric()
+                || matches!(ch, '/' | '.' | '_' | '-' | ':' | '@' | '+' | ',')
+        })
+}
+
+fn format_hint_word_display(value: &str) -> String {
+    if is_bare_hint_word(value) {
+        value.to_string()
+    } else {
+        crate::shell_quote::quote_if_needed_for_display(value)
+    }
+}
+
+fn format_hint_word_posix(value: &str) -> String {
+    if is_bare_hint_word(value) {
+        value.to_string()
+    } else {
+        crate::shell_quote::quote(value)
+    }
+}
+
 /// Shell arguments that keep a suggested command in the selected spec context.
 pub(crate) fn command_context_args(
     context: &hpc_compose::context::ResolvedContext,
@@ -401,13 +539,14 @@ pub(crate) fn print_report_stdout(title: &str, report: &Report, verbose: bool) {
 /// opposed to a service stopped intentionally by the supervisor, e.g. via
 /// `complete_on`, `graceful_stop`, or sibling `cleanup`).
 pub(crate) fn service_row_is_failed(service: &hpc_compose::job::PsServiceRow) -> bool {
-    if service.stop_reason.is_some() && service.status.as_deref() != Some("failed") {
+    let status = service.parsed_status();
+    if service.stop_reason.is_some() && status != Some(hpc_compose::job::ServiceStatus::Failed) {
         return false;
     }
-    service.status.as_deref() == Some("failed")
+    status == Some(hpc_compose::job::ServiceStatus::Failed)
         || service.last_exit_code.is_some_and(|code| code != 0)
         || service.completed_successfully == Some(false)
-            && service.status.as_deref() == Some("exited")
+            && status == Some(hpc_compose::job::ServiceStatus::Exited)
             && service.last_exit_code != Some(0)
 }
 
@@ -898,7 +1037,7 @@ fn write_job_diff_report(
         style.heading(&report.left.job_id),
         style.heading(&report.right.job_id)
     )?;
-    for (title, noun, changes, cap) in [
+    let mut sections: Vec<(&str, &str, &[JobDiffChange], usize)> = vec![
         ("Outcome", "outcome", &report.outcome_changes, usize::MAX),
         (
             "Provenance",
@@ -906,19 +1045,23 @@ fn write_job_diff_report(
             &report.provenance_changes,
             usize::MAX,
         ),
-        (
-            "Resources",
-            "resource",
-            &report.resource_changes,
-            usize::MAX,
-        ),
-        (
-            "Config",
-            "config",
-            &report.config_changes,
-            DIFF_CONFIG_TEXT_CAP,
-        ),
-    ] {
+    ];
+    if !report.host_changes.is_empty() {
+        sections.push(("Host", "host", &report.host_changes, usize::MAX));
+    }
+    sections.push((
+        "Resources",
+        "resource",
+        &report.resource_changes,
+        usize::MAX,
+    ));
+    sections.push((
+        "Config",
+        "config",
+        &report.config_changes,
+        DIFF_CONFIG_TEXT_CAP,
+    ));
+    for (title, noun, changes, cap) in sections {
         write_section(writer, style, title)?;
         write_diff_changes(writer, style, noun, changes, cap, "--format json")?;
     }
@@ -1062,15 +1205,27 @@ fn write_job_matrix_report(
             .join(", ")
     )?;
 
+    let has_host_rows = report.rows.iter().any(|row| row.section == "host");
+    let has_evidence_rows = report.rows.iter().any(|row| row.section == "evidence");
     let has_metrics_rows = report.rows.iter().any(|row| row.section == "metrics");
+    let has_phase_rows = report.rows.iter().any(|row| row.section == "phases");
     let mut sections = vec![
         ("outcome", "Outcome", "outcome"),
         ("provenance", "Provenance", "provenance"),
-        ("resources", "Resources", "resource"),
-        ("config", "Config", "config"),
     ];
+    if has_host_rows {
+        sections.push(("host", "Host", "host"));
+    }
+    sections.push(("resources", "Resources", "resource"));
+    sections.push(("config", "Config", "config"));
+    if has_evidence_rows {
+        sections.push(("evidence", "Evidence", "evidence"));
+    }
     if has_metrics_rows {
         sections.push(("metrics", "Metrics", "metric"));
+    }
+    if has_phase_rows {
+        sections.push(("phases", "Phases", "phase"));
     }
     for (section, title, noun) in sections {
         write_section(writer, style, title)?;
@@ -1445,7 +1600,7 @@ fn write_status_services(
             readiness_cell(service, snapshot.scheduler.terminal),
             exit_code_cell(service.last_exit_code),
             restarts_cell(service),
-            Cell::optional(service.duration_seconds.map(format_compact_elapsed)),
+            Cell::optional(service.duration_seconds.map(format_duration_human)),
         ]);
     }
     table.write(writer, style)?;
@@ -1704,10 +1859,14 @@ fn write_ps_snapshot(
         }
         let mut table = Table::new(columns);
         for service in &snapshot.services {
-            let ready = match service.healthy {
-                Some(true) => Cell::success("yes"),
-                Some(false) => Cell::warning("no"),
-                None => Cell::placeholder(),
+            let ready = if service.readiness_configured == Some(false) {
+                Cell::placeholder()
+            } else {
+                match service.healthy {
+                    Some(true) => Cell::success("yes"),
+                    Some(false) => Cell::warning("no"),
+                    None => Cell::placeholder(),
+                }
             };
             let mut row = vec![
                 Cell::plain(service.service_name.as_str()),
@@ -1745,6 +1904,37 @@ fn stats_cell(value: &str) -> Cell {
 
 fn optional_stats_cell(value: Option<&str>) -> Cell {
     stats_cell(value.unwrap_or_default())
+}
+
+/// The GPU of a process row as the text process table names it: `GPU
+/// <index>`, the name every other surface gives a GPU
+/// ([`device_display_name`]), when a sampled device row of the same node
+/// carries the UUID of the process row and recorded an index; otherwise the
+/// UUID as recorded. The machine-readable forms keep `gpu_uuid`.
+fn process_gpu_name(
+    process: &hpc_compose::job::GpuProcessSample,
+    devices: &[hpc_compose::job::GpuDeviceSample],
+) -> String {
+    let recorded = process.gpu_uuid.as_deref().unwrap_or_default();
+    let uuid = recorded.trim();
+    if uuid.is_empty() {
+        return recorded.to_string();
+    }
+    devices
+        .iter()
+        .filter(|device| {
+            device.node == process.node && device.uuid.as_deref().map(str::trim) == Some(uuid)
+        })
+        .find_map(|device| {
+            device
+                .index
+                .as_deref()
+                .filter(|index| !index.trim().is_empty())
+        })
+        .map_or_else(
+            || recorded.to_string(),
+            |index| device_display_name(Some(index), uuid),
+        )
 }
 
 fn write_stats_snapshot(
@@ -1809,7 +1999,18 @@ fn write_stats_snapshot(
         write_host_facts_summary(writer, style, host_facts)?;
     }
     if let Some(summary) = &snapshot.summary {
-        write_telemetry_rollup_summary(writer, style, summary)?;
+        // Building the stats snapshot has already raised each collector's
+        // expected node count to the run's, so none is passed here. A
+        // snapshot without sampler metadata reads as covering the
+        // allocation, as it does in the report.
+        let gpu_covers_allocation = sampler_coverage
+            .iter()
+            .filter(|collector| collector.collector == "gpu")
+            .all(|collector| collector.coverage.supports_allocation_conclusions(1));
+        write_telemetry_rollup_summary(writer, style, summary, gpu_covers_allocation)?;
+    }
+    if let Some(phases) = &snapshot.phases {
+        write_phase_telemetry_report(writer, style, phases)?;
     }
     if let Some(failure) = &snapshot.first_failure {
         write_section(writer, style, "First failure")?;
@@ -2012,33 +2213,114 @@ fn write_host_facts_summary(
     write_kv_block(writer, style, 2, &pairs)
 }
 
+/// A duration recorded in fractional seconds, printed through the shared
+/// duration formatter after rounding to whole seconds.
+fn format_seconds_human(seconds: f64) -> String {
+    if !seconds.is_finite() {
+        return PLACEHOLDER.to_string();
+    }
+    format_duration_human(seconds.max(0.0).round() as u64)
+}
+
+/// States an allocation-wide total by its evidence class, the way the tiles
+/// of the report do: the value itself when the evidence is complete; `≥`
+/// and the words "lower bound" when stretches without telemetry are left
+/// out; and no total at all when the allocation was never observed as a
+/// whole, in which case the line says what the observed GPUs showed
+/// (`observed_verb` joins "the observed GPUs" and the value).
+fn total_by_evidence(
+    style: &StyleContext,
+    class: AllocationEvidence,
+    value: &str,
+    detail: &str,
+    observed_verb: &str,
+    telemetry_uptime: Option<&str>,
+) -> String {
+    let parenthesized = |parts: &[&str]| {
+        let parts: Vec<&str> = parts
+            .iter()
+            .copied()
+            .filter(|part| !part.is_empty())
+            .collect();
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", parts.join("; "))
+        }
+    };
+    match class {
+        AllocationEvidence::Complete => format!("{value}{}", parenthesized(&[detail])),
+        AllocationEvidence::LowerBound => {
+            let at_least = if style.unicode() { "≥" } else { ">=" };
+            let reason = telemetry_uptime.map_or_else(
+                || "lower bound, gaps excluded".to_string(),
+                |uptime| format!("lower bound, telemetry uptime {uptime}"),
+            );
+            format!("{at_least} {value}{}", parenthesized(&[&reason, detail]))
+        }
+        AllocationEvidence::PartialNodeScope => {
+            let observed = format!("the observed GPUs {observed_verb} {value}");
+            format!(
+                "not stated{}",
+                parenthesized(&["allocation only partly observed", &observed, detail])
+            )
+        }
+    }
+}
+
 fn write_telemetry_rollup_summary(
     writer: &mut impl Write,
     style: &StyleContext,
     summary: &hpc_compose::job::RunTelemetrySummary,
+    gpu_covers_allocation: bool,
 ) -> io::Result<()> {
     write_section(writer, style, "Summary")?;
     let mut pairs = Vec::new();
     if let Some(queue_wait) = summary.queue_wait_seconds {
-        pairs.push(("queue wait", format_compact_elapsed(queue_wait)));
+        pairs.push(("queue wait", format_duration_human(queue_wait)));
     }
     if let Some(ttr) = summary.time_to_ready_seconds {
-        pairs.push(("time to ready", format_compact_elapsed(ttr)));
+        pairs.push(("time to ready", format_duration_human(ttr)));
     }
     if let Some(wall) = summary.wall_seconds {
-        pairs.push(("wall time", format_compact_elapsed(wall)));
+        pairs.push(("wall time", format_duration_human(wall)));
     }
-    let ratio = summary
-        .coverage_ratio
-        .map(|r| format!(" ({:.1}%)", r * 100.0))
-        .unwrap_or_default();
-    pairs.push((
-        "coverage",
+    if let Some(scope) = summary.attempt_scope.as_deref() {
+        pairs.push(("attempt scope", scope.to_string()));
+    }
+    let telemetry_uptime = summary.coverage_ratio.map(|ratio| {
         format!(
-            "{:.1}s observed, {:.1}s uncovered{ratio}",
-            summary.observed_seconds, summary.uncovered_seconds
-        ),
+            "{:.1}%",
+            hpc_compose::job::format_uptime_pct_floor(ratio * 100.0, summary.uncovered_seconds)
+        )
+    });
+    let observed = format!(
+        "{} observed, {} not observed",
+        format_seconds_human(summary.observed_seconds),
+        format_seconds_human(summary.uncovered_seconds)
+    );
+    pairs.push((
+        "telemetry uptime",
+        match &telemetry_uptime {
+            Some(uptime) => format!("{uptime} ({observed})"),
+            None => observed,
+        },
     ));
+    if let Some(tail) = summary.unobserved_tail_seconds.filter(|&s| s > 0) {
+        pairs.push((
+            "unobserved tail",
+            format!("{} (after sampler stop)", format_duration_human(tail)),
+        ));
+    }
+    if summary.skipped_jsonl_lines > 0 {
+        pairs.push((
+            "jsonl rows",
+            format!(
+                "{} parsed, {} malformed skipped",
+                summary.parsed_jsonl_lines, summary.skipped_jsonl_lines
+            ),
+        ));
+    }
     let format_util = |u: &hpc_compose::job::UtilizationSummary| {
         let pct = |v: Option<f64>| {
             v.map_or_else(|| PLACEHOLDER.to_string(), |value| format!("{value:.1}%"))
@@ -2061,6 +2343,8 @@ fn write_telemetry_rollup_summary(
     if let Some(peak_mem) = summary.peak_gpu_memory_mib {
         pairs.push(("peak gpu mem", format!("{peak_mem} MiB")));
     }
+    let (energy_evidence, idle_evidence) =
+        allocation_totals_evidence(Some(summary), gpu_covers_allocation);
     if let Some(idle_s) = summary.idle_gpu_seconds {
         let basis = summary
             .idle_gpu_basis
@@ -2069,25 +2353,168 @@ fn write_telemetry_rollup_summary(
             .unwrap_or_default();
         pairs.push((
             "idle gpu",
-            format!(
-                "{idle_s:.1}s (<= {:.1}%{basis})",
-                summary.idle_gpu_threshold_pct
+            total_by_evidence(
+                style,
+                idle_evidence,
+                &format_gpu_time(idle_s),
+                &format!("<= {:.1}%{basis}", summary.idle_gpu_threshold_pct),
+                "were idle for",
+                telemetry_uptime.as_deref(),
             ),
         ));
     }
     if let Some(energy_j) = summary.gpu_energy_joules {
-        let wh = summary
-            .gpu_energy_wh
-            .map(|v| format!(" ({v:.4} Wh"))
-            .unwrap_or_default();
-        let mean_w = summary
-            .gpu_power_mean_w
-            .map(|w| format!(", mean {w:.1} W"))
-            .unwrap_or_default();
-        let close = if wh.is_empty() { "" } else { ")" };
-        pairs.push(("gpu energy", format!("{energy_j:.2} J{wh}{mean_w}{close}")));
+        let detail = [
+            summary.gpu_energy_wh.map(|wh| format!("{wh:.4} Wh")),
+            summary
+                .gpu_power_mean_w
+                .map(|watts| format!("mean {watts:.1} W")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ");
+        pairs.push((
+            "gpu energy",
+            total_by_evidence(
+                style,
+                energy_evidence,
+                &format!("{energy_j:.2} J"),
+                &detail,
+                "used",
+                telemetry_uptime.as_deref(),
+            ),
+        ));
     }
     write_kv_block(writer, style, 2, &pairs)
+}
+
+fn write_phase_telemetry_report(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    report: &hpc_compose::job::PhaseTelemetryReport,
+) -> io::Result<()> {
+    write_section(
+        writer,
+        style,
+        &format!(
+            "Phases ({}, sampler {})",
+            report.source.as_str(),
+            format_duration_human(report.sampler_interval_seconds)
+        ),
+    )?;
+    let mut table = Table::new(vec![
+        Column::new("phase"),
+        Column::new("track"),
+        Column::new("dur").right(),
+        Column::new("telemetry uptime").right(),
+        Column::new("gpu mean").right(),
+        Column::new("idle (decl/undecl)").right(),
+        Column::new("energy Wh").right(),
+        Column::new("flags"),
+    ])
+    .indent(2);
+
+    for row in &report.phases {
+        let name = if row.iteration_count > 1 {
+            format!("{} ×{}", row.name, row.iteration_count)
+        } else {
+            row.name.clone()
+        };
+        let dur = format_seconds_human(row.duration_seconds);
+        let telemetry_uptime = if row.unobserved {
+            "unobserved".to_string()
+        } else {
+            row.coverage_ratio
+                .map_or_else(|| PLACEHOLDER.to_string(), |r| format!("{:.0}%", r * 100.0))
+        };
+        let gpu_mean = row
+            .gpu_util_pct
+            .as_ref()
+            .and_then(|u| u.mean)
+            .map_or_else(|| PLACEHOLDER.to_string(), |v| format!("{v:.1}%"));
+        let idle = match (
+            row.declared_idle_gpu_seconds,
+            row.undeclared_idle_gpu_seconds,
+        ) {
+            (Some(d), Some(u)) => format!("{} / {}", format_gpu_time(d), format_gpu_time(u)),
+            _ => PLACEHOLDER.to_string(),
+        };
+        let energy = if row.sub_interval {
+            format!(
+                "— (<{})",
+                format_duration_human(report.sampler_interval_seconds)
+            )
+        } else {
+            row.gpu_energy_wh
+                .map_or_else(|| PLACEHOLDER.to_string(), |w| format!("{w:.4}"))
+        };
+        let mut flags = Vec::new();
+        if row.active {
+            flags.push("active");
+        }
+        if row.overrun {
+            flags.push("overrun");
+        }
+        if row.too_short {
+            flags.push("too_short");
+        }
+        if row.degraded_coverage && !row.unobserved {
+            flags.push("partial_telemetry");
+        }
+        if row.sub_interval {
+            flags.push("sub_interval");
+        }
+        table.push_row(vec![
+            Cell::plain(name),
+            Cell::muted(row.track.as_str()),
+            Cell::plain(dur),
+            if row.degraded_coverage || row.unobserved {
+                Cell::warning(telemetry_uptime)
+            } else {
+                Cell::plain(telemetry_uptime)
+            },
+            Cell::plain(gpu_mean),
+            Cell::plain(idle),
+            Cell::plain(energy),
+            if row.overrun || row.too_short {
+                Cell::warning(flags.join(","))
+            } else if flags.is_empty() {
+                Cell::muted("—")
+            } else {
+                Cell::muted(flags.join(","))
+            },
+        ]);
+    }
+    table.write(writer, style)?;
+
+    let c = &report.conservation;
+    let mut cons_parts = vec![format!(
+        "conservation: {}",
+        if c.conserved_within_tolerance {
+            "ok"
+        } else {
+            "residual"
+        }
+    )];
+    if let Some(wh) = c.gpu_energy_wh_total {
+        cons_parts.push(format!("total_wh={wh:.4}"));
+    }
+    if let Some(withheld) = c.withheld_sub_interval_gpu_energy_wh {
+        cons_parts.push(format!("withheld_sub_interval_wh={withheld:.4}"));
+    }
+    if let Some(res) = c.partial_coverage_residual_gpu_energy_wh
+        && res.abs() > 1e-6
+    {
+        cons_parts.push(format!("partial_telemetry_residual_wh={res:.4}"));
+    }
+    if c.unattributed_duration_seconds > 0.0 {
+        cons_parts.push(format!(
+            "unattributed={}",
+            format_seconds_human(c.unattributed_duration_seconds)
+        ));
+    }
+    writeln!(writer, "  {}", style.muted(&cons_parts.join("  ")))
 }
 
 fn write_sampler_telemetry(
@@ -2109,7 +2536,8 @@ fn write_sampler_telemetry(
             Column::new("collector"),
             Column::new("state"),
             Column::new("last sample"),
-            Column::new("coverage"),
+            // How many of the expected nodes reported, not telemetry uptime.
+            Column::new("node coverage"),
         ])
         .indent(2);
         for collector in enabled {
@@ -2227,7 +2655,7 @@ fn write_sampler_telemetry(
                     optional_stats_cell(process.pid.as_deref()),
                     optional_stats_cell(process.process_name.as_deref()),
                     optional_stats_cell(process.service.as_deref()),
-                    optional_stats_cell(process.gpu_uuid.as_deref()),
+                    stats_cell(&process_gpu_name(process, &gpu.gpus)),
                     Cell::optional(
                         process
                             .used_memory_mib
@@ -2293,6 +2721,9 @@ pub(crate) fn write_stats_snapshot_csv(
     if snapshot.accounting.is_some() {
         return write_accounting_snapshot_csv(writer, snapshot);
     }
+    if let Some(phases) = &snapshot.phases {
+        return write_phase_telemetry_csv(writer, &snapshot.job_id, phases);
+    }
     writeln!(
         writer,
         "job_id,scheduler_state,scheduler_source,stats_source,step_id,ntasks,ave_cpu,ave_rss,max_rss,alloc_tres,tres_usage_in_ave,gpu_count,gpu_util,gpu_mem,alloc_tres_map,usage_tres_in_ave_map"
@@ -2317,6 +2748,50 @@ pub(crate) fn write_stats_snapshot_csv(
             csv_field(step.gpu_mem.as_deref().unwrap_or("")),
             csv_field(&format_tres_map(&step.alloc_tres_map)),
             csv_field(&format_tres_map(&step.usage_tres_in_ave_map)),
+        )?;
+    }
+    Ok(())
+}
+
+fn write_phase_telemetry_csv(
+    writer: &mut impl Write,
+    job_id: &str,
+    report: &hpc_compose::job::PhaseTelemetryReport,
+) -> io::Result<()> {
+    writeln!(
+        writer,
+        "job_id,phase,track,kind,iterations,duration_seconds,observed_seconds,uncovered_seconds,coverage_ratio,gpu_util_mean_pct,gpu_util_p95_pct,cpu_util_mean_pct,peak_gpu_memory_mib,idle_gpu_seconds,declared_idle_gpu_seconds,undeclared_idle_gpu_seconds,gpu_energy_wh,gpu_power_mean_w,sub_interval,overrun,too_short"
+    )?;
+    let opt_f = |v: Option<f64>, prec: usize| v.map(|x| format!("{x:.prec$}")).unwrap_or_default();
+    for row in &report.phases {
+        writeln!(
+            writer,
+            "{},{},{},{},{},{:.2},{:.2},{:.2},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            csv_field(job_id),
+            csv_field(&row.name),
+            csv_field(&row.track),
+            csv_field(&row.kind),
+            row.iteration_count,
+            row.duration_seconds,
+            row.observed_seconds,
+            row.uncovered_seconds,
+            csv_field(&opt_f(row.coverage_ratio, 2)),
+            csv_field(&opt_f(row.gpu_util_pct.as_ref().and_then(|u| u.mean), 2)),
+            csv_field(&opt_f(row.gpu_util_pct.as_ref().and_then(|u| u.p95), 2)),
+            csv_field(&opt_f(row.cpu_util_pct.as_ref().and_then(|u| u.mean), 2)),
+            csv_field(
+                &row.peak_gpu_memory_mib
+                    .map(|v| v.to_string())
+                    .unwrap_or_default()
+            ),
+            csv_field(&opt_f(row.idle_gpu_seconds, 2)),
+            csv_field(&opt_f(row.declared_idle_gpu_seconds, 2)),
+            csv_field(&opt_f(row.undeclared_idle_gpu_seconds, 2)),
+            csv_field(&opt_f(row.gpu_energy_wh, 4)),
+            csv_field(&opt_f(row.gpu_power_mean_w, 2)),
+            row.sub_interval,
+            row.overrun,
+            row.too_short,
         )?;
     }
     Ok(())
@@ -2384,6 +2859,28 @@ pub(crate) fn write_stats_snapshot_jsonl(
                 "record_type": "telemetry_summary",
                 "job_id": snapshot.job_id,
                 "summary": summary,
+            }),
+        )?;
+    }
+    if let Some(phases) = &snapshot.phases {
+        for row in &phases.phases {
+            write_jsonl_record(
+                writer,
+                &serde_json::json!({
+                    "record_type": "phase",
+                    "job_id": snapshot.job_id,
+                    "phase": row,
+                }),
+            )?;
+        }
+        write_jsonl_record(
+            writer,
+            &serde_json::json!({
+                "record_type": "phase_conservation",
+                "job_id": snapshot.job_id,
+                "source": phases.source,
+                "sampler_interval_seconds": phases.sampler_interval_seconds,
+                "conservation": phases.conservation,
             }),
         )?;
     }
@@ -3925,20 +4422,14 @@ fn watch_outcome_label(outcome: &WatchOutcome) -> &'static str {
 fn failed_service_hint(
     record: &hpc_compose::job::SubmissionRecord,
 ) -> Option<(String, Option<i64>)> {
-    let state_path = hpc_compose::job::state_path_for_record(record);
-    let raw = fs::read_to_string(state_path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let services = value.get("services")?.as_array()?;
-    for service in services {
-        let name = service.get("service_name")?.as_str()?;
-        let stopped_on_purpose = service
-            .get("stop_reason")
-            .is_some_and(|reason| !reason.is_null());
-        let exit_code = service
-            .get("last_exit_code")
-            .and_then(|value| value.as_i64());
-        if !stopped_on_purpose && exit_code.is_some_and(|code| code != 0) {
-            return Some((name.to_string(), exit_code));
+    let state = hpc_compose::job::load_runtime_state(record)?;
+    for service in &state.services {
+        let stopped_on_purpose = service.stop_reason.is_some();
+        if !stopped_on_purpose && service.last_exit_code.is_some_and(|code| code != 0) {
+            return Some((
+                service.service_name.clone(),
+                service.last_exit_code.map(i64::from),
+            ));
         }
     }
     None
@@ -3999,6 +4490,189 @@ fn format_dependencies(dependencies: &[ServiceDependency]) -> String {
         ));
     }
     formatted.join(",")
+}
+
+pub(crate) fn print_events_report(report: &hpc_compose::job::JobEventsReport) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    writeln!(
+        stdout,
+        "Job {} events ({})",
+        report.job_id,
+        report.events_path.display()
+    )?;
+    if !report.present {
+        writeln!(stdout, "  (events.jsonl not present)")?;
+        return Ok(());
+    }
+    if report.events.is_empty() {
+        writeln!(
+            stdout,
+            "  (no matching events; latest_seq={})",
+            report.latest_seq
+        )?;
+        return Ok(());
+    }
+    for ev in &report.events {
+        let mut line = format!(
+            "  [#{:03}] ts={} attempt={} {}",
+            ev.seq, ev.ts_unix, ev.attempt, ev.kind
+        );
+        if let Some(svc) = ev.service.as_deref() {
+            line.push_str(&format!(" service={svc}"));
+        }
+        if let Some(offset) = ev.log_offset {
+            line.push_str(&format!(" log_offset={offset}"));
+        }
+        if let Some(code) = ev.exit_code {
+            line.push_str(&format!(" exit_code={code}"));
+        }
+        if let Some(sig) = ev.signal.as_deref() {
+            line.push_str(&format!(" signal={sig}"));
+        }
+        if let Some(reason) = ev.stop_reason.as_deref() {
+            line.push_str(&format!(" stop_reason={reason}"));
+        }
+        if let Some(status) = ev.job_status.as_deref() {
+            line.push_str(&format!(" job_status={status}"));
+        }
+        if let Some(node) = ev.node.as_deref() {
+            line.push_str(&format!(" node={node}"));
+        }
+        if let Some(phase) = ev.phase.as_deref() {
+            line.push_str(&format!(" phase={phase}"));
+        }
+        writeln!(stdout, "{line}")?;
+    }
+    if report.truncated {
+        writeln!(
+            stdout,
+            "  (output truncated; latest_seq={})",
+            report.latest_seq
+        )?;
+    }
+    if report.skipped_jsonl_lines > 0 {
+        writeln!(
+            stdout,
+            "  note: skipped {} malformed line(s) in events.jsonl",
+            report.skipped_jsonl_lines
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn print_remote_status_output(output: &contract::RemoteStatusOutput) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    write_remote_status_output(&mut stdout, output)
+}
+
+fn write_remote_status_output(
+    writer: &mut impl Write,
+    output: &contract::RemoteStatusOutput,
+) -> io::Result<()> {
+    if output.sessions.is_empty() {
+        writeln!(writer, "No remote profiles configured.")?;
+        return Ok(());
+    }
+    for entry in &output.sessions {
+        let label = entry
+            .profile
+            .as_deref()
+            .map(|p| format!("{p} ({})", entry.login_host))
+            .unwrap_or_else(|| entry.login_host.clone());
+        let state = if entry.authenticated {
+            "authenticated"
+        } else {
+            entry.session_state.as_str()
+        };
+        let mut line = format!("{label}: {state}");
+        if let Some(expires) = entry.estimated_expires_in_seconds {
+            line.push_str(&format!(" (est. idle window >= {expires}s remaining)"));
+        } else if let Some(reason) = entry.reason_kind.as_deref()
+            && reason != state
+        {
+            line.push_str(&format!(" ({reason})"));
+        }
+        writeln!(writer, "{line}")?;
+        if let Some(detail) = entry.detail.as_deref()
+            && !entry.authenticated
+            && entry.session_state != "auth_required"
+        {
+            writeln!(writer, "  detail: {detail}")?;
+        }
+        if let Some(socket) = entry.socket_path.as_deref() {
+            writeln!(
+                writer,
+                "  socket: {socket} ({})",
+                if entry.socket_present {
+                    "present"
+                } else {
+                    "absent"
+                }
+            )?;
+        }
+        if let Some(next) = entry.next_command.as_deref() {
+            writeln!(writer, "  next: {next}")?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn print_remote_login_output(output: &contract::RemoteLoginOutput) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    if output.reused_existing {
+        writeln!(
+            stdout,
+            "Reused active ControlMaster session for {}",
+            output.login_host
+        )?;
+    } else {
+        writeln!(
+            stdout,
+            "Opened ControlMaster session for {}",
+            output.login_host
+        )?;
+    }
+    if let Some(socket) = output.socket_path.as_deref() {
+        writeln!(stdout, "  socket: {socket}")?;
+    }
+    if let Some(persist) = output.control_persist_seconds {
+        writeln!(stdout, "  control_persist: {persist}s")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn print_remote_logout_output(output: &contract::RemoteLogoutOutput) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    write_remote_logout_output(&mut stdout, output)
+}
+
+fn write_remote_logout_output(
+    writer: &mut impl Write,
+    output: &contract::RemoteLogoutOutput,
+) -> io::Result<()> {
+    if output.sessions.is_empty() {
+        writeln!(writer, "No remote profiles configured.")?;
+        return Ok(());
+    }
+    for entry in &output.sessions {
+        let label = entry
+            .profile
+            .as_deref()
+            .map(|p| format!("{p} ({})", entry.login_host))
+            .unwrap_or_else(|| entry.login_host.clone());
+        if entry.already_closed {
+            writeln!(writer, "{label}: already closed")?;
+        } else if entry.closed {
+            writeln!(writer, "{label}: closed ControlMaster session")?;
+        } else {
+            writeln!(
+                writer,
+                "{label}: failed to close ({})",
+                entry.detail.as_deref().unwrap_or("unknown error")
+            )?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

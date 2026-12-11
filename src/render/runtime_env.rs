@@ -23,6 +23,11 @@ pub(super) fn render_runtime_variables(
         shell_quote(plan.runtime.backend.as_str())
     ));
     out.push_str("JOB_STATUS=\"RUNNING\"\n");
+    out.push_str("JOB_LIFECYCLE=\"bootstrapping\"\n");
+    out.push_str("JOB_STARTED_AT=\"$(date +%s)\"\n");
+    out.push_str("JOB_FINISHED_AT=\"\"\n");
+    out.push_str("STATE_REVISION=0\n");
+    out.push_str("EVENT_SEQ=0\n");
     out.push_str("JOB_EXIT_CODE=\"\"\n");
     out.push_str("SUPERVISOR_PID=$$\n");
     out.push_str("RECEIVED_SIGNAL=\"\"\n");
@@ -150,6 +155,14 @@ pub(super) fn render_runtime_variables(
         tracked_paths::STATE_FILE_NAME
     ));
     out.push_str(&format!(
+        "EVENTS_FILE=\"$JOB_TMP/{}\"\n",
+        tracked_paths::EVENTS_FILE_NAME
+    ));
+    out.push_str(&format!(
+        "PHASES_DIR=\"$JOB_TMP/{}\"\n",
+        tracked_paths::PHASES_DIR_NAME
+    ));
+    out.push_str(&format!(
         "CONTROL_DIR=\"${{HPC_COMPOSE_DEV_CONTROL_DIR:-$JOB_ROOT/{}}}\"\n",
         tracked_paths::CONTROL_DIR_NAME
     ));
@@ -253,7 +266,7 @@ pub(super) fn render_runtime_variables(
     );
     out.push_str("}\n");
     out.push_str(
-        "mkdir -p \"$LOG_DIR\" \"$ALLOCATION_DIR\" \"$SERVICE_NODELIST_DIR\" \"$SERVICE_EXIT_MARKER_DIR\" \"$CONTROL_DIR\"",
+        "mkdir -p \"$LOG_DIR\" \"$ALLOCATION_DIR\" \"$SERVICE_NODELIST_DIR\" \"$SERVICE_EXIT_MARKER_DIR\" \"$CONTROL_DIR\" \"$PHASES_DIR\"",
     );
     if features.hooks_enabled {
         out.push_str(" \"$HOOKS_DIR\"");
@@ -270,7 +283,13 @@ pub(super) fn render_runtime_variables(
     if features.distributed_env_enabled {
         out.push_str(" \"$DIST_HOSTFILE_DIR\"");
     }
-    out.push_str(" \"$ENROOT_CACHE_PATH\" \"$ENROOT_DATA_PATH\" \"$ENROOT_TEMP_PATH\"\n\n");
+    out.push_str(" \"$ENROOT_CACHE_PATH\" \"$ENROOT_DATA_PATH\" \"$ENROOT_TEMP_PATH\"\n");
+    out.push_str(": > \"$EVENTS_FILE\"\n");
+    out.push_str(
+        "if [[ \"$RESUME_ENABLED\" != \"1\" && \"${ATTEMPT:-0}\" =~ ^[0-9]+$ ]] && (( ATTEMPT > 0 )); then\n",
+    );
+    out.push_str("  rm -f \"$PHASES_DIR\"/*.jsonl 2>/dev/null || true\n");
+    out.push_str("fi\n\n");
 }
 
 pub(super) fn render_service_state_arrays(
@@ -285,6 +304,7 @@ pub(super) fn render_service_state_arrays(
     out.push_str("SERVICE_HEALTHY=()\n");
     out.push_str("SERVICE_COMPLETED_SUCCESSFULLY=()\n");
     out.push_str("SERVICE_READINESS_CONFIGURED=()\n");
+    out.push_str("SERVICE_READINESS_SETTLED=()\n");
     out.push_str("SERVICE_FAILURE_POLICY_MODE=()\n");
     out.push_str("SERVICE_MAX_RESTARTS=()\n");
     out.push_str("SERVICE_BACKOFF_SECONDS=()\n");
@@ -297,8 +317,10 @@ pub(super) fn render_service_state_arrays(
     out.push_str("SERVICE_RESTART_FAILURE_TIMESTAMPS=()\n");
     out.push_str("SERVICE_LAST_EXIT_CODE=()\n");
     out.push_str("SERVICE_STARTED_AT=()\n");
+    out.push_str("SERVICE_LAST_STARTED_AT=()\n");
     out.push_str("SERVICE_READY_AT=()\n");
     out.push_str("SERVICE_FINISHED_AT=()\n");
+    out.push_str("SERVICE_BACKOFF_UNTIL_UNIX=()\n");
     out.push_str("SERVICE_STOP_REASON=()\n");
     out.push_str("SERVICE_FIRST_FAILURE_AT=()\n");
     out.push_str("SERVICE_FIRST_FAILURE_EXIT_CODE=()\n");
@@ -583,12 +605,17 @@ pub(super) fn render_json_and_link_helpers(out: &mut String, features: &ScriptFe
     out.push_str("replace_with_symlink() {\n");
     out.push_str("  local link_path=$1\n");
     out.push_str("  local target=$2\n");
-    out.push_str("  if [[ -L \"$link_path\" || -f \"$link_path\" ]]; then\n");
-    out.push_str("    rm -f \"$link_path\"\n");
-    out.push_str("  elif [[ -d \"$link_path\" ]]; then\n");
+    out.push_str("  if [[ -d \"$link_path\" && ! -L \"$link_path\" ]]; then\n");
     out.push_str("    rm -rf \"$link_path\"\n");
     out.push_str("  fi\n");
-    out.push_str("  ln -s \"$target\" \"$link_path\"\n");
+    out.push_str("  local tmp_link=\"${link_path}.tmp.${BASHPID:-$$}\"\n");
+    out.push_str("  rm -f \"$tmp_link\"\n");
+    out.push_str("  ln -s \"$target\" \"$tmp_link\"\n");
+    out.push_str("  if mv -Tf \"$tmp_link\" \"$link_path\" 2>/dev/null || mv -fh \"$tmp_link\" \"$link_path\" 2>/dev/null; then\n");
+    out.push_str("    return 0\n");
+    out.push_str("  fi\n");
+    out.push_str("  rm -f \"$tmp_link\"\n");
+    out.push_str("  ln -sfn \"$target\" \"$link_path\"\n");
     out.push_str("}\n\n");
 
     out.push_str("update_latest_runtime_links() {\n");
@@ -611,8 +638,21 @@ pub(super) fn render_json_and_link_helpers(out: &mut String, features: &ScriptFe
     ));
     out.push_str(&format!(
         "  replace_with_symlink \"$JOB_ROOT/{0}\" \"$attempt_rel/{0}\"\n",
+        tracked_paths::EVENTS_FILE_NAME
+    ));
+    out.push_str(&format!(
+        "  replace_with_symlink \"$JOB_ROOT/{0}\" \"$attempt_rel/{0}\"\n",
         tracked_paths::HOST_FACTS_FILE_NAME
     ));
+    out.push_str(&format!(
+        "  if [[ -d \"$JOB_TMP/{0}\" ]]; then\n",
+        tracked_paths::PHASES_DIR_NAME
+    ));
+    out.push_str(&format!(
+        "    replace_with_symlink \"$JOB_ROOT/{0}\" \"$attempt_rel/{0}\"\n",
+        tracked_paths::PHASES_DIR_NAME
+    ));
+    out.push_str("  fi\n");
     if features.metrics_enabled {
         out.push_str(&format!(
             "  replace_with_symlink \"$JOB_ROOT/{0}\" \"$attempt_rel/{0}\"\n",
@@ -794,7 +834,7 @@ pub(super) fn render_resume_metadata_writer(out: &mut String) {
     out.push_str("      prev_job_id=\"$existing_prev_id\"\n");
     out.push_str("    fi\n");
     out.push_str("  fi\n");
-    out.push_str("  local tmp_resume=\"$RESUME_META_FILE.tmp\"\n");
+    out.push_str("  local tmp_resume=\"$RESUME_META_FILE.tmp.${BASHPID:-$$}\"\n");
     out.push_str("  {\n");
     out.push_str("    printf '{\\n'\n");
     out.push_str("    printf '  \"schema_version\": 1,\\n'\n");

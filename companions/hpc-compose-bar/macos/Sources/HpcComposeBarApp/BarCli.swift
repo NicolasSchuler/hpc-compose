@@ -1,0 +1,431 @@
+import Darwin
+import Foundation
+
+/// Outcome of one `hpc-compose-bar` (or helper) process run.
+struct CliResult: Sendable {
+    let status: Int32
+    let stdout: String
+    let stderr: String
+
+    var succeeded: Bool { status == 0 }
+
+    /// Last non-empty stderr line, capped, for an inline diagnostic. The CLI
+    /// never prints secrets (it only ever handles argv and job metadata).
+    var diagnostic: String? {
+        guard !succeeded else { return nil }
+        let line = stderr
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .last { !$0.isEmpty }
+        let text = line ?? "exited with status \(status)"
+        return text.count > 160 ? String(text.prefix(159)) + "…" : text
+    }
+}
+
+/// Locates and runs the `hpc-compose-bar` CLI. Apps started from Finder or
+/// launchd get a minimal `PATH`, so the usual install locations are appended
+/// both for finding the CLI and for the `hpc-compose`/`ssh` calls it makes.
+enum BarCli {
+    /// Cap retained stdout/stderr per invocation so runaway output cannot OOM,
+    /// while continuing to drain the pipe to EOF to avoid deadlocking the child.
+    static let maxOutputBytes = 2 * 1024 * 1024
+    static let killGraceSeconds: TimeInterval = 2
+    static let postKillPipeGraceSeconds: TimeInterval = 0.5
+
+    static func environment() -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        var path = (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+            .split(separator: ":")
+            .map(String.init)
+        for extra in ["\(home)/.cargo/bin", "/opt/homebrew/bin", "/usr/local/bin"] where !path.contains(extra) {
+            path.append(extra)
+        }
+        env["PATH"] = path.joined(separator: ":")
+        return env
+    }
+
+    /// `HPC_COMPOSE_BAR_BIN` (path or name), a CLI bundled next to the app
+    /// executable, then the augmented `PATH`.
+    static func executable() -> URL? {
+        let fm = FileManager.default
+        if let explicit = ProcessInfo.processInfo.environment["HPC_COMPOSE_BAR_BIN"], !explicit.isEmpty {
+            return explicit.contains("/") ? URL(fileURLWithPath: explicit) : search(explicit)
+        }
+        if let sibling = Bundle.main.executableURL?
+            .deletingLastPathComponent()
+            .appendingPathComponent("hpc-compose-bar"),
+            fm.isExecutableFile(atPath: sibling.path)
+        {
+            return sibling
+        }
+        return search("hpc-compose-bar")
+    }
+
+    private static func search(_ name: String) -> URL? {
+        for dir in (environment()["PATH"] ?? "").split(separator: ":") {
+            let candidate = URL(fileURLWithPath: String(dir)).appendingPathComponent(name)
+            if FileManager.default.isExecutableFile(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    static func run(_ args: [String], timeoutSeconds: TimeInterval = 45) async -> CliResult {
+        guard let exe = executable() else {
+            return CliResult(
+                status: 127,
+                stdout: "",
+                stderr: "hpc-compose-bar CLI not found: install it on PATH or set HPC_COMPOSE_BAR_BIN"
+            )
+        }
+        return await runProcess(exe, args, environment: environment(), timeoutSeconds: timeoutSeconds)
+    }
+
+    static func runProcess(
+        _ exe: URL,
+        _ args: [String],
+        environment: [String: String]? = nil,
+        timeoutSeconds: TimeInterval = 45
+    ) async -> CliResult {
+        let controller = ProcessController()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<CliResult, Never>) in
+                controller.start(
+                    exe: exe,
+                    args: args,
+                    environment: environment,
+                    timeoutSeconds: timeoutSeconds,
+                    continuation: cont
+                )
+            }
+        } onCancel: {
+            controller.cancel(reason: .cancelled)
+        }
+    }
+}
+
+/// Thread-safe byte buffer capped at `limit` bytes.
+private final class BoundedPipeBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+    private let limit: Int
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    func append(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        let remaining = limit - data.count
+        guard remaining > 0 else { return }
+        if chunk.count <= remaining {
+            data.append(chunk)
+        } else {
+            data.append(chunk.prefix(remaining))
+        }
+    }
+
+    func snapshot() -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return data
+    }
+}
+
+/// Transfers ownership of one pipe read handle into a single background drain task.
+private struct PipeReader: @unchecked Sendable {
+    let handle: FileHandle
+
+    func drain(into buffer: BoundedPipeBuffer) {
+        defer { try? handle.close() }
+        while true {
+            do {
+                guard let chunk = try handle.read(upToCount: 65_536), !chunk.isEmpty else {
+                    break
+                }
+                buffer.append(chunk)
+            } catch {
+                break
+            }
+        }
+    }
+}
+
+/// Runs one `Process` with concurrent stdout/stderr draining, a timeout,
+/// task-cancellation termination (`SIGTERM` -> `SIGKILL`), and a strictly-once
+/// continuation resume.
+private final class ProcessController: @unchecked Sendable {
+    enum AbortReason {
+        case timedOut(TimeInterval)
+        case cancelled
+    }
+
+    private let lock = NSLock()
+    private let outBuffer = BoundedPipeBuffer(limit: BarCli.maxOutputBytes)
+    private let errBuffer = BoundedPipeBuffer(limit: BarCli.maxOutputBytes)
+    private var proc: Process?
+    private var continuation: CheckedContinuation<CliResult, Never>?
+    private var timeoutItem: DispatchWorkItem?
+    private var killEscalationItem: DispatchWorkItem?
+    private var forceFinishItem: DispatchWorkItem?
+    private var abortReason: AbortReason?
+    private var exitStatus: Int32 = -1
+    private var started = false
+    private var terminated = false
+    private var terminating = false
+    private var resumed = false
+    private var cancelledBeforeStart = false
+
+    func start(
+        exe: URL,
+        args: [String],
+        environment: [String: String]?,
+        timeoutSeconds: TimeInterval,
+        continuation: CheckedContinuation<CliResult, Never>
+    ) {
+        lock.lock()
+        if cancelledBeforeStart {
+            resumed = true
+            lock.unlock()
+            continuation.resume(returning: CliResult(status: -1, stdout: "", stderr: "cancelled"))
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
+
+        let proc = Process()
+        proc.executableURL = exe
+        proc.arguments = args
+        if let environment { proc.environment = environment }
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        proc.standardInput = FileHandle.nullDevice
+
+        let outReader = PipeReader(handle: outPipe.fileHandleForReading)
+        let errReader = PipeReader(handle: errPipe.fileHandleForReading)
+
+        let group = DispatchGroup()
+        // Coordinate process termination + stdout EOF + stderr EOF.
+        group.enter()
+        group.enter()
+        group.enter()
+
+        proc.terminationHandler = { [self] finished in
+            let status = finished.terminationStatus
+            self.recordTermination(status: status)
+            group.leave()
+        }
+
+        do {
+            try proc.run()
+        } catch {
+            proc.terminationHandler = nil
+            // Balance all three `group.enter()` calls so `DispatchGroup` is never
+            // deallocated with a non-zero count.
+            group.leave()
+            group.leave()
+            group.leave()
+            try? outReader.handle.close()
+            try? errReader.handle.close()
+            finishImmediately(CliResult(status: -1, stdout: "", stderr: error.localizedDescription))
+            return
+        }
+
+        // Drain stdout and stderr concurrently immediately after `proc.run()`
+        // so outputs exceeding the 64 KiB pipe buffer never deadlock.
+        let ioQueue = DispatchQueue.global(qos: .utility)
+        let outBuf = outBuffer
+        let errBuf = errBuffer
+        ioQueue.async {
+            outReader.drain(into: outBuf)
+            group.leave()
+        }
+        ioQueue.async {
+            errReader.drain(into: errBuf)
+            group.leave()
+        }
+
+        group.notify(queue: ioQueue) { [self] in
+            self.finishFromBuffers()
+        }
+
+        var shouldTerminateNow = false
+        lock.lock()
+        started = true
+        if !resumed {
+            self.proc = proc
+            if abortReason != nil {
+                shouldTerminateNow = !terminated && !terminating
+            } else if timeoutSeconds > 0 {
+                let item = DispatchWorkItem { [weak self] in
+                    self?.cancel(reason: .timedOut(timeoutSeconds))
+                }
+                timeoutItem = item
+                ioQueue.asyncAfter(deadline: .now() + timeoutSeconds, execute: item)
+            }
+        }
+        lock.unlock()
+
+        if shouldTerminateNow {
+            terminateAndEscalate()
+        }
+    }
+
+    func cancel(reason: AbortReason) {
+        var shouldTerminate = false
+        var shouldFinishNow = false
+        lock.lock()
+        if !resumed {
+            if abortReason == nil {
+                abortReason = reason
+            }
+            if !started {
+                cancelledBeforeStart = true
+            } else if terminated {
+                // Process already exited, e.g. a grandchild kept a pipe open until timeout.
+                shouldFinishNow = true
+            } else if !terminating {
+                shouldTerminate = true
+            }
+        }
+        lock.unlock()
+
+        if shouldFinishNow {
+            finishFromBuffers()
+        } else if shouldTerminate {
+            terminateAndEscalate()
+        }
+    }
+
+    private func recordTermination(status: Int32) {
+        lock.lock()
+        exitStatus = status
+        terminated = true
+        killEscalationItem?.cancel()
+        killEscalationItem = nil
+        if abortReason != nil && !resumed && forceFinishItem == nil {
+            let forceItem = DispatchWorkItem { [weak self] in
+                self?.finishFromBuffers()
+            }
+            forceFinishItem = forceItem
+            DispatchQueue.global(qos: .utility).asyncAfter(
+                deadline: .now() + BarCli.postKillPipeGraceSeconds,
+                execute: forceItem
+            )
+        }
+        lock.unlock()
+    }
+
+    private func terminateAndEscalate() {
+        var target: Process?
+        lock.lock()
+        if !resumed && !terminated && !terminating {
+            terminating = true
+            timeoutItem?.cancel()
+            timeoutItem = nil
+            target = proc
+            let killItem = DispatchWorkItem { [weak self] in
+                self?.escalateToSigkill()
+            }
+            killEscalationItem = killItem
+            DispatchQueue.global(qos: .utility).asyncAfter(
+                deadline: .now() + BarCli.killGraceSeconds,
+                execute: killItem
+            )
+        }
+        lock.unlock()
+
+        if let target, target.isRunning {
+            target.terminate()
+        }
+    }
+
+    private func escalateToSigkill() {
+        var pid: pid_t = 0
+        lock.lock()
+        if !resumed {
+            if !terminated, let proc, proc.isRunning {
+                pid = proc.processIdentifier
+            }
+            if forceFinishItem == nil {
+                let forceItem = DispatchWorkItem { [weak self] in
+                    self?.finishFromBuffers()
+                }
+                forceFinishItem = forceItem
+                DispatchQueue.global(qos: .utility).asyncAfter(
+                    deadline: .now() + BarCli.postKillPipeGraceSeconds,
+                    execute: forceItem
+                )
+            }
+        }
+        lock.unlock()
+
+        if pid > 0 {
+            _ = Darwin.kill(pid, SIGKILL)
+        }
+    }
+
+    private func finishImmediately(_ result: CliResult) {
+        lock.lock()
+        guard !resumed else {
+            lock.unlock()
+            return
+        }
+        resumed = true
+        cancelTimersLocked()
+        proc?.terminationHandler = nil
+        proc = nil
+        let cont = continuation
+        continuation = nil
+        lock.unlock()
+        cont?.resume(returning: result)
+    }
+
+    private func finishFromBuffers() {
+        lock.lock()
+        guard !resumed else {
+            lock.unlock()
+            return
+        }
+        resumed = true
+        cancelTimersLocked()
+        let status = exitStatus
+        let reason = abortReason
+        proc?.terminationHandler = nil
+        proc = nil
+        let cont = continuation
+        continuation = nil
+        lock.unlock()
+
+        let stdout = String(decoding: outBuffer.snapshot(), as: UTF8.self)
+        let capturedStderr = String(decoding: errBuffer.snapshot(), as: UTF8.self)
+        let result: CliResult
+        switch reason {
+        case .timedOut(let seconds):
+            let note = "timed out after \(Int(seconds.rounded()))s"
+            let stderr = capturedStderr.isEmpty ? note : "\(capturedStderr)\n\(note)"
+            result = CliResult(status: 124, stdout: stdout, stderr: stderr)
+        case .cancelled:
+            let stderr = capturedStderr.isEmpty ? "cancelled" : "\(capturedStderr)\ncancelled"
+            result = CliResult(status: -1, stdout: stdout, stderr: stderr)
+        case nil:
+            result = CliResult(status: status, stdout: stdout, stderr: capturedStderr)
+        }
+        cont?.resume(returning: result)
+    }
+
+    private func cancelTimersLocked() {
+        timeoutItem?.cancel()
+        timeoutItem = nil
+        killEscalationItem?.cancel()
+        killEscalationItem = nil
+        forceFinishItem?.cancel()
+        forceFinishItem = nil
+    }
+}

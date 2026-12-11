@@ -183,6 +183,18 @@ flags = ["--remote"]
 add_effects = ["network-or-ssh"]
 description = "Delegates pairwise/matrix diff over SSH, or fetches the remote snapshot read-only for laptop-side --against-spec comparison."
 
+[[commands.overrides]]
+flags = ["--html"]
+authorization_tier = "scoped-local-mutation"
+add_effects = ["local-write"]
+description = "Writes a standalone offline comparison HTML report to the given path."
+
+[[commands.overrides]]
+flags = ["--svg"]
+authorization_tier = "scoped-local-mutation"
+add_effects = ["local-write"]
+description = "Writes a deterministic comparison SVG figure to the given path."
+
 [[commands]]
 path = "doctor"
 authorization_tier = "automatic-read-only"
@@ -250,6 +262,12 @@ add_effects = ["local-write", "executes-user-code", "scheduler-read", "scheduler
 description = "Submits and waits for the MPI probe."
 
 [[commands]]
+path = "doctor phases"
+authorization_tier = "automatic-read-only"
+effects = ["local-read"]
+summary = "Dry-run declared phase log triggers locally against an existing log file."
+
+[[commands]]
 path = "doctor readiness"
 authorization_tier = "automatic-read-only"
 effects = ["local-read"]
@@ -277,6 +295,17 @@ description = "Writes a shared-storage stop.request control file, waits for supe
 flags = ["--remote"]
 add_effects = ["network-or-ssh"]
 description = "Confirms locally, then delegates the teardown to the login node over SSH with --yes."
+
+[[commands]]
+path = "events"
+authorization_tier = "automatic-read-only"
+effects = ["local-read"]
+summary = "Read append-only supervisor lifecycle events (events.jsonl) with monotonic seq and log byte offsets."
+
+[[commands.overrides]]
+flags = ["--remote"]
+add_effects = ["network-or-ssh"]
+description = "Delegates the read over SSH."
 
 [[commands]]
 path = "explain"
@@ -329,6 +358,11 @@ description = "Queries tracked jobs on the remote cluster over SSH."
 flags = ["--all-profiles"]
 add_effects = ["network-or-ssh"]
 description = "Queries tracked jobs across all configured remote cluster profiles over SSH."
+
+[[commands.overrides]]
+flags = ["--with-status"]
+add_effects = ["scheduler-read"]
+description = "Batch-probes scheduler state, attention level, freshness, and brief telemetry for listed jobs."
 
 [[commands]]
 path = "lint"
@@ -464,6 +498,40 @@ add_effects = ["network-or-ssh"]
 description = "Resolves compute node and port on the login node over SSH, then prints or opens the tunnel locally."
 
 [[commands]]
+path = "remote"
+authorization_tier = "automatic-read-only"
+effects = ["local-read"]
+summary = "Manage local SSH ControlMaster sessions for --remote commands."
+
+[[commands]]
+path = "remote login"
+authorization_tier = "explicit-runtime-or-external-mutation"
+effects = ["local-read", "local-write", "network-or-ssh"]
+summary = "Open or reuse an interactive SSH ControlMaster session (1 OTP prompt)."
+
+[[commands]]
+path = "remote logout"
+authorization_tier = "explicit-runtime-or-external-mutation"
+effects = ["local-read", "local-write"]
+summary = "Close an active local SSH ControlMaster session via ssh -O exit."
+
+[[commands.overrides]]
+flags = ["--remote"]
+add_effects = ["network-or-ssh"]
+description = "Targets an explicit SSH login host ControlMaster socket."
+
+[[commands]]
+path = "remote status"
+authorization_tier = "automatic-read-only"
+effects = ["local-read"]
+summary = "Inspect local SSH ControlMaster session status with zero network packets."
+
+[[commands.overrides]]
+flags = ["--remote"]
+add_effects = ["network-or-ssh"]
+description = "Targets an explicit SSH login host ControlMaster socket (0-packet local ssh -O check)."
+
+[[commands]]
 path = "render"
 authorization_tier = "automatic-read-only"
 effects = ["local-read", "sensitive-output"]
@@ -530,6 +598,18 @@ summary = "Read tracked metrics and optional scheduler accounting."
 flags = ["--remote"]
 add_effects = ["network-or-ssh"]
 description = "Delegates the read over SSH."
+
+[[commands.overrides]]
+flags = ["--html"]
+authorization_tier = "scoped-local-mutation"
+add_effects = ["local-write"]
+description = "Writes a standalone offline HTML report to the given path."
+
+[[commands.overrides]]
+flags = ["--svg"]
+authorization_tier = "scoped-local-mutation"
+add_effects = ["local-write"]
+description = "Writes a deterministic SVG figure to the given path."
 
 [[commands]]
 path = "status"
@@ -599,12 +679,12 @@ summary = "Parse, normalize, and validate a spec without cluster contact."
 path = "watch"
 authorization_tier = "automatic-read-only"
 effects = ["local-read", "scheduler-read", "polls", "sensitive-output"]
-summary = "Continuously display scheduler state and logs for a tracked run (note: in interactive TUI mode, pressing `r` writes a restart request under <job>/control/restart/)."
+summary = "Continuously display scheduler state and logs for a tracked run or offline archive (interactive TUI gates `r` restart and `c` graceful stop behind `y`-only confirmation; `--readonly` and `--archive-root` disable both)."
 
 [[commands.overrides]]
 flags = ["--remote"]
 add_effects = ["network-or-ssh"]
-description = "Delegates the watch over SSH in line mode."
+description = "Delegates the watch over SSH (line mode by default, or interactive PTY TUI with --watch-mode tui)."
 
 [[commands]]
 path = "workspace"

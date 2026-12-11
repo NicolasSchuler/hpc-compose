@@ -608,7 +608,13 @@ dg_root="$(tracked_job_root "$mn_rel" "$dg_jobid")" \
   || fail "degraded drill: could not resolve the job root for job $dg_jobid"
 dg_coverage="$(inctr cat "$dg_root/metrics/coverage.jsonl" 2>/dev/null || true)"
 dg_meta="$(inctr cat "$dg_root/metrics/meta.json" 2>/dev/null || true)"
-python3 - "$dg_coverage" "$dg_meta" <<'PY' || fail "degraded drill: the telemetry gap was not recorded as expected"
+# The check prints the warning prefix `stats` must show for this run. A gap the
+# sampler has recovered from (its last three ticks saw every node) is reported
+# as TELEMETRY GAPS; a collector that is still incomplete on one of those ticks
+# is reported as TELEMETRY DEGRADED. The freeze ends well before the client
+# does, so TELEMETRY GAPS is the usual outcome; reading it off the recorded
+# ticks keeps the check exact when a slow host leaves fewer clean ticks.
+dg_stats_flag="$(python3 - "$dg_coverage" "$dg_meta" <<'PY'
 import json, sys
 rows = [json.loads(line) for line in sys.argv[1].splitlines() if line.strip()]
 cpu = [row for row in rows if row.get("collector") == "cpu"]
@@ -625,14 +631,35 @@ collectors = {c["name"]: c for c in json.loads(sys.argv[2])["collectors"]}
 coverage = collectors["cpu"].get("coverage") or {}
 if coverage.get("degraded") is not True or not coverage.get("degraded_ticks"):
     sys.exit(f"meta.json does not keep the run marked as degraded: {coverage}")
+
+
+def incomplete(row):
+    expected = row.get("expected_nodes") or 0
+    observed = row.get("observed_nodes") or 0
+    scope_unknown = row.get("scope", "unknown") == "unknown"
+    return (
+        row.get("degraded") is True
+        or observed == 0
+        or observed < expected
+        or (scope_unknown and expected > 1)
+    )
+
+
+recovered = not any(incomplete(row) for row in cpu[-3:])
+print("TELEMETRY GAPS" if recovered else "TELEMETRY DEGRADED")
 PY
+)" || fail "degraded drill: the telemetry gap was not recorded as expected"
+case "$dg_stats_flag" in
+  "TELEMETRY GAPS" | "TELEMETRY DEGRADED") ;;
+  *) fail "degraded drill: could not tell from coverage.jsonl which telemetry warning to expect" ;;
+esac
 pass "coverage.jsonl records the tick with 1 of 2 nodes (sampler_timeout); meta.json keeps the run marked degraded"
 dg_stats="$(inctr hpc-compose stats -f "$mn_rel" --job-id "$dg_jobid" 2>&1 || true)"
-if ! grep -q 'TELEMETRY DEGRADED' <<< "$dg_stats"; then
+if ! grep -qF -- "$dg_stats_flag" <<< "$dg_stats"; then
   printf '%s\n' "$dg_stats" | sed 's/^/    | /' >&2
-  fail "degraded drill: stats did not flag the degraded telemetry"
+  fail "degraded drill: stats did not report the telemetry gap as $dg_stats_flag"
 fi
-pass "stats flags the run as TELEMETRY DEGRADED instead of presenting partial numbers as complete"
+pass "stats reports the gap as $dg_stats_flag instead of presenting partial numbers as complete"
 
 # --- 3a''''. the degraded run as a publish-safe bundle, replayed offline -----
 # The run with the telemetry gap is the one whose caveat must survive
@@ -684,11 +711,11 @@ assert replay["uncovered_seconds"] > 0 and replay["coverage_ratio"] < 1, replay
 print(f"coverage {replay['coverage_ratio']}, {replay['uncovered_seconds']} s uncovered of {replay['observed_seconds'] + replay['uncovered_seconds']} s")
 PY
 replay_stats="$(offline_replay stats --offline --archive-root "$moved_bundle" --job-id "$dg_jobid" 2>&1 || true)"
-if ! grep -q 'TELEMETRY DEGRADED' <<< "$replay_stats" || ! grep -q 'node-01' <<< "$replay_stats" || ! grep -q 'node-02' <<< "$replay_stats"; then
+if ! grep -qF -- "$dg_stats_flag" <<< "$replay_stats" || ! grep -q 'node-01' <<< "$replay_stats" || ! grep -q 'node-02' <<< "$replay_stats"; then
   printf '%s\n' "$replay_stats" | sed 's/^/    | /' >&2
-  fail "bundle: the offline stats view lost the degraded flag or the renamed nodes"
+  fail "bundle: the offline stats view lost the $dg_stats_flag warning or the renamed nodes"
 fi
-pass "offline replay without Slurm reproduces the run summary, keeps TELEMETRY DEGRADED, and shows nodes as node-01/node-02"
+pass "offline replay without Slurm reproduces the run summary, keeps $dg_stats_flag, and shows nodes as node-01/node-02"
 inctr sh -c "printf ' ' >>'$moved_bundle/.hpc-compose/$dg_jobid/host.json'" \
   || fail "bundle: could not modify the moved bundle"
 bundle_tampered="$(inctr hpc-compose jobs export --offline --verify "$moved_bundle" 2>&1)" \

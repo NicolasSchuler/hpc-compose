@@ -1,0 +1,64 @@
+{
+  "$defs": {
+    "RemoteLogoutEntry": {
+      "description": "Per-host outcome for `remote logout`.",
+      "properties": {
+        "already_closed": {
+          "type": "boolean"
+        },
+        "closed": {
+          "type": "boolean"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "login_host": {
+          "type": "string"
+        },
+        "profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "socket_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "login_host",
+        "closed",
+        "already_closed"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/remote-logout.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`remote logout` JSON output (`--format json`).",
+  "properties": {
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "sessions": {
+      "items": {
+        "$ref": "#/$defs/RemoteLogoutEntry"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "sessions"
+  ],
+  "title": "RemoteLogoutOutput",
+  "type": "object"
+}

@@ -69,8 +69,14 @@ resolve_binary() {
     printf '%s' "$HPC_COMPOSE_BIN"
     return 0
   fi
+  local rel="$repo_root/target/release/hpc-compose"
+  local dbg="$repo_root/target/debug/hpc-compose"
+  local -a cands=("$rel" "$dbg")
+  if [[ -x "$dbg" && ( ! -x "$rel" || "$dbg" -nt "$rel" ) ]]; then
+    cands=("$dbg" "$rel")
+  fi
   local cand
-  for cand in "$repo_root/target/release/hpc-compose" "$repo_root/target/debug/hpc-compose"; do
+  for cand in "${cands[@]}"; do
     if [[ -x "$cand" ]] && "$cand" --version >/dev/null 2>&1; then
       printf '%s' "$cand"
       return 0
@@ -305,6 +311,20 @@ inctr bash -lc 'find ~/.hpc-compose-remote -mindepth 2 -maxdepth 2 -name hello.y
   || fail "the project was not rsync-staged into the remote stage dir"
 pass "project was rsync-staged to the remote stage dir"
 rm -f "$out"
+
+# --- 3b. interactive PTY `watch --remote --watch-mode tui` over SSH ----------
+note "Interactive PTY watch: hpc-compose watch --remote=$login -f hello.yaml --job-id $remote_jobid --watch-mode tui"
+pty_cap="$work_dir/remote-watch-tui.cap"
+pty_status=0
+python3 "$repo_root/dev-cluster/pty-run.py" --timeout 60 --out "$pty_cap" -- \
+  "$bin" watch --remote="$login" -f "$spec" --job-id "$remote_jobid" \
+  --watch-mode tui --hold-on-exit never || pty_status=$?
+[[ "$pty_status" == 0 ]] || fail "remote watch --watch-mode tui exited $pty_status"
+grep -q '1049h' "$pty_cap" || fail "remote watch TUI never entered the alternate screen"
+grep -q '1049l' "$pty_cap" || fail "remote watch TUI did not restore the alternate screen"
+grep -q 'COMPLETED' "$pty_cap" || fail "remote watch TUI did not render COMPLETED"
+rm -f "$pty_cap"
+pass "remote watch --watch-mode tui entered + restored alternate screen over SSH PTY"
 
 # --- 4. remote-flag dry-run: local static preview, no second stage ----------
 # `up --remote --dry-run` deliberately resolves to the same local static preview

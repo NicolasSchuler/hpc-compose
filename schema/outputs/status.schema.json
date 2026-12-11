@@ -107,6 +107,169 @@
       ],
       "type": "object"
     },
+    "AttentionFirstFailure": {
+      "description": "Chronological first-failure summary derived from supervisor runtime state.",
+      "properties": {
+        "at_unix": {
+          "description": "Unix timestamp (seconds) when the first failure occurred, when recorded.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "description": "Exit code of the first failing service, when recorded.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "node": {
+          "description": "Node where the first failure occurred, when recorded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rank": {
+          "description": "Rank where the first failure occurred, when recorded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service": {
+          "description": "Name of the service that recorded the first failure.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "service"
+      ],
+      "type": "object"
+    },
+    "AttentionLevel": {
+      "description": "Job-fact attention level (orthogonal to observer transport freshness).",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "Active job with all configured services healthy/ready and no warnings.",
+          "type": "string"
+        },
+        {
+          "const": "running",
+          "description": "Active job progressing normally (queued, bootstrapping, or starting).",
+          "type": "string"
+        },
+        {
+          "const": "completed",
+          "description": "Terminal job that finished cleanly.",
+          "type": "string"
+        },
+        {
+          "const": "degraded",
+          "description": "Active or terminal job with non-fatal degradation (watchdog warning,\npartial telemetry coverage, restart backoff, or held queue reason).",
+          "type": "string"
+        },
+        {
+          "const": "action_required",
+          "description": "Live job requiring operator intervention (imminent walltime, active\nfailing service, or blocked scheduler action).",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Terminal job that failed, timed out, was OOM-killed, or failed assertions.",
+          "type": "string"
+        }
+      ]
+    },
+    "AttentionReason": {
+      "description": "One typed, priority-sorted reason contributing to [`AttentionSummary`].",
+      "properties": {
+        "actionable_until_unix": {
+          "description": "Deadline Unix timestamp by which an operator action is still useful\n(e.g. estimated walltime expiry).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "authorization_tier": {
+          "description": "Policy tier of `next_command` (e.g. `automatic-read-only`,\n`explicit-runtime-or-external-mutation`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evidence": {
+          "description": "Supporting structured evidence (exit code, node count, percentages, etc.).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "Machine-readable reason identifier (e.g. `service_failed`,\n`walltime_imminent`, `watchdog_warning`, `coverage_degraded`).",
+          "type": "string"
+        },
+        "next_command": {
+          "description": "Suggested follow-up CLI command (never carrying `--yes`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "description": "Short human-readable summary of the condition.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "AttentionSummary": {
+      "description": "Deterministic job-fact attention summary attached to status and list outputs.",
+      "properties": {
+        "first_failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AttentionFirstFailure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Chronological first failing service when a failure occurred."
+        },
+        "headline": {
+          "description": "Single-line deterministic headline summarizing job state.",
+          "type": "string"
+        },
+        "level": {
+          "$ref": "#/$defs/AttentionLevel",
+          "description": "Overall job attention level."
+        },
+        "reasons": {
+          "description": "Priority-sorted list of active warnings, degradations, or failures.",
+          "items": {
+            "$ref": "#/$defs/AttentionReason"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "level",
+        "headline"
+      ],
+      "type": "object"
+    },
     "BatchLogStatus": {
       "description": "Presence and freshness information for the top-level batch log.",
       "properties": {
@@ -142,6 +305,13 @@
     "CollectorCoverage": {
       "description": "Evidence completeness for one node-scoped metrics collector.",
       "properties": {
+        "currently_degraded": {
+          "description": "Whether the most recent coverage ticks are still incomplete. `None` when no\nper-tick coverage events exist (legacy runs); `degraded` keeps meaning\n\"was degraded at some point during the run\".",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "degraded": {
           "default": false,
           "type": "boolean"
@@ -201,6 +371,93 @@
       "required": [
         "collector",
         "coverage"
+      ],
+      "type": "object"
+    },
+    "EventCursor": {
+      "description": "Monotonic supervisor event cursor `(attempt, seq)` for incremental `events --since`.",
+      "properties": {
+        "attempt": {
+          "description": "Attempt index (`SLURM_RESTART_COUNT`, `0` for single-attempt runs).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "seq": {
+          "description": "Highest observed monotonic event sequence number within `attempt`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "attempt",
+        "seq"
+      ],
+      "type": "object"
+    },
+    "FreshnessLevel": {
+      "description": "Observer transport freshness state (orthogonal to [`AttentionLevel`]).",
+      "oneOf": [
+        {
+          "const": "live",
+          "description": "Observation is current (or the job is terminal / replayed from archive).",
+          "type": "string"
+        },
+        {
+          "const": "stale",
+          "description": "Live job state has not been updated within the expected freshness window.",
+          "type": "string"
+        },
+        {
+          "const": "auth_required",
+          "description": "Remote SSH ControlMaster session is absent or expired; 2FA/OTP login needed.",
+          "type": "string"
+        },
+        {
+          "const": "offline",
+          "description": "Local host is offline or remote login node is unreachable over the network.",
+          "type": "string"
+        }
+      ]
+    },
+    "FreshnessSummary": {
+      "description": "Observer transport freshness metadata attached to status and list outputs.",
+      "properties": {
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EventCursor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Highest observed event cursor in `events.jsonl`, when present."
+        },
+        "observed_at_unix": {
+          "description": "Unix timestamp (seconds) when this snapshot was observed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/FreshnessLevel",
+          "description": "Transport/observation freshness state."
+        },
+        "state_age_seconds": {
+          "description": "Age in seconds of the underlying `state.json` `updated_at_unix`, if known.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "observed_at_unix"
       ],
       "type": "object"
     },
@@ -317,6 +574,126 @@
         {
           "const": "derived",
           "description": "Derived follow-up experiment building on a previous tracked job.",
+          "type": "string"
+        }
+      ]
+    },
+    "LivePhaseOverlayItem": {
+      "description": "One active secondary-track overlay chip rendered beside the main phase strip.",
+      "properties": {
+        "elapsed_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "overrun": {
+          "type": "boolean"
+        },
+        "track": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "track",
+        "name",
+        "elapsed_seconds",
+        "overrun"
+      ],
+      "type": "object"
+    },
+    "LivePhaseStrip": {
+      "description": "Lightweight live phase progress summary attached to `StatusSnapshot`.",
+      "properties": {
+        "active_overlays": {
+          "items": {
+            "$ref": "#/$defs/LivePhaseOverlayItem"
+          },
+          "type": "array"
+        },
+        "main_phases": {
+          "items": {
+            "$ref": "#/$defs/LivePhaseStripItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "main_phases"
+      ],
+      "type": "object"
+    },
+    "LivePhaseStripItem": {
+      "description": "One main-track phase chip rendered in `watch` TUI and `status --format json`.",
+      "properties": {
+        "elapsed_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expect_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expected_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "iteration": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/LivePhaseStripItemState"
+        },
+        "warn_after_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "state",
+        "iteration"
+      ],
+      "type": "object"
+    },
+    "LivePhaseStripItemState": {
+      "description": "Visual state of one main-track phase item in the live `watch` phase strip.",
+      "oneOf": [
+        {
+          "enum": [
+            "pending",
+            "active",
+            "completed",
+            "overrun"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "completed_overrun",
+          "description": "The phase finished, but at some point ran past its `warn_after` budget.",
           "type": "string"
         }
       ]
@@ -1216,8 +1593,14 @@
         "null"
       ]
     },
+    "attention": {
+      "$ref": "#/$defs/AttentionSummary"
+    },
     "batch_log": {
       "$ref": "#/$defs/BatchLogStatus"
+    },
+    "freshness": {
+      "$ref": "#/$defs/FreshnessSummary"
     },
     "is_resume": {
       "type": [
@@ -1225,8 +1608,27 @@
         "null"
       ]
     },
+    "job_started_at_unix": {
+      "description": "Unix time the job started, as every elapsed-time and walltime display\ncounts it: the scheduler start while the job is `RUNNING`, otherwise\nthe supervisor's recorded start. Absent while the job is queued or\nwhen no start is known; queue time is never included.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "log_dir": {
       "type": "string"
+    },
+    "phase_strip": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LivePhaseStrip"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "queue_diagnostics": {
       "anyOf": [
@@ -1294,7 +1696,9 @@
     "scheduler",
     "log_dir",
     "batch_log",
-    "services"
+    "services",
+    "attention",
+    "freshness"
   ],
   "title": "StatusOutput",
   "type": "object"

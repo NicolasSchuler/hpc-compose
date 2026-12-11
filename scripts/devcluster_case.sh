@@ -17,6 +17,8 @@ Cases:
                a job in a higher-priority partition preempts scavenger work
                -> USR1 checkpoint -> requeue by Slurm -> resumed attempt
   remote-reads remote status/stats/logs/pull over the SSH stand-in
+  eval-drills  analytic simgpu load-transition blackout, 1-of-2-node watchdog
+               suppression, walltime TIMEOUT, restart, and cancel --graceful
 
 The cluster stays up by default so consecutive cases reuse it. Set
 DEVCLUSTER_E2E_DOWN=1 to tear it down after the selected case.
@@ -34,7 +36,7 @@ if [[ -z "$case_name" || $# -ne 1 ]]; then
 fi
 
 case "$case_name" in
-  preemption|fs-probes|node-failure|partition-preemption|remote-reads) ;;
+  preemption|fs-probes|node-failure|partition-preemption|remote-reads|eval-drills) ;;
   *)
     printf 'unknown dev-cluster case: %s\n\n' "$case_name" >&2
     usage >&2
@@ -60,5 +62,8 @@ case "$case_name" in
   remote-reads)
     DEVCLUSTER_REMOTE_READS=1 DEVCLUSTER_CASE_LOCAL_ONLY=1 \
       "$repo_root/scripts/devcluster_remote_e2e.sh"
+    ;;
+  eval-drills)
+    "$repo_root/scripts/devcluster_eval_drills.sh"
     ;;
 esac

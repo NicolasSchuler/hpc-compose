@@ -1,0 +1,166 @@
+{
+  "schema_version": 1,
+  "scan_root": "/work/projects/finetune",
+  "jobs": [
+    {
+      "compose_file": "/work/projects/finetune/compose.yaml",
+      "compose_metadata_root": "/work/projects/finetune/.hpc-compose",
+      "job_id": "4242137",
+      "kind": "main",
+      "is_latest": true,
+      "submitted_at": 1796959940,
+      "age_seconds": 9205,
+      "submit_dir": "/work/projects/finetune",
+      "record_path": "/work/projects/finetune/.hpc-compose/jobs/4242137.json",
+      "runtime_job_root": "/work/projects/finetune/.hpc-compose/4242137",
+      "runtime_job_root_present": true,
+      "legacy_runtime_job_root": "/work/projects/finetune/.hpc-compose/4242137",
+      "legacy_runtime_job_root_present": true,
+      "runtime_cache_dir": "/hkfs/work/workspace/scratch/researcher-hpcc/cache/runtime/4242137",
+      "runtime_cache_dir_present": false,
+      "batch_log": "/work/projects/finetune/.hpc-compose/logs/hpc-compose-4242137.out",
+      "batch_log_managed": true,
+      "disk_usage_bytes": null,
+      "scheduler_state": "RUNNING",
+      "scheduler_terminal": false,
+      "attention": {
+        "level": "ok",
+        "headline": "RUNNING (3 services active)"
+      },
+      "freshness": {
+        "state": "live",
+        "observed_at_unix": 1796969145,
+        "state_age_seconds": 5,
+        "cursor": {
+          "attempt": 0,
+          "seq": 9
+        }
+      },
+      "display_name": "llama3-70b-lora-2n",
+      "active_phase": "train",
+      "wall_elapsed_seconds": 9015,
+      "wall_limit_seconds": 21600,
+      "services": [
+        {
+          "name": "weight-stage",
+          "status": "exited",
+          "node": "haicn0301",
+          "restarts": 0,
+          "exit_code": 0,
+          "completes_job": false
+        },
+        {
+          "name": "trainer-head",
+          "status": "ready",
+          "healthy": true,
+          "node": "haicn0301",
+          "readiness_label": "tcp:29500",
+          "depends_on": [
+            "weight-stage"
+          ],
+          "restarts": 0,
+          "completes_job": true
+        },
+        {
+          "name": "trainer-worker",
+          "status": "running",
+          "healthy": false,
+          "node": "haicn0302",
+          "depends_on": [
+            "trainer-head"
+          ],
+          "restarts": 0,
+          "completes_job": false
+        }
+      ],
+      "telemetry": {
+        "gpu_util_pct": 90.5,
+        "vram_used_mib": 638400,
+        "vram_total_mib": 655360,
+        "power_w": 2645.4,
+        "power_limit_w": 3200.0,
+        "cpu_util_pct": 44.5,
+        "gpu_util_history": [
+          89,
+          80,
+          89,
+          81,
+          89,
+          81,
+          89,
+          81,
+          89,
+          81,
+          89,
+          80,
+          89,
+          80,
+          89,
+          80,
+          89,
+          80,
+          89,
+          80,
+          90,
+          81,
+          89,
+          80,
+          90,
+          80,
+          89,
+          80,
+          89,
+          80
+        ],
+        "observed_nodes": 2,
+        "expected_nodes": 2,
+        "telemetry_uptime_pct": 100.0,
+        "gpu_count": 8,
+        "history_interval_seconds": 30,
+        "history_end_unix": 1796969140,
+        "cpu_util_history": [
+          48,
+          47,
+          47,
+          47,
+          48,
+          49,
+          48,
+          47,
+          47,
+          46,
+          47,
+          46,
+          48,
+          47,
+          46,
+          48,
+          46,
+          47,
+          47,
+          48,
+          47,
+          46,
+          46,
+          48,
+          46,
+          49,
+          46,
+          47,
+          46,
+          46
+        ],
+        "pattern_findings": [
+          {
+            "id": "gpu_imbalance",
+            "severity": "warn",
+            "title": "Uneven GPU utilization",
+            "short_summary": "haicn0302/GPU…12 runs 31 pp below median",
+            "summary": "haicn0302/GPU-1356caa1-12 averages 58%, 31 pp below the median GPU (89%); the typical spread across GPUs is 34 pp. Check data sharding, rank placement, or a straggling node."
+          }
+        ],
+        "pattern_window_seconds": 900
+      }
+    }
+  ]
+}

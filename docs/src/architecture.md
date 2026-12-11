@@ -55,6 +55,10 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 - `commands/completions`: dynamic and static shell completion generation
 - `commands` (`mod.rs`): intentionally centralize global output-mode detection, offline policy, raw explicit-flag handling, context/binary resolution, destructive confirmation, and routing to handler modules
 - `watch_ui`: terminal UI controller and renderer for `up` and `watch`
+- `insight`: pure derivations over a tracked job that the `watch` TUI, the offline HTML report, and `jobs list` share (`files`, `patterns`, `run_telemetry`, `service_graph`); it reads job records, config snapshots, and tracked files and returns plain data, leaving rendering to the presentation modules
+- `insight::run_telemetry`: own the one derivation of what a recorded run's telemetry supports (time bounds, coverage windows, the time-aligned fleet series, fleet capacity, sampling density, per-device utilization, declared phase intervals, and the heuristic pattern findings); the HTML report, the SVG figure, the comparison report, and the `watch` TUI all take their numbers from it, so two surfaces never state different values for the same run
+- `report`: deterministic offline HTML reports and SVG figures for `stats --html/--svg`, `diff --html/--svg`, and `jobs export --report` (`html`, `svg`, `comparison`, `series`, with the vendored chart library under `vendor/`)
+- `design_tokens`: visual design tokens (colors checked for contrast and color-vision deficiency) shared by the `watch` TUI, the SVG writer, the HTML report, and the companions
 - `runtime_control`: privately own atomic local-supervisor control-message publication shared by dev watch and the watch TUI
 - `output`: crate-private text, JSON, CSV, and JSONL presentation; `output::contract` registers schema envelopes, while presentation DTO families live in `output::{cache,doctor,runtime,spec,workspace}`
 - `output::common`: own shared output-format default and legacy-JSON selection policy
@@ -63,7 +67,7 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 
 ## Known retained boundaries
 
-- `tests/architecture_contracts.rs` (wired into `project_contracts`) enforces a strict acyclic top-level module DAG (zero cycles), preserves `spec`/`planner`/`diagnostics`/`context`/`preflight` layering, and verifies that `src/spec/`, `src/planner/`, `src/cluster/`, `src/preflight/`, `src/render/`, `src/prepare/`, `src/cache/`, and `src/job/` submodules each form strict internal acyclic DAGs without facade back-edges.
+- `tests/architecture_contracts.rs` (wired into `project_contracts`) enforces a strict acyclic top-level module DAG (zero cycles), preserves `spec`/`planner`/`diagnostics`/`context`/`preflight` layering, and verifies that `src/spec/`, `src/planner/`, `src/cluster/`, `src/preflight/`, `src/render/`, `src/prepare/`, `src/cache/`, and `src/job/` submodules each form strict internal acyclic DAGs without facade back-edges. The same test keeps `insight` below every presentation layer: it must not depend on `watch_ui`, `report`, `commands`, or `output`.
 - `output` still contains three compatibility-sensitive seams beyond pure formatting: inspect time-limit advisories, watch outcome-to-result handling, and failed-service state observation. Commands such as `workspace` also retain presentation where exact writer fixtures or neutral result models are absent. Move these one characterized family at a time rather than relocating untyped filesystem reads, error ordering, ranking, or CSV policy mechanically.
 - Parent-module compatibility reexports are not treated as implementation-policy ownership. Public `job` reexports preserve the library API, `commands::runtime` remains the crate-private family facade used by the centralized router and sibling handlers, and the CLI command catalog imports its cohesive help-text catalog. Dependency reviews should distinguish these facade edges from nominal-type and call edges before proposing a cycle break.
 - The root command router retains workflows whose validation, context resolution, environment reads, raw-argument checks, and confirmation order are observable. Family routers move only when the root can pass resolved values without handing down global options or resolver callbacks.
@@ -115,6 +119,8 @@ cargo doc --no-deps
 mdbook build docs
 cargo run --features manpage-bin --bin gen-manpages -- --check
 ```
+
+Local tests need Python 3.11+ (for `tomllib`) and Node.js: the browser-parity tests run the HTML report's JavaScript in Node and compare its numbers with the CLI's (CI installs Node 20). Without Node those tests fail with a message naming `HPC_COMPOSE_SKIP_NODE_TESTS=1`, which skips them and prints one line per skipped test; `just test-linux` sets it because its toolchain image has no Node.
 
 The full suite uses three explicit integration-test binaries defined in `tests/harnesses/`: `cli_authoring` (offline authoring, spec validation, init, and context suites), `cli_runtime` (submission, state, cache, and fake-scheduler execution suites), and `project_contracts` (binary-free documentation, schema, architecture, public-API, and release-metadata contracts).
 

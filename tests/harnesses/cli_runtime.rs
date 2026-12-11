@@ -23,3 +23,7 @@ mod cli_runtime;
 mod cli_workspace;
 #[path = "../install_script.rs"]
 mod install_script;
+#[path = "../report_comparison.rs"]
+mod report_comparison;
+#[path = "../report_single_run.rs"]
+mod report_single_run;

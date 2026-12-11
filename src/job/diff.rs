@@ -5,16 +5,25 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::Value;
 
+use super::metadata_io::read_json_optional;
 use super::model::{SubmissionBackend, SubmissionKind, SubmissionRecord};
+use super::phases::{PhaseTelemetryReport, build_phase_telemetry_report_bounded};
 use super::provenance::JobProvenance;
-use super::runtime_state::FirstFailure;
+use super::record::is_regular_file_within_boundary;
+use super::runtime_state::{FirstFailure, load_runtime_state_bounded};
+use super::sampler_protocol::SamplerMetaFile;
 use super::scheduler::{
     PsServiceRow, QueueDiagnostics, SchedulerOptions, SchedulerStatus, probe_scheduler_status_many,
 };
 use super::status::{
     StatusSnapshot, build_status_snapshot_from_record, build_status_snapshot_with_status,
 };
-use super::telemetry_summary::summarize_run_telemetry_bounded;
+use super::telemetry::{
+    CollectorCoverageSummary, HostFacts, collector_coverage_summaries,
+    expected_nodes_for_record_with_mode, load_coverage_events_bounded, load_host_facts_bounded,
+    metrics_dir_for_record_bounded, reconcile_coverage_with_events,
+};
+use super::telemetry_summary::{RunTelemetrySummary, summarize_run_telemetry_bounded};
 
 /// Compact comparison between two tracked job submissions.
 #[allow(missing_docs)]
@@ -24,6 +33,8 @@ pub struct JobDiffReport {
     pub right: JobDiffSide,
     pub outcome_changes: Vec<JobDiffChange>,
     pub provenance_changes: Vec<JobDiffChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_changes: Vec<JobDiffChange>,
     pub resource_changes: Vec<JobDiffChange>,
     pub config_changes: Vec<JobDiffChange>,
     pub notes: Vec<String>,
@@ -243,11 +254,75 @@ fn normalize_spec_diff_cache_dir(
 /// field that differs in at least one run; fields identical across every run are
 /// collapsed (omitted).
 #[allow(missing_docs)]
-#[derive(Debug, Clone, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, PartialEq, schemars::JsonSchema)]
 pub struct JobMatrixReport {
     pub runs: Vec<JobMatrixRun>,
     pub rows: Vec<JobMatrixRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phase_summaries: Vec<JobMatrixRunPhases>,
     pub notes: Vec<String>,
+    /// The numbers behind the `evidence` rows, one entry per run
+    /// (positionally aligned to [`Self::runs`]). The rows carry display
+    /// strings; a consumer that has to judge how much two runs differ in
+    /// measurement quality reads the numbers here. Not part of the serialized
+    /// report.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub evidence: Vec<JobMatrixRunEvidence>,
+}
+
+/// Measurement-quality facts of one run as numbers: what the `evidence` rows
+/// of a [`JobMatrixReport`] state as display strings. A `None` is a fact the
+/// run's records do not hold, never a zero.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct JobMatrixRunEvidence {
+    /// Share of the run the sampler observed (`0.0..=1.0`).
+    pub telemetry_uptime_ratio: Option<f64>,
+    /// Wall time of the run in seconds.
+    pub wall_seconds: Option<u64>,
+    /// Sampling interval the sampler was configured with, in seconds.
+    pub sampler_interval_seconds: Option<u64>,
+    /// Seconds between the last telemetry sample and the end of the job;
+    /// zero when the last sample is not older than the end. `None` when the
+    /// run has no telemetry summary.
+    pub unobserved_tail_seconds: Option<u64>,
+    /// Valid telemetry JSONL lines read. `None` when the run has no telemetry
+    /// summary.
+    pub parsed_jsonl_lines: Option<u64>,
+    /// Malformed telemetry JSONL lines skipped. `None` when the run has no
+    /// telemetry summary.
+    pub skipped_jsonl_lines: Option<u64>,
+    /// One entry per collector the sampler recorded.
+    pub collectors: Vec<JobMatrixCollectorEvidence>,
+}
+
+/// Node coverage of one collector of one run as numbers (see
+/// [`JobMatrixRunEvidence`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobMatrixCollectorEvidence {
+    /// Collector name, such as `gpu` or `cpu`.
+    pub collector: String,
+    /// Node scope the collector sampled, as the `<collector>.scope` row
+    /// states it.
+    pub scope: String,
+    /// Nodes the allocation has (at least one).
+    pub expected_nodes: u32,
+    /// Nodes the collector observed.
+    pub observed_nodes: u32,
+    /// Whether the collector missed part of the allocation at some point.
+    pub degraded: bool,
+    /// Sampling ticks on which the collector missed part of the allocation;
+    /// `None` when no per-tick records exist.
+    pub degraded_ticks: Option<u64>,
+}
+
+/// Per-run phase telemetry rollup attached to [`JobMatrixReport`] when
+/// `diff --jobs --by-phase` is requested.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Serialize, PartialEq, schemars::JsonSchema)]
+pub struct JobMatrixRunPhases {
+    pub job_id: String,
+    pub phases: PhaseTelemetryReport,
 }
 
 /// Metadata for one column (run) of a [`JobMatrixReport`].
@@ -415,12 +490,14 @@ pub fn build_job_diff_report_with_archive_mode(
     {
         notes.push("jobs were built from different commits".to_string());
     }
+    let host_changes = host_changes(left, right, archive_mode, &mut notes);
 
     JobDiffReport {
         left: left_side,
         right: right_side,
         outcome_changes,
         provenance_changes,
+        host_changes,
         resource_changes,
         config_changes,
         notes,
@@ -447,6 +524,17 @@ pub fn build_job_matrix_report_with_archive_mode(
     records: &[SubmissionRecord],
     options: &SchedulerOptions,
     archive_mode: bool,
+) -> JobMatrixReport {
+    build_job_matrix_report_with_options(records, options, archive_mode, false)
+}
+
+/// Builds an N-way comparison matrix across tracked jobs with optional
+/// `--archive-root` replay semantics and `--by-phase` phase-aligned rows.
+pub fn build_job_matrix_report_with_options(
+    records: &[SubmissionRecord],
+    options: &SchedulerOptions,
+    archive_mode: bool,
+    by_phase: bool,
 ) -> JobMatrixReport {
     let mut notes = Vec::new();
 
@@ -496,9 +584,49 @@ pub fn build_job_matrix_report_with_archive_mode(
     let mut rows = Vec::new();
     matrix_outcome_rows(&sides, &mut rows);
     matrix_provenance_rows(records, &mut rows);
+    matrix_host_rows(records, archive_mode, &mut rows, &mut notes);
     matrix_resource_rows(&configs, &mut rows);
     matrix_config_rows(&configs, &mut rows);
-    matrix_metrics_rows(records, archive_mode, &mut rows);
+    let summaries: Vec<Option<RunTelemetrySummary>> = records
+        .iter()
+        .map(|rec| {
+            let boundary = archive_boundary_for_record(rec, archive_mode);
+            summarize_run_telemetry_bounded(rec, boundary.as_deref())
+        })
+        .collect();
+    let evidence = matrix_evidence_rows(records, &summaries, archive_mode, &mut rows, &mut notes);
+    matrix_metrics_rows(&summaries, &mut rows);
+
+    let mut phase_summaries = Vec::new();
+    if by_phase {
+        let phase_reports: Vec<Option<PhaseTelemetryReport>> = records
+            .iter()
+            .enumerate()
+            .map(|(idx, rec)| {
+                let boundary = archive_boundary_for_record(rec, archive_mode);
+                let runtime_state = load_runtime_state_bounded(rec, boundary.as_deref());
+                let host_facts = load_host_facts_bounded(rec, boundary.as_deref());
+                build_phase_telemetry_report_bounded(
+                    rec,
+                    runtime_state.as_ref(),
+                    host_facts.as_ref(),
+                    (None, None),
+                    summaries[idx].as_ref(),
+                    boundary.as_deref(),
+                    archive_mode,
+                )
+            })
+            .collect();
+        matrix_phase_rows(&phase_reports, &mut rows);
+        for (rec, report) in records.iter().zip(phase_reports) {
+            if let Some(phases) = report {
+                phase_summaries.push(JobMatrixRunPhases {
+                    job_id: rec.job_id.clone(),
+                    phases,
+                });
+            }
+        }
+    }
 
     if rows
         .iter()
@@ -510,7 +638,114 @@ pub fn build_job_matrix_report_with_archive_mode(
     JobMatrixReport {
         runs: sides.iter().map(matrix_run_from_side).collect(),
         rows,
+        phase_summaries,
         notes,
+        evidence,
+    }
+}
+
+fn clean_zero(v: f64) -> f64 {
+    if v.abs() < 1e-9 { 0.0 } else { v }
+}
+
+fn matrix_phase_rows(phase_reports: &[Option<PhaseTelemetryReport>], rows: &mut Vec<JobMatrixRow>) {
+    fn find_phase<'a>(
+        report: &'a Option<PhaseTelemetryReport>,
+        name: &str,
+    ) -> Option<&'a super::phases::PhaseTelemetryRow> {
+        report
+            .as_ref()
+            .and_then(|r| r.phases.iter().find(|p| p.name == name))
+    }
+
+    let mut phase_names: Vec<String> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for report in phase_reports.iter().flatten() {
+        for phase in &report.phases {
+            if seen.insert(phase.name.clone()) {
+                phase_names.push(phase.name.clone());
+            }
+        }
+    }
+
+    for name in &phase_names {
+        push_matrix_row_if_any_present(
+            rows,
+            "phases",
+            &format!("phases.{name}.duration_seconds"),
+            phase_reports
+                .iter()
+                .map(|r| {
+                    find_phase(r, name).map(|p| format!("{:.2}", clean_zero(p.duration_seconds)))
+                })
+                .collect(),
+        );
+        push_matrix_row_if_any_present(
+            rows,
+            "phases",
+            &format!("phases.{name}.coverage_ratio"),
+            phase_reports
+                .iter()
+                .map(|r| {
+                    find_phase(r, name)
+                        .and_then(|p| p.coverage_ratio)
+                        .map(|v| format!("{:.2}", clean_zero(v)))
+                })
+                .collect(),
+        );
+        push_matrix_row_if_any_present(
+            rows,
+            "phases",
+            &format!("phases.{name}.gpu_util_mean_pct"),
+            phase_reports
+                .iter()
+                .map(|r| {
+                    find_phase(r, name)
+                        .and_then(|p| p.gpu_util_pct.as_ref())
+                        .and_then(|u| u.mean)
+                        .map(|v| format!("{:.2}", clean_zero(v)))
+                })
+                .collect(),
+        );
+        push_matrix_row_if_any_present(
+            rows,
+            "phases",
+            &format!("phases.{name}.declared_idle_gpu_seconds"),
+            phase_reports
+                .iter()
+                .map(|r| {
+                    find_phase(r, name)
+                        .and_then(|p| p.declared_idle_gpu_seconds)
+                        .map(|v| format!("{:.2}", clean_zero(v)))
+                })
+                .collect(),
+        );
+        push_matrix_row_if_any_present(
+            rows,
+            "phases",
+            &format!("phases.{name}.undeclared_idle_gpu_seconds"),
+            phase_reports
+                .iter()
+                .map(|r| {
+                    find_phase(r, name)
+                        .and_then(|p| p.undeclared_idle_gpu_seconds)
+                        .map(|v| format!("{:.2}", clean_zero(v)))
+                })
+                .collect(),
+        );
+        push_matrix_row_if_any_present(
+            rows,
+            "phases",
+            &format!("phases.{name}.gpu_energy_wh"),
+            phase_reports
+                .iter()
+                .map(|r| {
+                    find_phase(r, name)
+                        .and_then(|p| p.gpu_energy_wh)
+                        .map(|v| format!("{:.4}", clean_zero(v)))
+                })
+                .collect(),
+        );
     }
 }
 
@@ -566,23 +801,475 @@ fn push_matrix_row_if_any_present(
     });
 }
 
-fn matrix_metrics_rows(
+const HARDWARE_CONFOUNDER_HOST_PATHS: &[&str] = &[
+    "host.gpu_model",
+    "host.gpu_count",
+    "host.gpu_driver",
+    "host.gpu_memory_mib",
+    "host.gpu_mig_mode",
+    "host.gpu_mig_profile",
+    "host.node_count",
+    "host.arch",
+];
+
+fn archive_boundary_for_record(record: &SubmissionRecord, archive_mode: bool) -> Option<PathBuf> {
+    if !archive_mode {
+        return None;
+    }
+    Some(std::fs::canonicalize(&record.submit_dir).unwrap_or_else(|_| record.submit_dir.clone()))
+}
+
+fn distinct_joined<I>(values: I) -> Option<String>
+where
+    I: IntoIterator<Item = String>,
+{
+    let set: BTreeSet<String> = values
+        .into_iter()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .collect();
+    if set.is_empty() {
+        None
+    } else {
+        Some(set.into_iter().collect::<Vec<_>>().join(", "))
+    }
+}
+
+fn normalized_host_fields(facts: &HostFacts) -> Vec<(&'static str, Option<String>)> {
+    vec![
+        (
+            "host.gpu_model",
+            distinct_joined(facts.gpus.iter().filter_map(|g| g.name.clone())),
+        ),
+        (
+            "host.gpu_count",
+            (!facts.gpus.is_empty()).then(|| facts.gpus.len().to_string()),
+        ),
+        (
+            "host.gpu_vendor",
+            distinct_joined(facts.gpus.iter().filter_map(|g| g.vendor.clone())),
+        ),
+        (
+            "host.gpu_driver",
+            distinct_joined(facts.gpus.iter().filter_map(|g| g.driver_version.clone())),
+        ),
+        (
+            "host.gpu_memory_mib",
+            distinct_joined(
+                facts
+                    .gpus
+                    .iter()
+                    .filter_map(|g| g.memory_total_mib.map(|m| m.to_string())),
+            ),
+        ),
+        (
+            "host.gpu_mig_mode",
+            distinct_joined(facts.gpus.iter().filter_map(|g| g.mig_mode.clone())),
+        ),
+        (
+            "host.gpu_mig_profile",
+            distinct_joined(facts.gpus.iter().filter_map(|g| g.mig_profile.clone())),
+        ),
+        (
+            "host.node_count",
+            facts.node_count.map(|count| count.to_string()),
+        ),
+        ("host.nodelist", facts.nodelist.clone()),
+        ("host.arch", facts.arch.clone()),
+        ("host.kernel", facts.kernel.clone()),
+        ("host.slurm_version", facts.slurm_version.clone()),
+        ("host.runtime_backend", facts.runtime_backend.clone()),
+        ("host.runtime_version", facts.runtime_version.clone()),
+    ]
+}
+
+fn host_changes(
+    left: &SubmissionRecord,
+    right: &SubmissionRecord,
+    archive_mode: bool,
+    notes: &mut Vec<String>,
+) -> Vec<JobDiffChange> {
+    let left_boundary = archive_boundary_for_record(left, archive_mode);
+    let right_boundary = archive_boundary_for_record(right, archive_mode);
+    let left_facts = load_host_facts_bounded(left, left_boundary.as_deref());
+    let right_facts = load_host_facts_bounded(right, right_boundary.as_deref());
+    if left_facts.is_none() && right_facts.is_none() {
+        return Vec::new();
+    }
+    let left_map: BTreeMap<&str, Option<String>> = left_facts
+        .as_ref()
+        .map(normalized_host_fields)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let right_map: BTreeMap<&str, Option<String>> = right_facts
+        .as_ref()
+        .map(normalized_host_fields)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let mut changes = Vec::new();
+    let mut confounders = Vec::new();
+    let mut missing_host_paths = Vec::new();
+    for path in [
+        "host.gpu_model",
+        "host.gpu_count",
+        "host.gpu_vendor",
+        "host.gpu_driver",
+        "host.gpu_memory_mib",
+        "host.gpu_mig_mode",
+        "host.gpu_mig_profile",
+        "host.node_count",
+        "host.nodelist",
+        "host.arch",
+        "host.kernel",
+        "host.slurm_version",
+        "host.runtime_backend",
+        "host.runtime_version",
+    ] {
+        let l = left_map.get(path).cloned().flatten();
+        let r = right_map.get(path).cloned().flatten();
+        if l != r {
+            if HARDWARE_CONFOUNDER_HOST_PATHS.contains(&path) {
+                match (&l, &r) {
+                    (Some(_), Some(_)) => confounders.push(path),
+                    (Some(_), None) | (None, Some(_)) => missing_host_paths.push(path),
+                    (None, None) => {}
+                }
+            }
+            changes.push(JobDiffChange {
+                path: path.to_string(),
+                left: l,
+                right: r,
+            });
+        }
+    }
+    if !confounders.is_empty() {
+        notes.push(format!(
+            "hardware confounder detected across compared runs ({})",
+            confounders.join(", ")
+        ));
+    }
+    if !missing_host_paths.is_empty() {
+        notes.push(format!(
+            "host facts missing on one or more compared runs; hardware parity unverified ({})",
+            missing_host_paths.join(", ")
+        ));
+    }
+    changes
+}
+
+fn matrix_host_rows(
     records: &[SubmissionRecord],
     archive_mode: bool,
     rows: &mut Vec<JobMatrixRow>,
+    notes: &mut Vec<String>,
 ) {
-    let summaries: Vec<_> = records
+    let host_maps: Vec<Option<BTreeMap<&'static str, Option<String>>>> = records
         .iter()
         .map(|rec| {
-            let boundary = archive_mode.then_some(rec.submit_dir.as_path());
-            summarize_run_telemetry_bounded(rec, boundary)
+            let boundary = archive_boundary_for_record(rec, archive_mode);
+            load_host_facts_bounded(rec, boundary.as_deref())
+                .map(|facts| normalized_host_fields(&facts).into_iter().collect())
         })
         .collect();
+    if host_maps.iter().all(Option::is_none) {
+        return;
+    }
+    let mut confounders = Vec::new();
+    let mut missing_host_paths = Vec::new();
+    for path in [
+        "host.gpu_model",
+        "host.gpu_count",
+        "host.gpu_vendor",
+        "host.gpu_driver",
+        "host.gpu_memory_mib",
+        "host.gpu_mig_mode",
+        "host.gpu_mig_profile",
+        "host.node_count",
+        "host.nodelist",
+        "host.arch",
+        "host.kernel",
+        "host.slurm_version",
+        "host.runtime_backend",
+        "host.runtime_version",
+    ] {
+        let values: Vec<Option<String>> = host_maps
+            .iter()
+            .map(|map| map.as_ref().and_then(|m| m.get(path).cloned().flatten()))
+            .collect();
+        if !collapse_identical(&values) {
+            if HARDWARE_CONFOUNDER_HOST_PATHS.contains(&path) {
+                let distinct_present: BTreeSet<&str> =
+                    values.iter().filter_map(Option::as_deref).collect();
+                let has_missing = values.iter().any(Option::is_none);
+                if distinct_present.len() >= 2 {
+                    confounders.push(path);
+                } else if has_missing && !distinct_present.is_empty() {
+                    missing_host_paths.push(path);
+                }
+            }
+            rows.push(JobMatrixRow {
+                section: "host".to_string(),
+                path: path.to_string(),
+                values,
+            });
+        }
+    }
+    if !confounders.is_empty() {
+        notes.push(format!(
+            "hardware confounder detected across compared runs ({})",
+            confounders.join(", ")
+        ));
+    }
+    if !missing_host_paths.is_empty() {
+        notes.push(format!(
+            "host facts missing on one or more compared runs; hardware parity unverified ({})",
+            missing_host_paths.join(", ")
+        ));
+    }
+}
+
+/// Collector coverage of one run, the node count it is judged against, and
+/// the sampling interval of the sampler (`None` without sampler metadata).
+fn load_collector_coverages_for_record(
+    record: &SubmissionRecord,
+    archive_boundary: Option<&Path>,
+) -> (Vec<CollectorCoverageSummary>, u32, Option<u64>) {
+    let expected_nodes = expected_nodes_for_record_with_mode(
+        &record.compose_file,
+        record,
+        archive_boundary.is_some(),
+    );
+    let metrics_dir = metrics_dir_for_record_bounded(record, archive_boundary);
+    let meta_path = metrics_dir.join("meta.json");
+    let Some(mut meta) = is_regular_file_within_boundary(&meta_path, archive_boundary)
+        .then(|| read_json_optional::<SamplerMetaFile>(&meta_path))
+        .flatten()
+    else {
+        return (Vec::new(), expected_nodes, None);
+    };
+    let coverage_events = load_coverage_events_bounded(record, archive_boundary);
+    reconcile_coverage_with_events(&mut meta.collectors, &coverage_events);
+    (
+        collector_coverage_summaries(&meta.collectors, expected_nodes),
+        expected_nodes,
+        (meta.interval_seconds > 0).then_some(meta.interval_seconds),
+    )
+}
+
+/// Appends the `evidence` rows and their notes, and returns the numbers the
+/// rows are formatted from, one entry per record.
+fn matrix_evidence_rows(
+    records: &[SubmissionRecord],
+    summaries: &[Option<RunTelemetrySummary>],
+    archive_mode: bool,
+    rows: &mut Vec<JobMatrixRow>,
+    notes: &mut Vec<String>,
+) -> Vec<JobMatrixRunEvidence> {
+    let loaded: Vec<(Vec<CollectorCoverageSummary>, u32, Option<u64>)> = records
+        .iter()
+        .map(|rec| {
+            let boundary = archive_boundary_for_record(rec, archive_mode);
+            load_collector_coverages_for_record(rec, boundary.as_deref())
+        })
+        .collect();
+    let evidence: Vec<JobMatrixRunEvidence> = loaded
+        .iter()
+        .zip(summaries)
+        .map(|((collectors, expected, interval), summary)| {
+            let summary = summary.as_ref();
+            JobMatrixRunEvidence {
+                telemetry_uptime_ratio: summary.and_then(|m| m.coverage_ratio),
+                wall_seconds: summary.and_then(|m| m.wall_seconds),
+                sampler_interval_seconds: *interval,
+                // An absent tail means "no tail" only when the summary knew the
+                // job end and the last sample; otherwise it stays unknown, which
+                // the comparison's tolerance rules never accept.
+                unobserved_tail_seconds: summary.and_then(|m| {
+                    m.unobserved_tail_seconds
+                        .or(m.unobserved_tail_known.then_some(0))
+                }),
+                parsed_jsonl_lines: summary.map(|m| m.parsed_jsonl_lines as u64),
+                skipped_jsonl_lines: summary.map(|m| m.skipped_jsonl_lines as u64),
+                collectors: collectors
+                    .iter()
+                    .map(|c| JobMatrixCollectorEvidence {
+                        collector: c.collector.clone(),
+                        scope: c.coverage.scope.as_str().to_string(),
+                        expected_nodes: c.coverage.expected_nodes.max(*expected).max(1),
+                        observed_nodes: c.coverage.observed_nodes,
+                        degraded: c.coverage.degraded,
+                        degraded_ticks: c.coverage.degraded_ticks,
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    let coverages: Vec<(Vec<CollectorCoverageSummary>, u32)> = loaded
+        .into_iter()
+        .map(|(list, expected, _)| (list, expected))
+        .collect();
+    let has_any_summary = summaries.iter().any(Option::is_some);
+    let has_any_coverage = coverages.iter().any(|(list, _)| !list.is_empty());
+    if !has_any_summary && !has_any_coverage {
+        return evidence;
+    }
+
+    let coverage_ratios: Vec<Option<String>> = summaries
+        .iter()
+        .map(|s| {
+            s.as_ref()
+                .and_then(|m| m.coverage_ratio)
+                .map(|r| format!("{:.2}", clean_zero(r)))
+        })
+        .collect();
+    push_matrix_row_if_any_present(rows, "evidence", "coverage_ratio", coverage_ratios.clone());
+
+    push_matrix_row_if_any_present(
+        rows,
+        "evidence",
+        "attempt_scope",
+        summaries
+            .iter()
+            .map(|s| s.as_ref().and_then(|m| m.attempt_scope.clone()))
+            .collect(),
+    );
+    push_matrix_row_if_any_present(
+        rows,
+        "evidence",
+        "unobserved_tail_s",
+        summaries
+            .iter()
+            .map(|s| {
+                s.as_ref()
+                    .and_then(|m| m.unobserved_tail_seconds.filter(|&v| v > 0))
+                    .map(|v| v.to_string())
+            })
+            .collect(),
+    );
+    if summaries
+        .iter()
+        .any(|s| s.as_ref().is_some_and(|m| m.skipped_jsonl_lines > 0))
+    {
+        push_matrix_row_if_any_present(
+            rows,
+            "evidence",
+            "skipped_jsonl_lines",
+            summaries
+                .iter()
+                .map(|s| s.as_ref().map(|m| m.skipped_jsonl_lines.to_string()))
+                .collect(),
+        );
+    }
+
+    let collector_names: BTreeSet<String> = coverages
+        .iter()
+        .flat_map(|(list, _)| list.iter().map(|c| c.collector.clone()))
+        .collect();
+    for collector in collector_names {
+        let per_run: Vec<_> = coverages
+            .iter()
+            .map(|(list, expected)| {
+                list.iter()
+                    .find(|c| c.collector == collector)
+                    .map(|c| (&c.coverage, *expected))
+            })
+            .collect();
+        push_matrix_row_if_any_present(
+            rows,
+            "evidence",
+            &format!("{collector}.scope"),
+            per_run
+                .iter()
+                .map(|entry| entry.map(|(c, _)| c.scope.as_str().to_string()))
+                .collect(),
+        );
+        push_matrix_row_if_any_present(
+            rows,
+            "evidence",
+            &format!("{collector}.nodes"),
+            per_run
+                .iter()
+                .map(|entry| {
+                    entry.map(|(c, _)| format!("{}/{}", c.observed_nodes, c.expected_nodes.max(1)))
+                })
+                .collect(),
+        );
+        push_matrix_row_if_any_present(
+            rows,
+            "evidence",
+            &format!("{collector}.degraded"),
+            per_run
+                .iter()
+                .map(|entry| entry.map(|(c, _)| c.degraded.to_string()))
+                .collect(),
+        );
+        push_matrix_row_if_any_present(
+            rows,
+            "evidence",
+            &format!("{collector}.degraded_ticks"),
+            per_run
+                .iter()
+                .map(|entry| entry.map(|(c, _)| c.degraded_ticks.unwrap_or(0).to_string()))
+                .collect(),
+        );
+        push_matrix_row_if_any_present(
+            rows,
+            "evidence",
+            &format!("{collector}.supports_allocation_conclusions"),
+            per_run
+                .iter()
+                .map(|entry| {
+                    entry.map(|(c, expected)| {
+                        c.supports_allocation_conclusions(expected).to_string()
+                    })
+                })
+                .collect(),
+        );
+    }
+
+    let mut incomplete_jobs = Vec::new();
+    for (idx, record) in records.iter().enumerate() {
+        let ratio_incomplete = summaries
+            .get(idx)
+            .and_then(|s| s.as_ref())
+            .is_some_and(|m| {
+                m.uncovered_seconds > 0.0 || m.coverage_ratio.is_some_and(|r| r < 1.0)
+            });
+        let collector_degraded = coverages
+            .get(idx)
+            .is_some_and(|(list, _)| list.iter().any(|c| c.coverage.degraded));
+        if ratio_incomplete || collector_degraded {
+            incomplete_jobs.push(record.job_id.as_str());
+        }
+    }
+    if !incomplete_jobs.is_empty() {
+        notes.push(format!(
+            "{INCOMPLETE_TELEMETRY_NOTE_START}{}; treat integrated metrics on degraded runs as lower bounds",
+            incomplete_jobs.join(", ")
+        ));
+    }
+    if !collapse_identical(&coverage_ratios) && coverage_ratios.iter().any(Option::is_some) {
+        notes.push(UNEQUAL_TELEMETRY_NOTE.to_string());
+    }
+    evidence
+}
+
+/// Start of the comparison note that lists the runs whose telemetry is
+/// incomplete; the job ids and the advice follow it.
+const INCOMPLETE_TELEMETRY_NOTE_START: &str = "incomplete telemetry on job(s) ";
+/// Comparison note for runs whose samplers observed different shares of the
+/// run. Every surface (plain text, `diff --format json`, the comparison
+/// report) names that share "telemetry uptime", as `stats` does.
+const UNEQUAL_TELEMETRY_NOTE: &str = "unequal telemetry uptime across compared runs";
+
+fn matrix_metrics_rows(summaries: &[Option<RunTelemetrySummary>], rows: &mut Vec<JobMatrixRow>) {
     if summaries.iter().all(Option::is_none) {
         return;
     }
     let fmt_u64 = |opt: Option<u64>| opt.map(|v| v.to_string());
-    let fmt_f64 = |opt: Option<f64>| opt.map(|v| format!("{v:.2}"));
+    let fmt_f64 = |opt: Option<f64>| opt.map(|v| format!("{:.2}", clean_zero(v)));
 
     push_matrix_row_if_any_present(
         rows,
@@ -653,7 +1340,7 @@ fn matrix_metrics_rows(
             .map(|s| {
                 s.as_ref().and_then(|m| {
                     (m.observed_seconds > 0.0 || m.uncovered_seconds > 0.0)
-                        .then(|| format!("{:.2}", m.observed_seconds))
+                        .then(|| format!("{:.2}", clean_zero(m.observed_seconds)))
                 })
             })
             .collect(),
@@ -667,7 +1354,7 @@ fn matrix_metrics_rows(
             .map(|s| {
                 s.as_ref().and_then(|m| {
                     (m.observed_seconds > 0.0 || m.uncovered_seconds > 0.0)
-                        .then(|| format!("{:.2}", m.uncovered_seconds))
+                        .then(|| format!("{:.2}", clean_zero(m.uncovered_seconds)))
                 })
             })
             .collect(),
@@ -680,7 +1367,7 @@ fn matrix_metrics_rows(
             .iter()
             .map(|s| {
                 s.as_ref()
-                    .and_then(|m| m.gpu_energy_joules.map(|v| format!("{v:.2}")))
+                    .and_then(|m| m.gpu_energy_joules.map(|v| format!("{:.2}", clean_zero(v))))
             })
             .collect(),
     );
@@ -692,7 +1379,7 @@ fn matrix_metrics_rows(
             .iter()
             .map(|s| {
                 s.as_ref()
-                    .and_then(|m| m.gpu_energy_wh.map(|v| format!("{v:.4}")))
+                    .and_then(|m| m.gpu_energy_wh.map(|v| format!("{:.4}", clean_zero(v))))
             })
             .collect(),
     );
@@ -962,9 +1649,15 @@ fn matrix_resource_rows(configs: &[Option<Value>], rows: &mut Vec<JobMatrixRow>)
 }
 
 /// Config rows enumerate the union of dotted config paths that differ across any
-/// pair of records (reusing [`diff_json_values`] for path derivation, matching
-/// the pairwise config-change keying), then project each path across all runs.
+/// pair of records (excluding paths already surfaced in the `"resources"`
+/// section so changing one resource key such as `x-slurm.gpus` yields a single
+/// candidate factor row), then project each path across all runs.
 fn matrix_config_rows(configs: &[Option<Value>], rows: &mut Vec<JobMatrixRow>) {
+    let resource_paths: BTreeSet<String> = rows
+        .iter()
+        .filter(|row| row.section == "resources")
+        .map(|row| row.path.clone())
+        .collect();
     let mut candidate_paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for index in 0..configs.len() {
         for other in (index + 1)..configs.len() {
@@ -975,6 +1668,14 @@ fn matrix_config_rows(configs: &[Option<Value>], rows: &mut Vec<JobMatrixRow>) {
         }
     }
     for (path, segments) in candidate_paths {
+        if resource_paths.iter().any(|rp| {
+            path == *rp
+                || path
+                    .strip_prefix(rp.as_str())
+                    .is_some_and(|rest| rest.starts_with('.'))
+        }) {
+            continue;
+        }
         let segment_refs: Vec<&str> = segments.iter().map(String::as_str).collect();
         push_matrix_row_if_different(
             rows,
@@ -1846,12 +2547,12 @@ mod tests {
         let left = local_diff_record(
             tmpdir.path(),
             "111",
-            "x-slurm:\n  time: 00:10:00\nservices:\n  app:\n    image: app.sqsh\n    command: train\n",
+            "x-slurm:\n  time: 00:10:00\nservices:\n  app:\n    image: app.sqsh\n    command: train\n    environment:\n      BATCH_SIZE: \"32\"\n",
         );
         let right = local_diff_record(
             tmpdir.path(),
             "222",
-            "x-slurm:\n  time: 00:20:00\nservices:\n  app:\n    image: app.sqsh\n    command: eval\n",
+            "x-slurm:\n  time: 00:20:00\nservices:\n  app:\n    image: app.sqsh\n    command: eval\n    environment:\n      BATCH_SIZE: \"64\"\n",
         );
         write_local_diff_record(
             &left,
@@ -1880,7 +2581,9 @@ mod tests {
             .collect();
         assert_eq!(pairwise_resource, matrix_resource);
 
-        // The config-section paths match the pairwise config_changes exactly.
+        // Matrix config rows are deduplicated against resource rows so resource
+        // keys are never double-counted as candidate factors, while the union of
+        // resource + config rows covers all pairwise config changes.
         let pairwise_config: BTreeSet<&str> = pairwise
             .config_changes
             .iter()
@@ -1892,7 +2595,13 @@ mod tests {
             .filter(|row| row.section == "config")
             .map(|row| row.path.as_str())
             .collect();
-        assert_eq!(pairwise_config, matrix_config);
+        assert!(matrix_config.is_disjoint(&matrix_resource));
+        assert_eq!(
+            matrix_config,
+            BTreeSet::from(["services.app.environment.BATCH_SIZE"])
+        );
+        let union: BTreeSet<&str> = matrix_resource.union(&matrix_config).copied().collect();
+        assert_eq!(union, pairwise_config);
     }
 
     #[test]
@@ -2087,6 +2796,284 @@ mod tests {
                 Some("sha256:aaa".to_string()),
                 Some("sha256:bbb".to_string())
             ]
+        );
+    }
+
+    #[test]
+    fn matrix_surfaces_host_confounders_and_evidence_completeness() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let left = local_diff_record(
+            tmpdir.path(),
+            "201",
+            "x-slurm:\n  nodes: 2\nservices:\n  app:\n    image: app:1\n",
+        );
+        let right = local_diff_record(
+            tmpdir.path(),
+            "202",
+            "x-slurm:\n  nodes: 2\nservices:\n  app:\n    image: app:1\n",
+        );
+        write_local_diff_record(
+            &left,
+            r#"{"backend":"local","job_status":"COMPLETED","job_exit_code":0,"services":[{"service_name":"app","started_at":1765093600,"finished_at":1765093620,"completed_successfully":true,"last_exit_code":0}]}"#,
+        );
+        write_local_diff_record(
+            &right,
+            r#"{"backend":"local","job_status":"COMPLETED","job_exit_code":0,"attempt":1,"is_resume":true,"job_finished_at":1765093630,"services":[{"service_name":"app","started_at":1765093600,"finished_at":1765093620,"completed_successfully":true,"last_exit_code":0}]}"#,
+        );
+
+        let left_root = super::super::record::runtime_job_root_for_record(&left);
+        let right_root = super::super::record::runtime_job_root_for_record(&right);
+        std::fs::write(
+            left_root.join("host.json"),
+            r#"{"schema_version":1,"node_count":2,"nodelist":"node[01-02]","arch":"x86_64","gpus":[{"name":"NVIDIA A100-SXM4-80GB","driver_version":"550.54","memory_total_mib":81920}]}"#,
+        )
+        .expect("left host.json");
+        std::fs::write(
+            right_root.join("host.json"),
+            r#"{"schema_version":1,"node_count":2,"nodelist":"node[03-04]","arch":"x86_64","gpus":[{"name":"NVIDIA H100 80GB HBM3","driver_version":"550.54","memory_total_mib":81559}]}"#,
+        )
+        .expect("right host.json");
+
+        std::fs::create_dir_all(left_root.join("metrics")).expect("left metrics");
+        std::fs::create_dir_all(right_root.join("metrics")).expect("right metrics");
+        std::fs::write(
+            left_root.join("metrics/meta.json"),
+            r#"{"interval_seconds":10,"collectors":[{"name":"gpu","enabled":true,"available":true,"coverage":{"scope":"allocation","expected_nodes":2,"observed_nodes":2,"degraded":false,"degraded_ticks":0}}]}"#,
+        )
+        .expect("left meta");
+        std::fs::write(
+            left_root.join("metrics/coverage.jsonl"),
+            "{\"ts\":1765093600,\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":2,\"observed_nodes\":2,\"degraded\":false}\n{\"ts\":1765093620,\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":2,\"observed_nodes\":2,\"degraded\":false}\n",
+        )
+        .expect("left cov");
+        std::fs::write(
+            right_root.join("metrics/meta.json"),
+            r#"{"interval_seconds":10,"collectors":[{"name":"gpu","enabled":true,"available":true,"coverage":{"scope":"batch_node","expected_nodes":2,"observed_nodes":1,"degraded":true,"degraded_ticks":2}}]}"#,
+        )
+        .expect("right meta");
+        std::fs::write(
+            right_root.join("metrics/coverage.jsonl"),
+            "{\"ts\":1765093600,\"collector\":\"gpu\",\"scope\":\"batch_node\",\"expected_nodes\":2,\"observed_nodes\":1,\"degraded\":true}\n{\"ts\":1765093620,\"collector\":\"gpu\",\"scope\":\"batch_node\",\"expected_nodes\":2,\"observed_nodes\":1,\"degraded\":true}\n",
+        )
+        .expect("right cov");
+
+        let report =
+            build_job_matrix_report(&[left.clone(), right.clone()], &SchedulerOptions::default());
+        let gpu_model = row_for(&report, "host.gpu_model").expect("host.gpu_model row");
+        assert_eq!(gpu_model.section, "host");
+        assert_eq!(
+            gpu_model.values,
+            vec![
+                Some("NVIDIA A100-SXM4-80GB".to_string()),
+                Some("NVIDIA H100 80GB HBM3".to_string()),
+            ]
+        );
+        assert!(row_for(&report, "host.gpu_driver").is_none());
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains("hardware confounder") && n.contains("host.gpu_model")),
+            "{:?}",
+            report.notes
+        );
+
+        let scope = row_for(&report, "gpu.scope").expect("gpu.scope evidence row");
+        assert_eq!(scope.section, "evidence");
+        assert_eq!(
+            scope.values,
+            vec![
+                Some("allocation".to_string()),
+                Some("batch_node".to_string())
+            ]
+        );
+        let attempt = row_for(&report, "attempt_scope").expect("attempt_scope row");
+        assert_eq!(
+            attempt.values,
+            vec![None, Some("attempt 2 of 2 only".to_string())]
+        );
+        let tail = row_for(&report, "unobserved_tail_s").expect("unobserved_tail_s row");
+        assert_eq!(tail.values, vec![None, Some("10".to_string())]);
+        // Every surface (plain text, JSON, the comparison report) carries the
+        // notes as recorded here, and they name telemetry uptime.
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.starts_with("incomplete telemetry on job(s) ")
+                    && n.ends_with("; treat integrated metrics on degraded runs as lower bounds")),
+            "{:?}",
+            report.notes
+        );
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n == "unequal telemetry uptime across compared runs"),
+            "{:?}",
+            report.notes
+        );
+        assert!(
+            !report.notes.iter().any(|n| n.contains("coverage")),
+            "notes name telemetry uptime, not coverage: {:?}",
+            report.notes
+        );
+
+        // The numbers behind the evidence rows, one entry per run.
+        assert_eq!(report.evidence.len(), 2);
+        let (clean, partial) = (&report.evidence[0], &report.evidence[1]);
+        assert_eq!(clean.sampler_interval_seconds, Some(10));
+        // The clean run ends at its last sample: a known tail of zero (its
+        // display row shows no tail), never an unknown one.
+        assert_eq!(clean.unobserved_tail_seconds, Some(0));
+        assert_eq!(partial.unobserved_tail_seconds, Some(10));
+        assert_eq!(
+            clean.collectors,
+            [JobMatrixCollectorEvidence {
+                collector: "gpu".to_string(),
+                scope: "allocation".to_string(),
+                expected_nodes: 2,
+                observed_nodes: 2,
+                degraded: false,
+                degraded_ticks: clean.collectors[0].degraded_ticks,
+            }]
+        );
+        let gpu = &partial.collectors[0];
+        assert_eq!(
+            (gpu.scope.as_str(), gpu.expected_nodes, gpu.observed_nodes),
+            ("batch_node", 2, 1)
+        );
+        assert!(gpu.degraded);
+        assert!(gpu.degraded_ticks.is_some_and(|ticks| ticks >= 2));
+        assert!(
+            partial
+                .telemetry_uptime_ratio
+                .zip(clean.telemetry_uptime_ratio)
+                .is_some_and(|(partial, clean)| partial < clean),
+            "{:?}",
+            report.evidence
+        );
+
+        // Pairwise diff also reports host_changes and confounder note.
+        let pair = build_job_diff_report(&left, &right, &SchedulerOptions::default());
+        assert!(pair.host_changes.iter().any(|c| c.path == "host.gpu_model"));
+        assert!(pair.notes.iter().any(|n| n.contains("hardware confounder")));
+    }
+
+    #[test]
+    fn matrix_nodelist_variation_alone_is_not_flagged_as_hardware_confounder() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let left = local_diff_record(
+            tmpdir.path(),
+            "301",
+            "services:\n  app:\n    image: app:1\n",
+        );
+        let right = local_diff_record(
+            tmpdir.path(),
+            "302",
+            "services:\n  app:\n    image: app:1\n",
+        );
+        let left_root = super::super::record::runtime_job_root_for_record(&left);
+        let right_root = super::super::record::runtime_job_root_for_record(&right);
+        std::fs::create_dir_all(&left_root).expect("left root");
+        std::fs::create_dir_all(&right_root).expect("right root");
+        std::fs::write(
+            left_root.join("host.json"),
+            r#"{"schema_version":1,"node_count":1,"nodelist":"gpu01","arch":"x86_64","gpus":[{"name":"NVIDIA A100-SXM4-80GB","memory_total_mib":81920}]}"#,
+        )
+        .expect("left host");
+        std::fs::write(
+            right_root.join("host.json"),
+            r#"{"schema_version":1,"node_count":1,"nodelist":"gpu02","arch":"x86_64","gpus":[{"name":"NVIDIA A100-SXM4-80GB","memory_total_mib":81920}]}"#,
+        )
+        .expect("right host");
+
+        let report = build_job_matrix_report(&[left, right], &SchedulerOptions::default());
+        assert!(row_for(&report, "host.nodelist").is_some());
+        assert!(row_for(&report, "host.gpu_model").is_none());
+        assert!(
+            !report
+                .notes
+                .iter()
+                .any(|n| n.contains("hardware confounder")),
+            "expected nodelist variation should not flag hardware confounder: {:?}",
+            report.notes
+        );
+    }
+
+    #[test]
+    fn matrix_deduplicates_gpus_resource_factor_and_separates_missing_host_facts_from_confounders()
+    {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let left = local_diff_record(
+            tmpdir.path(),
+            "401",
+            "x-slurm:\n  gpus: 1\nservices:\n  app:\n    image: app:1\n",
+        );
+        let right = local_diff_record(
+            tmpdir.path(),
+            "402",
+            "x-slurm:\n  gpus: 2\nservices:\n  app:\n    image: app:1\n",
+        );
+        // Only `left` has host.json; `right` is missing host facts altogether.
+        let left_root = super::super::record::runtime_job_root_for_record(&left);
+        std::fs::create_dir_all(&left_root).expect("left root");
+        std::fs::write(
+            left_root.join("host.json"),
+            r#"{"schema_version":1,"node_count":1,"nodelist":"gpu01","arch":"x86_64","gpus":[{"name":"NVIDIA A100-SXM4-80GB","memory_total_mib":81920}]}"#,
+        )
+        .expect("left host");
+
+        let matrix =
+            build_job_matrix_report(&[left.clone(), right.clone()], &SchedulerOptions::default());
+        let factor_rows: Vec<&JobMatrixRow> = matrix
+            .rows
+            .iter()
+            .filter(|r| matches!(r.section.as_str(), "resources" | "config"))
+            .collect();
+        assert_eq!(
+            factor_rows.len(),
+            1,
+            "x-slurm.gpus must yield 1 factor row: {factor_rows:?}"
+        );
+        assert_eq!(factor_rows[0].section, "resources");
+        assert_eq!(factor_rows[0].path, "x-slurm.gpus");
+
+        // Missing host facts on right must NOT claim a detected hardware confounder.
+        assert!(
+            !matrix
+                .notes
+                .iter()
+                .any(|n| n.contains("hardware confounder detected")),
+            "missing host facts should not claim confounder: {:?}",
+            matrix.notes
+        );
+        assert!(
+            matrix
+                .notes
+                .iter()
+                .any(|n| n.contains("host facts missing")
+                    && n.contains("hardware parity unverified")),
+            "expected missing host facts note: {:?}",
+            matrix.notes
+        );
+
+        let pair = build_job_diff_report(&left, &right, &SchedulerOptions::default());
+        assert!(
+            !pair
+                .notes
+                .iter()
+                .any(|n| n.contains("hardware confounder detected")),
+            "pairwise diff should not claim confounder on missing host.json: {:?}",
+            pair.notes
+        );
+        assert!(
+            pair.notes
+                .iter()
+                .any(|n| n.contains("host facts missing")
+                    && n.contains("hardware parity unverified")),
+            "expected missing host facts note in pairwise diff: {:?}",
+            pair.notes
         );
     }
 }

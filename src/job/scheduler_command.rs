@@ -8,6 +8,10 @@ use crate::process_probe::{self, ProbeError, ProbeOptions};
 const DEFAULT_SCHEDULER_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 const SCHEDULER_COMMAND_TIMEOUT_ENV: &str = "HPC_COMPOSE_SCHEDULER_COMMAND_TIMEOUT_MS";
 
+/// `strftime` pattern every scheduler query prints its timestamps in, such as
+/// `2026-04-10T12:00:00Z`.
+pub(crate) const SCHEDULER_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
+
 #[derive(Debug)]
 pub(crate) struct SchedulerCommandUnavailable {
     detail: String,
@@ -76,6 +80,12 @@ fn run_scheduler_command_with_timeout(
     _binary: &str,
     timeout: Duration,
 ) -> std::result::Result<Output, SchedulerCommandError> {
+    // Sampler timestamps are UTC and `parse_scheduler_timestamp` reads
+    // scheduler strings as UTC, so pin both the zone and the format: a login
+    // host in another zone or a customised SLURM_TIME_FORMAT must not shift
+    // the start times squeue, sacct, and sstat print.
+    command.env("TZ", "UTC");
+    command.env("SLURM_TIME_FORMAT", SCHEDULER_TIME_FORMAT);
     let output = process_probe::run(
         command,
         command_name,
@@ -161,6 +171,36 @@ mod tests {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(stdout.contains("JOBID STATE"));
         assert!(stdout.contains("42 RUNNING"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scheduler_command_pins_utc_time_zone_and_time_format() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let printer = write_fake_script(
+            tmpdir.path(),
+            "env-squeue",
+            "#!/bin/sh\nprintf '%s|%s\\n' \"$TZ\" \"$SLURM_TIME_FORMAT\"\n",
+        );
+        let binary = printer.to_string_lossy().to_string();
+        let mut command = Command::new(&printer);
+        // A login host in another zone with a customised format must not leak
+        // into the scheduler query.
+        command.env("TZ", "Europe/Berlin");
+        command.env("SLURM_TIME_FORMAT", "relative");
+
+        let output = run_scheduler_command_with_timeout(
+            &mut command,
+            "squeue",
+            &binary,
+            Duration::from_secs(5),
+        )
+        .expect("fake command should succeed");
+
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "UTC|%Y-%m-%dT%H:%M:%SZ"
+        );
     }
 
     #[cfg(unix)]

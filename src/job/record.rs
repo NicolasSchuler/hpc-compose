@@ -14,6 +14,7 @@ use crate::runtime_plan::RuntimePlan;
 use crate::time_util::unix_timestamp_now;
 use crate::tracked_paths;
 
+use super::attention::{AttentionSummary, FreshnessSummary};
 use super::batch_log::batch_log_path_for_backend;
 use super::metadata_io::{read_json, read_json_optional, write_json};
 use super::model::{
@@ -36,9 +37,171 @@ pub(super) const PRUNED_SCAN_DIR_NAMES: &[&str] = &[
     "venv",
 ];
 
+/// Compact per-service state attached to `jobs list --with-status` entries.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
+pub struct InventoryServiceBrief {
+    pub name: String,
+    /// Runtime status such as `ready`, `running`, `starting`, `exited`, or `failed`.
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub healthy: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// Readiness probe summary such as `http:8000` or `tcp:6379`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readiness_label: Option<String>,
+    /// Upstream services from `depends_on`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub restarts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// True when the service is listed in `x-slurm.complete_on`.
+    #[serde(default)]
+    pub completes_job: bool,
+    /// Mean utilization in percent of the GPUs the sampler attributes to this
+    /// service in its latest sample. Present only when that attribution was
+    /// measured (every process on the device belongs to the service); never
+    /// estimated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_util_pct: Option<f64>,
+    /// Number of GPUs the sampler attributes to this service in its latest
+    /// sample. Present only when measured, like `gpu_util_pct`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_count: Option<u32>,
+    /// Upstream services whose `depends_on` condition is not met yet. Only
+    /// for a service that has not been launched in a running job: what it is
+    /// waiting for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting_on: Vec<String>,
+}
+
+/// One telemetry pattern finding attached to the telemetry brief of a running
+/// `jobs list --with-status` entry.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct InventoryPatternFindingBrief {
+    /// Stable detector id such as `startup_idle`, `periodic_dips`,
+    /// `gpu_imbalance`, `vram_growth`, or `telemetry_gaps`.
+    #[serde(default)]
+    pub id: String,
+    /// `info`, `warn`, or `critical`.
+    #[serde(default)]
+    pub severity: String,
+    /// Title of the pattern, such as `Periodic GPU utilization dips`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// One phrase of at most 40 characters with the key numbers, for a
+    /// one-line row.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub short_summary: String,
+    /// Full description with the evidence and what it usually means.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+}
+
+/// Latest sampler telemetry attached to `jobs list --with-status` entries, read
+/// from bounded tails of the local metrics files.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
+pub struct InventoryTelemetryBrief {
+    /// Mean GPU utilization across devices at the latest sample.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_util_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vram_used_mib: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vram_total_mib: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_w: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_limit_w: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_util_pct: Option<f64>,
+    /// Mean GPU utilization in up to 30 slots of `history_interval_seconds`
+    /// each, oldest first; the newest slot ends at `history_end_unix`. A
+    /// slot holds the mean over the sampler ticks inside it. `null` marks a
+    /// slot without a utilization reading and must not be drawn as 0 %: the
+    /// sampler wrote none, or the bounded read of the metrics file did not
+    /// reach back that far (a job with more than about 56 GPUs, or a
+    /// finished job, whose files are read only for the latest values). A job
+    /// younger than 30 slots sends fewer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpu_util_history: Vec<Option<u8>>,
+    /// Nodes that reported in the latest sample.
+    #[serde(default)]
+    pub observed_nodes: usize,
+    /// Nodes in the allocation.
+    #[serde(default)]
+    pub expected_nodes: usize,
+    /// Share of recent sampler ticks (those in the metrics tail that was
+    /// read) with complete node coverage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_uptime_pct: Option<f64>,
+    /// Distinct physical GPUs that reported in the latest sample. A
+    /// MIG-enabled board counts once, however many slices it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_count: Option<u32>,
+    /// Width of one slot of `gpu_util_history` and `cpu_util_history` in
+    /// seconds: the sampler interval when it is at least 30 s, else its
+    /// smallest multiple that is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_interval_seconds: Option<u64>,
+    /// Unix time of the newest sampler tick, where the newest slot of both
+    /// histories ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_end_unix: Option<u64>,
+    /// Mean host CPU utilization per slot, oldest first, with the slot width
+    /// and end of `gpu_util_history` so the two line up. `null` marks a slot
+    /// without a CPU reading.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpu_util_history: Vec<Option<u8>>,
+    /// Telemetry patterns detected in the last `pattern_window_seconds`,
+    /// most severe first, at most six. Running jobs only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pattern_findings: Vec<InventoryPatternFindingBrief>,
+    /// Seconds of telemetry the pattern detectors ran over. Present whenever
+    /// they ran, also when they found nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern_window_seconds: Option<u64>,
+}
+
+/// Post-mortem summary attached to failed `jobs list --with-status` entries.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct InventoryFailureBrief {
+    pub scheduler_state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// Signal recorded by the supervisor, such as `SIGTERM`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_failure_service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_failure_node: Option<String>,
+    /// Last main-track phase that started before the job ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_at_failure: Option<String>,
+    /// Last error-looking line from the failing service log tail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_log_line: Option<String>,
+    /// Heuristic cause such as `out of memory (exit 137)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub likely_cause: Option<String>,
+    /// Read-only command to investigate further.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_command: Option<String>,
+    /// Up to eight most recent supervisor events, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub event_chain: Vec<String>,
+}
+
 /// One tracked job discovered from recorded submission metadata.
 #[allow(missing_docs)]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 pub struct JobInventoryEntry {
     pub compose_file: PathBuf,
     pub compose_metadata_root: PathBuf,
@@ -67,11 +230,40 @@ pub struct JobInventoryEntry {
     pub archived_script_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage: Option<super::model::JobLineage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduler_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduler_terminal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<AttentionSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freshness: Option<FreshnessSummary>,
+    /// `x-slurm.job_name` or the Compose project name (`--with-status` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// Main-track phase currently in progress (`--with-status` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_phase: Option<String>,
+    /// Seconds since the job started running (`--with-status` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_elapsed_seconds: Option<u64>,
+    /// Requested walltime in seconds (`--with-status` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_limit_seconds: Option<u64>,
+    /// Per-service state in dependency order (`--with-status` only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<InventoryServiceBrief>,
+    /// Latest local sampler telemetry (`--with-status` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<InventoryTelemetryBrief>,
+    /// Post-mortem summary for failed jobs (`--with-status` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<InventoryFailureBrief>,
 }
 
 /// Repo-tree scan result returned by `jobs list`.
 #[allow(missing_docs)]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 pub struct JobInventoryScan {
     pub scan_root: PathBuf,
     pub jobs: Vec<JobInventoryEntry>,
@@ -763,6 +955,7 @@ fn rebase_archive_record(
             let is_named_job =
                 canonical_dir.file_name().and_then(|n| n.to_str()) == Some(record.job_id.as_str());
             let has_runtime_files = canonical_dir.join(tracked_paths::STATE_FILE_NAME).exists()
+                || canonical_dir.join(tracked_paths::EVENTS_FILE_NAME).exists()
                 || canonical_dir
                     .join(tracked_paths::HOST_FACTS_FILE_NAME)
                     .exists()
@@ -799,9 +992,14 @@ fn rebase_archive_record(
     let compose_name = record
         .compose_file
         .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('\\') && *n != "..")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("compose.yaml"));
     let rebased_compose = rebased_submit_dir.join(&compose_name);
+    if rebased_compose.exists() {
+        ensure_within_archive_root(canonical_root, &rebased_compose)?;
+    }
     let rebased_logs_dir = latest_or_attempt_child_bounded(
         &rebased_job_root,
         Some(canonical_root),
@@ -946,7 +1144,8 @@ pub(super) fn validate_job_id_component(job_id: &str, path: &Path) -> Result<()>
         (Some(std::path::Component::Normal(component)), None)
             if component == std::ffi::OsStr::new(job_id)
     );
-    if job_id.trim() != job_id || !is_one_normal_component {
+    let has_control_char = job_id.chars().any(char::is_control);
+    if job_id.trim() != job_id || has_control_char || !is_one_normal_component {
         bail!(
             "submission record {} has job id {:?}, which is not a safe path component; refusing to use it for tracking/cleanup",
             path.display(),
@@ -1283,7 +1482,31 @@ pub(crate) fn path_within_boundary(path: &Path, archive_boundary: Option<&Path>)
     let Some(boundary) = archive_boundary else {
         return true;
     };
-    fs::canonicalize(path).is_ok_and(|canonical| canonical.starts_with(boundary))
+    let Ok(canonical) = fs::canonicalize(path) else {
+        return false;
+    };
+    canonical.starts_with(boundary)
+        || fs::canonicalize(boundary)
+            .is_ok_and(|canon_boundary| canonical.starts_with(&canon_boundary))
+}
+
+/// Returns `true` when `path` resolves to an existing regular file (never a
+/// FIFO, socket, device, or directory) and, when `archive_boundary` is set,
+/// its canonical path stays within that boundary.
+#[must_use]
+pub fn is_regular_file_within_boundary(path: &Path, archive_boundary: Option<&Path>) -> bool {
+    let Ok(canonical) = fs::canonicalize(path) else {
+        return false;
+    };
+    if let Some(boundary) = archive_boundary {
+        let contained = canonical.starts_with(boundary)
+            || fs::canonicalize(boundary)
+                .is_ok_and(|canon_boundary| canonical.starts_with(&canon_boundary));
+        if !contained {
+            return false;
+        }
+    }
+    fs::metadata(&canonical).is_ok_and(|meta| meta.is_file())
 }
 
 fn latest_attempt_dir(job_root: &Path, archive_boundary: Option<&Path>) -> Option<PathBuf> {
@@ -1313,17 +1536,42 @@ fn latest_attempt_dir(job_root: &Path, archive_boundary: Option<&Path>) -> Optio
 }
 
 /// Resolves `<job_root>/<child>` directly when readable (and contained within
-/// `archive_boundary` when set), falling back read-only to the single highest
-/// numeric `<job_root>/attempts/<latest>/<child>` directory when a moved
-/// archive has a broken or out-of-archive latest symlink.
+/// `archive_boundary` when set), resolving validated resume-layout latest
+/// symlinks (`<job_root>/<child> -> attempts/<n>/<child>`) to their real target
+/// under `attempts/` and falling back read-only to the single highest numeric
+/// `<job_root>/attempts/<latest>/<child>` directory when a moved archive has a
+/// broken or out-of-archive latest symlink.
 pub(crate) fn latest_or_attempt_child_bounded(
     job_root: &Path,
     archive_boundary: Option<&Path>,
     child_name: &str,
 ) -> PathBuf {
     let direct = job_root.join(child_name);
-    if direct.exists() && path_within_boundary(&direct, archive_boundary) {
-        return direct;
+    if let Ok(meta) = fs::symlink_metadata(&direct) {
+        if !meta.file_type().is_symlink() {
+            if path_within_boundary(&direct, archive_boundary) {
+                return direct;
+            }
+        } else if let (Ok(canon_root), Ok(canon_target)) =
+            (fs::canonicalize(job_root), fs::canonicalize(&direct))
+        {
+            let attempts_dir = tracked_paths::attempts_dir(&canon_root);
+            if let Ok(rel) = canon_target.strip_prefix(&attempts_dir) {
+                let mut comps = rel.components();
+                let valid_attempt_child = matches!(
+                    (comps.next(), comps.next(), comps.next()),
+                    (
+                        Some(std::path::Component::Normal(att)),
+                        Some(std::path::Component::Normal(child)),
+                        None
+                    ) if att.to_str().is_some_and(|s| s.parse::<u32>().is_ok())
+                        && child == std::ffi::OsStr::new(child_name)
+                );
+                if valid_attempt_child && path_within_boundary(&canon_target, archive_boundary) {
+                    return canon_target;
+                }
+            }
+        }
     }
     if let Some(attempt_dir) = latest_attempt_dir(job_root, archive_boundary) {
         let candidate = attempt_dir.join(child_name);
@@ -1334,7 +1582,7 @@ pub(crate) fn latest_or_attempt_child_bounded(
         // latest attempt rather than inheriting older attempts' files.
         return candidate;
     }
-    if archive_boundary.is_some() && direct.exists() {
+    if archive_boundary.is_some() && fs::symlink_metadata(&direct).is_ok() {
         // Direct link resolved outside the archive boundary and no contained
         // attempt exists: return a guaranteed-absent sentinel path inside job_root.
         return job_root.join(format!(".outside-archive-{child_name}"));
@@ -1363,6 +1611,7 @@ pub fn runtime_job_root_for_record(record: &SubmissionRecord) -> PathBuf {
             // pre-creates `<runtime_root>/logs` before sbatch for live jobs.
             if !joined.exists()
                 && (runtime_root.join(tracked_paths::STATE_FILE_NAME).exists()
+                    || runtime_root.join(tracked_paths::EVENTS_FILE_NAME).exists()
                     || runtime_root
                         .join(tracked_paths::HOST_FACTS_FILE_NAME)
                         .exists()
@@ -1414,6 +1663,43 @@ pub(crate) fn state_path_for_record_bounded(
     )
 }
 
+/// Returns the tracked supervisor event log (`events.jsonl`) path for a submission record.
+pub fn events_path_for_record(record: &SubmissionRecord) -> PathBuf {
+    latest_or_attempt_child(
+        &runtime_job_root_for_record(record),
+        tracked_paths::EVENTS_FILE_NAME,
+    )
+}
+
+/// Returns the tracked supervisor event log (`events.jsonl`) path bounded by an
+/// optional archive root.
+pub(crate) fn events_path_for_record_bounded(
+    record: &SubmissionRecord,
+    archive_boundary: Option<&Path>,
+) -> PathBuf {
+    latest_or_attempt_child_bounded(
+        &runtime_job_root_for_record(record),
+        archive_boundary,
+        tracked_paths::EVENTS_FILE_NAME,
+    )
+}
+
+/// Returns `<job_root>/attempts/<attempt>/events.jsonl` bounded by an optional
+/// archive root when that attempt directory exists within the boundary.
+pub(crate) fn attempt_events_path_for_record_bounded(
+    record: &SubmissionRecord,
+    attempt: u32,
+    archive_boundary: Option<&Path>,
+) -> Option<PathBuf> {
+    let attempt_dir = tracked_paths::attempt_root(&runtime_job_root_for_record(record), attempt);
+    let candidate = tracked_paths::attempt_events_path(&attempt_dir);
+    if candidate.exists() && path_within_boundary(&candidate, archive_boundary) {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
 fn scan_inventory_recursive(
     root: &Path,
     include_disk_usage: bool,
@@ -1426,13 +1712,27 @@ fn scan_inventory_recursive(
 
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Ok(());
+        }
         Err(err) => return Err(err).context(format!("failed to read {}", root.display())),
     };
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                continue;
+            }
             Err(err) => {
                 return Err(err).context(format!("failed to read entry under {}", root.display()));
             }
@@ -1440,7 +1740,14 @@ fn scan_inventory_recursive(
         let path = entry.path();
         let file_type = match entry.file_type() {
             Ok(file_type) => file_type,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                continue;
+            }
             Err(err) => return Err(err).context(format!("failed to stat {}", path.display())),
         };
         if !file_type.is_dir() {
@@ -1533,6 +1840,17 @@ pub(super) fn build_inventory_entries_for_metadata_root(
             disk_usage_bytes,
             archived_script_path,
             lineage: record.lineage.clone(),
+            scheduler_state: None,
+            scheduler_terminal: None,
+            attention: None,
+            freshness: None,
+            display_name: None,
+            active_phase: None,
+            wall_elapsed_seconds: None,
+            wall_limit_seconds: None,
+            services: Vec::new(),
+            telemetry: None,
+            failure: None,
         });
     }
 
@@ -2308,6 +2626,131 @@ mod tests {
         assert!(
             err.to_string().contains("script_sha256"),
             "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn validate_job_id_component_rejects_control_characters() {
+        let dummy = Path::new("/tmp/jobs");
+        assert!(validate_job_id_component("12345", dummy).is_ok());
+        assert!(validate_job_id_component("job_12-34.5", dummy).is_ok());
+        for bad in ["123\x1b[31m", "123\n456", "123\r456", "123\t456", "123\x00"] {
+            assert!(
+                validate_job_id_component(bad, dummy).is_err(),
+                "control-char job_id {bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn is_regular_file_within_boundary_rejects_dirs_outside_and_fifos() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let root = tmpdir.path().join("archive");
+        let outside = tmpdir.path().join("outside");
+        fs::create_dir_all(&root).expect("archive");
+        fs::create_dir_all(&outside).expect("outside");
+        let regular = root.join("ok.json");
+        let external = outside.join("secret.json");
+        fs::write(&regular, "{}").expect("regular");
+        fs::write(&external, "{}").expect("external");
+
+        assert!(is_regular_file_within_boundary(&regular, Some(&root)));
+        assert!(is_regular_file_within_boundary(&regular, None));
+        assert!(!is_regular_file_within_boundary(&root, Some(&root)));
+        assert!(!is_regular_file_within_boundary(&external, Some(&root)));
+
+        #[cfg(unix)]
+        {
+            use std::ffi::CString;
+            use std::os::unix::ffi::OsStrExt;
+            use std::os::unix::fs::symlink;
+
+            let escape = root.join("escape.json");
+            symlink(&external, &escape).expect("escape symlink");
+            assert!(!is_regular_file_within_boundary(&escape, Some(&root)));
+
+            let fifo = root.join("pipe.jsonl");
+            let c_path = CString::new(fifo.as_os_str().as_bytes()).expect("cstring");
+            let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+            assert_eq!(rc, 0, "mkfifo");
+            assert!(
+                !is_regular_file_within_boundary(&fifo, Some(&root)),
+                "FIFO must be rejected without opening"
+            );
+            assert!(!is_regular_file_within_boundary(&fifo, None));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rebase_archive_record_rejects_escaping_compose_symlink_and_resolves_resume_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let archive = tmpdir.path().join("archive");
+        let outside = tmpdir.path().join("outside.yaml");
+        fs::create_dir_all(archive.join(".hpc-compose/jobs")).expect("jobs");
+        fs::write(&outside, "secret: true\n").expect("outside");
+        symlink(&outside, archive.join("compose.yaml")).expect("escaping compose");
+        let rec = tracked_record(&archive.join("compose.yaml"), "7001", 100, "main");
+        crate::job::metadata_io::write_json(&archive.join(".hpc-compose/jobs/7001.json"), &rec)
+            .expect("write rec");
+        let err = load_submission_record_from_archive_root(&archive, Some("7001"))
+            .expect_err("escaping compose.yaml symlink must fail archive load");
+        assert!(
+            err.to_string().contains("escapes archive root"),
+            "unexpected err: {err:#}"
+        );
+
+        // Valid resume-layout symlink resolves directly to the real file under attempts/1/.
+        let job_root = tmpdir.path().join("resumed-job");
+        let attempt1 = job_root.join("attempts/1");
+        fs::create_dir_all(&attempt1).expect("attempt1");
+        let real_events = attempt1.join("events.jsonl");
+        fs::write(
+            &real_events,
+            "{\"seq\":1,\"ts_unix\":1,\"kind\":\"job.started\"}\n",
+        )
+        .expect("events");
+        symlink("attempts/1/events.jsonl", job_root.join("events.jsonl")).expect("latest link");
+        let resolved = latest_or_attempt_child_bounded(&job_root, None, "events.jsonl");
+        assert_eq!(
+            resolved,
+            fs::canonicalize(&real_events).expect("canon real events")
+        );
+        assert!(
+            !fs::symlink_metadata(&resolved)
+                .expect("meta")
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_inventory_recursive_skips_unreadable_directories() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let readable = tmpdir.path().join("readable");
+        let blocked = tmpdir.path().join("blocked");
+        fs::create_dir_all(&readable).expect("readable");
+        fs::create_dir_all(&blocked).expect("blocked");
+        let compose = readable.join("compose.yaml");
+        fs::write(&compose, "services: {}\n").expect("compose");
+        let rec = tracked_record(&compose, "7002", 100, "main");
+        write_submission_record(&rec).expect("write rec");
+
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+        let result = scan_job_inventory(tmpdir.path(), false);
+        // Restore permissions so tempdir cleanup always succeeds.
+        let _ = fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755));
+
+        let scan = result.expect("scan must skip unreadable dirs instead of failing");
+        assert!(
+            scan.jobs.iter().any(|entry| entry.job_id == "7002"),
+            "readable job must still be discovered: {:?}",
+            scan.jobs
         );
     }
 }

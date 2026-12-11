@@ -62,6 +62,9 @@ Each job gets its own runtime root: `<runtime-root>/<job-id>/`, where `<runtime-
 └── <job-id>/
     ├── state.json                # latest-view job state (symlink to attempts/<n>/state.json on resume runs)
     ├── host.json                 # always-on allowlisted hardware/GPU/node facts snapshot
+    ├── events.jsonl              # append-only lifecycle events (symlink to attempts/<n>/events.jsonl on resume runs)
+    ├── phases/                   # raw phase marker files written by the application (excluded from publish bundles)
+    ├── annotations.jsonl         # optional local non-authoritative triage notes (excluded from publish bundles by default)
     ├── control/                  # file-based live job control (no daemon or socket)
     │   ├── stop.request          # written by `cancel --graceful` / `down --graceful`
     │   ├── stopped               # written by supervisor `cleanup()` on graceful shutdown
@@ -99,6 +102,9 @@ Each job gets its own runtime root: `<runtime-root>/<job-id>/`, where `<runtime-
 | --- | --- | --- |
 | `state.json` | file / symlink | Latest-view job state snapshot (`job_status`, `job_exit_code`, `supervisor_pid`, `attempt`, `is_resume`, `services[]` with `healthy`, `ready_at`, `finished_at`, `stop_reason`, `restart_count`, `last_exit_code`). |
 | `host.json` | file / symlink | Always-on redaction-safe hardware snapshot (node count, CPU model/cores, RAM, NVIDIA/AMD GPU inventory, driver/CUDA/ROCm versions, Slurm version). |
+| `events.jsonl` | file / symlink | Append-only lifecycle events written only by the in-allocation supervisor (`seq`, `ts_unix`, `attempt`, `kind`, log byte offsets, no raw log text); read by `hpc-compose events` and exported, with node names pseudonymized, by `jobs export`. On resume-aware runs it lives in `attempts/<n>/` and the top-level entry is a symlink. |
+| `phases/` | dir | Raw phase marker files (`<service-token>.jsonl`) a service writes to the path in `HPC_COMPOSE_PHASE_FILE` for `x-slurm.phases`. Validated phase transitions are recorded in `events.jsonl`; the raw files are excluded from `jobs export` bundles. On resume-aware runs the directory is created inside `attempts/<n>/`. |
+| `annotations.jsonl` | file | Optional local, non-authoritative triage notes. Excluded from `jobs export` bundles unless `--include-annotations` is passed; `stats --html --include-annotations` shows them in a separate panel. |
 | `control/` | dir | File-based live control protocol: `stop.request` (graceful stop trigger), `stopped` (teardown completion marker), and `restart/` (per-service restart requests and `ack-<id>` responses). |
 | `logs/<service-token>.log` | file | One log per service for the latest attempt; the filename is encoded (see below). |
 | `metrics/meta.json` | file | Metrics collection metadata (`enabled`, `interval_seconds`, `collectors`, sticky `degraded` / `degraded_ticks` counters). |

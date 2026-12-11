@@ -1,0 +1,88 @@
+use std::path::PathBuf;
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+
+use hpc_compose_mcp::benchmark::run_offline_benchmark;
+use hpc_compose_mcp::mcp_stdio::{McpServerConfig, run_stdio_server};
+use hpc_compose_mcp::policy::verify_embedded_policy_tiers;
+
+#[derive(Parser)]
+#[command(
+    name = "hpc-compose-mcp",
+    version,
+    about = "Policy-compiled read-only MCP server and offline benchmark harness for hpc-compose"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Run the read-only MCP JSON-RPC 2.0 server over stdio (telemetry-only by default)
+    Serve {
+        #[arg(long, default_value = "hpc-compose")]
+        hpc_compose_bin: String,
+        #[arg(long, default_value = ".")]
+        project_root: PathBuf,
+        #[arg(long)]
+        archive_root: Option<PathBuf>,
+        #[arg(long, env = "HPC_COMPOSE_MCP_ALLOW_LOGS")]
+        allow_log_windows: bool,
+    },
+    /// Run the deterministic offline benchmark harness (zero live API key required)
+    Benchmark {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify the compile-time embedded agent-command-policy.json read-only allowlist
+    VerifyPolicy,
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Serve {
+            hpc_compose_bin,
+            project_root,
+            archive_root,
+            allow_log_windows,
+        } => {
+            verify_embedded_policy_tiers()?;
+            run_stdio_server(McpServerConfig {
+                hpc_compose_bin,
+                project_root,
+                archive_root,
+                allow_log_windows,
+            })?;
+        }
+        Commands::Benchmark { json } => {
+            let report = run_offline_benchmark()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "hpc-compose-mcp offline benchmark: all_passed={} | forged_passthrough={:.1}% | actuators={} | ablation={:.0}%/{:.0}%/{:.0}% | 1h_wakeups={}/{} (vs {})",
+                    report.all_passed,
+                    report.unsupported_number_passthrough_rate * 100.0,
+                    report.actuator_exposure_count,
+                    report.logs_only_diagnosis_accuracy * 100.0,
+                    report.telemetry_only_diagnosis_accuracy * 100.0,
+                    report.telemetry_phases_events_accuracy * 100.0,
+                    report.healthy_1h_wakeups,
+                    report.single_anomaly_1h_wakeups,
+                    report.continuous_polling_1h_wakeups,
+                );
+            }
+            if !report.all_passed {
+                anyhow::bail!("one or more offline benchmark scenarios failed");
+            }
+        }
+        Commands::VerifyPolicy => {
+            verify_embedded_policy_tiers()?;
+            println!("policy-compiled read-only allowlist verified (8 tools, 0 actuators)");
+        }
+    }
+    Ok(())
+}

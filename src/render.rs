@@ -11,6 +11,7 @@ mod host_facts;
 mod local;
 mod metrics;
 mod options;
+mod phases;
 mod readiness;
 mod runtime_env;
 mod sbatch;

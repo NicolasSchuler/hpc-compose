@@ -1,21 +1,22 @@
-//! `hpc-compose up --remote[=HOST]` — the thin laptop -> login-node delegating
-//! executor. On a non-login host it rsyncs the compose project to the login node
-//! and runs `hpc-compose up` there over SSH, streaming the output back and
-//! propagating the remote exit code.
+//! Remote cluster delegation and SSH ControlMaster session management:
+//! `up --remote[=HOST]`, read-only and interactive follow-up commands
+//! (`status`, `ps`, `stats`, `logs`, `watch`, `shell`, `pull`, `jobs list`,
+//! `jobs export`, `diff`, `cancel`, `down`), fail-closed `--mux-only` /
+//! `HPC_COMPOSE_REMOTE_MUX_ONLY=1` polling, and `remote status` / `login` /
+//! `logout` session control.
 //!
-//! Scope (Option B, "thin"): explicit opt-in, rsync-every-time (no content
-//! hash), and SSH ControlMaster multiplexing reused from `ssh_hint` so an OTP
-//! login node prompts once. This is deliberately NOT the full laptop thin client
-//! — there is no `login`/`logout` session, no `ssh -O check` fail-fast, no auto
-//! mode-detection, and no `--source-hash`/`--no-restage`. The destination's
-//! port, identity, and user belong in the caller's `~/.ssh/config`, which keeps
-//! the CLI surface a bare host (or host alias).
+//! Explicit opt-in with SSH ControlMaster multiplexing reused from `ssh_hint`
+//! so a 2FA/OTP login node prompts once per session. The destination's port,
+//! identity, and user belong in the caller's `~/.ssh/config` (or settings
+//! `ssh_opts`), keeping the CLI surface a bare host or host alias.
 
 use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use hpc_compose::cli::{HoldOnExit, OutputFormat, RemoteInstallMode, WatchMode};
@@ -23,7 +24,10 @@ use hpc_compose::context::ResolvedContext;
 use sha2::{Digest, Sha256};
 
 use super::MetricsOverrides;
-use super::ssh_hint::{CONTROL_MASTER_SSH_OPTS, NONINTERACTIVE_SSH_OPTS, OTP_MULTIPLEX_NOTE};
+use super::ssh_hint::{
+    CONTROL_MASTER_SSH_OPTS, FAIL_CLOSED_MUX_ONLY_SSH_OPTS, NONINTERACTIVE_SSH_OPTS,
+    OTP_MULTIPLEX_NOTE,
+};
 use crate::domain::extract_human_sbatch_job_id;
 use crate::exit::ExitCodeError;
 use crate::memory::format_binary_bytes;
@@ -45,6 +49,721 @@ const REMOTE_INSTALL_ENV: &str = "HPC_COMPOSE_REMOTE_INSTALL";
 
 /// Env override for the install-script URL used to bootstrap the login node.
 const REMOTE_INSTALL_URL_ENV: &str = "HPC_COMPOSE_REMOTE_INSTALL_URL";
+
+/// Env flag forcing fail-closed mux-only SSH polling (0 network packets if no
+/// live ControlMaster socket exists).
+const REMOTE_MUX_ONLY_ENV: &str = "HPC_COMPOSE_REMOTE_MUX_ONLY";
+
+/// TTL (seconds) for caching `probe_remote_binary` results keyed by a live
+/// ControlMaster Unix domain socket `(dev, ino)` and client version.
+const PROBE_CACHE_TTL_SECONDS: u64 = 600;
+
+/// Maximum safe expanded `ControlPath` length in bytes (accounting for
+/// `sockaddr_un.sun_path` — 104 bytes on macOS, 108 on Linux — minus OpenSSH's
+/// 17-byte temporary bind suffix and NUL terminator).
+#[cfg(target_os = "macos")]
+const MAX_CONTROL_SOCKET_PATH_BYTES: usize = 86;
+#[cfg(not(target_os = "macos"))]
+const MAX_CONTROL_SOCKET_PATH_BYTES: usize = 90;
+
+/// Bounded deadlines for non-interactive SSH subprocesses so a wedged control
+/// socket or unresponsive remote host never hangs the CLI indefinitely.
+const SSH_LOCAL_CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
+const SSH_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+const SSH_REMOTE_CAPTURE_TIMEOUT: Duration = Duration::from_secs(60);
+const SSH_PIPE_DRAIN_NORMAL_TIMEOUT: Duration = Duration::from_secs(2);
+const SSH_PIPE_DRAIN_TIMED_OUT_TIMEOUT: Duration = Duration::from_millis(200);
+
+enum TimedCommandOutput {
+    Exited {
+        status: std::process::ExitStatus,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+    },
+    TimedOut,
+}
+
+struct SshPipeReader {
+    buffer: Arc<Mutex<Vec<u8>>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SshPipeReader {
+    fn snapshot(&self) -> Vec<u8> {
+        self.buffer
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    fn finish_by(mut self, deadline: Instant) -> Vec<u8> {
+        if let Some(handle) = self.handle.take() {
+            while !handle.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
+        }
+        self.snapshot()
+    }
+}
+
+fn spawn_ssh_pipe_reader(pipe: Option<impl Read + Send + 'static>) -> SshPipeReader {
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let handle = pipe.map(|mut pipe| {
+        let buffer = Arc::clone(&buffer);
+        std::thread::spawn(move || {
+            let mut chunk = [0_u8; 4096];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        buffer
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .extend_from_slice(&chunk[..n]);
+                    }
+                }
+            }
+        })
+    });
+    SshPipeReader { buffer, handle }
+}
+
+/// Runs a non-interactive child command with piped stdout/stderr and a hard
+/// wall-clock deadline, killing and reaping the child if it exceeds `timeout`.
+fn run_command_output_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+) -> io::Result<TimedCommandOutput> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = spawn_ssh_pipe_reader(child.stdout.take());
+    let stderr = spawn_ssh_pipe_reader(child.stderr.take());
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            let deadline = Instant::now() + SSH_PIPE_DRAIN_NORMAL_TIMEOUT;
+            let stdout = stdout.finish_by(deadline);
+            let stderr = stderr.finish_by(deadline);
+            return Ok(TimedCommandOutput::Exited {
+                status,
+                stdout,
+                stderr,
+            });
+        }
+        if start.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            let deadline = Instant::now() + SSH_PIPE_DRAIN_TIMED_OUT_TIMEOUT;
+            let _ = stdout.finish_by(deadline);
+            let _ = stderr.finish_by(deadline);
+            return Ok(TimedCommandOutput::TimedOut);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Returns `true` when `HPC_COMPOSE_REMOTE_MUX_ONLY` requests fail-closed
+/// mux-only polling.
+pub(crate) fn env_mux_only_enabled() -> bool {
+    env::var(REMOTE_MUX_ONLY_ENV).ok().is_some_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+/// Classifies an SSH/ControlMaster failure message into a structured
+/// `reason_kind` (`controlpath_too_long`, `auth_required`, `network`,
+/// `timeout`, or `ssh_error`).
+pub(crate) fn classify_remote_unreachable_reason(stderr: &str) -> &'static str {
+    let lower = stderr.to_ascii_lowercase();
+    let has_control_socket_context = lower.contains("control socket")
+        || lower.contains("controlpath")
+        || lower.contains("controlmaster")
+        || lower.contains("cm-");
+    if (lower.contains("controlpath") || lower.contains("unix domain socket"))
+        && lower.contains("too long")
+    {
+        "controlpath_too_long"
+    } else if lower.contains("control socket connect")
+        || lower.contains("no active controlmaster")
+        || (has_control_socket_context
+            && (lower.contains("no such file or directory")
+                || lower.contains("connection refused")
+                || lower.contains("not running")))
+    {
+        "auth_required"
+    } else if lower.contains("could not resolve hostname")
+        || lower.contains("name or service not known")
+        || lower.contains("nodename nor servname")
+        || lower.contains("network is unreachable")
+        || lower.contains("no route to host")
+    {
+        "network"
+    } else if lower.contains("timed out") || lower.contains("operation timed out") {
+        "timeout"
+    } else {
+        "ssh_error"
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ControlSocketInfo {
+    socket_path: Option<PathBuf>,
+    socket_path_bytes: usize,
+    socket_path_too_long: bool,
+    socket_present: bool,
+    is_unix_socket: bool,
+    socket_dev_ino: Option<(u64, u64)>,
+    control_persist_seconds: Option<u64>,
+    socket_age_seconds: Option<u64>,
+    estimated_expires_in_seconds: Option<u64>,
+}
+
+fn control_path_effective_len(path: &Path) -> usize {
+    let raw = path.to_string_lossy();
+    // OpenSSH expands `%C` to a 40-hex-character SHA-1 digest (+38 bytes over "%C").
+    let pct_c_count = raw.matches("%C").count();
+    path.as_os_str()
+        .as_encoded_bytes()
+        .len()
+        .saturating_add(pct_c_count.saturating_mul(38))
+}
+
+fn control_path_too_long_hint(path: &Path, byte_len: usize) -> String {
+    format!(
+        "SSH ControlPath '{}' ({byte_len} bytes) exceeds the Unix domain socket limit ({MAX_CONTROL_SOCKET_PATH_BYTES} bytes); set `-o ControlPath=~/.ssh/cm-%C` in settings `ssh_opts` or `~/.ssh/config`",
+        path.display()
+    )
+}
+
+fn parse_ssh_duration_seconds(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || matches!(trimmed.as_str(), "no" | "yes" | "true" | "false") {
+        return None;
+    }
+    if let Ok(secs) = trimmed.parse::<u64>() {
+        return Some(secs);
+    }
+    let mut total: u64 = 0;
+    let mut num = String::new();
+    for ch in trimmed.chars() {
+        if ch.is_ascii_digit() {
+            num.push(ch);
+        } else {
+            let val = num.parse::<u64>().ok()?;
+            num.clear();
+            let mult = match ch {
+                's' => 1,
+                'm' => 60,
+                'h' => 3600,
+                'd' => 86_400,
+                'w' => 604_800,
+                _ => return None,
+            };
+            total = total.saturating_add(val.saturating_mul(mult));
+        }
+    }
+    if !num.is_empty() {
+        total = total.saturating_add(num.parse::<u64>().ok()?);
+    }
+    Some(total)
+}
+
+fn extract_ssh_option_first<'a>(opts: &'a [String], key: &str) -> Option<&'a str> {
+    let mut iter = opts.iter();
+    while let Some(arg) = iter.next() {
+        let pair = if arg == "-o" {
+            iter.next().map(String::as_str)
+        } else {
+            arg.strip_prefix("-o")
+        };
+        if let Some(pair) = pair
+            && let Some((k, v)) = pair.split_once('=').or_else(|| pair.split_once(' '))
+            && k.trim().eq_ignore_ascii_case(key)
+        {
+            return Some(v.trim());
+        }
+    }
+    None
+}
+
+fn extract_ssh_port_first(opts: &[String]) -> Option<String> {
+    let mut iter = opts.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "-p" {
+            if let Some(port) = iter.next() {
+                return Some(port.trim().to_string());
+            }
+        } else if let Some(rest) = arg.strip_prefix("-p")
+            && !rest.is_empty()
+            && rest.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Some(rest.to_string());
+        }
+    }
+    extract_ssh_option_first(opts, "Port").map(ToOwned::to_owned)
+}
+
+fn expand_control_path_tokens(template: &str, user: &str, host: &str, port: &str) -> PathBuf {
+    let mut expanded = template
+        .replace("%r", user)
+        .replace("%h", host)
+        .replace("%p", port)
+        .replace("%n", host);
+    if let Some(rest) = expanded.strip_prefix("~/")
+        && let Ok(home) = env::var("HOME")
+    {
+        expanded = format!("{home}/{rest}");
+    }
+    PathBuf::from(expanded)
+}
+
+fn resolve_control_socket_info(
+    ssh_bin: &str,
+    extra_opts: &[String],
+    host: &str,
+) -> ControlSocketInfo {
+    resolve_control_socket_info_with_timeout(ssh_bin, extra_opts, host, SSH_LOCAL_CONTROL_TIMEOUT)
+}
+
+fn resolve_control_socket_info_with_timeout(
+    ssh_bin: &str,
+    extra_opts: &[String],
+    host: &str,
+    timeout: Duration,
+) -> ControlSocketInfo {
+    let (explicit_user, bare_host) = match host.split_once('@') {
+        Some((u, h)) => (Some(u.to_string()), h.to_string()),
+        None => (None, host.to_string()),
+    };
+    let default_user = explicit_user
+        .or_else(|| env::var("USER").ok())
+        .unwrap_or_else(|| "unknown".to_string());
+    let default_port = extract_ssh_port_first(extra_opts).unwrap_or_else(|| "22".to_string());
+
+    let mut control_path_raw = extract_ssh_option_first(extra_opts, "ControlPath")
+        .unwrap_or("~/.ssh/cm-%r@%h:%p")
+        .to_string();
+    let mut control_persist_raw = extract_ssh_option_first(extra_opts, "ControlPersist")
+        .unwrap_or("10m")
+        .to_string();
+    let mut resolved_user = default_user;
+    let mut resolved_host = bare_host;
+    let mut resolved_port = default_port;
+
+    // Query `ssh -G` with any configured `ssh_bin` (including explicit paths
+    // like `/usr/bin/ssh`) under a bounded timeout so ~/.ssh/config Host
+    // aliases, User, Port, ControlPath, and ControlPersist are respected.
+    let mut g_args: Vec<String> = Vec::with_capacity(extra_opts.len() + 10);
+    g_args.extend(extra_opts.iter().cloned());
+    g_args.extend(CONTROL_MASTER_SSH_OPTS.iter().map(|s| (*s).to_string()));
+    g_args.push("-G".to_string());
+    g_args.push("--".to_string());
+    g_args.push(host.to_string());
+    if let Ok(TimedCommandOutput::Exited { status, stdout, .. }) =
+        run_command_output_with_timeout(Command::new(ssh_bin).args(&g_args), timeout)
+        && status.success()
+    {
+        let stdout = String::from_utf8_lossy(&stdout);
+        for line in stdout.lines() {
+            if let Some((k, v)) = line.split_once(' ') {
+                let v = v.trim();
+                match k {
+                    "user" if !v.is_empty() => resolved_user = v.to_string(),
+                    "hostname" if !v.is_empty() => resolved_host = v.to_string(),
+                    "port" if !v.is_empty() => resolved_port = v.to_string(),
+                    "controlpath" if !v.is_empty() && v != "none" => {
+                        control_path_raw = v.to_string();
+                    }
+                    "controlpersist" if !v.is_empty() => {
+                        control_persist_raw = v.to_string();
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let socket_path = if control_path_raw.eq_ignore_ascii_case("none") {
+        None
+    } else {
+        Some(expand_control_path_tokens(
+            &control_path_raw,
+            &resolved_user,
+            &resolved_host,
+            &resolved_port,
+        ))
+    };
+    let socket_path_bytes = socket_path
+        .as_deref()
+        .map(control_path_effective_len)
+        .unwrap_or(0);
+    let socket_path_too_long = socket_path_bytes > MAX_CONTROL_SOCKET_PATH_BYTES;
+    let control_persist_seconds = parse_ssh_duration_seconds(&control_persist_raw);
+
+    let mut socket_present = false;
+    let mut is_unix_socket = false;
+    let mut socket_dev_ino = None;
+    let mut socket_age_seconds = None;
+
+    if let Some(path) = socket_path.as_ref()
+        && let Ok(meta) = fs::symlink_metadata(path)
+    {
+        socket_present = true;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{FileTypeExt, MetadataExt};
+            is_unix_socket = meta.file_type().is_socket();
+            if is_unix_socket {
+                socket_dev_ino = Some((meta.dev(), meta.ino()));
+            }
+        }
+        if let Ok(modified) = meta.modified()
+            && let Ok(elapsed) = modified.elapsed()
+        {
+            socket_age_seconds = Some(elapsed.as_secs());
+        }
+    }
+
+    // Unix socket mtime records creation time rather than last multiplexed
+    // channel activity, and `-MNf` sessions (opened by `remote login`) do not
+    // expire on `ControlPersist`. Omit `estimated_expires_in_seconds` when true
+    // idle time is unknown instead of emitting a misleading countdown.
+    let estimated_expires_in_seconds = None;
+
+    ControlSocketInfo {
+        socket_path,
+        socket_path_bytes,
+        socket_path_too_long,
+        socket_present,
+        is_unix_socket,
+        socket_dev_ino,
+        control_persist_seconds,
+        socket_age_seconds,
+        estimated_expires_in_seconds,
+    }
+}
+
+#[derive(Debug)]
+struct ControlMasterCheckError {
+    detail: String,
+    reason: &'static str,
+    /// True only when `ssh -O check` actually executed and reported that no
+    /// live ControlMaster is listening on the socket (so an existing Unix
+    /// domain socket at `ControlPath` is genuinely stale).
+    stale_socket: bool,
+}
+
+/// Performs a 0-packet local `ssh -O check` against the ControlMaster socket.
+fn check_control_master_local(
+    ssh_bin: &str,
+    extra_opts: &[String],
+    host: &str,
+) -> std::result::Result<(), ControlMasterCheckError> {
+    check_control_master_local_with_timeout(ssh_bin, extra_opts, host, SSH_LOCAL_CONTROL_TIMEOUT)
+}
+
+fn check_control_master_local_with_timeout(
+    ssh_bin: &str,
+    extra_opts: &[String],
+    host: &str,
+    timeout: Duration,
+) -> std::result::Result<(), ControlMasterCheckError> {
+    let mut args: Vec<String> =
+        Vec::with_capacity(extra_opts.len() + CONTROL_MASTER_SSH_OPTS.len() + 4);
+    args.extend(extra_opts.iter().cloned());
+    args.extend(CONTROL_MASTER_SSH_OPTS.iter().map(|s| (*s).to_string()));
+    args.push("-O".to_string());
+    args.push("check".to_string());
+    args.push("--".to_string());
+    args.push(host.to_string());
+    let (status, stderr_bytes) =
+        match run_command_output_with_timeout(Command::new(ssh_bin).args(&args), timeout) {
+            Ok(TimedCommandOutput::Exited { status, stderr, .. }) => (status, stderr),
+            Ok(TimedCommandOutput::TimedOut) => {
+                return Err(ControlMasterCheckError {
+                    detail: format!(
+                        "ssh -O check ({ssh_bin}) for {host} timed out after {}s",
+                        timeout.as_secs()
+                    ),
+                    reason: "timeout",
+                    stale_socket: false,
+                });
+            }
+            Err(err) => {
+                return Err(ControlMasterCheckError {
+                    detail: format!("failed to run ssh -O check ({ssh_bin}) for {host}: {err}"),
+                    reason: "ssh_error",
+                    stale_socket: false,
+                });
+            }
+        };
+    if status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+    let detail = if stderr.is_empty() {
+        format!("no active ControlMaster session for {host} (ssh -O check exited {status})")
+    } else {
+        stderr
+    };
+    let reason = classify_remote_unreachable_reason(&detail);
+    Err(ControlMasterCheckError {
+        detail,
+        reason,
+        stale_socket: reason == "auth_required",
+    })
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct ProbeCacheEntry {
+    path: String,
+    version: Option<(u64, u64, u64)>,
+    checked_at_unix: u64,
+}
+
+fn probe_cache_dir() -> Option<PathBuf> {
+    let base = env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".cache"))
+        })?;
+    Some(base.join("hpc-compose").join("probe-cache"))
+}
+
+#[cfg(unix)]
+fn is_private_owned_dir(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    let ft = meta.file_type();
+    if ft.is_symlink() || !ft.is_dir() {
+        return false;
+    }
+    // SAFETY: `geteuid` is always safe to call and has no preconditions.
+    meta.uid() == unsafe { libc::geteuid() } && (meta.mode() & 0o077) == 0
+}
+
+#[cfg(not(unix))]
+fn is_private_owned_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .ok()
+        .is_some_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
+}
+
+#[cfg(unix)]
+fn is_private_owned_file(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    let ft = meta.file_type();
+    if ft.is_symlink() || !ft.is_file() {
+        return false;
+    }
+    // SAFETY: `geteuid` is always safe to call and has no preconditions.
+    meta.uid() == unsafe { libc::geteuid() } && (meta.mode() & 0o077) == 0
+}
+
+#[cfg(not(unix))]
+fn is_private_owned_file(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .ok()
+        .is_some_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_file())
+}
+
+fn probe_cache_key_path_in(
+    dir: &Path,
+    ssh_bin: &str,
+    host: &str,
+    dev_ino: (u64, u64),
+    preference: ProbePreference,
+) -> PathBuf {
+    let pref = match preference {
+        ProbePreference::PathFirst => "path",
+        ProbePreference::InstallDirFirst => "install",
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(ssh_bin.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(host.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(dev_ino.0.to_le_bytes());
+    hasher.update(dev_ino.1.to_le_bytes());
+    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(pref.as_bytes());
+    let mut digest = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        use std::fmt::Write as _;
+        let _ = write!(digest, "{byte:02x}");
+    }
+    dir.join(format!("{digest}.json"))
+}
+
+fn read_probe_cache(
+    ssh_bin: &str,
+    host: &str,
+    dev_ino: (u64, u64),
+    preference: ProbePreference,
+    required: (u64, u64, u64),
+) -> Option<RemoteBinary> {
+    let dir = probe_cache_dir()?;
+    read_probe_cache_in(&dir, ssh_bin, host, dev_ino, preference, required)
+}
+
+fn read_probe_cache_in(
+    dir: &Path,
+    ssh_bin: &str,
+    host: &str,
+    dev_ino: (u64, u64),
+    preference: ProbePreference,
+    required: (u64, u64, u64),
+) -> Option<RemoteBinary> {
+    if !is_private_owned_dir(dir) {
+        return None;
+    }
+    let path = probe_cache_key_path_in(dir, ssh_bin, host, dev_ino, preference);
+    if !is_private_owned_file(&path) {
+        return None;
+    }
+    #[cfg(unix)]
+    let raw = {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+            .ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.file_type().is_file()
+            || meta.uid() != unsafe { libc::geteuid() }
+            || (meta.mode() & 0o077) != 0
+        {
+            return None;
+        }
+        let mut buf = String::new();
+        file.read_to_string(&mut buf).ok()?;
+        buf
+    };
+    #[cfg(not(unix))]
+    let raw = fs::read_to_string(&path).ok()?;
+    let entry: ProbeCacheEntry = serde_json::from_str(&raw).ok()?;
+    let now = hpc_compose::time_util::unix_timestamp_now();
+    if entry.checked_at_unix > now.saturating_add(60)
+        || now.saturating_sub(entry.checked_at_unix) > PROBE_CACHE_TTL_SECONDS
+    {
+        return None;
+    }
+    if entry.version.is_some_and(|v| v >= required) {
+        Some(RemoteBinary {
+            path: entry.path,
+            version: entry.version,
+        })
+    } else {
+        None
+    }
+}
+
+fn write_probe_cache(
+    ssh_bin: &str,
+    host: &str,
+    dev_ino: (u64, u64),
+    preference: ProbePreference,
+    binary: &RemoteBinary,
+) {
+    let Some(dir) = probe_cache_dir() else {
+        return;
+    };
+    write_probe_cache_in(&dir, ssh_bin, host, dev_ino, preference, binary);
+}
+
+fn write_probe_cache_in(
+    dir: &Path,
+    ssh_bin: &str,
+    host: &str,
+    dev_ino: (u64, u64),
+    preference: ProbePreference,
+    binary: &RemoteBinary,
+) {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                if meta.uid() != unsafe { libc::geteuid() } {
+                    return;
+                }
+                if (meta.mode() & 0o077) != 0
+                    && fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).is_err()
+                {
+                    return;
+                }
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if fs::create_dir_all(dir).is_err() {
+                return;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).is_err() {
+                    return;
+                }
+            }
+        }
+        Err(_) => return,
+    }
+    if !is_private_owned_dir(dir) {
+        return;
+    }
+    let path = probe_cache_key_path_in(dir, ssh_bin, host, dev_ino, preference);
+    match fs::symlink_metadata(&path) {
+        Ok(_) if !is_private_owned_file(&path) => return,
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return,
+    }
+    let entry = ProbeCacheEntry {
+        path: binary.path.clone(),
+        version: binary.version,
+        checked_at_unix: hpc_compose::time_util::unix_timestamp_now(),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&entry) {
+        let _ = hpc_compose::secure_io::write_atomic(&path, &bytes, true);
+    }
+}
+
+fn invalidate_probe_cache_for_socket(ssh_bin: &str, host: &str, dev_ino: (u64, u64)) {
+    let Some(dir) = probe_cache_dir() else {
+        return;
+    };
+    if !is_private_owned_dir(&dir) {
+        return;
+    }
+    for pref in [ProbePreference::PathFirst, ProbePreference::InstallDirFirst] {
+        let path = probe_cache_key_path_in(&dir, ssh_bin, host, dev_ino, pref);
+        if is_private_owned_file(&path) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
 
 /// Canonical installer. Fetching from `main` runs the moving script, which still
 /// installs the newest published `releases/download/<tag>/...` asset (matches the
@@ -611,6 +1330,19 @@ fn strip_ansi_escapes(text: &str) -> String {
     out
 }
 
+/// Extra laptop-local presentation and hint context forwarded to `watch --remote --watch-mode tui`
+/// when the remote `hpc-compose` binary version supports it (`>= 0.4.0`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct WatchRemoteForwarding {
+    pub(crate) remote_hint: Option<String>,
+    pub(crate) local_files: Vec<String>,
+    pub(crate) profile: Option<String>,
+    pub(crate) local_unicode: bool,
+    pub(crate) explicit_glyphs: bool,
+    pub(crate) forward_no_color: bool,
+    pub(crate) explicit_color: bool,
+}
+
 /// Per-command adjustments applied when a follow-up argv is delegated with
 /// `--remote`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -622,8 +1354,14 @@ pub(crate) struct FollowupAdjustments {
     /// over a non-interactive SSH session.
     pub(crate) force_line_watch: bool,
     /// Allocate an interactive remote PTY (`ssh -t`, `RemoteCommand=none`) over
-    /// the active ControlMaster socket (used by `shell --service --remote`).
+    /// the active ControlMaster socket (used by `shell --service --remote` and
+    /// `watch --remote --watch-mode tui`).
     pub(crate) tty: bool,
+    /// Fail closed with zero network packets when no live SSH ControlMaster
+    /// socket exists (`--mux-only` / `HPC_COMPOSE_REMOTE_MUX_ONLY=1`).
+    pub(crate) mux_only: bool,
+    /// Optional laptop-local hint/glyph/color context for `watch --remote --watch-mode tui`.
+    pub(crate) watch_tui: Option<WatchRemoteForwarding>,
     /// Extra internal flags appended before any trailing `--` payload
     /// (for example `pull --remote` forwarding the laptop's SSH destination and
     /// effective ControlMaster/extra options).
@@ -693,7 +1431,8 @@ fn rewrite_followup_args_many(
     while let Some(arg) = iter.next() {
         // `--remote` uses require_equals, so the bare form carries no separate
         // value token (only `--remote=HOST` does) — never consume the next arg.
-        if arg == "--remote" || arg.starts_with("--remote=") {
+        // `--mux-only` is a laptop-side SSH transport flag; never forward it.
+        if arg == "--remote" || arg.starts_with("--remote=") || arg == "--mux-only" {
             continue;
         }
         if arg == "-f" || arg == "--file" {
@@ -897,7 +1636,10 @@ pub(crate) fn effective_remote_ssh_opts_for_context(
 pub(crate) enum RemoteHostCaptureOutcome {
     Ok(String),
     VersionSkew(String),
-    Unreachable(String),
+    Unreachable {
+        detail: String,
+        reason_kind: Option<String>,
+    },
 }
 
 /// Runs a read-only `hpc-compose` command on a remote host (inside `stage` when
@@ -910,20 +1652,142 @@ pub(crate) fn run_remote_host_command_capture(
     profile_ssh_opts: &[String],
     subcommand_args: &[String],
 ) -> RemoteHostCaptureOutcome {
+    run_remote_host_command_capture_with_options(
+        ssh_bin,
+        host,
+        stage,
+        profile_ssh_opts,
+        subcommand_args,
+        false,
+    )
+}
+
+/// Resolves effective SSH options for a single-host `--remote` follow-up and
+/// enforces fail-closed mux-only semantics (`--mux-only` or
+/// `HPC_COMPOSE_REMOTE_MUX_ONLY=1`): runs a 0-packet local `ssh -O check`
+/// precheck first and prepends `FAIL_CLOSED_MUX_ONLY_SSH_OPTS` ahead of user
+/// SSH options so neither binary probing nor command delegation can open a new
+/// TCP connection or trigger a 2FA/OTP prompt.
+fn prepare_followup_ssh_opts(
+    context: &ResolvedContext,
+    host: &str,
+    mux_only: bool,
+) -> Result<Vec<String>> {
+    let extra_opts = effective_remote_ssh_opts_for_context(context)?;
+    let effective_mux_only = mux_only || env_mux_only_enabled();
+    if effective_mux_only {
+        let ssh_bin = context.binaries.ssh.value.as_str();
+        if let Err(err) = check_control_master_local(ssh_bin, &extra_opts, host) {
+            let login_hint = if let Some(profile) = context.selected_profile.as_deref() {
+                format!(
+                    "hpc-compose --profile {} remote login",
+                    shell_quote::quote_if_needed_for_display(profile)
+                )
+            } else {
+                format!(
+                    "hpc-compose remote login --remote={}",
+                    shell_quote::quote_if_needed_for_display(host)
+                )
+            };
+            return Err(crate::exit::EnvironmentError::new(format!(
+                "remote follow-up to {host} blocked by --mux-only / {REMOTE_MUX_ONLY_ENV}=1 ({}): {}; run `{login_hint}` first to open a ControlMaster session",
+                err.reason, err.detail
+            ))
+            .into());
+        }
+        let mut opts = Vec::with_capacity(FAIL_CLOSED_MUX_ONLY_SSH_OPTS.len() + extra_opts.len());
+        opts.extend(
+            FAIL_CLOSED_MUX_ONLY_SSH_OPTS
+                .iter()
+                .map(|s| (*s).to_string()),
+        );
+        opts.extend(extra_opts);
+        return Ok(opts);
+    }
+    Ok(extra_opts)
+}
+
+/// Like [`run_remote_host_command_capture`], with an optional fail-closed
+/// `mux_only` guard (0 network packets if no live ControlMaster socket exists).
+pub(crate) fn run_remote_host_command_capture_with_options(
+    ssh_bin: &str,
+    host: &str,
+    stage: Option<&str>,
+    profile_ssh_opts: &[String],
+    subcommand_args: &[String],
+    mux_only: bool,
+) -> RemoteHostCaptureOutcome {
+    run_remote_host_command_capture_with_timeout(
+        ssh_bin,
+        host,
+        stage,
+        profile_ssh_opts,
+        subcommand_args,
+        mux_only,
+        SSH_REMOTE_CAPTURE_TIMEOUT,
+    )
+}
+
+fn run_remote_host_command_capture_with_timeout(
+    ssh_bin: &str,
+    host: &str,
+    stage: Option<&str>,
+    profile_ssh_opts: &[String],
+    subcommand_args: &[String],
+    mux_only: bool,
+    timeout: Duration,
+) -> RemoteHostCaptureOutcome {
     if let Err(err) = validate_remote_destination(host) {
-        return RemoteHostCaptureOutcome::Unreachable(err.to_string());
+        return RemoteHostCaptureOutcome::Unreachable {
+            detail: err.to_string(),
+            reason_kind: Some("ssh_error".to_string()),
+        };
     }
     if let Err(err) = ensure_control_master_dir() {
-        return RemoteHostCaptureOutcome::Unreachable(err.to_string());
+        return RemoteHostCaptureOutcome::Unreachable {
+            detail: err.to_string(),
+            reason_kind: Some("ssh_error".to_string()),
+        };
     }
     let mut extra_opts = match effective_remote_ssh_opts() {
         Ok(opts) => opts,
-        Err(err) => return RemoteHostCaptureOutcome::Unreachable(err.to_string()),
+        Err(err) => {
+            return RemoteHostCaptureOutcome::Unreachable {
+                detail: err.to_string(),
+                reason_kind: Some("ssh_error".to_string()),
+            };
+        }
     };
     extra_opts.extend(profile_ssh_opts.iter().cloned());
-    let base_ssh_args = build_base_ssh_args(&extra_opts);
+
+    let effective_mux_only = mux_only || env_mux_only_enabled();
+    if effective_mux_only && let Err(err) = check_control_master_local(ssh_bin, &extra_opts, host) {
+        return RemoteHostCaptureOutcome::Unreachable {
+            detail: err.detail,
+            reason_kind: Some(err.reason.to_string()),
+        };
+    }
+
+    let mut effective_opts = Vec::new();
+    if effective_mux_only {
+        effective_opts.extend(
+            FAIL_CLOSED_MUX_ONLY_SSH_OPTS
+                .iter()
+                .map(|s| (*s).to_string()),
+        );
+    }
+    effective_opts.extend(extra_opts);
+    let base_ssh_args = build_base_ssh_args(&effective_opts);
     let required = parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0));
-    let remote_bin = match probe_remote_binary(ssh_bin, &base_ssh_args, host, required) {
+    let probe_timeout = timeout.min(SSH_PROBE_TIMEOUT);
+    let remote_bin = match probe_remote_binary_with_preference_timeout(
+        ssh_bin,
+        &base_ssh_args,
+        host,
+        ProbePreference::PathFirst,
+        required,
+        probe_timeout,
+    ) {
         Ok(Some(binary)) => match binary.version {
             Some(version) if version >= required => binary.path,
             Some(version) => {
@@ -946,16 +1810,21 @@ pub(crate) fn run_remote_host_command_capture(
             }
         },
         Ok(None) => {
-            return RemoteHostCaptureOutcome::Unreachable(format!(
-                "remote hpc-compose was not found on {host}"
-            ));
+            return RemoteHostCaptureOutcome::Unreachable {
+                detail: format!("remote hpc-compose was not found on {host}"),
+                reason_kind: Some("missing_binary".to_string()),
+            };
         }
         Err(err) => {
             let msg = err.to_string();
             if msg.contains("older than") || msg.contains("version") {
                 return RemoteHostCaptureOutcome::VersionSkew(msg);
             }
-            return RemoteHostCaptureOutcome::Unreachable(msg);
+            let reason = classify_remote_unreachable_reason(&msg);
+            return RemoteHostCaptureOutcome::Unreachable {
+                detail: msg,
+                reason_kind: Some(reason.to_string()),
+            };
         }
     };
 
@@ -973,24 +1842,43 @@ pub(crate) fn run_remote_host_command_capture(
     args.push("--".to_string());
     args.push(host.to_string());
     args.push(remote_cmd);
-    let output = match Command::new(ssh_bin).args(&args).output() {
-        Ok(output) => output,
-        Err(err) => {
-            return RemoteHostCaptureOutcome::Unreachable(format!(
-                "failed to execute ssh ({ssh_bin}) for {host}: {err}"
-            ));
-        }
-    };
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let (status, stdout, stderr) =
+        match run_command_output_with_timeout(Command::new(ssh_bin).args(&args), timeout) {
+            Ok(TimedCommandOutput::Exited {
+                status,
+                stdout,
+                stderr,
+            }) => (status, stdout, stderr),
+            Ok(TimedCommandOutput::TimedOut) => {
+                return RemoteHostCaptureOutcome::Unreachable {
+                    detail: format!(
+                        "remote command on {host} timed out after {}s",
+                        timeout.as_secs()
+                    ),
+                    reason_kind: Some("timeout".to_string()),
+                };
+            }
+            Err(err) => {
+                return RemoteHostCaptureOutcome::Unreachable {
+                    detail: format!("failed to execute ssh ({ssh_bin}) for {host}: {err}"),
+                    reason_kind: Some("ssh_error".to_string()),
+                };
+            }
+        };
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr).trim().to_string();
         let detail = if stderr.is_empty() {
-            format!("remote command exited with status {}", output.status)
+            format!("remote command exited with status {status}")
         } else {
             stderr
         };
-        return RemoteHostCaptureOutcome::Unreachable(detail);
+        let reason = classify_remote_unreachable_reason(&detail);
+        return RemoteHostCaptureOutcome::Unreachable {
+            detail,
+            reason_kind: Some(reason.to_string()),
+        };
     }
-    RemoteHostCaptureOutcome::Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    RemoteHostCaptureOutcome::Ok(String::from_utf8_lossy(&stdout).to_string())
 }
 
 /// Runs a read-only command inside the login node's staged checkout over the
@@ -1011,8 +1899,8 @@ pub(crate) fn run_remote_followup_capture(
     let show_banner = !quiet
         && crate::diagnostics::current_notice_format() != crate::diagnostics::NoticeFormat::Json;
     ensure_control_master_dir()?;
-    let extra_opts = effective_remote_ssh_opts_for_context(context)?;
-    let base_ssh_args = build_base_ssh_args(&extra_opts);
+    let effective_opts = prepare_followup_ssh_opts(context, host, false)?;
+    let base_ssh_args = build_base_ssh_args(&effective_opts);
     let ssh_bin = context.binaries.ssh.value.as_str();
     let required = parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0));
     let remote_bin = probe_remote_binary(ssh_bin, &base_ssh_args, host, required)?
@@ -1054,22 +1942,37 @@ pub(crate) fn run_remote_followup_capture(
     args.push("--".to_string());
     args.push(host.clone());
     args.push(remote_cmd);
-    let output = Command::new(ssh_bin)
-        .args(&args)
-        .output()
-        .context("failed to run ssh for the remote follow-up command")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let (status, stdout, stderr) = match run_command_output_with_timeout(
+        Command::new(ssh_bin).args(&args),
+        SSH_REMOTE_CAPTURE_TIMEOUT,
+    )
+    .context("failed to run ssh for the remote follow-up command")?
+    {
+        TimedCommandOutput::Exited {
+            status,
+            stdout,
+            stderr,
+        } => (status, stdout, stderr),
+        TimedCommandOutput::TimedOut => {
+            return Err(crate::exit::EnvironmentError::new(format!(
+                "remote follow-up command on {host} timed out after {}s",
+                SSH_REMOTE_CAPTURE_TIMEOUT.as_secs()
+            ))
+            .into());
+        }
+    };
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr).trim().to_string();
         if !stderr.is_empty() {
             bail!("{stderr}");
         }
         return child_status_result(
-            output.status,
+            status,
             "remote follow-up command was terminated by a signal",
         )
         .map(|()| String::new());
     }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    Ok(String::from_utf8_lossy(&stdout).to_string())
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -1238,8 +2141,8 @@ pub(crate) fn remote_jobs_export(
     let show_banner = !quiet
         && crate::diagnostics::current_notice_format() != crate::diagnostics::NoticeFormat::Json;
     ensure_control_master_dir()?;
-    let extra_opts = effective_remote_ssh_opts_for_context(context)?;
-    let base_ssh_args = build_base_ssh_args(&extra_opts);
+    let effective_opts = prepare_followup_ssh_opts(context, &host, false)?;
+    let base_ssh_args = build_base_ssh_args(&effective_opts);
     let ssh_bin = context.binaries.ssh.value.as_str();
     let required = parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0));
     let remote_bin = match probe_remote_binary(ssh_bin, &base_ssh_args, &host, required)? {
@@ -1304,8 +2207,14 @@ pub(crate) fn remote_jobs_export(
     if options.include_artifacts {
         export_args.push("--include-artifacts".to_string());
     }
+    if options.include_annotations {
+        export_args.push("--include-annotations".to_string());
+    }
     if options.ro_crate {
         export_args.push("--ro-crate".to_string());
+    }
+    if options.report {
+        export_args.push("--report".to_string());
     }
     export_args.push("--format".to_string());
     export_args.push("json".to_string());
@@ -1423,6 +2332,7 @@ pub(crate) fn remote_jobs_export(
         ro_crate_path: options
             .ro_crate
             .then(|| local_out.join("ro-crate-metadata.json")),
+        report_path: options.report.then(|| local_out.join("report.html")),
         tarball_path,
         tarball_sha256,
         file_count: verified.files_verified,
@@ -1443,6 +2353,9 @@ pub(crate) fn remote_jobs_export(
             println!("  checksums:  {}", report.checksums_path.display());
             if let Some(ro_crate) = &report.ro_crate_path {
                 println!("  ro-crate:   {}", ro_crate.display());
+            }
+            if let Some(html_report) = &report.report_path {
+                println!("  report:     {}", html_report.display());
             }
             if let Some(tarball) = &report.tarball_path {
                 println!(
@@ -1504,12 +2417,11 @@ pub(crate) fn remote_followup_to(
     let show_banner = !quiet
         && crate::diagnostics::current_notice_format() != crate::diagnostics::NoticeFormat::Json;
     ensure_control_master_dir()?;
-    let extra_opts = effective_remote_ssh_opts_for_context(context)?;
-    let base_ssh_args = build_base_ssh_args(&extra_opts);
+    let effective_opts = prepare_followup_ssh_opts(context, host, adjust.mux_only)?;
+    let base_ssh_args = build_base_ssh_args(&effective_opts);
     let ssh_bin = context.binaries.ssh.value.as_str();
     let required = parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0));
-    let remote_bin = probe_remote_binary(ssh_bin, &base_ssh_args, host, required)?
-        .map(|binary| binary.path)
+    let remote_binary = probe_remote_binary(ssh_bin, &base_ssh_args, host, required)?
         .ok_or_else(|| {
             anyhow!(
                 "remote hpc-compose was not found on {host}; run `hpc-compose up --remote={bare_host}` \
@@ -1517,6 +2429,10 @@ pub(crate) fn remote_followup_to(
                 manual_install_hint()
             )
         })?;
+    let remote_bin = remote_binary.path;
+    let remote_supports_watch_tui_flags = remote_binary
+        .version
+        .is_some_and(|version| version >= (0, 4, 0));
 
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let env_profile = env::var("HPC_COMPOSE_PROFILE")
@@ -1526,6 +2442,37 @@ pub(crate) fn remote_followup_to(
         profile: env_profile.as_deref(),
         settings_file: env::var_os("HPC_COMPOSE_SETTINGS_FILE").is_some_and(|v| !v.is_empty()),
     };
+    let mut adjust = adjust;
+    let mut prepend_no_color = false;
+    if let Some(fwd) = adjust.watch_tui.take()
+        && remote_supports_watch_tui_flags
+    {
+        let hint_remote = fwd
+            .remote_hint
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| host.clone());
+        adjust.extra_args.push("--hint-remote".to_string());
+        adjust.extra_args.push(hint_remote);
+        for file in fwd.local_files {
+            adjust.extra_args.push("--hint-file".to_string());
+            adjust.extra_args.push(file);
+        }
+        if let Some(profile) = fwd.profile.filter(|value| !value.trim().is_empty()) {
+            adjust.extra_args.push("--hint-profile".to_string());
+            adjust.extra_args.push(profile);
+        }
+        if !fwd.explicit_glyphs {
+            adjust.extra_args.push("--glyphs".to_string());
+            adjust.extra_args.push(if fwd.local_unicode {
+                "utf8".to_string()
+            } else {
+                "ascii".to_string()
+            });
+        }
+        if fwd.forward_no_color && !fwd.explicit_color {
+            prepend_no_color = true;
+        }
+    }
     let interactive_tty = adjust.tty;
     let mut parts = vec![
         "cd".to_string(),
@@ -1533,6 +2480,10 @@ pub(crate) fn remote_followup_to(
         "&&".to_string(),
         shell_quote::quote(&remote_bin),
     ];
+    if prepend_no_color {
+        parts.push("--color".to_string());
+        parts.push("never".to_string());
+    }
     parts.extend(
         rewrite_followup_args_many(
             &raw,
@@ -1555,7 +2506,7 @@ pub(crate) fn remote_followup_to(
     }
 
     let mut args = if interactive_tty {
-        build_interactive_ssh_args(&extra_opts, false)
+        build_interactive_ssh_args(&effective_opts, false)
     } else {
         base_ssh_args
     };
@@ -2129,7 +3080,10 @@ fn post_install_too_old(installed: Option<(u64, u64, u64)>, required: (u64, u64,
 }
 
 /// Probes the login node for a usable `hpc-compose`, reusing the multiplexed
-/// SSH connection (so an OTP login node does not prompt again).
+/// SSH connection (so an OTP login node does not prompt again). When a real
+/// ControlMaster Unix domain socket exists on disk, caches the resolved binary
+/// per `(ssh_bin, host, dev, ino, client_version, preference)` for 10 minutes
+/// to avoid redundant SSH channels on live sessions.
 fn probe_remote_binary_with_preference(
     ssh_bin: &str,
     base_ssh_args: &[String],
@@ -2137,30 +3091,82 @@ fn probe_remote_binary_with_preference(
     preference: ProbePreference,
     required: (u64, u64, u64),
 ) -> Result<Option<RemoteBinary>> {
+    probe_remote_binary_with_preference_timeout(
+        ssh_bin,
+        base_ssh_args,
+        host,
+        preference,
+        required,
+        SSH_PROBE_TIMEOUT,
+    )
+}
+
+fn probe_remote_binary_with_preference_timeout(
+    ssh_bin: &str,
+    base_ssh_args: &[String],
+    host: &str,
+    preference: ProbePreference,
+    required: (u64, u64, u64),
+    timeout: Duration,
+) -> Result<Option<RemoteBinary>> {
+    let socket_timeout = timeout.min(SSH_LOCAL_CONTROL_TIMEOUT);
+    let socket_info =
+        resolve_control_socket_info_with_timeout(ssh_bin, base_ssh_args, host, socket_timeout);
+    if socket_info.is_unix_socket
+        && let Some(dev_ino) = socket_info.socket_dev_ino
+        && let Some(cached) = read_probe_cache(ssh_bin, host, dev_ino, preference, required)
+    {
+        return Ok(Some(cached));
+    }
+
     let mut args = base_ssh_args.to_vec();
     args.push("--".to_string());
     args.push(host.to_string());
     args.push(posix_sh(&build_probe_command(preference)));
-    let output = Command::new(ssh_bin)
-        .args(&args)
-        .output()
-        .context("failed to run ssh while probing the remote hpc-compose version")?;
+    let (status, stdout, stderr) =
+        match run_command_output_with_timeout(Command::new(ssh_bin).args(&args), timeout)
+            .context("failed to run ssh while probing the remote hpc-compose version")?
+        {
+            TimedCommandOutput::Exited {
+                status,
+                stdout,
+                stderr,
+            } => (status, stdout, stderr),
+            TimedCommandOutput::TimedOut => {
+                return Err(crate::exit::EnvironmentError::new(format!(
+                    "timed out probing the remote hpc-compose on {host} after {}s",
+                    timeout.as_secs()
+                ))
+                .into());
+            }
+        };
     // The probe snippet always exits 0 (it prints MISSING when nothing is found),
     // so a non-zero exit is a real SSH/shell failure — surface it instead of
     // silently treating the host as having no hpc-compose.
-    if !output.status.success() {
+    if !status.success() {
         // Could not reach/probe the login node: an unreachable cluster is an
         // environment failure, so exit 3.
         return Err(crate::exit::EnvironmentError::new(format!(
             "failed to probe the remote hpc-compose on {host}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            String::from_utf8_lossy(&stderr).trim()
         ))
         .into());
     }
-    Ok(select_probe_candidate(
-        &String::from_utf8_lossy(&output.stdout),
-        required,
-    ))
+    let selected = select_probe_candidate(&String::from_utf8_lossy(&stdout), required);
+    if let Some(binary) = selected.as_ref()
+        && binary.version.is_some_and(|v| v >= required)
+    {
+        // Re-check socket metadata after the probe (the probe itself may have
+        // just established the ControlMaster socket on the first command).
+        let after_socket =
+            resolve_control_socket_info_with_timeout(ssh_bin, base_ssh_args, host, socket_timeout);
+        if after_socket.is_unix_socket
+            && let Some(dev_ino) = after_socket.socket_dev_ino
+        {
+            write_probe_cache(ssh_bin, host, dev_ino, preference, binary);
+        }
+    }
+    Ok(selected)
 }
 
 fn probe_remote_binary(
@@ -2262,6 +3268,12 @@ fn ensure_remote_binary(
                 ))
             );
             install_remote_binary(ssh_bin, base_ssh_args, host)?;
+            let post_install_socket = resolve_control_socket_info(ssh_bin, base_ssh_args, host);
+            if post_install_socket.is_unix_socket
+                && let Some(dev_ino) = post_install_socket.socket_dev_ino
+            {
+                invalidate_probe_cache_for_socket(ssh_bin, host, dev_ino);
+            }
             let installed = probe_remote_binary_with_preference(
                 ssh_bin,
                 base_ssh_args,
@@ -2674,11 +3686,17 @@ pub(crate) fn remote_up(
             // the remote-aware follow-ups so they do not need to know the internal
             // remote staging paths. Skipped for dry runs (no job was submitted).
             if !dry_run && show_progress && !json {
+                let compose_displays = context
+                    .effective_compose_files()
+                    .iter()
+                    .map(|path| display_compose_path(path))
+                    .collect::<Vec<_>>();
                 eprintln!(
                     "{}",
                     StyleContext::stderr().muted(&remote_followup_hints(
                         &host,
-                        &display_compose_path(&compose_file),
+                        &compose_displays,
+                        context.selected_profile.as_deref(),
                         submitted_job_id.as_deref(),
                     ))
                 );
@@ -2703,14 +3721,30 @@ fn display_compose_path(compose_file: &Path) -> String {
 /// The remote-aware follow-up command hints shown after `up --remote`, so the
 /// metrics/logs/artifacts workflow stays laptop-native instead of requiring an
 /// SSH into the remote staged checkout.
-fn remote_followup_hints(host: &str, compose_display: &str, job_id: Option<&str>) -> String {
+fn remote_followup_hints(
+    host: &str,
+    compose_displays: &[String],
+    profile: Option<&str>,
+    job_id: Option<&str>,
+) -> String {
     // The real id when we captured it (copy-pasteable); otherwise a placeholder
     // the user fills from the `Submitted batch job N` line above.
-    let target = job_id.map_or_else(|| "<job-id>".to_string(), shell_word_for_hint);
-    let host = shell_word_for_hint(host);
-    let compose = shell_word_for_hint(compose_display);
+    let target = job_id.unwrap_or("<job-id>");
+    let hint_ctx = crate::output::HintContext {
+        remote: Some(host.to_string()),
+        files: compose_displays.to_vec(),
+        profile: profile.map(ToOwned::to_owned),
+        archive_root: None,
+    };
     let line = |cmd: &str| {
-        format!("  hpc-compose {cmd:<6} --remote={host} -f {compose} --job-id {target}")
+        let formatted = hint_ctx.format_command_posix(cmd, Some(target), &[]);
+        if cmd.len() < 6 {
+            let prefix = format!("hpc-compose {cmd}");
+            let padded = format!("hpc-compose {cmd:<6}");
+            format!("  {}", formatted.replacen(&prefix, &padded, 1))
+        } else {
+            format!("  {formatted}")
+        }
     };
     format!(
         "Next (run these from your laptop):\n{}\n{}\n{}\n{}\nStop the job:\n{}",
@@ -2722,19 +3756,499 @@ fn remote_followup_hints(host: &str, compose_display: &str, job_id: Option<&str>
     )
 }
 
-/// One copy-pasteable shell word for a suggested command: shell-safe tokens
-/// (including `user@host`) stay bare, anything else is single-quoted.
-fn shell_word_for_hint(value: &str) -> String {
-    if !value.is_empty()
-        && value.chars().all(|ch| {
-            ch.is_ascii_alphanumeric()
-                || matches!(ch, '/' | '.' | '_' | '-' | ':' | '@' | '+' | ',')
-        })
-    {
-        value.to_string()
-    } else {
-        shell_quote::quote(value)
+struct RemoteSessionTarget {
+    profile: Option<String>,
+    login_host: String,
+    ssh_bin: String,
+    extra_opts: Vec<String>,
+}
+
+fn resolve_remote_session_targets(
+    context: &ResolvedContext,
+    settings_file_override: Option<PathBuf>,
+    remote_flag: Option<&str>,
+    all_profiles: bool,
+) -> Result<Vec<RemoteSessionTarget>> {
+    if all_profiles && remote_flag.is_some() {
+        return Err(
+            crate::exit::UsageError::new("cannot combine --all-profiles with --remote").into(),
+        );
     }
+    let env_extra_opts = effective_remote_ssh_opts()?;
+    let env_user = env::var(REMOTE_USER_ENV).ok();
+    if all_profiles {
+        let cwd = env::current_dir().context("failed to determine current working directory")?;
+        let settings_path =
+            settings_file_override.or_else(|| hpc_compose::context::discover_settings_path(&cwd));
+        let mut targets = Vec::new();
+        if let Some(settings_path) = settings_path
+            && let Some(settings) = hpc_compose::context::load_settings_if_exists(&settings_path)?
+        {
+            let default_ssh = settings.defaults.binaries.ssh.as_deref().unwrap_or("ssh");
+            for (profile_name, profile) in &settings.profiles {
+                let Some(raw_host) = profile
+                    .login_host
+                    .as_deref()
+                    .or(settings.defaults.login_host.as_deref())
+                    .filter(|h| !h.trim().is_empty())
+                else {
+                    continue;
+                };
+                let login_user = profile
+                    .login_user
+                    .as_deref()
+                    .or(settings.defaults.login_user.as_deref());
+                let login_host = apply_login_user(raw_host, login_user, env_user.as_deref());
+                validate_remote_destination(&login_host)?;
+                let ssh_bin = profile
+                    .binaries
+                    .ssh
+                    .as_deref()
+                    .unwrap_or(default_ssh)
+                    .to_string();
+                let mut extra_opts = env_extra_opts.clone();
+                if !profile.ssh_opts.is_empty() {
+                    extra_opts.extend(profile.ssh_opts.iter().cloned());
+                } else {
+                    extra_opts.extend(settings.defaults.ssh_opts.iter().cloned());
+                }
+                targets.push(RemoteSessionTarget {
+                    profile: Some(profile_name.clone()),
+                    login_host,
+                    ssh_bin,
+                    extra_opts,
+                });
+            }
+        }
+        return Ok(targets);
+    }
+
+    let bare_host = resolve_remote_host(remote_flag.unwrap_or(""), context.login_host.as_deref())?;
+    let login_host = apply_login_user(
+        &bare_host,
+        context.login_user.as_deref(),
+        env_user.as_deref(),
+    );
+    validate_remote_destination(&login_host)?;
+    let extra_opts = effective_remote_ssh_opts_for_context(context)?;
+    Ok(vec![RemoteSessionTarget {
+        profile: context.selected_profile.clone(),
+        login_host,
+        ssh_bin: context.binaries.ssh.value.clone(),
+        extra_opts,
+    }])
+}
+
+/// Checks local SSH ControlMaster session state with zero network packets.
+pub(crate) fn remote_status(
+    context: &ResolvedContext,
+    settings_file_override: Option<PathBuf>,
+    remote_flag: Option<&str>,
+    all_profiles: bool,
+    format: Option<OutputFormat>,
+) -> Result<()> {
+    let targets =
+        resolve_remote_session_targets(context, settings_file_override, remote_flag, all_profiles)?;
+    let mut sessions = Vec::with_capacity(targets.len());
+    for target in targets {
+        let info =
+            resolve_control_socket_info(&target.ssh_bin, &target.extra_opts, &target.login_host);
+        let check =
+            check_control_master_local(&target.ssh_bin, &target.extra_opts, &target.login_host);
+        let (authenticated, session_state, freshness, reason_kind, detail, next_command) =
+            match check {
+                Ok(()) => (
+                    true,
+                    "authenticated".to_string(),
+                    hpc_compose::job::FreshnessLevel::Live,
+                    None,
+                    None,
+                    None,
+                ),
+                Err(err) => {
+                    let too_long_hint = info.socket_path_too_long.then(|| {
+                        info.socket_path
+                            .as_deref()
+                            .map(|path| control_path_too_long_hint(path, info.socket_path_bytes))
+                            .unwrap_or_else(|| {
+                                "SSH ControlPath is too long for a Unix domain socket; set `-o ControlPath=~/.ssh/cm-%C` in settings `ssh_opts` or `~/.ssh/config`"
+                                    .to_string()
+                            })
+                    });
+                    let effective_reason = if err.reason == "controlpath_too_long"
+                        || (err.reason == "ssh_error" && info.socket_path_too_long)
+                    {
+                        "controlpath_too_long"
+                    } else {
+                        err.reason
+                    };
+                    let effective_detail = match (effective_reason, too_long_hint) {
+                        ("controlpath_too_long", Some(hint)) => {
+                            if err.detail.is_empty() {
+                                hint
+                            } else {
+                                format!("{hint} ({})", err.detail)
+                            }
+                        }
+                        ("controlpath_too_long", None) => format!(
+                            "{}; set `-o ControlPath=~/.ssh/cm-%C` in settings `ssh_opts` or `~/.ssh/config`",
+                            err.detail
+                        ),
+                        (_, Some(hint)) => format!("{}; {hint}", err.detail),
+                        (_, None) => err.detail,
+                    };
+                    let (session_state, freshness, next_cmd) = match effective_reason {
+                        "auth_required" => {
+                            let cmd = if let Some(profile) = target.profile.as_deref() {
+                                format!(
+                                    "hpc-compose --profile {} remote login",
+                                    shell_quote::quote_if_needed_for_display(profile)
+                                )
+                            } else {
+                                format!(
+                                    "hpc-compose remote login --remote={}",
+                                    shell_quote::quote_if_needed_for_display(&target.login_host)
+                                )
+                            };
+                            (
+                                "auth_required".to_string(),
+                                hpc_compose::job::FreshnessLevel::AuthRequired,
+                                Some(cmd),
+                            )
+                        }
+                        other => (
+                            other.to_string(),
+                            hpc_compose::job::FreshnessLevel::Offline,
+                            None,
+                        ),
+                    };
+                    (
+                        false,
+                        session_state,
+                        freshness,
+                        Some(effective_reason.to_string()),
+                        Some(effective_detail),
+                        next_cmd,
+                    )
+                }
+            };
+        sessions.push(crate::output::contract::RemoteSessionStatusEntry {
+            profile: target.profile,
+            login_host: target.login_host,
+            authenticated,
+            session_state,
+            freshness,
+            reason_kind,
+            detail,
+            socket_path: info.socket_path.map(|p| p.display().to_string()),
+            socket_present: info.socket_present,
+            control_persist_seconds: info.control_persist_seconds,
+            socket_age_seconds: info.socket_age_seconds,
+            estimated_expires_in_seconds: if authenticated {
+                info.estimated_expires_in_seconds
+            } else {
+                None
+            },
+            next_command,
+        });
+    }
+    let output = crate::output::contract::RemoteStatusOutput {
+        schema_version: crate::output::contract::RemoteStatusOutput::SCHEMA_VERSION,
+        sessions,
+    };
+    match crate::output::resolve_output_format(format) {
+        OutputFormat::Text => crate::output::print_remote_status_output(&output)
+            .context("failed to write remote status output")?,
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                crate::output::to_pretty_json(&output)
+                    .context("failed to serialize remote status output")?
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Opens (or reuses) an interactive SSH ControlMaster session so a 2FA/OTP
+/// login node prompts once and subsequent `--remote` commands reuse the socket.
+pub(crate) fn remote_login(
+    context: &ResolvedContext,
+    remote_flag: Option<&str>,
+    format: Option<OutputFormat>,
+    quiet: bool,
+) -> Result<()> {
+    let targets = resolve_remote_session_targets(context, None, remote_flag, false)?;
+    let target = targets
+        .into_iter()
+        .next()
+        .context("no remote login_host configured")?;
+    ensure_control_master_dir()?;
+
+    let info_before =
+        resolve_control_socket_info(&target.ssh_bin, &target.extra_opts, &target.login_host);
+    let check_before =
+        check_control_master_local(&target.ssh_bin, &target.extra_opts, &target.login_host);
+    let already_live = check_before.is_ok();
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut stale_socket_removed = false;
+
+    if let Err(check_err) = check_before {
+        #[cfg(unix)]
+        if info_before.socket_present
+            && info_before.is_unix_socket
+            && check_err.stale_socket
+            && let Some(path) = info_before.socket_path.as_ref()
+        {
+            stale_socket_removed = fs::remove_file(path).is_ok();
+        }
+        #[cfg(not(unix))]
+        let _ = check_err;
+        let output_format = crate::output::resolve_output_format(format);
+        if !quiet && output_format == OutputFormat::Text {
+            eprintln!(
+                "Opening ControlMaster SSH session for {}...",
+                target.login_host
+            );
+        }
+        let mut args: Vec<String> =
+            Vec::with_capacity(target.extra_opts.len() + CONTROL_MASTER_SSH_OPTS.len() + 4);
+        args.extend(target.extra_opts.iter().cloned());
+        args.extend(CONTROL_MASTER_SSH_OPTS.iter().map(|s| (*s).to_string()));
+        args.push("-MNf".to_string());
+        args.push("--".to_string());
+        args.push(target.login_host.clone());
+        let mut cmd = Command::new(&target.ssh_bin);
+        cmd.args(&args)
+            .stdin(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        if output_format == OutputFormat::Json {
+            cmd.stdout(Stdio::from(io::stderr()));
+        } else {
+            cmd.stdout(Stdio::inherit());
+        }
+        let status = cmd.status().with_context(|| {
+            format!(
+                "failed to run {} -MNf for {}",
+                target.ssh_bin, target.login_host
+            )
+        })?;
+        if !status.success() {
+            let hint = if info_before.socket_path_too_long {
+                info_before
+                    .socket_path
+                    .as_deref()
+                    .map(|p| {
+                        format!(
+                            "; {}",
+                            control_path_too_long_hint(p, info_before.socket_path_bytes)
+                        )
+                    })
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            return Err(crate::exit::EnvironmentError::new(format!(
+                "remote login for {} failed (ssh exited with {status}){hint}",
+                target.login_host
+            ))
+            .into());
+        }
+        // Recheck ControlMaster liveness before reporting `authenticated: true`
+        // (e.g. ~/.ssh/config `ControlMaster no` can exit 0 without opening a socket).
+        if let Err(err) =
+            check_control_master_local(&target.ssh_bin, &target.extra_opts, &target.login_host)
+        {
+            let hint = if info_before.socket_path_too_long || err.reason == "controlpath_too_long" {
+                "; set `-o ControlPath=~/.ssh/cm-%C` in settings `ssh_opts` or `~/.ssh/config`"
+            } else {
+                ""
+            };
+            return Err(crate::exit::EnvironmentError::new(format!(
+                "remote login for {} exited 0, but no live ControlMaster session is active: {}{hint}",
+                target.login_host, err.detail
+            ))
+            .into());
+        }
+    }
+
+    let info_after =
+        resolve_control_socket_info(&target.ssh_bin, &target.extra_opts, &target.login_host);
+    let output = crate::output::contract::RemoteLoginOutput {
+        schema_version: crate::output::contract::RemoteLoginOutput::SCHEMA_VERSION,
+        profile: target.profile,
+        login_host: target.login_host,
+        authenticated: true,
+        reused_existing: already_live,
+        stale_socket_removed,
+        socket_path: info_after.socket_path.map(|p| p.display().to_string()),
+        control_persist_seconds: info_after.control_persist_seconds,
+    };
+    match crate::output::resolve_output_format(format) {
+        OutputFormat::Text => crate::output::print_remote_login_output(&output)
+            .context("failed to write remote login output")?,
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                crate::output::to_pretty_json(&output)
+                    .context("failed to serialize remote login output")?
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Closes one or all active SSH ControlMaster sessions cleanly (`ssh -O exit`).
+pub(crate) fn remote_logout(
+    context: &ResolvedContext,
+    settings_file_override: Option<PathBuf>,
+    remote_flag: Option<&str>,
+    all_profiles: bool,
+    format: Option<OutputFormat>,
+) -> Result<()> {
+    let targets =
+        resolve_remote_session_targets(context, settings_file_override, remote_flag, all_profiles)?;
+    let mut sessions = Vec::with_capacity(targets.len());
+    for target in targets {
+        let info =
+            resolve_control_socket_info(&target.ssh_bin, &target.extra_opts, &target.login_host);
+        if let Some(dev_ino) = info.socket_dev_ino {
+            invalidate_probe_cache_for_socket(&target.ssh_bin, &target.login_host, dev_ino);
+        }
+        let check =
+            check_control_master_local(&target.ssh_bin, &target.extra_opts, &target.login_host);
+        if let Err(check_err) = check {
+            if !check_err.stale_socket {
+                sessions.push(crate::output::contract::RemoteLogoutEntry {
+                    profile: target.profile,
+                    login_host: target.login_host,
+                    closed: false,
+                    already_closed: false,
+                    socket_path: info.socket_path.map(|p| p.display().to_string()),
+                    detail: Some(check_err.detail),
+                });
+                continue;
+            }
+            #[cfg(unix)]
+            if info.socket_present
+                && info.is_unix_socket
+                && let Some(path) = info.socket_path.as_ref()
+            {
+                let _ = fs::remove_file(path);
+            }
+            sessions.push(crate::output::contract::RemoteLogoutEntry {
+                profile: target.profile,
+                login_host: target.login_host,
+                closed: false,
+                already_closed: true,
+                socket_path: info.socket_path.map(|p| p.display().to_string()),
+                detail: None,
+            });
+            continue;
+        }
+        let mut args: Vec<String> =
+            Vec::with_capacity(target.extra_opts.len() + CONTROL_MASTER_SSH_OPTS.len() + 4);
+        args.extend(target.extra_opts.iter().cloned());
+        args.extend(CONTROL_MASTER_SSH_OPTS.iter().map(|s| (*s).to_string()));
+        args.push("-O".to_string());
+        args.push("exit".to_string());
+        args.push("--".to_string());
+        args.push(target.login_host.clone());
+        let out = run_command_output_with_timeout(
+            Command::new(&target.ssh_bin).args(&args),
+            SSH_LOCAL_CONTROL_TIMEOUT,
+        );
+        match out {
+            Ok(TimedCommandOutput::Exited { status, .. }) if status.success() => {
+                sessions.push(crate::output::contract::RemoteLogoutEntry {
+                    profile: target.profile,
+                    login_host: target.login_host,
+                    closed: true,
+                    already_closed: false,
+                    socket_path: info.socket_path.map(|p| p.display().to_string()),
+                    detail: None,
+                });
+            }
+            Ok(TimedCommandOutput::Exited { status, stderr, .. }) => {
+                let stderr = String::from_utf8_lossy(&stderr).trim().to_string();
+                sessions.push(crate::output::contract::RemoteLogoutEntry {
+                    profile: target.profile,
+                    login_host: target.login_host,
+                    closed: false,
+                    already_closed: false,
+                    socket_path: info.socket_path.map(|p| p.display().to_string()),
+                    detail: Some(if stderr.is_empty() {
+                        format!("ssh -O exit exited with {status}")
+                    } else {
+                        stderr
+                    }),
+                });
+            }
+            Ok(TimedCommandOutput::TimedOut) => {
+                sessions.push(crate::output::contract::RemoteLogoutEntry {
+                    profile: target.profile,
+                    login_host: target.login_host,
+                    closed: false,
+                    already_closed: false,
+                    socket_path: info.socket_path.map(|p| p.display().to_string()),
+                    detail: Some(format!(
+                        "ssh -O exit timed out after {}s",
+                        SSH_LOCAL_CONTROL_TIMEOUT.as_secs()
+                    )),
+                });
+            }
+            Err(err) => {
+                sessions.push(crate::output::contract::RemoteLogoutEntry {
+                    profile: target.profile,
+                    login_host: target.login_host,
+                    closed: false,
+                    already_closed: false,
+                    socket_path: info.socket_path.map(|p| p.display().to_string()),
+                    detail: Some(format!("failed to run ssh -O exit: {err}")),
+                });
+            }
+        }
+    }
+    let output = crate::output::contract::RemoteLogoutOutput {
+        schema_version: crate::output::contract::RemoteLogoutOutput::SCHEMA_VERSION,
+        sessions,
+    };
+    match crate::output::resolve_output_format(format) {
+        OutputFormat::Text => crate::output::print_remote_logout_output(&output)
+            .context("failed to write remote logout output")?,
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                crate::output::to_pretty_json(&output)
+                    .context("failed to serialize remote logout output")?
+            );
+        }
+    }
+    let failed: Vec<&crate::output::contract::RemoteLogoutEntry> = output
+        .sessions
+        .iter()
+        .filter(|entry| !entry.closed && !entry.already_closed)
+        .collect();
+    if !failed.is_empty() {
+        let summary = failed
+            .iter()
+            .map(|entry| {
+                format!(
+                    "{} ({})",
+                    entry.login_host,
+                    entry.detail.as_deref().unwrap_or("unknown error")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(crate::exit::already_reported(
+            crate::exit::EnvironmentError::new(format!(
+                "failed to close {} remote ControlMaster session(s): {summary}",
+                failed.len()
+            )),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -3515,7 +5029,8 @@ cd+++++++++ src/
         // A captured job id is embedded so the hints are copy-pasteable.
         let with_id = remote_followup_hints(
             "vy3326@haicore.scc.kit.edu",
-            "hpc/uv.hpc-compose.yaml",
+            &["hpc/uv.hpc-compose.yaml".to_string()],
+            None,
             Some("1653779"),
         );
         assert!(with_id.contains(
@@ -3531,8 +5046,18 @@ cd+++++++++ src/
                 "missing {cmd} hint"
             );
         }
+        // Overlays and profile are preserved verbatim.
+        let with_overlays = remote_followup_hints(
+            "login01",
+            &["base.yaml".to_string(), "haicore.yaml".to_string()],
+            Some("haicore"),
+            Some("42"),
+        );
+        assert!(with_overlays.contains(
+            "hpc-compose status --remote=login01 -f base.yaml -f haicore.yaml --profile haicore --job-id 42"
+        ));
         // With no captured id, fall back to a fillable placeholder.
-        let placeholder = remote_followup_hints("host", "c.yaml", None);
+        let placeholder = remote_followup_hints("host", &["c.yaml".to_string()], None, None);
         assert!(placeholder.contains("--job-id <job-id>"));
     }
 
@@ -3616,7 +5141,12 @@ cd+++++++++ src/
 
     #[test]
     fn remote_followup_hints_quote_paths_with_spaces() {
-        let hints = remote_followup_hints("login01", "my specs/app's compose.yaml", Some("42"));
+        let hints = remote_followup_hints(
+            "login01",
+            &["my specs/app's compose.yaml".to_string()],
+            None,
+            Some("42"),
+        );
         assert!(
             hints.contains(
                 "hpc-compose status --remote=login01 -f 'my specs/app'\"'\"'s compose.yaml' --job-id 42"
@@ -3649,8 +5179,7 @@ cd+++++++++ src/
                 FollowupAdjustments {
                     assume_yes: true,
                     force_line_watch: true,
-                    tty: false,
-                    extra_args: Vec::new(),
+                    ..FollowupAdjustments::default()
                 },
             ),
             vec![
@@ -3822,9 +5351,7 @@ cd+++++++++ src/
         ];
         let confirmed = FollowupAdjustments {
             assume_yes: true,
-            force_line_watch: false,
-            tty: false,
-            extra_args: Vec::new(),
+            ..FollowupAdjustments::default()
         };
         assert_eq!(
             rewrite_followup_args(
@@ -3850,10 +5377,8 @@ cd+++++++++ src/
 
         // watch: an explicit mode is replaced and a missing one is pinned to line.
         let line_only = FollowupAdjustments {
-            assume_yes: false,
             force_line_watch: true,
-            tty: false,
-            extra_args: Vec::new(),
+            ..FollowupAdjustments::default()
         };
         let raw = vec![
             "watch".to_string(),
@@ -4254,5 +5779,466 @@ cd+++++++++ src/
             }
             other => panic!("expected VersionSkew, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn classify_remote_unreachable_reason_distinguishes_controlpath_auth_and_generic_errors() {
+        assert_eq!(
+            classify_remote_unreachable_reason(
+                "ControlPath \"/very/long/path\" too long for Unix domain socket"
+            ),
+            "controlpath_too_long"
+        );
+        assert_eq!(
+            classify_remote_unreachable_reason(
+                "Control socket connect(/home/alice/.ssh/cm-a@b:22): No such file or directory"
+            ),
+            "auth_required"
+        );
+        assert_eq!(
+            classify_remote_unreachable_reason("no active ControlMaster session for login01"),
+            "auth_required"
+        );
+        // Bogus `Master running` (OpenSSH success banner) and unrelated missing files
+        // must never be misclassified as `auth_required`.
+        assert_eq!(
+            classify_remote_unreachable_reason("Master running (pid=1234)"),
+            "ssh_error"
+        );
+        assert_eq!(
+            classify_remote_unreachable_reason(
+                "Warning: Identity file /nonexistent/id_ed25519 not accessible: No such file or directory."
+            ),
+            "ssh_error"
+        );
+        assert_eq!(
+            classify_remote_unreachable_reason("ssh: Could not resolve hostname login.example"),
+            "network"
+        );
+        assert_eq!(
+            classify_remote_unreachable_reason("ssh -O check timed out after 10s"),
+            "timeout"
+        );
+    }
+
+    #[test]
+    fn probe_cache_dir_prefers_xdg_then_home_and_never_uses_shared_tmp() {
+        let _guard = crate::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let saved_xdg = env::var_os("XDG_CACHE_HOME");
+        let saved_home = env::var_os("HOME");
+
+        // SAFETY: serialized by process-wide env_lock().
+        unsafe {
+            env::set_var("XDG_CACHE_HOME", "/custom/xdg-cache");
+            env::set_var("HOME", "/home/alice");
+        }
+        assert_eq!(
+            probe_cache_dir(),
+            Some(PathBuf::from("/custom/xdg-cache/hpc-compose/probe-cache"))
+        );
+
+        unsafe {
+            env::remove_var("XDG_CACHE_HOME");
+        }
+        assert_eq!(
+            probe_cache_dir(),
+            Some(PathBuf::from("/home/alice/.cache/hpc-compose/probe-cache"))
+        );
+
+        unsafe {
+            env::remove_var("HOME");
+        }
+        assert_eq!(
+            probe_cache_dir(),
+            None,
+            "missing XDG_CACHE_HOME and HOME must skip caching instead of using /tmp"
+        );
+
+        unsafe {
+            match saved_xdg {
+                Some(v) => env::set_var("XDG_CACHE_HOME", v),
+                None => env::remove_var("XDG_CACHE_HOME"),
+            }
+            match saved_home {
+                Some(v) => env::set_var("HOME", v),
+                None => env::remove_var("HOME"),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_cache_rejects_symlinks_loose_permissions_and_future_timestamps() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let cache_dir = tmp.path().join("probe-cache");
+        let bin = RemoteBinary {
+            path: "/usr/local/bin/hpc-compose".to_string(),
+            version: Some((9, 0, 0)),
+        };
+
+        // 1. Valid write creates 0700 dir and 0600 file, and round-trips cleanly.
+        write_probe_cache_in(
+            &cache_dir,
+            "ssh",
+            "login01",
+            (1, 2),
+            ProbePreference::PathFirst,
+            &bin,
+        );
+        assert_eq!(
+            fs::symlink_metadata(&cache_dir)
+                .expect("dir meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        let cache_file = probe_cache_key_path_in(
+            &cache_dir,
+            "ssh",
+            "login01",
+            (1, 2),
+            ProbePreference::PathFirst,
+        );
+        assert_eq!(
+            fs::symlink_metadata(&cache_file)
+                .expect("file meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            read_probe_cache_in(
+                &cache_dir,
+                "ssh",
+                "login01",
+                (1, 2),
+                ProbePreference::PathFirst,
+                (0, 4, 0),
+            ),
+            Some(bin.clone())
+        );
+
+        // 2. Reject group/world-accessible file.
+        fs::set_permissions(&cache_file, fs::Permissions::from_mode(0o644)).expect("chmod 644");
+        assert!(
+            read_probe_cache_in(
+                &cache_dir,
+                "ssh",
+                "login01",
+                (1, 2),
+                ProbePreference::PathFirst,
+                (0, 4, 0),
+            )
+            .is_none()
+        );
+        fs::set_permissions(&cache_file, fs::Permissions::from_mode(0o600)).expect("chmod 600");
+
+        // 3. Reject future checked_at_unix (> now + 60).
+        let future_entry = ProbeCacheEntry {
+            path: "/evil/hpc-compose".to_string(),
+            version: Some((99, 0, 0)),
+            checked_at_unix: hpc_compose::time_util::unix_timestamp_now().saturating_add(3600),
+        };
+        fs::write(
+            &cache_file,
+            serde_json::to_vec(&future_entry).expect("serialize future"),
+        )
+        .expect("write future");
+        assert!(
+            read_probe_cache_in(
+                &cache_dir,
+                "ssh",
+                "login01",
+                (1, 2),
+                ProbePreference::PathFirst,
+                (0, 4, 0),
+            )
+            .is_none()
+        );
+
+        // 4. Reject symlinked cache file and symlinked cache directory.
+        let decoy = tmp.path().join("decoy.json");
+        fs::write(&decoy, b"{}").expect("write decoy");
+        fs::set_permissions(&decoy, fs::Permissions::from_mode(0o600)).expect("chmod decoy");
+        fs::remove_file(&cache_file).expect("rm file");
+        symlink(&decoy, &cache_file).expect("symlink file");
+        assert!(
+            read_probe_cache_in(
+                &cache_dir,
+                "ssh",
+                "login01",
+                (1, 2),
+                ProbePreference::PathFirst,
+                (0, 4, 0),
+            )
+            .is_none()
+        );
+        write_probe_cache_in(
+            &cache_dir,
+            "ssh",
+            "login01",
+            (1, 2),
+            ProbePreference::PathFirst,
+            &bin,
+        );
+        assert_eq!(
+            fs::read_to_string(&decoy).expect("read decoy"),
+            "{}",
+            "write_probe_cache_in must refuse to follow a symlinked cache entry"
+        );
+
+        let symlink_dir = tmp.path().join("symlink-cache-dir");
+        symlink(&cache_dir, &symlink_dir).expect("symlink dir");
+        assert!(
+            read_probe_cache_in(
+                &symlink_dir,
+                "ssh",
+                "login01",
+                (1, 2),
+                ProbePreference::PathFirst,
+                (0, 4, 0),
+            )
+            .is_none()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ssh_g_runs_with_explicit_ssh_bin_path_and_flags_long_controlpath() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let fake_ssh = tmp.path().join("custom-ssh");
+        let long_path = format!(
+            "{}/cm-{}",
+            tmp.path().display(),
+            "a".repeat(MAX_CONTROL_SOCKET_PATH_BYTES + 20)
+        );
+        fs::write(
+            &fake_ssh,
+            format!(
+                "#!/bin/sh\nprintf 'user alice\\nhostname login.cluster.edu\\nport 2222\\ncontrolpath {long_path}\\ncontrolpersist 10m\\n'\n"
+            ),
+        )
+        .expect("write fake ssh");
+        fs::set_permissions(&fake_ssh, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let info = resolve_control_socket_info(fake_ssh.to_str().expect("path"), &[], "alias-host");
+        assert_eq!(info.socket_path, Some(PathBuf::from(&long_path)));
+        assert!(info.socket_path_too_long);
+        assert_eq!(info.control_persist_seconds, Some(600));
+        assert_eq!(info.estimated_expires_in_seconds, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn noninteractive_ssh_helpers_kill_and_reap_timed_out_children() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let slow_ssh = tmp.path().join("slow-ssh");
+        fs::write(&slow_ssh, "#!/bin/sh\nexec sleep 30\n").expect("write slow ssh");
+        fs::set_permissions(&slow_ssh, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let ssh_path = slow_ssh.to_str().expect("path");
+
+        let started = Instant::now();
+        let check_err = check_control_master_local_with_timeout(
+            ssh_path,
+            &[],
+            "login01",
+            Duration::from_millis(150),
+        )
+        .expect_err("check should time out");
+        assert_eq!(check_err.reason, "timeout");
+        assert!(!check_err.stale_socket);
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        let started = Instant::now();
+        let probe_err = probe_remote_binary_with_preference_timeout(
+            ssh_path,
+            &[],
+            "login01",
+            ProbePreference::PathFirst,
+            (0, 4, 0),
+            Duration::from_millis(150),
+        )
+        .expect_err("probe should time out");
+        assert!(probe_err.to_string().contains("timed out"), "{probe_err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        let started = Instant::now();
+        let slow_cmd_ssh = tmp.path().join("slow-cmd-ssh");
+        fs::write(
+            &slow_cmd_ssh,
+            format!(
+                "#!/bin/sh\n\
+                 case \"$*\" in\n\
+                   *\"-G\"*) exit 1 ;;\n\
+                   *\"--version\"*) printf '/usr/local/bin/hpc-compose\\thpc-compose {}\\n'; exit 0 ;;\n\
+                 esac\n\
+                 exec sleep 30\n",
+                env!("CARGO_PKG_VERSION")
+            ),
+        )
+        .expect("write slow cmd ssh");
+        fs::set_permissions(&slow_cmd_ssh, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let cap = run_remote_host_command_capture_with_timeout(
+            slow_cmd_ssh.to_str().expect("path"),
+            "login01",
+            None,
+            &[],
+            &["jobs".into(), "list".into()],
+            false,
+            Duration::from_millis(150),
+        );
+        match cap {
+            RemoteHostCaptureOutcome::Unreachable {
+                reason_kind: Some(reason),
+                detail,
+            } => {
+                assert_eq!(reason, "timeout");
+                assert!(detail.contains("timed out"), "{detail}");
+            }
+            other => panic!("expected timeout Unreachable, got {other:?}"),
+        }
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn rewrite_followup_args_strips_mux_only_flag() {
+        let raw = vec![
+            "jobs".to_string(),
+            "list".to_string(),
+            "--remote=login01".to_string(),
+            "--mux-only".to_string(),
+            "--with-status".to_string(),
+        ];
+        let rewritten = rewrite_followup_args(
+            &raw,
+            "compose.yaml",
+            None,
+            FollowupEnvDefaults::default(),
+            FollowupAdjustments {
+                mux_only: true,
+                ..FollowupAdjustments::default()
+            },
+        );
+        assert!(
+            !rewritten.iter().any(|arg| arg == "--mux-only"),
+            "{rewritten:?}"
+        );
+        assert!(
+            rewritten.iter().any(|arg| arg == "--with-status"),
+            "{rewritten:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_login_and_logout_never_delete_regular_files_and_report_failures() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let compose = tmp.path().join("compose.yaml");
+        fs::write(&compose, "services:\n  app:\n    image: alpine\n").expect("compose");
+        let precious_file = tmp.path().join("important.dat");
+        fs::write(&precious_file, "do-not-delete").expect("precious file");
+
+        // 1. Missing ssh binary (spawn error): remote_logout must NOT delete
+        //    the regular file at ControlPath and must return a non-zero error.
+        let mut settings = Settings::default();
+        settings.defaults.login_host = Some("alice@login01".to_string());
+        settings.defaults.binaries.ssh = Some(tmp.path().join("no-such-ssh").display().to_string());
+        settings.defaults.ssh_opts = vec![
+            "-o".to_string(),
+            format!("ControlPath={}", precious_file.display()),
+        ];
+        let settings_path = tmp.path().join(".hpc-compose/settings.toml");
+        write_settings(&settings_path, &settings).expect("write settings");
+        let ctx = resolve(&ResolveRequest {
+            cwd: tmp.path().to_path_buf(),
+            profile: None,
+            settings_file: Some(settings_path.clone()),
+            compose_file_override: Some(compose.clone()),
+            binary_overrides: Default::default(),
+            huggingface_cli_bin: None,
+        })
+        .expect("resolve");
+
+        let logout_err = remote_logout(&ctx, None, None, false, Some(OutputFormat::Json))
+            .expect_err("spawn failure must fail remote logout");
+        assert!(
+            logout_err.to_string().contains("failed to close"),
+            "{logout_err}"
+        );
+        assert!(
+            precious_file.is_file(),
+            "remote_logout must never unlink a non-socket regular file"
+        );
+
+        // 2. Fake ssh whose `-O check` reports stale socket and `-MNf` exits 0
+        //    WITHOUT creating a live master: remote_login must neither delete
+        //    the regular file nor report `authenticated: true`.
+        let fake_ssh = tmp.path().join("fake-ssh-no-master");
+        fs::write(
+            &fake_ssh,
+            "#!/bin/sh\n\
+             case \"$*\" in\n\
+               *\"-O check\"*) echo 'Control socket connect(/x): Connection refused' >&2; exit 255 ;;\n\
+               *\"-MNf\"*) exit 0 ;;\n\
+             esac\n\
+             exit 0\n",
+        )
+        .expect("write fake ssh");
+        fs::set_permissions(&fake_ssh, fs::Permissions::from_mode(0o755)).expect("chmod");
+        settings.defaults.binaries.ssh = Some(fake_ssh.display().to_string());
+        write_settings(&settings_path, &settings).expect("write settings 2");
+        let ctx2 = resolve(&ResolveRequest {
+            cwd: tmp.path().to_path_buf(),
+            profile: None,
+            settings_file: Some(settings_path.clone()),
+            compose_file_override: Some(compose.clone()),
+            binary_overrides: Default::default(),
+            huggingface_cli_bin: None,
+        })
+        .expect("resolve 2");
+
+        let login_err = remote_login(&ctx2, None, Some(OutputFormat::Json), true)
+            .expect_err("login must fail when post-login -O check sees no live ControlMaster");
+        assert!(
+            login_err
+                .to_string()
+                .contains("no live ControlMaster session is active"),
+            "{login_err}"
+        );
+        assert!(
+            precious_file.is_file(),
+            "remote_login must never unlink a non-socket regular file"
+        );
+
+        // 3. Single-host `--mux-only` follow-up fails closed with zero remote
+        //    probe/command calls when no live ControlMaster exists.
+        let target = RemoteFollowupTarget::resolve(&ctx2, "").expect("target");
+        let mux_err = remote_followup_to(
+            &ctx2,
+            &target,
+            FollowupAdjustments {
+                mux_only: true,
+                ..FollowupAdjustments::default()
+            },
+            true,
+        )
+        .expect_err("mux-only single-host follow-up must fail closed");
+        assert!(
+            mux_err.to_string().contains("auth_required")
+                && mux_err.to_string().contains("remote login"),
+            "{mux_err}"
+        );
     }
 }

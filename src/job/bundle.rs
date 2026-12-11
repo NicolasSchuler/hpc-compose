@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -33,14 +33,17 @@ use crate::tracked_paths;
 use super::artifacts::{
     ArtifactManifest, artifact_manifest_path_for_record, artifact_payload_dir_for_record,
 };
+use super::events::{JobEvent, JobEventsQuery, load_job_events_bounded};
 use super::file_digest::sha256_file;
 use super::model::SubmissionRecord;
 use super::record::{
+    events_path_for_record_bounded, latest_or_attempt_child_bounded,
     load_submission_record_from_archive_root, log_dir_for_record, path_within_boundary,
-    state_path_for_record,
+    runtime_job_root_for_record, state_path_for_record_bounded,
 };
 use super::telemetry::{
-    HostFacts, host_facts_path_for_record, load_host_facts_bounded, metrics_dir_for_record,
+    HostFacts, host_facts_path_for_record_bounded, load_host_facts_bounded,
+    metrics_dir_for_record_bounded,
 };
 use super::telemetry_summary::summarize_run_telemetry_bounded;
 
@@ -55,6 +58,11 @@ const RECEIPT_FILE_NAME: &str = "bundle-receipt.json";
 const REDACTION_REPORT_FILE_NAME: &str = "redaction-report.json";
 const CHECKSUMS_FILE_NAME: &str = "SHA256SUMS";
 const RO_CRATE_FILE_NAME: &str = "ro-crate-metadata.json";
+const REPORT_FILE_NAME: &str = "report.html";
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 const ALLOWLISTED_METRIC_FILES: &[&str] = &[
     "meta.json",
@@ -67,6 +75,10 @@ const ALLOWLISTED_METRIC_FILES: &[&str] = &[
 
 static BUNDLE_STAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Pre-seal callback invoked on a staged bundle directory to render an offline
+/// HTML report before `SHA256SUMS` sealing (`jobs export --report`).
+pub type BundleReportGenerator = fn(&Path, &[String]) -> Result<Vec<u8>>;
+
 /// Options controlling publish-safe run-bundle export.
 #[derive(Debug, Clone)]
 pub struct RunBundleExportOptions {
@@ -76,6 +88,8 @@ pub struct RunBundleExportOptions {
     pub include_logs: bool,
     /// Include exported artifact payloads and manifest when present (omitted by default).
     pub include_artifacts: bool,
+    /// Include redacted non-authoritative local triage `annotations.jsonl` (omitted by default).
+    pub include_annotations: bool,
     /// Also create `<out_dir>.tar.gz` and `<out_dir>.tar.gz.sha256`.
     pub tarball: bool,
     /// Also emit Workflow Run RO-Crate 0.5 JSON-LD (`ro-crate-metadata.json`).
@@ -84,6 +98,9 @@ pub struct RunBundleExportOptions {
     pub known_secrets: BTreeSet<String>,
     /// Optional boundary root when exporting from an existing `--archive-root`.
     pub archive_boundary: Option<PathBuf>,
+    /// Optional pre-seal HTML report generator invoked on the staged bundle
+    /// directory before `SHA256SUMS` sealing (`jobs export --report`).
+    pub report_generator: Option<BundleReportGenerator>,
 }
 
 /// Explicit omission recorded in `bundle-receipt.json` and `redaction-report.json`.
@@ -124,6 +141,12 @@ pub struct JobBundleReceiptEntry {
     /// SHA-256 of the exported `state.json`, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_sha256: Option<String>,
+    /// SHA-256 of the exported `events.jsonl`, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events_sha256: Option<String>,
+    /// SHA-256 of the exported `annotations.jsonl`, when `--include-annotations` was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotations_sha256: Option<String>,
     /// SHA-256 of each exported file under `metrics/` keyed by filename.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metrics_file_sha256: BTreeMap<String, String>,
@@ -157,6 +180,9 @@ pub struct RunBundleReceipt {
     pub replay_verified: bool,
     /// `true` when `ro-crate-metadata.json` was generated inside the bundle.
     pub ro_crate_included: bool,
+    /// `true` when offline interactive `report.html` was generated and sealed inside the bundle.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub report_included: bool,
 }
 
 /// Top-level `redaction-report.json` describing what was allowlisted, excluded,
@@ -192,6 +218,9 @@ pub struct RunBundleExportReport {
     /// Path to `ro-crate-metadata.json` when `--ro-crate` was enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ro_crate_path: Option<PathBuf>,
+    /// Path to `report.html` when `--report` was enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_path: Option<PathBuf>,
     /// Path to `<out_dir>.tar.gz` when `--tarball` was enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tarball_path: Option<PathBuf>,
@@ -303,20 +332,7 @@ pub fn export_run_bundle(
     fs::create_dir_all(parent)
         .with_context(|| format!("failed to create parent directory {}", parent.display()))?;
 
-    let stage_id = BUNDLE_STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let staging_dir = parent.join(format!(
-        ".{out_name}.staging-{}-{stage_id}",
-        std::process::id()
-    ));
-    if staging_dir.exists() {
-        let _ = fs::remove_dir_all(&staging_dir);
-    }
-    fs::create_dir_all(&staging_dir).with_context(|| {
-        format!(
-            "failed to create staging directory {}",
-            staging_dir.display()
-        )
-    })?;
+    let staging_dir = create_exclusive_staging_dir(parent, out_name)?;
 
     let result = export_into_staging(records, &effective_options, &staging_dir);
     match result {
@@ -326,8 +342,9 @@ pub fn export_run_bundle(
             // directory blocking retry.
             let staged_tarball =
                 if let Some((tarball_name, tarball_path, sha_path)) = tarball_destinations {
+                    let tar_id = BUNDLE_STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
                     let tmp_tar = parent.join(format!(
-                        ".{tarball_name}.tmp-{}-{stage_id}",
+                        ".{tarball_name}.tmp-{}-{tar_id}",
                         std::process::id()
                     ));
                     match write_deterministic_bundle_tarball(&staging_dir, out_name, &tmp_tar) {
@@ -360,6 +377,9 @@ pub fn export_run_bundle(
             staged.redaction_report_path = out_dir.join(REDACTION_REPORT_FILE_NAME);
             staged.checksums_path = out_dir.join(CHECKSUMS_FILE_NAME);
             staged.ro_crate_path = options.ro_crate.then(|| out_dir.join(RO_CRATE_FILE_NAME));
+            staged.report_path = options
+                .report_generator
+                .map(|_| out_dir.join(REPORT_FILE_NAME));
             if let Some((tarball_name, tarball_path, sha_path, tmp_tar, sha)) = staged_tarball {
                 if let Err(err) = publish_file_no_clobber(&tmp_tar, &tarball_path) {
                     let _ = fs::remove_file(&tmp_tar);
@@ -463,6 +483,18 @@ fn export_into_staging(
     // Self-check offline --archive-root replay on the staged bundle before sealing.
     verify_archive_replay_in_dir(staging_dir, &receipt_jobs)?;
 
+    let report_included = if let Some(gen_fn) = options.report_generator {
+        let job_ids: Vec<String> = receipt_jobs.iter().map(|j| j.job_id.clone()).collect();
+        let html_bytes = gen_fn(staging_dir, &job_ids)
+            .context("failed to render offline report.html for exported bundle")?;
+        let report_path = staging_dir.join(REPORT_FILE_NAME);
+        secure_io::write_atomic(&report_path, &html_bytes, false)
+            .with_context(|| format!("failed to write {}", report_path.display()))?;
+        true
+    } else {
+        false
+    };
+
     let mut receipt = RunBundleReceipt {
         schema_version: BUNDLE_RECEIPT_SCHEMA_VERSION,
         export_policy_version: BUNDLE_EXPORT_POLICY_VERSION,
@@ -473,6 +505,7 @@ fn export_into_staging(
         omissions: omissions.clone(),
         replay_verified: true,
         ro_crate_included: options.ro_crate,
+        report_included,
     };
 
     let receipt_path = staging_dir.join(RECEIPT_FILE_NAME);
@@ -488,20 +521,26 @@ fn export_into_staging(
     allowlisted_paths.dedup();
 
     let redaction_summary = redactor.summary();
+    let mut excluded_categories = vec![
+        "allocation".to_string(),
+        "control".to_string(),
+        "dotenv".to_string(),
+        "gpu_processes".to_string(),
+        "hooks".to_string(),
+        "locks".to_string(),
+        "metrics_diagnostics".to_string(),
+        "phases".to_string(),
+        "transient_sampler_scratch".to_string(),
+    ];
+    if !options.include_annotations {
+        excluded_categories.push("annotations".to_string());
+    }
+    excluded_categories.sort();
     let redaction_report = RedactionReport {
         schema_version: REDACTION_REPORT_SCHEMA_VERSION,
         export_policy_version: BUNDLE_EXPORT_POLICY_VERSION,
         allowlisted_paths,
-        excluded_categories: vec![
-            "allocation".to_string(),
-            "control".to_string(),
-            "dotenv".to_string(),
-            "gpu_processes".to_string(),
-            "hooks".to_string(),
-            "locks".to_string(),
-            "metrics_diagnostics".to_string(),
-            "transient_sampler_scratch".to_string(),
-        ],
+        excluded_categories,
         omissions,
         summary: redaction_summary.clone(),
     };
@@ -531,12 +570,42 @@ fn export_into_staging(
         ro_crate_path: options
             .ro_crate
             .then(|| staging_dir.join(RO_CRATE_FILE_NAME)),
+        report_path: report_included.then(|| staging_dir.join(REPORT_FILE_NAME)),
         tarball_path: None,
         tarball_sha256: None,
         file_count: file_digests.len(),
         receipt,
         redaction: redaction_summary,
     })
+}
+
+fn create_exclusive_staging_dir(parent: &Path, out_name: &str) -> Result<PathBuf> {
+    for _ in 0..1024 {
+        let stage_id = BUNDLE_STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(
+            ".{out_name}.staging-{}-{stage_id}",
+            std::process::id()
+        ));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!("failed to create staging directory {}", candidate.display())
+                });
+            }
+        }
+    }
+    bail!(
+        "failed to allocate unique staging directory under {}",
+        parent.display()
+    );
 }
 
 fn checked_source_regular_file(path: &Path, boundary: Option<&Path>) -> Result<bool> {
@@ -681,7 +750,7 @@ fn preregister_pseudonyms(
         }
 
         // 2. Register hostnames from host.json.
-        let host_path = host_facts_path_for_record(record);
+        let host_path = host_facts_path_for_record_bounded(record, boundary);
         if let Some(raw) = read_source_string_checked(&host_path, boundary)?
             && let Ok(facts) = serde_json::from_str::<HostFacts>(&raw)
         {
@@ -694,7 +763,7 @@ fn preregister_pseudonyms(
         }
 
         // 3. Register hostnames from state.json.
-        let state_path = state_path_for_record(record);
+        let state_path = state_path_for_record_bounded(record, boundary);
         if let Some(raw) = read_source_string_checked(&state_path, boundary)?
             && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
             && let Some(services) = val.get("services").and_then(serde_json::Value::as_array)
@@ -712,8 +781,20 @@ fn preregister_pseudonyms(
             }
         }
 
+        // 3b. Register hostnames from events.jsonl.
+        let events_path = events_path_for_record_bounded(record, boundary);
+        if let Some(raw) = read_source_string_checked(&events_path, boundary)? {
+            for line in raw.lines() {
+                if let Ok(event) = serde_json::from_str::<JobEvent>(line)
+                    && let Some(node) = event.node.as_deref()
+                {
+                    let _ = redactor.pseudonymize_hostname(node);
+                }
+            }
+        }
+
         // 4. Register hostnames & GPU/MIG UUIDs from gpu.jsonl and cpu.jsonl.
-        let metrics_dir = metrics_dir_for_record(record);
+        let metrics_dir = metrics_dir_for_record_bounded(record, boundary);
         if checked_source_dir(&metrics_dir, boundary)? {
             if let Some(raw) = read_source_string_checked(&metrics_dir.join("gpu.jsonl"), boundary)?
             {
@@ -775,15 +856,59 @@ fn export_one_job(
     // 3. Export state.json (redacted paths, stripped host PIDs, pseudonymized nodelists).
     let state_sha256 = export_state_file(record, options, &job_dir, redactor)?;
 
+    // 3b. Export logs before events.jsonl so event `log_offset` cursors can be
+    // translated (or omitted if unmappable) when log redaction alters line lengths.
+    let (included_logs, log_offset_maps) =
+        export_job_logs(record, options, &job_dir, redactor, omissions)?;
+
+    // 3c. Export events.jsonl (pseudonymized node names, scrubbed strings, translated log offsets).
+    let events_sha256 = export_events_file(
+        record,
+        options,
+        &job_dir,
+        redactor,
+        &log_offset_maps,
+        omissions,
+    )?;
+
+    // 3d. Non-authoritative local annotations.jsonl: excluded by default, opt-in via `--include-annotations`.
+    let annotations_path =
+        runtime_job_root_for_record(record).join(tracked_paths::ANNOTATIONS_FILE_NAME);
+    let annotations_sha256 = if options.include_annotations {
+        export_annotations_file(record, options, &job_dir, redactor)?
+    } else {
+        if fs::symlink_metadata(&annotations_path).is_ok() {
+            omissions.push(BundleOmission {
+                job_id: Some(job_id.clone()),
+                category: "annotations".to_string(),
+                reason: "non-authoritative local triage annotations are excluded from publish-safe bundles by default"
+                    .to_string(),
+            });
+        }
+        None
+    };
+
+    // 3e. Exclude raw application phase marker files under phases/ by default.
+    let phases_dir = runtime_job_root_for_record(record).join(tracked_paths::PHASES_DIR_NAME);
+    if phases_dir.is_dir()
+        && fs::read_dir(&phases_dir)
+            .ok()
+            .is_some_and(|mut entries| entries.next().is_some())
+    {
+        omissions.push(BundleOmission {
+            job_id: Some(job_id.clone()),
+            category: "phases".to_string(),
+            reason: "raw application phase marker files are excluded from publish-safe bundles by default; validated phase transitions are preserved in events.jsonl"
+                .to_string(),
+        });
+    }
+
     // 4. Export allowlisted metrics files (strictly excluding diagnostics & gpu_processes).
     let metrics_file_sha256 = export_metrics_dir(record, options, &job_dir, redactor, omissions)?;
 
     // 5. Export artifacts when requested & present.
     let artifact_manifest_sha256 =
         export_job_artifacts(record, options, &job_dir, redactor, omissions)?;
-
-    // 6. Export logs when requested & present.
-    let included_logs = export_job_logs(record, options, &job_dir, redactor, omissions)?;
 
     // 7. Build redacted SubmissionRecord & write `.hpc-compose/jobs/<job_id>.json`.
     let exported_record = build_redacted_record(
@@ -811,6 +936,8 @@ fn export_one_job(
         submitted_script_redacted,
         host_facts_sha256,
         state_sha256,
+        events_sha256,
+        annotations_sha256,
         metrics_file_sha256,
         artifact_manifest_sha256,
         included_logs,
@@ -886,7 +1013,8 @@ fn export_host_facts(
     job_dir: &Path,
     redactor: &mut PublishRedactor,
 ) -> Result<Option<String>> {
-    let source_path = host_facts_path_for_record(record);
+    let source_path =
+        host_facts_path_for_record_bounded(record, options.archive_boundary.as_deref());
     let Some(raw) = read_source_string_checked(&source_path, options.archive_boundary.as_deref())?
     else {
         return Ok(None);
@@ -908,13 +1036,122 @@ fn export_host_facts(
     Ok(Some(sha256_file(&out_path)?))
 }
 
+fn export_annotations_file(
+    record: &SubmissionRecord,
+    options: &RunBundleExportOptions,
+    job_dir: &Path,
+    redactor: &mut PublishRedactor,
+) -> Result<Option<String>> {
+    let source_path =
+        runtime_job_root_for_record(record).join(tracked_paths::ANNOTATIONS_FILE_NAME);
+    let Some(raw) = read_source_string_checked(&source_path, options.archive_boundary.as_deref())?
+    else {
+        return Ok(None);
+    };
+    let mut sanitized_lines = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            continue;
+        };
+        scrub_json_strings_recursive(&mut val, redactor, &options.known_secrets);
+        sanitized_lines.push(serde_json::to_string(&val)?);
+    }
+    let out_path = job_dir.join(tracked_paths::ANNOTATIONS_FILE_NAME);
+    let mut body = sanitized_lines.join("\n");
+    if !body.is_empty() {
+        body.push('\n');
+    }
+    secure_io::write_atomic(&out_path, body.as_bytes(), false).with_context(|| {
+        format!(
+            "failed to write exported annotations {}",
+            out_path.display()
+        )
+    })?;
+    Ok(Some(sha256_file(&out_path)?))
+}
+
+fn export_events_file(
+    record: &SubmissionRecord,
+    options: &RunBundleExportOptions,
+    job_dir: &Path,
+    redactor: &mut PublishRedactor,
+    log_offset_maps: &BTreeMap<String, LogOffsetMap>,
+    omissions: &mut Vec<BundleOmission>,
+) -> Result<Option<String>> {
+    let source_path = events_path_for_record_bounded(record, options.archive_boundary.as_deref());
+    let Some(raw) = read_source_string_checked(&source_path, options.archive_boundary.as_deref())?
+    else {
+        return Ok(None);
+    };
+    let mut out_lines = Vec::new();
+    let mut skipped_malformed = 0usize;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut event: JobEvent = match serde_json::from_str(trimmed) {
+            Ok(ev) => ev,
+            Err(_) => {
+                skipped_malformed += 1;
+                continue;
+            }
+        };
+        if let Some(node) = event.node.as_deref() {
+            event.node = Some(redactor.pseudonymize_hostname(node));
+        }
+        for field in [
+            &mut event.request_id,
+            &mut event.stop_reason,
+            &mut event.signal,
+            &mut event.phase,
+            &mut event.track,
+        ] {
+            if let Some(value) = field.as_deref() {
+                *field = Some(redactor.scrub_text(value, &options.known_secrets).0);
+            }
+        }
+        if options.include_logs
+            && let (Some(service), Some(offset)) = (event.service.as_deref(), event.log_offset)
+            && let Some(offset_map) = log_offset_maps.get(service)
+        {
+            event.log_offset = offset_map.translate(offset);
+        }
+        out_lines.push(serde_json::to_string(&event).with_context(|| {
+            format!("failed to serialize redacted event for {}", record.job_id)
+        })?);
+    }
+    if skipped_malformed > 0 {
+        omissions.push(BundleOmission {
+            job_id: Some(record.job_id.clone()),
+            category: "malformed_events".to_string(),
+            reason: format!(
+                "skipped {skipped_malformed} malformed/torn JSONL line(s) in events.jsonl during export"
+            ),
+        });
+    }
+    let body = if out_lines.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", out_lines.join("\n"))
+    };
+    let out_path = job_dir.join(tracked_paths::EVENTS_FILE_NAME);
+    secure_io::write_atomic(&out_path, body.as_bytes(), false)
+        .with_context(|| format!("failed to write exported events {}", out_path.display()))?;
+    Ok(Some(sha256_file(&out_path)?))
+}
+
 fn export_state_file(
     record: &SubmissionRecord,
     options: &RunBundleExportOptions,
     job_dir: &Path,
     redactor: &mut PublishRedactor,
 ) -> Result<Option<String>> {
-    let source_path = state_path_for_record(record);
+    let source_path = state_path_for_record_bounded(record, options.archive_boundary.as_deref());
     let Some(raw) = read_source_string_checked(&source_path, options.archive_boundary.as_deref())?
     else {
         return Ok(None);
@@ -922,7 +1159,15 @@ fn export_state_file(
     let mut val: serde_json::Value = serde_json::from_str(&raw)
         .with_context(|| format!("failed to parse state file {}", source_path.display()))?;
     let mut preserved_service_names: Vec<(usize, Option<String>, Option<String>)> = Vec::new();
+    let mut preserved_top_enums: Vec<(&'static str, String)> = Vec::new();
+    let mut preserved_service_enums: Vec<(usize, &'static str, String)> = Vec::new();
+    let mut preserved_assertion_statuses: Vec<(usize, String)> = Vec::new();
     if let Some(obj) = val.as_object_mut() {
+        for key in ["backend", "job_status", "lifecycle"] {
+            if let Some(val) = obj.get(key).and_then(serde_json::Value::as_str) {
+                preserved_top_enums.push((key, val.to_string()));
+            }
+        }
         if obj.get("resume_dir").is_some_and(|v| !v.is_null()) {
             let old = obj
                 .get("resume_dir")
@@ -952,6 +1197,19 @@ fn export_state_file(
                         .and_then(serde_json::Value::as_str)
                         .map(str::to_string),
                 ));
+                for key in ["failure_policy_mode", "stop_reason", "placement_mode"] {
+                    if let Some(val) = sobj.get(key).and_then(serde_json::Value::as_str) {
+                        preserved_service_enums.push((idx, key, val.to_string()));
+                    }
+                }
+                if let Some(status) = sobj
+                    .get("assertions")
+                    .and_then(serde_json::Value::as_object)
+                    .and_then(|assertions| assertions.get("status"))
+                    .and_then(serde_json::Value::as_str)
+                {
+                    preserved_assertion_statuses.push((idx, status.to_string()));
+                }
                 if sobj.contains_key("launcher_pid") {
                     sobj.insert("launcher_pid".to_string(), serde_json::Value::Null);
                 }
@@ -999,9 +1257,13 @@ fn export_state_file(
         }
     }
     scrub_json_strings_recursive(&mut val, redactor, &options.known_secrets);
-    // Preserve service identity fields so archive replay joins `state.json`
-    // against `record.service_logs` even when a service name overlaps a site
-    // identifier (for example partition `batch` and service `batch-worker`).
+    // Preserve service identity and protocol enum tokens so archive replay joins
+    // `state.json` cleanly even when a site identifier overlaps a protocol word.
+    if let Some(obj) = val.as_object_mut() {
+        for (key, value) in preserved_top_enums {
+            obj.insert(key.to_string(), serde_json::Value::String(value));
+        }
+    }
     if let Some(services) = val
         .as_object_mut()
         .and_then(|obj| obj.get_mut("services"))
@@ -1023,6 +1285,24 @@ fn export_state_file(
                 }
             }
         }
+        for (idx, key, value) in preserved_service_enums {
+            if let Some(sobj) = services
+                .get_mut(idx)
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                sobj.insert(key.to_string(), serde_json::Value::String(value));
+            }
+        }
+        for (idx, status) in preserved_assertion_statuses {
+            if let Some(assertions) = services
+                .get_mut(idx)
+                .and_then(serde_json::Value::as_object_mut)
+                .and_then(|sobj| sobj.get_mut("assertions"))
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                assertions.insert("status".to_string(), serde_json::Value::String(status));
+            }
+        }
     }
     let out_path = job_dir.join(tracked_paths::STATE_FILE_NAME);
     write_pretty_json(&out_path, &val)?;
@@ -1037,7 +1317,7 @@ fn export_metrics_dir(
     omissions: &mut Vec<BundleOmission>,
 ) -> Result<BTreeMap<String, String>> {
     let boundary = options.archive_boundary.as_deref();
-    let source_dir = metrics_dir_for_record(record);
+    let source_dir = metrics_dir_for_record_bounded(record, boundary);
     let mut digests = BTreeMap::new();
     if !checked_source_dir(&source_dir, boundary)? {
         return Ok(digests);
@@ -1364,22 +1644,162 @@ fn copy_regular_files_only(
     Ok(copied)
 }
 
+#[derive(Debug, Clone)]
+struct LogLineOffsetEntry {
+    orig_start: u64,
+    orig_end: u64,
+    new_start: u64,
+    unchanged: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct LogOffsetMap {
+    orig_total_len: u64,
+    new_total_len: u64,
+    lines: Vec<LogLineOffsetEntry>,
+}
+
+impl LogOffsetMap {
+    fn translate(&self, orig_offset: u64) -> Option<u64> {
+        if orig_offset == self.orig_total_len {
+            return Some(self.new_total_len);
+        }
+        if orig_offset > self.orig_total_len {
+            return None;
+        }
+        let idx = self
+            .lines
+            .partition_point(|entry| entry.orig_end <= orig_offset);
+        let entry = self.lines.get(idx)?;
+        if orig_offset < entry.orig_start || orig_offset >= entry.orig_end {
+            return None;
+        }
+        if orig_offset == entry.orig_start {
+            Some(entry.new_start)
+        } else if entry.unchanged {
+            Some(
+                entry
+                    .new_start
+                    .saturating_add(orig_offset - entry.orig_start),
+            )
+        } else {
+            // Offset points inside a line whose byte length/content was
+            // rewritten by redaction; omit rather than pointing to wrong bytes.
+            None
+        }
+    }
+}
+
+fn scrub_log_line(
+    line_body: &str,
+    redactor: &mut PublishRedactor,
+    known_secrets: &BTreeSet<String>,
+) -> String {
+    let trimmed = line_body.trim();
+    if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+        && let Ok(mut val) = serde_json::from_str::<serde_json::Value>(trimmed)
+    {
+        if scrub_json_strings_recursive(&mut val, redactor, known_secrets) {
+            if let Ok(serialized) = serde_json::to_string(&val) {
+                return serialized;
+            }
+        } else {
+            return line_body.to_string();
+        }
+    }
+    redactor.scrub_text(line_body, known_secrets).0
+}
+
+fn scrub_log_bytes_with_offset_map(
+    raw_bytes: &[u8],
+    redactor: &mut PublishRedactor,
+    known_secrets: &BTreeSet<String>,
+) -> (Vec<u8>, LogOffsetMap) {
+    let mut out = Vec::with_capacity(raw_bytes.len());
+    let mut lines = Vec::new();
+    let mut pos = 0usize;
+    while pos < raw_bytes.len() {
+        let orig_start = pos;
+        let line_end = raw_bytes[pos..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(raw_bytes.len(), |rel| pos + rel + 1);
+        let raw_slice = &raw_bytes[orig_start..line_end];
+        let (body_slice, eol_slice) = if raw_slice.ends_with(b"\r\n") {
+            (&raw_slice[..raw_slice.len() - 2], &b"\r\n"[..])
+        } else if raw_slice.ends_with(b"\n") {
+            (&raw_slice[..raw_slice.len() - 1], &b"\n"[..])
+        } else {
+            (raw_slice, &b""[..])
+        };
+        let body_text = String::from_utf8_lossy(body_slice);
+        let scrubbed_body = scrub_log_line(&body_text, redactor, known_secrets);
+        let new_start = out.len();
+        out.extend_from_slice(scrubbed_body.as_bytes());
+        out.extend_from_slice(eol_slice);
+        let unchanged = out[new_start..] == *raw_slice;
+        lines.push(LogLineOffsetEntry {
+            orig_start: orig_start as u64,
+            orig_end: line_end as u64,
+            new_start: new_start as u64,
+            unchanged,
+        });
+        pos = line_end;
+    }
+    let map = LogOffsetMap {
+        orig_total_len: raw_bytes.len() as u64,
+        new_total_len: out.len() as u64,
+        lines,
+    };
+    (out, map)
+}
+
+fn resolve_resume_log_dir(record: &SubmissionRecord, boundary: Option<&Path>) -> PathBuf {
+    let job_root = runtime_job_root_for_record(record);
+    let default_logs = job_root.join(tracked_paths::LOGS_DIR_NAME);
+    let raw_log_dir = log_dir_for_record(record);
+    if raw_log_dir == default_logs {
+        latest_or_attempt_child_bounded(&job_root, boundary, tracked_paths::LOGS_DIR_NAME)
+    } else {
+        raw_log_dir
+    }
+}
+
+fn resolve_resume_service_log_path(
+    record: &SubmissionRecord,
+    raw_path: &Path,
+    resolved_log_dir: &Path,
+) -> PathBuf {
+    let job_root = runtime_job_root_for_record(record);
+    let default_logs = job_root.join(tracked_paths::LOGS_DIR_NAME);
+    if resolved_log_dir != default_logs
+        && let Ok(rel) = raw_path.strip_prefix(&default_logs)
+        && rel.components().all(|c| matches!(c, Component::Normal(_)))
+        && !rel.as_os_str().is_empty()
+    {
+        return resolved_log_dir.join(rel);
+    }
+    raw_path.to_path_buf()
+}
+
 fn export_job_logs(
     record: &SubmissionRecord,
     options: &RunBundleExportOptions,
     job_dir: &Path,
     redactor: &mut PublishRedactor,
     omissions: &mut Vec<BundleOmission>,
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, BTreeMap<String, LogOffsetMap>)> {
     let boundary = options.archive_boundary.as_deref();
-    let log_dir = log_dir_for_record(record);
+    let log_dir = resolve_resume_log_dir(record, boundary);
     let batch_log_present = checked_source_regular_file(&record.batch_log, boundary)?;
-    let mut service_log_sources: Vec<(String, PathBuf)> = Vec::new();
-    for path in record.service_logs.values() {
-        if checked_source_regular_file(path, boundary)?
-            && let Some(name) = path.file_name().and_then(|n| n.to_str())
+    let mut service_log_sources: Vec<(String, String, PathBuf)> = Vec::new();
+    for (svc_name, path) in &record.service_logs {
+        let resolved = resolve_resume_service_log_path(record, path, &log_dir);
+        if checked_source_regular_file(&resolved, boundary)?
+            && let Some(name) = resolved.file_name().and_then(|n| n.to_str())
         {
-            service_log_sources.push((name.to_string(), path.clone()));
+            service_log_sources.push((svc_name.clone(), name.to_string(), resolved));
         }
     }
     let has_log_dir_entries = checked_source_dir(&log_dir, boundary)?
@@ -1389,7 +1809,7 @@ fn export_job_logs(
     let has_any_log = batch_log_present || !service_log_sources.is_empty() || has_log_dir_entries;
 
     if !has_any_log {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), BTreeMap::new()));
     }
     if !options.include_logs {
         omissions.push(BundleOmission {
@@ -1398,7 +1818,7 @@ fn export_job_logs(
             reason: "omitted by default (pass --include-logs to include secret-scrubbed logs)"
                 .to_string(),
         });
-        return Ok(Vec::new());
+        return Ok((Vec::new(), BTreeMap::new()));
     }
 
     let out_logs_dir = job_dir.join(tracked_paths::LOGS_DIR_NAME);
@@ -1406,26 +1826,37 @@ fn export_job_logs(
         .with_context(|| format!("failed to create {}", out_logs_dir.display()))?;
 
     let mut sources: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut services_by_file: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if batch_log_present && let Some(name) = record.batch_log.file_name().and_then(|n| n.to_str()) {
         sources.insert(name.to_string(), record.batch_log.clone());
     }
-    for (name, path) in service_log_sources {
-        sources.insert(name, path);
+    for (svc_name, file_name, path) in service_log_sources {
+        sources.insert(file_name.clone(), path);
+        services_by_file
+            .entry(file_name)
+            .or_default()
+            .push(svc_name);
     }
 
     let mut included = Vec::new();
+    let mut offset_maps: BTreeMap<String, LogOffsetMap> = BTreeMap::new();
     for (name, src) in sources {
         let Some(raw_bytes) = read_source_bytes_checked(&src, boundary)? else {
             continue;
         };
-        let raw_text = String::from_utf8_lossy(&raw_bytes);
-        let (scrubbed, _) = redactor.scrub_text(&raw_text, &options.known_secrets);
+        let (scrubbed_bytes, offset_map) =
+            scrub_log_bytes_with_offset_map(&raw_bytes, redactor, &options.known_secrets);
         let dst = out_logs_dir.join(&name);
-        secure_io::write_atomic(&dst, scrubbed.as_bytes(), false)
+        secure_io::write_atomic(&dst, &scrubbed_bytes, false)
             .with_context(|| format!("failed to write scrubbed log {}", dst.display()))?;
+        if let Some(svcs) = services_by_file.get(&name) {
+            for svc in svcs {
+                offset_maps.insert(svc.clone(), offset_map.clone());
+            }
+        }
         included.push(name);
     }
-    Ok(included)
+    Ok((included, offset_maps))
 }
 
 fn build_redacted_record(
@@ -1916,22 +2347,29 @@ fn scrub_json_strings_recursive(
     value: &mut serde_json::Value,
     redactor: &mut PublishRedactor,
     known_secrets: &BTreeSet<String>,
-) {
+) -> bool {
     match value {
         serde_json::Value::String(s) => {
-            *s = redactor.scrub_text(s, known_secrets).0;
+            let (clean, changed) = redactor.scrub_text(s, known_secrets);
+            let modified = changed > 0 || clean != *s;
+            *s = clean;
+            modified
         }
         serde_json::Value::Array(items) => {
+            let mut changed = false;
             for item in items {
-                scrub_json_strings_recursive(item, redactor, known_secrets);
+                changed |= scrub_json_strings_recursive(item, redactor, known_secrets);
             }
+            changed
         }
         serde_json::Value::Object(entries) => {
+            let mut changed = false;
             for (_, v) in entries.iter_mut() {
-                scrub_json_strings_recursive(v, redactor, known_secrets);
+                changed |= scrub_json_strings_recursive(v, redactor, known_secrets);
             }
+            changed
         }
-        _ => {}
+        _ => false,
     }
 }
 
@@ -1957,6 +2395,38 @@ fn verify_archive_replay_in_dir(
             })?;
         let _ = load_host_facts_bounded(&record, Some(&canonical_root));
         let _ = summarize_run_telemetry_bounded(&record, Some(&canonical_root));
+        if entry.events_sha256.is_some() {
+            let events_report = load_job_events_bounded(
+                &record,
+                &JobEventsQuery::default(),
+                Some(&canonical_root),
+            )?;
+            if !events_report.present {
+                bail!(
+                    "bundle replay check failed: receipt records events_sha256 for job {} but events.jsonl is missing",
+                    entry.job_id
+                );
+            }
+            if events_report.skipped_jsonl_lines > 0 {
+                bail!(
+                    "bundle replay check failed: job {} events.jsonl has {} malformed line(s)",
+                    entry.job_id,
+                    events_report.skipped_jsonl_lines
+                );
+            }
+            let mut prev_seq = 0_u64;
+            for ev in &events_report.events {
+                if ev.seq <= prev_seq {
+                    bail!(
+                        "bundle replay check failed: job {} events.jsonl has non-monotonic seq {} after {}",
+                        entry.job_id,
+                        ev.seq,
+                        prev_seq
+                    );
+                }
+                prev_seq = ev.seq;
+            }
+        }
         replayed.push(record.job_id);
     }
     Ok(replayed)
@@ -1972,16 +2442,51 @@ pub fn verify_run_bundle(bundle_dir: &Path) -> Result<RunBundleVerifyReport> {
             bundle_dir.display()
         );
     }
+    const MAX_CHECKSUMS_FILE_BYTES: u64 = 16 * 1024 * 1024;
     let checksums_path = bundle_dir.join(CHECKSUMS_FILE_NAME);
-    if !checksums_path.is_file() {
+    let checksums_meta = fs::symlink_metadata(&checksums_path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            anyhow::anyhow!(
+                "bundle {} is missing {}",
+                bundle_dir.display(),
+                CHECKSUMS_FILE_NAME
+            )
+        } else {
+            anyhow::Error::new(err)
+                .context(format!("failed to inspect {}", checksums_path.display()))
+        }
+    })?;
+    if checksums_meta.file_type().is_symlink() {
         bail!(
-            "bundle {} is missing {}",
-            bundle_dir.display(),
+            "bundle contains disallowed symlink at {}",
             CHECKSUMS_FILE_NAME
         );
     }
-    let checksums_raw = fs::read_to_string(&checksums_path)
+    if !checksums_meta.file_type().is_file() {
+        bail!("bundle {} is not a regular file", CHECKSUMS_FILE_NAME);
+    }
+    if checksums_meta.len() > MAX_CHECKSUMS_FILE_BYTES {
+        bail!(
+            "bundle {} exceeds maximum allowed size ({} > {} bytes)",
+            CHECKSUMS_FILE_NAME,
+            checksums_meta.len(),
+            MAX_CHECKSUMS_FILE_BYTES
+        );
+    }
+    let mut checksums_raw = String::new();
+    let handle = File::open(&checksums_path)
+        .with_context(|| format!("failed to open {}", checksums_path.display()))?;
+    handle
+        .take(MAX_CHECKSUMS_FILE_BYTES + 1)
+        .read_to_string(&mut checksums_raw)
         .with_context(|| format!("failed to read {}", checksums_path.display()))?;
+    if checksums_raw.len() as u64 > MAX_CHECKSUMS_FILE_BYTES {
+        bail!(
+            "bundle {} exceeds maximum allowed size ({} bytes)",
+            CHECKSUMS_FILE_NAME,
+            MAX_CHECKSUMS_FILE_BYTES
+        );
+    }
     let mut expected_digests: BTreeMap<String, String> = BTreeMap::new();
     for (idx, line) in checksums_raw.lines().enumerate() {
         if line.trim().is_empty() {
@@ -2107,6 +2612,36 @@ pub fn verify_run_bundle(bundle_dir: &Path) -> Result<RunBundleVerifyReport> {
                 tracked_paths::STATE_FILE_NAME
             );
             verify_receipt_binding(&expected_digests, &rel, state_sha)?;
+        }
+        let events_rel = format!(
+            "{}/{}/{}",
+            tracked_paths::METADATA_DIR_NAME,
+            job.job_id,
+            tracked_paths::EVENTS_FILE_NAME
+        );
+        if let Some(events_sha) = job.events_sha256.as_deref() {
+            verify_receipt_binding(&expected_digests, &events_rel, events_sha)?;
+        } else if expected_digests.contains_key(&events_rel) {
+            bail!(
+                "bundle contains {events_rel} for job {} without an events_sha256 binding in {}",
+                job.job_id,
+                RECEIPT_FILE_NAME
+            );
+        }
+        let annotations_rel = format!(
+            "{}/{}/{}",
+            tracked_paths::METADATA_DIR_NAME,
+            job.job_id,
+            tracked_paths::ANNOTATIONS_FILE_NAME
+        );
+        if let Some(ann_sha) = job.annotations_sha256.as_deref() {
+            verify_receipt_binding(&expected_digests, &annotations_rel, ann_sha)?;
+        } else if expected_digests.contains_key(&annotations_rel) {
+            bail!(
+                "bundle contains {annotations_rel} for job {} without an annotations_sha256 binding in {}",
+                job.job_id,
+                RECEIPT_FILE_NAME
+            );
         }
         for (name, sha) in &job.metrics_file_sha256 {
             let rel = format!(
@@ -2642,10 +3177,12 @@ mod tests {
                 out_dir: out_dir.clone(),
                 include_logs: true,
                 include_artifacts: true,
+                include_annotations: false,
                 ro_crate: true,
                 tarball: true,
                 known_secrets: BTreeSet::from(["supersecret-token-xyz".to_string()]),
                 archive_boundary: None,
+                report_generator: None,
             },
         )
         .expect("export rich bundle");
@@ -2738,10 +3275,12 @@ mod tests {
                 out_dir: out_a.clone(),
                 include_logs: true,
                 include_artifacts: true,
+                include_annotations: false,
                 ro_crate: true,
                 tarball: true,
                 known_secrets: BTreeSet::from(["supersecret-token-xyz".to_string()]),
                 archive_boundary: Some(root.clone()),
+                report_generator: None,
             },
         )
         .expect("export bundle-a");
@@ -2790,41 +3329,56 @@ mod tests {
             "service name must be preserved in state.json: {exported_state}"
         );
 
-        // Deterministic tarball: a second export of the exact same input to another
-        // directory (same basename? Different basename changes internal prefix, so
-        // compare exporting to two directories with identical basename `same-bundle`
-        // under separate parent temp dirs).
-        let dir1 = tempfile::tempdir().expect("dir1");
-        let dir2 = tempfile::tempdir().expect("dir2");
-        let t1 = export_run_bundle(
-            &[record.clone()],
-            &RunBundleExportOptions {
-                out_dir: dir1.path().join("same-bundle"),
-                include_logs: false,
-                include_artifacts: false,
-                ro_crate: false,
-                tarball: true,
-                known_secrets: BTreeSet::new(),
-                archive_boundary: Some(root.clone()),
-            },
-        )
-        .expect("tarball 1");
-        let t2 = export_run_bundle(
-            &[record.clone()],
-            &RunBundleExportOptions {
-                out_dir: dir2.path().join("same-bundle"),
-                include_logs: false,
-                include_artifacts: false,
-                ro_crate: false,
-                tarball: true,
-                known_secrets: BTreeSet::new(),
-                archive_boundary: Some(root.clone()),
-            },
-        )
-        .expect("tarball 2");
+        // The tarball is deterministic for a given export time: the receipt
+        // sealed into it records `exported_at_unix` (the current second), so
+        // two exports of the same input give the same bytes when both carry
+        // the same second. Each export goes to a directory with the basename
+        // `same-bundle` (the basename is the path prefix inside the tarball)
+        // under a parent of its own. A pair with the clock ticking between
+        // its two exports says nothing, and is exported again.
+        const MAX_EXPORT_PAIRS: usize = 20;
+        let export_same_bundle = || {
+            let parent = tempfile::tempdir().expect("parent of same-bundle");
+            export_run_bundle(
+                &[record.clone()],
+                &RunBundleExportOptions {
+                    out_dir: parent.path().join("same-bundle"),
+                    include_logs: false,
+                    include_artifacts: false,
+                    include_annotations: false,
+                    ro_crate: false,
+                    tarball: true,
+                    known_secrets: BTreeSet::new(),
+                    archive_boundary: Some(root.clone()),
+                    report_generator: None,
+                },
+            )
+            .expect("tarball export")
+        };
+        let mut export_seconds = Vec::new();
+        let same_second_pair = (0..MAX_EXPORT_PAIRS).find_map(|_| {
+            let first = export_same_bundle();
+            let second = export_same_bundle();
+            export_seconds.push((
+                first.receipt.exported_at_unix,
+                second.receipt.exported_at_unix,
+            ));
+            (first.receipt.exported_at_unix == second.receipt.exported_at_unix)
+                .then_some((first, second))
+        });
+        let Some((t1, t2)) = same_second_pair else {
+            panic!(
+                "the clock ticked between the two exports of every one of {MAX_EXPORT_PAIRS} \
+                 pairs, so no two tarballs with the same export time could be compared \
+                 (exported_at_unix of each pair: {export_seconds:?})"
+            );
+        };
+        assert!(t1.tarball_sha256.is_some(), "the export wrote a tarball");
         assert_eq!(
             t1.tarball_sha256, t2.tarball_sha256,
-            "deterministic tarball must yield identical sha256 across exports"
+            "two exports of the same run with the same exported_at_unix ({}) must yield the \
+             same tarball sha256",
+            t1.receipt.exported_at_unix
         );
         // Existing sibling tarball must refuse clobbering AND leave no partial out_dir.
         let clobber_out = tmpdir.path().join("clobber-test");
@@ -2835,10 +3389,12 @@ mod tests {
                 out_dir: clobber_out.clone(),
                 include_logs: false,
                 include_artifacts: false,
+                include_annotations: false,
                 ro_crate: false,
                 tarball: true,
                 known_secrets: BTreeSet::new(),
                 archive_boundary: Some(root.clone()),
+                report_generator: None,
             },
         )
         .expect_err("must refuse to clobber existing tarball");
@@ -2858,10 +3414,12 @@ mod tests {
                 out_dir: mismatch_out.clone(),
                 include_logs: false,
                 include_artifacts: false,
+                include_annotations: false,
                 ro_crate: false,
                 tarball: false,
                 known_secrets: BTreeSet::new(),
                 archive_boundary: Some(root.clone()),
+                report_generator: None,
             },
         )
         .expect("export with mismatched script digest");
@@ -2884,10 +3442,12 @@ mod tests {
                 out_dir: verify_dir.clone(),
                 include_logs: false,
                 include_artifacts: true,
+                include_annotations: false,
                 ro_crate: false,
                 tarball: false,
                 known_secrets: BTreeSet::new(),
                 archive_boundary: Some(root.clone()),
+                report_generator: None,
             },
         )
         .expect("export verify_dir");
@@ -2944,10 +3504,12 @@ mod tests {
                     out_dir: esc_out,
                     include_logs: false,
                     include_artifacts: false,
+                    include_annotations: false,
                     ro_crate: false,
                     tarball: false,
                     known_secrets: BTreeSet::new(),
                     archive_boundary: Some(root),
+                    report_generator: None,
                 },
             )
             .expect_err("symlink outside archive boundary must fail export");
@@ -2956,5 +3518,237 @@ mod tests {
                 "unexpected escape err: {esc_err:#}"
             );
         }
+    }
+
+    #[test]
+    fn export_and_verify_pseudonymize_events_jsonl_seal_digest_and_exclude_annotations() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let root = tmpdir.path().join("project");
+        fs::create_dir_all(&root).expect("project root");
+        let record = sample_rich_job_fixture(&root, "9501");
+        let job_root = root.join(".hpc-compose").join("9501");
+        fs::create_dir_all(&job_root).expect("job root");
+        fs::write(
+            job_root.join("events.jsonl"),
+            concat!(
+                "{\"seq\":1,\"ts_unix\":1700000100,\"attempt\":0,\"kind\":\"job.started\",\"is_resume\":false}\n",
+                "{\"seq\":2,\"ts_unix\":1700000102,\"attempt\":0,\"kind\":\"service.exited\",\"service\":\"app\",\"log_offset\":128,\"exit_code\":0,\"node\":\"hkn0421\"}\n",
+                "{\"seq\":3,\"ts_unix\":1700000105,\"attempt\":0,\"kind\":\"job.finished\",\"job_status\":\"COMPLETED\",\"exit_code\":0}\n",
+            ),
+        )
+        .expect("write events");
+        fs::write(
+            job_root.join("annotations.jsonl"),
+            "{\"note\":\"local human triage note\"}\n",
+        )
+        .expect("write annotations");
+
+        let out_dir = tmpdir.path().join("bundle-events");
+        let report = export_run_bundle(
+            &[record],
+            &RunBundleExportOptions {
+                out_dir: out_dir.clone(),
+                include_logs: false,
+                include_artifacts: false,
+                include_annotations: false,
+                ro_crate: false,
+                tarball: false,
+                known_secrets: BTreeSet::new(),
+                archive_boundary: None,
+                report_generator: None,
+            },
+        )
+        .expect("export bundle with events");
+        assert!(report.receipt.jobs[0].events_sha256.is_some());
+        assert!(
+            report
+                .receipt
+                .omissions
+                .iter()
+                .any(|o| o.category == "annotations" && o.job_id.as_deref() == Some("9501"))
+        );
+        assert!(!out_dir.join(".hpc-compose/9501/annotations.jsonl").exists());
+
+        let exported_events =
+            fs::read_to_string(out_dir.join(".hpc-compose/9501/events.jsonl")).expect("events");
+        assert!(
+            !exported_events.contains("hkn0421"),
+            "raw hostname leaked into exported events.jsonl: {exported_events}"
+        );
+        assert!(
+            exported_events.contains("\"node\":\"node-"),
+            "{exported_events}"
+        );
+
+        let verified = verify_run_bundle(&out_dir).expect("verify bundle");
+        assert!(verified.verified);
+
+        // Tampering events.jsonl must fail verify_run_bundle.
+        fs::write(
+            out_dir.join(".hpc-compose/9501/events.jsonl"),
+            "{\"seq\":1,\"ts_unix\":1700000100,\"attempt\":0,\"kind\":\"job.started\"}\n",
+        )
+        .expect("tamper events");
+        let err = verify_run_bundle(&out_dir).expect_err("tampered events must fail verify");
+        assert!(
+            err.to_string().contains("SHA-256 mismatch")
+                || err.to_string().contains("events.jsonl"),
+            "unexpected err: {err:#}"
+        );
+    }
+
+    #[test]
+    fn export_scrubs_json_escaped_log_secrets_translates_offsets_skips_torn_events_and_rejects_sha256sums_symlink()
+     {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let root = tmpdir.path().join("project");
+        fs::create_dir_all(&root).expect("project root");
+        let record = sample_rich_job_fixture(&root, "9502");
+        let job_root = root.join(".hpc-compose/9502");
+
+        // Log has line 0 with a JSON-escaped secret containing quotes and backslashes,
+        // and line 1 with clean text.
+        let secret = "tok\"quote\\slash-secret-value";
+        let line0 = "{\"level\":\"info\",\"msg\":\"cred=tok\\\"quote\\\\slash-secret-value\"}\n";
+        let line1 = "clean second line\n";
+        let raw_log = format!("{line0}{line1}");
+        let line1_orig_offset = line0.len() as u64;
+        let mid_redacted_offset = 10_u64;
+        let eof_orig_offset = raw_log.len() as u64;
+        fs::write(job_root.join("logs/app.log"), &raw_log).expect("write log");
+
+        // Events include line-start offset, mid-redacted-line offset, EOF offset, plus a torn line.
+        fs::write(
+            job_root.join("events.jsonl"),
+            format!(
+                "{{\"seq\":1,\"ts_unix\":1700000100,\"attempt\":0,\"kind\":\"service.started\",\"service\":\"app\",\"log_offset\":{mid_redacted_offset}}}\n\
+                 {{torn-json-line\n\
+                 {{\"seq\":2,\"ts_unix\":1700000101,\"attempt\":0,\"kind\":\"service.ready\",\"service\":\"app\",\"log_offset\":{line1_orig_offset}}}\n\
+                 {{\"seq\":3,\"ts_unix\":1700000102,\"attempt\":0,\"kind\":\"service.exited\",\"service\":\"app\",\"log_offset\":{eof_orig_offset}}}\n"
+            ),
+        )
+        .expect("write events");
+
+        let out_dir = tmpdir.path().join("bundle-jsonl-scrub");
+        let report = export_run_bundle(
+            &[record],
+            &RunBundleExportOptions {
+                out_dir: out_dir.clone(),
+                include_logs: true,
+                include_artifacts: false,
+                include_annotations: false,
+                ro_crate: false,
+                tarball: false,
+                known_secrets: BTreeSet::from([secret.to_string()]),
+                archive_boundary: None,
+                report_generator: None,
+            },
+        )
+        .expect("export bundle");
+        assert!(
+            report
+                .receipt
+                .omissions
+                .iter()
+                .any(|o| o.category == "malformed_events"),
+            "expected malformed_events omission: {:?}",
+            report.receipt.omissions
+        );
+
+        let scrubbed_log =
+            fs::read_to_string(out_dir.join(".hpc-compose/9502/logs/app.log")).expect("log");
+        assert!(!scrubbed_log.contains("quote"));
+        assert!(!scrubbed_log.contains("slash-secret-value"));
+        assert!(scrubbed_log.contains("cred=<redacted>"));
+        let expected_line1_new_offset = scrubbed_log.find("clean second line").unwrap() as u64;
+        let expected_eof_new_offset = scrubbed_log.len() as u64;
+
+        let exported_events: Vec<JobEvent> =
+            fs::read_to_string(out_dir.join(".hpc-compose/9502/events.jsonl"))
+                .expect("events")
+                .lines()
+                .map(|l| serde_json::from_str(l).expect("event json"))
+                .collect();
+        assert_eq!(exported_events.len(), 3);
+        // Mid-redacted-line offset omitted as None.
+        assert_eq!(exported_events[0].log_offset, None);
+        // Line 1 start offset translated to exact new line 1 byte offset!
+        assert_eq!(
+            exported_events[1].log_offset,
+            Some(expected_line1_new_offset)
+        );
+        // EOF offset translated to exact new EOF!
+        assert_eq!(exported_events[2].log_offset, Some(expected_eof_new_offset));
+
+        assert!(verify_run_bundle(&out_dir).expect("verify").verified);
+
+        // Symlinked SHA256SUMS must be rejected before reading.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let sums_path = out_dir.join(CHECKSUMS_FILE_NAME);
+            let backup_sums = tmpdir.path().join("real-sums.txt");
+            fs::rename(&sums_path, &backup_sums).expect("move sums");
+            symlink(&backup_sums, &sums_path).expect("symlink sums");
+            let err = verify_run_bundle(&out_dir).expect_err("symlinked SHA256SUMS must fail");
+            assert!(
+                err.to_string().contains("symlink"),
+                "unexpected error: {err:#}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_resolves_validated_resume_attempt_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let root = tmpdir.path().join("project");
+        fs::create_dir_all(&root).expect("project root");
+        let record = sample_rich_job_fixture(&root, "9503");
+        let job_root = root.join(".hpc-compose/9503");
+        let attempt_dir = job_root.join("attempts/1");
+        fs::create_dir_all(&attempt_dir).expect("attempt 1");
+
+        // Move state.json, host.json, metrics/, logs/ under attempts/1 and replace
+        // top-level entries with standard resume-layout latest symlinks.
+        for child in ["state.json", "host.json", "metrics", "logs"] {
+            let src = job_root.join(child);
+            let dst = attempt_dir.join(child);
+            fs::rename(&src, &dst).expect("move into attempt 1");
+            symlink(PathBuf::from("attempts/1").join(child), &src).expect("resume symlink");
+        }
+        fs::write(
+            attempt_dir.join("events.jsonl"),
+            "{\"seq\":1,\"ts_unix\":1700000100,\"attempt\":1,\"kind\":\"job.started\",\"is_resume\":true}\n",
+        )
+        .expect("write attempt events");
+        symlink("attempts/1/events.jsonl", job_root.join("events.jsonl")).expect("events symlink");
+
+        let out_dir = tmpdir.path().join("bundle-resumed");
+        let report = export_run_bundle(
+            &[record],
+            &RunBundleExportOptions {
+                out_dir: out_dir.clone(),
+                include_logs: true,
+                include_artifacts: false,
+                include_annotations: false,
+                ro_crate: false,
+                tarball: false,
+                known_secrets: BTreeSet::new(),
+                archive_boundary: Some(root),
+                report_generator: None,
+            },
+        )
+        .expect("resumed job bundle export should succeed");
+        assert!(report.receipt.jobs[0].state_sha256.is_some());
+        assert!(report.receipt.jobs[0].events_sha256.is_some());
+        assert!(!report.receipt.jobs[0].included_logs.is_empty());
+        assert!(
+            verify_run_bundle(&out_dir)
+                .expect("verify resumed")
+                .verified
+        );
     }
 }

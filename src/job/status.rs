@@ -7,7 +7,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::time_util::unix_timestamp_now;
 
+use super::attention::{
+    AttentionCoverageInput, AttentionInput, AttentionServiceInput, AttentionSummary,
+    AttentionWatchdogInput, FreshnessSummary, derive_attention_and_freshness,
+};
+use super::events::{JobEventsQuery, cursor_from_events_report, load_job_events_bounded};
 use super::model::{SubmissionBackend, SubmissionRecord};
+use super::phases::{LivePhaseStrip, build_live_phase_strip_from_events};
 use super::record::{load_submission_record, log_dir_for_record};
 use super::runtime_state::{
     active_restart_failures_in_window, load_runtime_state_bounded, runtime_state_by_service,
@@ -18,11 +24,13 @@ use super::scheduler::{
     SchedulerStatus, ServiceAssertionStatus, ServiceLogStatus, active_launcher_pid,
     build_archive_scheduler_status, build_array_status_snapshot, build_batch_log_status,
     build_local_scheduler_status, build_log_status, derive_service_duration_seconds,
-    derive_service_status_with_mode, parse_scheduler_timestamp, probe_status_components,
-    reconcile_scheduler_status,
+    derive_service_status_with_mode, probe_status_components, reconcile_scheduler_status,
+    resolve_job_start_for_state_unix,
 };
-use super::telemetry::{CollectorCoverageSummary, expected_nodes_for_record};
-use super::watchdog::{WatchdogSnapshot, build_watchdog_snapshot};
+use super::telemetry::{CollectorCoverageSummary, expected_nodes_for_record_with_mode};
+use super::watchdog::{
+    WatchdogSnapshot, build_watchdog_snapshot_bounded, resolve_watchdog_started_at,
+};
 
 /// Local consistency report for a tracked job status snapshot.
 #[allow(missing_docs)]
@@ -71,6 +79,16 @@ pub struct StatusSnapshot {
     pub attempt: Option<u32>,
     pub is_resume: Option<bool>,
     pub resume_dir: Option<PathBuf>,
+    pub attention: AttentionSummary,
+    pub freshness: FreshnessSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_strip: Option<LivePhaseStrip>,
+    /// Unix time the job started, as every elapsed-time and walltime display
+    /// counts it: the scheduler start while the job is `RUNNING`, otherwise
+    /// the supervisor's recorded start. Absent while the job is queued or
+    /// when no start is known; queue time is never included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_started_at_unix: Option<u64>,
 }
 
 /// Builds the tracked status snapshot used by `hpc-compose status`.
@@ -181,7 +199,10 @@ fn build_status_snapshot_for_record(
     archive_mode: bool,
 ) -> Result<StatusSnapshot> {
     let now = unix_timestamp_now();
-    let archive_boundary = archive_mode.then_some(record.submit_dir.as_path());
+    let canonical_archive_boundary = archive_mode.then(|| {
+        std::fs::canonicalize(&record.submit_dir).unwrap_or_else(|_| record.submit_dir.clone())
+    });
+    let archive_boundary = canonical_archive_boundary.as_deref();
     let runtime_state = load_runtime_state_bounded(&record, archive_boundary);
     let (scheduler, queue_diagnostics) = if archive_mode {
         (build_archive_scheduler_status(runtime_state.as_ref()), None)
@@ -217,7 +238,9 @@ fn build_status_snapshot_for_record(
         let runtime_state = runtime_state_by_service
             .as_ref()
             .and_then(|state| state.get(service_name));
-        let launcher_pid = if archive_mode {
+        let slurm_allocation_terminal =
+            record.backend == SubmissionBackend::Slurm && scheduler.terminal;
+        let launcher_pid = if archive_mode || slurm_allocation_terminal {
             None
         } else {
             runtime_state.and_then(|state| active_launcher_pid(state, record.backend))
@@ -234,8 +257,16 @@ fn build_status_snapshot_for_record(
             step_name: runtime_state.and_then(|state| state.step_name.clone()),
             launch_index: runtime_state.and_then(|state| state.launch_index),
             launcher_pid,
-            healthy: runtime_state
-                .and_then(|state| launcher_pid.map(|_| state.healthy.unwrap_or(false))),
+            healthy: runtime_state.and_then(|state| match state.healthy {
+                Some(true) => Some(true),
+                Some(false)
+                    if launcher_pid.is_some() || state.readiness_configured == Some(true) =>
+                {
+                    Some(false)
+                }
+                Some(false) => None,
+                None => launcher_pid.map(|_| false),
+            }),
             completed_successfully: runtime_state.and_then(|state| state.completed_successfully),
             readiness_configured: runtime_state.and_then(|state| state.readiness_configured),
             status: Some(
@@ -245,9 +276,15 @@ fn build_status_snapshot_for_record(
                     record.backend,
                     archive_mode,
                 )
+                .as_str()
                 .to_string(),
             ),
-            failure_policy_mode: runtime_state.and_then(|state| state.failure_policy_mode.clone()),
+            failure_policy_mode: runtime_state.and_then(|state| {
+                state
+                    .failure_policy_mode
+                    .as_ref()
+                    .map(|mode| mode.as_str().to_string())
+            }),
             restart_count: runtime_state.and_then(|state| state.restart_count),
             max_restarts: runtime_state.and_then(|state| state.max_restarts),
             window_seconds: runtime_state.and_then(|state| state.window_seconds),
@@ -259,7 +296,12 @@ fn build_status_snapshot_for_record(
             started_at: runtime_state.and_then(|state| state.started_at),
             ready_at: runtime_state.and_then(|state| state.ready_at),
             finished_at: runtime_state.and_then(|state| state.finished_at),
-            stop_reason: runtime_state.and_then(|state| state.stop_reason.clone()),
+            stop_reason: runtime_state.and_then(|state| {
+                state
+                    .stop_reason
+                    .as_ref()
+                    .map(|reason| reason.as_str().to_string())
+            }),
             duration_seconds: runtime_state.and_then(|state| {
                 state.duration_seconds.or_else(|| {
                     derive_service_duration_seconds(
@@ -289,21 +331,146 @@ fn build_status_snapshot_for_record(
     } else {
         None
     };
+    // Parse `events.jsonl` once per status poll to derive both the event cursor
+    // and live phase progress without double-parsing.
+    let events_report =
+        load_job_events_bounded(&record, &JobEventsQuery::default(), archive_boundary).ok();
+    let events = events_report
+        .as_ref()
+        .map(|report| report.events.as_slice())
+        .unwrap_or(&[]);
+    let cursor = events_report.as_ref().and_then(cursor_from_events_report);
+    let max_service_finished = runtime_state
+        .as_ref()
+        .and_then(|s| s.services.iter().filter_map(|svc| svc.finished_at).max());
+    let terminal_end_unix = runtime_state
+        .as_ref()
+        .and_then(|s| s.job_finished_at)
+        .or(max_service_finished)
+        .or_else(|| {
+            events
+                .iter()
+                .filter(|e| e.kind == "job.finished")
+                .map(|e| e.ts_unix)
+                .max()
+        })
+        .or_else(|| runtime_state.as_ref().and_then(|s| s.updated_at_unix))
+        .or_else(|| events.iter().map(|e| e.ts_unix).max());
+
     let (watchdog, telemetry_coverage) = if include_telemetry {
-        let watchdog_started_at = queue_diagnostics
-            .as_ref()
-            .and_then(|queue| queue.start_time.as_deref())
-            .and_then(parse_scheduler_timestamp);
-        let watchdog =
-            build_watchdog_snapshot(spec_path, &record, &scheduler, watchdog_started_at, now)
-                .snapshot;
-        let expected_nodes = expected_nodes_for_record(spec_path, &record);
+        let watchdog_started_at = resolve_watchdog_started_at(
+            &record,
+            queue_diagnostics.as_ref(),
+            runtime_state.as_ref(),
+        );
+        let watchdog_now = if archive_mode {
+            terminal_end_unix.unwrap_or(record.submitted_at)
+        } else {
+            now
+        };
+        let watchdog = build_watchdog_snapshot_bounded(
+            spec_path,
+            &record,
+            &scheduler,
+            watchdog_started_at,
+            watchdog_now,
+            archive_boundary,
+            archive_mode,
+        )
+        .snapshot;
+        let expected_nodes = expected_nodes_for_record_with_mode(spec_path, &record, archive_mode);
         let telemetry_coverage =
             load_collector_coverage_summaries_bounded(&record, expected_nodes, archive_boundary);
         (watchdog, telemetry_coverage)
     } else {
         (None, Vec::new())
     };
+
+    let attention_services = services
+        .iter()
+        .map(|svc| {
+            let rt = runtime_state_by_service
+                .as_ref()
+                .and_then(|map| map.get(&svc.service_name));
+            AttentionServiceInput {
+                name: svc.service_name.as_str(),
+                status: svc.status.as_deref().unwrap_or("unknown"),
+                readiness_configured: svc.readiness_configured.unwrap_or(false),
+                last_exit_code: svc.last_exit_code,
+                assertion_failed: svc.assertions.as_ref().is_some_and(|a| {
+                    a.status
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("failed"))
+                }),
+                first_failure_at: rt.and_then(|r| r.first_failure_at),
+                first_failure_exit_code: rt.and_then(|r| r.first_failure_exit_code),
+                first_failure_node: rt.and_then(|r| r.first_failure_node.as_deref()),
+                first_failure_rank: rt.and_then(|r| r.first_failure_rank.as_deref()),
+                backoff_until_unix: rt.and_then(|r| r.backoff_until_unix),
+            }
+        })
+        .collect();
+    let attention_coverage = telemetry_coverage
+        .iter()
+        .map(|cov| {
+            let expected = cov.coverage.expected_nodes as usize;
+            let observed = cov.coverage.observed_nodes as usize;
+            let ratio = if expected > 0 {
+                (observed as f64 / expected as f64).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            AttentionCoverageInput {
+                collector: cov.collector.as_str(),
+                degraded: cov.coverage.degraded,
+                currently_degraded: cov.coverage.is_incomplete_now(),
+                expected_nodes: expected,
+                observed_nodes: observed,
+                coverage_ratio: ratio,
+            }
+        })
+        .collect();
+    let attention_watchdog = watchdog.as_ref().map(|wd| AttentionWatchdogInput {
+        status: wd.status.as_str(),
+        reason: (!wd.message.trim().is_empty()).then_some(wd.message.as_str()),
+    });
+    let (phase_strip, phase_signals) = build_live_phase_strip_from_events(
+        Some(spec_path),
+        &record,
+        events,
+        archive_mode,
+        now,
+        scheduler.terminal,
+        terminal_end_unix,
+    );
+    // One start for the "walltime imminent" rule, the walltime gauge, and
+    // every elapsed-time display that reads this snapshot.
+    let job_started_at_unix = resolve_job_start_for_state_unix(
+        &scheduler,
+        queue_diagnostics.as_ref(),
+        runtime_state.as_ref().and_then(|s| s.job_started_at),
+    );
+    let attention_input = AttentionInput {
+        job_id: record.job_id.as_str(),
+        scheduler_state: scheduler.state.as_str(),
+        scheduler_terminal: scheduler.terminal,
+        scheduler_failed: scheduler.failed,
+        queue_reason: queue_diagnostics
+            .as_ref()
+            .and_then(|q| q.pending_reason.as_deref()),
+        requested_walltime_seconds: record.requested_walltime.as_ref().map(|w| w.seconds),
+        job_started_at: job_started_at_unix,
+        state_updated_at_unix: runtime_state.as_ref().and_then(|s| s.updated_at_unix),
+        archive_mode,
+        observed_at_unix: now,
+        cursor,
+        services: attention_services,
+        coverage: attention_coverage,
+        watchdog: attention_watchdog,
+        phase_overruns: phase_signals.active_overruns,
+        phase_too_short: phase_signals.too_short_phases,
+    };
+    let (attention, freshness) = derive_attention_and_freshness(&attention_input);
 
     Ok(StatusSnapshot {
         log_dir: log_dir_for_record(&record),
@@ -321,5 +488,9 @@ fn build_status_snapshot_for_record(
         resume_dir: runtime_state
             .as_ref()
             .and_then(|state| state.resume_dir.clone()),
+        attention,
+        freshness,
+        phase_strip,
+        job_started_at_unix,
     })
 }

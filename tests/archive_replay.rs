@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::support::{
-    assert_failure, assert_success, run_cli, stdout_text, write_compose, write_script,
+    assert_failure, assert_success, run_cli, run_cli_with_env, stdout_text, write_compose,
+    write_script,
 };
 
 fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -1078,4 +1079,107 @@ fn jobs_export_by_job_id_scrubs_secrets_declared_only_in_tracked_overlay() {
             && !exported_log.contains("file-secret-val-999"),
         "overlay-only secret leaked into exported log:\n{exported_log}"
     );
+}
+
+#[test]
+fn jobs_export_keeps_everyday_values_that_equal_a_short_session_variable() {
+    // A login node exports session variables whose names look like
+    // credentials (`XDG_SESSION_ID=1`). Their short values must not blank
+    // every equal value of the exported run, while a credential-length value
+    // of a credential-named variable is still hidden wherever it appears.
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let cache_dir = root.join("cache");
+    let image = root.join("app.sqsh");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    fs::write(&image, "fake").expect("image");
+    let compose = write_compose(
+        root,
+        "compose.yaml",
+        &format!(
+            "x-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: ['echo', 'hi']\n    environment:\n      TP_SIZE: \"1\"\n",
+            cache_dir.display(),
+            image.display()
+        ),
+    );
+    let fake_sbatch = root.join("sbatch");
+    write_script(&fake_sbatch, "#!/bin/sh\necho 'Submitted batch job 8202'\n");
+    let up = run_cli(
+        root,
+        &[
+            "up",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--detach",
+            "--no-preflight",
+            "--skip-prepare",
+            "--sbatch-bin",
+            fake_sbatch.to_str().expect("sbatch"),
+        ],
+    );
+    assert_success(&up);
+    let log_dir = root.join(".hpc-compose/8202/logs");
+    fs::create_dir_all(&log_dir).expect("logs");
+    fs::write(
+        log_dir.join("app.log"),
+        "tp=1\nlabel=opaque-session-value-1234\n",
+    )
+    .expect("log");
+
+    let out_dir = root.join("exported");
+    let export = run_cli_with_env(
+        root,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "8202",
+            "--include-logs",
+            "--out",
+            out_dir.to_str().expect("out"),
+        ],
+        &[
+            ("XDG_SESSION_ID", "1"),
+            ("CLUSTER_SESSION_KEY", "opaque-session-value-1234"),
+        ],
+    );
+    assert_success(&export);
+
+    let files = snapshot_tree(&out_dir);
+    let text: Vec<(String, String)> = files
+        .iter()
+        .map(|(path, bytes)| {
+            (
+                path.display().to_string(),
+                String::from_utf8_lossy(bytes).into_owned(),
+            )
+        })
+        .collect();
+    for (path, body) in &text {
+        assert!(
+            !body.contains("opaque-session-value-1234"),
+            "credential-length session value leaked into {path}:\n{body}"
+        );
+    }
+    let tp_size_lines: Vec<&str> = text
+        .iter()
+        .flat_map(|(_, body)| body.lines())
+        .filter(|line| line.contains("TP_SIZE"))
+        .collect();
+    assert!(
+        !tp_size_lines.is_empty(),
+        "the exported run states TP_SIZE somewhere"
+    );
+    assert!(
+        tp_size_lines
+            .iter()
+            .all(|line| !line.contains("<redacted>")),
+        "TP_SIZE was redacted because it equals XDG_SESSION_ID: {tp_size_lines:#?}"
+    );
+    let exported_log =
+        fs::read_to_string(out_dir.join(".hpc-compose/8202/logs/app.log")).expect("exported log");
+    assert!(exported_log.contains("tp=1"), "{exported_log}");
+    assert!(exported_log.contains("label=<redacted>"), "{exported_log}");
 }

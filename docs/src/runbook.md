@@ -179,11 +179,19 @@ hpc-compose shell --service api -f compose.yaml
 Use `watch --watch-mode line` for an ongoing text stream or ordinary `watch` for
 the TUI. A pending reason is scheduler evidence; it is not proof that the spec
 is invalid. For moved or published archives on a machine without Slurm, pass
-`--offline --archive-root <DIR>` to `status`, `ps`, `stats`, `logs`, or `diff`.
+`--offline --archive-root <DIR>` to `status`, `ps`, `stats`, `logs`, `events`,
+`debug`, `watch`, or `diff`.
 
 Telemetry warnings are part of the result. A batch-node-only or unknown
 multi-node collector may display partial measurements, but it cannot support an
 allocation-wide idle conclusion or GPU-reduction recommendation.
+`TELEMETRY DEGRADED` means the collector misses part of the allocation now
+(its latest samples are incomplete, it samples the batch node only, or not
+every node reports); `TELEMETRY GAPS` means telemetry was interrupted earlier
+and has recovered. After any gap, `stats --summary` states GPU energy and idle GPU time
+as lower bounds (`≥ … (lower bound, telemetry uptime …)`), and as
+`not stated` when telemetry never observed the whole allocation. Scheduler
+times in JSON output are UTC and end in `Z`.
 
 ## Isolate Preparation or Rendering
 

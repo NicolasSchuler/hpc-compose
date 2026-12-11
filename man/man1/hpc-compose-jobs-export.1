@@ -29,8 +29,14 @@ Include secret\-scrubbed batch and service logs (omitted by default).
 \fB--include\-artifacts\fR
 Include collected job artifacts when present (omitted by default).
 .TP
+\fB--include\-annotations\fR
+Include redacted non\-authoritative annotations.jsonl (omitted by default).
+.TP
 \fB--ro\-crate\fR
 Also write Workflow Run RO\-Crate metadata (ro\-crate\-metadata.json).
+.TP
+\fB--report\fR
+Also generate and seal an offline zero\-CDN report.html inside the bundle before SHA256SUMS.
 .TP
 \fB--verify\fR \fIDIR\fR
 Verify an existing exported bundle offline (checksums, receipt digests, and \-\-archive\-root replay).

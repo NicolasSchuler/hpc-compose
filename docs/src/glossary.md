@@ -10,7 +10,7 @@ One-line definitions; follow the link for the owning reference section.
 <dd>The single Slurm job where all of an application's services run; one spec compiles to one allocation. See <a href="execution-model.md">Execution Model</a>.</dd>
 
 <dt id="archive-root">archive root</dt>
-<dd>A moved or exported run directory passed to <code>--archive-root &lt;DIR&gt;</code> on read-only inspection commands (<code>status</code>, <code>ps</code>, <code>stats</code>, <code>logs</code>, <code>diff</code>) for offline replay without live Slurm access. See <a href="runtime-observability.md#offline-archive-replay---archive-root">Offline Archive Replay</a>.</dd>
+<dd>A moved or exported run directory passed to <code>--archive-root &lt;DIR&gt;</code> on read-only inspection commands (<code>status</code>, <code>ps</code>, <code>stats</code>, <code>logs</code>, <code>events</code>, <code>debug</code>, <code>watch</code>, <code>diff</code>) for offline replay without live Slurm access, and to <code>jobs export</code> to re-export from it. See <a href="runtime-observability.md#offline-archive-replay---archive-root">Offline Archive Replay</a>.</dd>
 
 <dt id="artifact-bundle">artifact bundle</dt>
 <dd>A named group of output paths declared under <code>x-slurm.artifacts</code> and exported with <code>hpc-compose artifacts</code>. See <a href="spec-reference.md#x-slurmartifacts"><code>x-slurm.artifacts</code></a>.</dd>
@@ -30,8 +30,8 @@ One-line definitions; follow the link for the owning reference section.
 <dt id="control-dir">control dir</dt>
 <dd>The shared-storage directory <code>&lt;runtime-root&gt;/&lt;job-id&gt;/control/</code> polled by the in-allocation supervisor for live service restarts (<code>restart/</code>) and graceful shutdown (<code>stop.request</code> / <code>stopped</code>) without any daemon or socket. See <a href="runtime-observability.md#live-slurm-control--interactive-inspection">Live Slurm Control</a>.</dd>
 
-<dt id="coverage">coverage (telemetry coverage)</dt>
-<dd>Per-interval sampler health recorded in <code>metrics/coverage.jsonl</code> and summarized in <code>stats --summary</code> (<code>observed_s</code>, <code>uncovered_s</code>, <code>degraded</code>), distinguishing genuine idle GPUs from sampler timeouts or unreachable nodes. See <a href="runtime-observability.md">Monitor a Run</a>.</dd>
+<dt id="coverage">coverage (file and field name)</dt>
+<dd>The name of the sampler's per-tick health file <code>metrics/coverage.jsonl</code> and of the fields read from it: <code>coverage_ratio</code> in <code>stats --summary</code>, the collector coverage with its sticky <code>degraded</code> and recent <code>currently_degraded</code> flags, and the node counts in the <code>NODE COVERAGE</code> column. They tell genuine idle GPUs apart from sampler timeouts or unreachable nodes. The share of the run they show as observed is called <a href="#telemetry-uptime">telemetry uptime</a>. See <a href="runtime-observability.md#metrics">Metrics</a>.</dd>
 
 <dt id="failure-policy">failure policy</dt>
 <dd>Per-service restart behavior under <code>services.&lt;name&gt;.x-slurm.failure_policy</code>. See <a href="spec-reference.md#servicesnamex-slurmfailure_policy"><code>failure_policy</code></a>.</dd>
@@ -77,6 +77,9 @@ One-line definitions; follow the link for the owning reference section.
 
 <dt id="smoke-test">smoke test</dt>
 <dd>A finite end-to-end run (<code>hpc-compose test</code>) where every service must start, pass readiness, and complete successfully. See <a href="cli-reference.md#development-workflow"><code>test</code></a>.</dd>
+
+<dt id="telemetry-uptime">telemetry uptime</dt>
+<dd>The share of a run's node-time the sampler observed (<code>coverage_ratio</code>, from <code>observed_seconds</code> and <code>uncovered_seconds</code>). A reading counts for one sampler interval; when the next reading comes more than two intervals later, the rest of that stretch counts as not observed. After a gap or stall, the run's GPU energy and idle GPU time are stated as lower bounds (<code>≥</code>), or not stated when telemetry observed only part of the allocation. See <a href="runtime-observability.md#metrics">Metrics</a>.</dd>
 
 <dt id="tracked-job">tracked job / tracked run</dt>
 <dd>A submission record at <code>.hpc-compose/jobs/&lt;job-id&gt;.json</code> paired with per-job runtime state under <code>&lt;runtime-root&gt;/&lt;job-id&gt;/</code> that lets <code>status</code>, <code>ps</code>, <code>watch</code>, <code>logs</code>, <code>stats</code>, <code>diff</code>, and <code>artifacts</code> reconnect to a run later; "tracked job" and "tracked run" are the same thing. See <a href="cli-reference.md#tracked-runtime">Tracked Runtime</a>.</dd>

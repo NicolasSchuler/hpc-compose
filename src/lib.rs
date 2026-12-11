@@ -46,12 +46,14 @@ pub(crate) mod cluster;
 /// CLI command orchestration used by the binary entrypoint.
 pub mod commands;
 pub mod context;
+pub(crate) mod design_tokens;
 pub(crate) mod diagnostics;
 pub(crate) mod domain;
 pub(crate) mod dotenv;
 /// Process exit-code propagation for direct-execution commands.
 pub mod exit;
 pub(crate) mod findings;
+pub(crate) mod insight;
 pub(crate) mod interrupt;
 pub mod job;
 pub(crate) mod launch_environment;
@@ -72,6 +74,7 @@ pub(crate) mod readiness_analysis;
 pub(crate) mod readiness_util;
 pub(crate) mod redaction;
 pub mod render;
+pub(crate) mod report;
 pub(crate) mod runtime_control;
 pub mod runtime_plan;
 pub(crate) mod schema;

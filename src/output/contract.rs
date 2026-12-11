@@ -28,9 +28,9 @@ use serde::Serialize;
 use hpc_compose::cache::CacheEntryManifest;
 use hpc_compose::diagnostics::{GroupedReport, Notice};
 use hpc_compose::job::{
-    ArtifactExportReport, CleanupReport, JobDiffReport, JobInventoryEntry, JobInventoryScan,
-    JobMatrixReport, MetricsProbeReport, PsSnapshot, RunBundleExportReport, RunBundleVerifyReport,
-    SpecDiffReport, StatsSnapshot, StatusSnapshot,
+    ArtifactExportReport, CleanupReport, FreshnessLevel, JobDiffReport, JobEventsReport,
+    JobInventoryEntry, JobInventoryScan, JobMatrixReport, MetricsProbeReport, PsSnapshot,
+    RunBundleExportReport, RunBundleVerifyReport, SpecDiffReport, StatsSnapshot, StatusSnapshot,
 };
 use hpc_compose::prepare::PrepareSummary;
 use hpc_compose::runtime_plan::RuntimePlan;
@@ -77,6 +77,10 @@ pub(crate) struct RemoteProfileJobsEntry {
     pub(crate) profile: String,
     pub(crate) login_host: String,
     pub(crate) status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reason_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) freshness: Option<FreshnessLevel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -168,6 +172,94 @@ impl JobsExportOutput {
         }
     }
 }
+flatten_envelope!(
+    /// `events` append-only supervisor lifecycle event stream (`--format json`).
+    EventsOutput,
+    JobEventsReport
+);
+
+/// Local zero-packet SSH ControlMaster session status for one profile or host.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub(crate) struct RemoteSessionStatusEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) profile: Option<String>,
+    pub(crate) login_host: String,
+    pub(crate) authenticated: bool,
+    pub(crate) session_state: String,
+    pub(crate) freshness: FreshnessLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reason_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) socket_path: Option<String>,
+    pub(crate) socket_present: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) control_persist_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) socket_age_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) estimated_expires_in_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) next_command: Option<String>,
+}
+
+/// `remote status` JSON output (`--format json`).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct RemoteStatusOutput {
+    pub(crate) schema_version: u32,
+    pub(crate) sessions: Vec<RemoteSessionStatusEntry>,
+}
+
+impl RemoteStatusOutput {
+    pub(crate) const SCHEMA_VERSION: u32 = 1;
+}
+
+/// `remote login` JSON output (`--format json`).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct RemoteLoginOutput {
+    pub(crate) schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) profile: Option<String>,
+    pub(crate) login_host: String,
+    pub(crate) authenticated: bool,
+    pub(crate) reused_existing: bool,
+    pub(crate) stale_socket_removed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) socket_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) control_persist_seconds: Option<u64>,
+}
+
+impl RemoteLoginOutput {
+    pub(crate) const SCHEMA_VERSION: u32 = 1;
+}
+
+/// Per-host outcome for `remote logout`.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub(crate) struct RemoteLogoutEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) profile: Option<String>,
+    pub(crate) login_host: String,
+    pub(crate) closed: bool,
+    pub(crate) already_closed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) socket_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) detail: Option<String>,
+}
+
+/// `remote logout` JSON output (`--format json`).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct RemoteLogoutOutput {
+    pub(crate) schema_version: u32,
+    pub(crate) sessions: Vec<RemoteLogoutEntry>,
+}
+
+impl RemoteLogoutOutput {
+    pub(crate) const SCHEMA_VERSION: u32 = 1;
+}
+
 flatten_envelope!(
     /// `status` combined tracked-job status (`--format json`).
     StatusOutput,
@@ -281,6 +373,7 @@ output_schemas! {
     "doctor-mpi-smoke" => super::doctor::MpiSmokeJsonOutput,
     "doctor-fabric-smoke" => super::doctor::FabricSmokeJsonOutput,
     "doctor-readiness" => super::doctor::ReadinessDoctorOutput,
+    "doctor-phases" => super::doctor::PhasesDoctorOutput,
     "doctor-cluster-report" => super::doctor::ClusterReportJsonOutput<'static>,
     "diagnostic-notice" => Notice,
     "test" => super::runtime::SmokeTestOutput,
@@ -298,6 +391,10 @@ output_schemas! {
     "workspace-extend" => super::WorkspaceExtendOutput,
     "workspace-release" => super::WorkspaceReleaseOutput,
     "vars" => InterpolationVarsOutput,
+    "events" => EventsOutput,
+    "remote-status" => RemoteStatusOutput,
+    "remote-login" => RemoteLoginOutput,
+    "remote-logout" => RemoteLogoutOutput,
 }
 
 const OUTPUT_SCHEMA_ID_BASE: &str = "https://nicolasschuler.github.io/hpc-compose/schema/outputs";
@@ -601,6 +698,7 @@ mod tests {
             "doctor-cluster-report",
             "doctor-fabric-smoke",
             "doctor-mpi-smoke",
+            "doctor-phases",
             "doctor-readiness",
             "explain",
             "lint",
@@ -616,6 +714,10 @@ mod tests {
             "workspace-extend",
             "workspace-release",
             "workspace-status",
+            "events",
+            "remote-status",
+            "remote-login",
+            "remote-logout",
         ];
         expected.sort_unstable();
         assert_eq!(commands, expected);

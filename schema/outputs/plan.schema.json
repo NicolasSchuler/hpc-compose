@@ -692,6 +692,226 @@
       ],
       "type": "object"
     },
+    "PhaseIdleResource": {
+      "description": "Resource whose idle state is expected during a declared phase.",
+      "oneOf": [
+        {
+          "const": "gpu",
+          "description": "GPU compute is expected to be idle during this phase (still measured as `declared_idle`).",
+          "type": "string"
+        },
+        {
+          "const": "cpu",
+          "description": "Host CPU compute is expected to be idle during this phase.",
+          "type": "string"
+        }
+      ]
+    },
+    "PhaseServiceEvent": {
+      "description": "Service lifecycle transition for `type: service` phase triggers.",
+      "oneOf": [
+        {
+          "const": "started",
+          "description": "Fires when the service launches.",
+          "type": "string"
+        },
+        {
+          "const": "healthy",
+          "description": "Fires when the service's readiness probe passes.",
+          "type": "string"
+        },
+        {
+          "const": "exited",
+          "description": "Fires when the service exits.",
+          "type": "string"
+        }
+      ]
+    },
+    "PhaseSpec": {
+      "additionalProperties": false,
+      "description": "One declared semantic lifecycle phase under `x-slurm.phases`.",
+      "properties": {
+        "enter": {
+          "$ref": "#/$defs/PhaseTriggerSpec"
+        },
+        "exit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PhaseTriggerSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expect_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expect_idle": {
+          "items": {
+            "$ref": "#/$defs/PhaseIdleResource"
+          },
+          "type": "array"
+        },
+        "expect_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "min_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "repeat": {
+          "type": "boolean"
+        },
+        "track": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warn_after_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "watchdog": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PhaseWatchdogOverride"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "enter"
+      ],
+      "type": "object"
+    },
+    "PhaseTriggerSpec": {
+      "description": "Trigger condition entering or exiting a declared semantic phase.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Fires when `service` reaches `on` (`started | healthy | exited`).",
+          "properties": {
+            "on": {
+              "$ref": "#/$defs/PhaseServiceEvent",
+              "description": "Lifecycle transition to match."
+            },
+            "service": {
+              "description": "Service name in `services:`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "service",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "service",
+            "on"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fires when an application appends `{\"phase\":\"<name>\",\"event\":\"enter\"|\"exit\"}`\nto `$HPC_COMPOSE_PHASE_FILE`.",
+          "properties": {
+            "service": {
+              "description": "Optional service name restricting which service's marker file may trigger this phase.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "marker",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fires when `service`'s log output matches a portable POSIX ERE pattern.",
+          "properties": {
+            "pattern": {
+              "description": "Portable POSIX ERE ∩ Rust regex pattern.",
+              "type": "string"
+            },
+            "service": {
+              "description": "Service name whose log file is scanned incrementally.",
+              "type": "string"
+            },
+            "type": {
+              "const": "log",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "service",
+            "pattern"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PhaseWatchdogOverride": {
+      "additionalProperties": false,
+      "description": "Optional per-phase idle-watchdog threshold overrides (`gpu`, `cpu`).",
+      "properties": {
+        "cpu": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WatchdogResourceConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gpu": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WatchdogResourceConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "PlanHint": {
       "properties": {
         "level": {
@@ -2161,6 +2381,13 @@
             "string",
             "null"
           ]
+        },
+        "phases": {
+          "description": "Optional declared semantic lifecycle phases for read-side telemetry attribution and watch progress.",
+          "items": {
+            "$ref": "#/$defs/PhaseSpec"
+          },
+          "type": "array"
         },
         "qos": {
           "default": null,

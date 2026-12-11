@@ -24,8 +24,11 @@ SKILL_VERSION = ROOT / "skills/hpc-compose/VERSION"
 LLMS_INDEX = ROOT / "llms.txt"
 DOCS_SOURCE = ROOT / "docs/src"
 MAX_LLMS_BYTES = 12 * 1024
-MAX_ESSENTIAL_CONTEXT_BYTES = 320 * 1024
-MAX_FULL_CONTEXT_BYTES = 400 * 1024
+# Raised by 32 KiB each (from 320 and 400 KiB) when the observability page
+# gained the `watch` telemetry view and the offline HTML/SVG reports; the
+# essential context had about 2 KiB left before.
+MAX_ESSENTIAL_CONTEXT_BYTES = 352 * 1024
+MAX_FULL_CONTEXT_BYTES = 432 * 1024
 INCLUDE_RE = re.compile(r"\{\{#include\s+([^}\s]+)\s*\}\}")
 LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
 

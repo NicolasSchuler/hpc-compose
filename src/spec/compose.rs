@@ -4,6 +4,7 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::env::SoftwareEnvConfig;
+use super::observability::{PhaseServiceEvent, PhaseTriggerSpec};
 use super::service::ServiceSpec;
 use super::slurm::SlurmConfig;
 use super::validation::{
@@ -317,6 +318,44 @@ impl ComposeSpec {
                     anyhow::bail!(
                         "service '{name}' sets assert.exit_code: 0, which conflicts with x-slurm.complete_on ([{drivers_display}]): companion services are stopped via signal by the supervisor once driver services complete"
                     );
+                }
+            }
+        }
+        if !self.slurm.phases.is_empty() {
+            let service_names: Vec<&str> = self.services.keys().map(String::as_str).collect();
+            for (index, phase) in self.slurm.phases.iter().enumerate() {
+                for (slot, trigger) in
+                    [("enter", Some(&phase.enter)), ("exit", phase.exit.as_ref())]
+                {
+                    let Some(trigger) = trigger else {
+                        continue;
+                    };
+                    if let Some(svc) = trigger.service_name()
+                        && !self.services.contains_key(svc)
+                    {
+                        anyhow::bail!(
+                            "{}",
+                            crate::suggest::unknown_name(
+                                &format!("x-slurm.phases[{index}].{slot}.service"),
+                                svc,
+                                &service_names
+                            )
+                        );
+                    }
+                    if let PhaseTriggerSpec::Service {
+                        service,
+                        on: PhaseServiceEvent::Healthy,
+                    } = trigger
+                        && self
+                            .services
+                            .get(service)
+                            .is_some_and(|spec| spec.readiness.is_none())
+                    {
+                        anyhow::bail!(
+                            "x-slurm.phases[{index}] ('{}') {slot} trigger watches service '{service}' on: healthy, but service '{service}' has no readiness or healthcheck probe configured; add a readiness/healthcheck probe or use on: started",
+                            phase.name
+                        );
+                    }
                 }
             }
         }

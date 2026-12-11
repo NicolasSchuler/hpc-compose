@@ -6,7 +6,7 @@
 
 pub(super) fn render_host_facts_helpers(out: &mut String) {
     out.push_str("write_host_facts() {\n");
-    out.push_str("  local tmp_host=\"$HOST_FACTS_FILE.tmp\"\n");
+    out.push_str("  local tmp_host=\"$HOST_FACTS_FILE.tmp.${BASHPID:-$$}\"\n");
     out.push_str("  local captured_at nodelist node_count primary_node kernel arch slurm_version runtime_backend runtime_version\n");
     out.push_str("  captured_at=$(date +%s)\n");
     out.push_str("  nodelist=\"${SLURM_JOB_NODELIST:-${HPC_COMPOSE_NODELIST:-}}\"\n");

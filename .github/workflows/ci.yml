@@ -221,6 +221,13 @@ jobs:
           cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
           cache-bin: false
 
+      # The browser-parity tests run the JavaScript of the HTML report in
+      # Node.js and fail without it.
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: "20"
+
       - name: Install cargo-nextest
         uses: taiki-e/install-action@ddc7029b5ba1e37640598eb3580cdbefa9662f46
         with:
@@ -277,7 +284,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          shellcheck install.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_engine.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh scripts/test_linux.sh dev-cluster/entrypoint.sh dev-cluster/otp-sim.sh dev-cluster/simgpu/nvidia-smi
+          shellcheck install.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_engine.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_eval_drills.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh scripts/test_linux.sh dev-cluster/entrypoint.sh dev-cluster/otp-sim.sh dev-cluster/simgpu/nvidia-smi companions/hpc-compose-bar/macos/scripts/bundle-app.sh
 
           cargo build --locked --bin hpc-compose
           tmpdir="$(mktemp -d)"
@@ -308,6 +315,13 @@ jobs:
           cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
           cache-bin: false
 
+      # Every job that runs tests has Node.js: a browser-parity test fails
+      # without it, whichever harness it is in.
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: "20"
+
       - name: Run authoring-focused tests
         run: cargo test --workspace --locked --test cli_authoring --test project_contracts
 
@@ -319,6 +333,13 @@ jobs:
           cargo run --locked -- render -f examples/minimal-batch.yaml --output "$RUNNER_TEMP/minimal.sbatch"
           cargo run --locked -- schema > "$RUNNER_TEMP/hpc-compose.schema.json"
           python3 -m json.tool "$RUNNER_TEMP/hpc-compose.schema.json" >/dev/null
+
+      - name: Check macOS menu-bar companion
+        if: matrix.os == 'macos-15'
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd companions/hpc-compose-bar/macos && swift build && swift run hpc-compose-bar-selftest)
 
   linux-arm64-authoring:
     name: Linux arm64 Authoring
@@ -334,6 +355,13 @@ jobs:
           rustflags: ""
           cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
           cache-bin: false
+
+      # Every job that runs tests has Node.js: a browser-parity test fails
+      # without it, whichever harness it is in.
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: "20"
 
       - name: Run authoring-focused tests
         run: cargo test --workspace --locked --test cli_authoring --test project_contracts
@@ -392,6 +420,58 @@ jobs:
 
       - name: Run cargo-deny
         run: cargo deny check
+
+  companions:
+    name: Companions
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          rustflags: ""
+          cache-workspaces: |
+            companions/hpc-compose-bar -> companions/hpc-compose-bar/target
+            companions/hpc-compose-mcp -> companions/hpc-compose-mcp/target
+          cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('companions/hpc-compose-bar/Cargo.lock', 'companions/hpc-compose-mcp/Cargo.lock') }}
+          cache-bin: false
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@ddc7029b5ba1e37640598eb3580cdbefa9662f46
+        with:
+          tool: cargo-deny@${{ env.CARGO_DENY_VERSION }}
+
+      - name: Check hpc-compose-bar
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd companions/hpc-compose-bar
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo build --locked
+          cargo test --locked
+
+      - name: Check hpc-compose-mcp
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd companions/hpc-compose-mcp
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo build --locked
+          cargo test --locked
+          cargo run --locked -- benchmark
+
+      - name: Run cargo-deny on companions
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo deny --config deny.toml --manifest-path companions/hpc-compose-bar/Cargo.toml check
+          cargo deny --config deny.toml --manifest-path companions/hpc-compose-mcp/Cargo.toml check
 
   installer-smoke:
     name: Installer Smoke (${{ matrix.os }})
@@ -624,6 +704,13 @@ jobs:
           cache-workspaces: ". -> target/llvm-cov-target"
           cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
           cache-bin: false
+
+      # The browser-parity tests run the JavaScript of the HTML report in
+      # Node.js and fail without it.
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: "20"
 
       - name: Install cargo-llvm-cov and cargo-nextest
         uses: taiki-e/install-action@ddc7029b5ba1e37640598eb3580cdbefa9662f46

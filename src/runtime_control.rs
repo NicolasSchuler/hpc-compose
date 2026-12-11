@@ -106,3 +106,14 @@ pub(crate) fn write_graceful_stop_request_with_id(control_dir: &Path) -> Result<
 pub(crate) fn write_graceful_stop_request(control_dir: &Path) -> Result<PathBuf> {
     write_graceful_stop_request_with_id(control_dir).map(|(path, _)| path)
 }
+
+/// Returns `true` when the supervisor already published its final `control/stopped`
+/// marker and `state.json` is in a terminal state, so a repeated graceful-stop
+/// request would be a no-op.
+#[must_use]
+pub(crate) fn graceful_cleanup_already_finished(
+    control_dir: &Path,
+    state_is_terminal: bool,
+) -> bool {
+    control_dir.join("stopped").is_file() && state_is_terminal
+}

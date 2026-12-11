@@ -17,6 +17,7 @@ pub(super) struct ScriptFeatures {
     pub(super) hooks_enabled: bool,
     pub(super) assertions_enabled: bool,
     pub(super) software_env_enabled: bool,
+    pub(super) phases_enabled: bool,
     pub(super) signal_forward_target: Option<&'static str>,
     pub(super) allocation_gpu_requested: bool,
     pub(super) artifact_bundle_names: Vec<String>,
@@ -56,6 +57,7 @@ impl ScriptFeatures {
                 .ordered_services
                 .iter()
                 .any(|service| !service.slurm.software_env.is_empty());
+        let phases_enabled = !plan.slurm.phases.is_empty();
         // Only `Batch` (`B:`) signal delivery with a non-teardown signal needs a
         // forwarding trap; `Step` delivery reaches the job step directly and INT/TERM
         // are already handled by the existing teardown traps.
@@ -103,6 +105,7 @@ impl ScriptFeatures {
             hooks_enabled,
             assertions_enabled,
             software_env_enabled,
+            phases_enabled,
             signal_forward_target,
             allocation_gpu_requested,
             artifact_bundle_names,

@@ -8,8 +8,10 @@ use super::hooks::render_hook_helpers;
 use super::host_facts::render_host_facts_helpers;
 use super::metrics::render_metrics_helpers;
 use super::options::{RenderOptions, RenderTarget};
+use super::phases::render_phase_helpers;
 use super::readiness::{
-    readiness_source, render_dependency_waits, render_readiness_helpers, render_readiness_wait,
+    readiness_source, render_dependency_waits, render_post_launch_readiness_waits,
+    render_readiness_helpers, render_readiness_wait,
 };
 use super::runtime_env::{
     render_allocation_helpers, render_json_and_link_helpers, render_mount_helpers,
@@ -248,6 +250,11 @@ pub fn render_structured_script(
     }
 
     render_state_file_writer(&mut out, &features);
+    if features.phases_enabled {
+        ann.section(&mut out, "phase helpers", &["x-slurm.phases"], |out| {
+            render_phase_helpers(out, plan);
+        });
+    }
     render_runtime_bootstrap(&mut out, &features);
     render_process_teardown_helpers(&mut out, &features);
 
@@ -258,7 +265,7 @@ pub fn render_structured_script(
     render_cleanup_and_traps(&mut out, &features);
     render_service_registry(&mut out, &features);
     render_readiness_helpers(&mut out);
-    render_dependency_wait_helpers(&mut out);
+    render_dependency_wait_helpers(&mut out, &features);
     render_exit_handler_and_monitor(&mut out, &features);
 
     render_startup_and_services(&mut out, &mut ann, plan, options, &features);
@@ -298,6 +305,9 @@ fn render_startup_and_services(
     options: &RenderOptions,
     features: &ScriptFeatures,
 ) {
+    if !plan.slurm.software_env.is_empty() || !plan.slurm.setup.is_empty() {
+        out.push_str("JOB_LIFECYCLE=\"setup\"\nwrite_state_file\n\n");
+    }
     if !plan.slurm.software_env.is_empty() {
         ann.section(
             out,
@@ -318,6 +328,9 @@ fn render_startup_and_services(
     }
     if features.metrics_enabled {
         out.push_str("start_metrics_sampler\n\n");
+    }
+    if features.stage_enabled || features.hf_stage_enabled {
+        out.push_str("JOB_LIFECYCLE=\"stage_in\"\nwrite_state_file\n\n");
     }
     if features.stage_enabled {
         out.push_str("stage_in_paths\n\n");
@@ -362,10 +375,12 @@ fn render_startup_and_services(
         out.push('\n');
     }
 
+    out.push_str("JOB_LIFECYCLE=\"running\"\nwrite_state_file\n\n");
     for service in &plan.ordered_services {
         render_dependency_waits(out, ann, service);
         let fn_name = format!("launch_{}", service_token(&service.name));
         out.push_str(&format!("{fn_name}\n"));
         out.push('\n');
     }
+    render_post_launch_readiness_waits(out, ann, plan);
 }

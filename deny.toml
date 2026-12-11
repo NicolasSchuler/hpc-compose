@@ -15,6 +15,7 @@ allow = [
   "MIT",
   "MPL-2.0",
   "Unicode-3.0",
+  "Unlicense", # covers ksni in companions/hpc-compose-bar
   "Zlib",
 ]
 

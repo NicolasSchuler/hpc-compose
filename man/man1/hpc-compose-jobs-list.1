@@ -20,11 +20,23 @@ Show parent\-child lineage edges between resumed, rerun, and derived jobs.
 \fB--all\-profiles\fR
 Query tracked jobs across the local repo and every settings.toml profile that defines login_host.
 .TP
+\fB--with\-status\fR
+Batch\-probe scheduler state, attention level, freshness, and brief telemetry for listed jobs in a single scheduler/remote round\-trip.
+.TP
+\fB--mux\-only\fR
+Fail closed with zero network packets when no live SSH ControlMaster socket exists (never triggers 2FA/OTP prompts).
+.TP
 \fB--remote\fR \fIHOST\fR
 Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
 .TP
 \fB--format\fR \fIFORMAT\fR
 Output format. Possible values: text, json.
+.TP
+\fB--squeue\-bin\fR \fIPATH\fR
+Path to the squeue executable. Default: squeue.
+.TP
+\fB--sacct\-bin\fR \fIPATH\fR
+Path to the sacct executable. Default: sacct.
 .TP
 \fB-f\fR, \fB--file\fR \fIFILE\fR
 Compose specification file(s) to read; repeat \-f/\-\-file to merge overlays left\-to\-right (Docker Compose semantics, including !reset and !override tags). The first file anchors relative paths, .env, and .hpc\-compose/. When omitted, hpc\-compose uses the active context compose_files/compose_file, then ./compose.yaml, then ./compose.yml. Accepted before or after the subcommand; HPC_COMPOSE_FILE sets a default (splitting multiple files on ':' / ';') that an explicit \-f/\-\-file overrides. Environment: HPC_COMPOSE_FILE.
@@ -58,6 +70,8 @@ hpc\-compose jobs
 hpc\-compose jobs list \-\-disk\-usage
 hpc\-compose jobs list \-\-lineage
 hpc\-compose jobs list \-\-format json
+hpc\-compose jobs list \-\-with\-status \-\-format json
+hpc\-compose jobs list \-\-all\-profiles \-\-with\-status \-\-mux\-only \-\-format json
 .fi
 .SH SEE ALSO
 hpc\-compose(1), hpc\-compose\-jobs(1), hpc\-compose\-jobs\-export(1)

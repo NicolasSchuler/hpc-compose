@@ -27,3 +27,7 @@ lcov.info
 *.profraw
 *.profdata
 .lycheecache
+
+# Isolated Stage 5 companion build directories
+/companions/*/target
+/companions/*/*/.build

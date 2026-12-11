@@ -6,7 +6,7 @@ use serde::Deserialize;
 use super::analytics::{find_tres_value, parse_tres_map};
 use super::metadata_io::read_json;
 use super::model::SubmissionRecord;
-use super::record::path_within_boundary;
+use super::record::is_regular_file_within_boundary;
 use super::telemetry::{
     CollectorCoverageSummary, CollectorStatus, StepStats, collector_coverage_summaries,
     load_coverage_events_bounded, metrics_dir_for_record_bounded, reconcile_coverage_with_events,
@@ -19,40 +19,40 @@ pub(super) struct SamplerMetaFile {
 }
 
 #[derive(Debug, Deserialize)]
-pub(super) struct GpuDeviceSampleRow {
-    pub(super) sampled_at: String,
+pub(crate) struct GpuDeviceSampleRow {
+    pub(crate) sampled_at: String,
     #[serde(default)]
-    pub(super) node: Option<String>,
+    pub(crate) node: Option<String>,
     #[serde(default)]
-    pub(super) rank: Option<String>,
+    pub(crate) rank: Option<String>,
     #[serde(default)]
-    pub(super) local_rank: Option<String>,
+    pub(crate) local_rank: Option<String>,
     #[serde(default)]
-    pub(super) service: Option<String>,
+    pub(crate) service: Option<String>,
     #[serde(default)]
-    pub(super) collector: Option<String>,
+    pub(crate) collector: Option<String>,
     #[serde(default)]
-    pub(super) vendor: Option<String>,
+    pub(crate) vendor: Option<String>,
     #[serde(default)]
-    pub(super) device_kind: Option<String>,
+    pub(crate) device_kind: Option<String>,
     #[serde(default)]
-    pub(super) parent_uuid: Option<String>,
+    pub(crate) parent_uuid: Option<String>,
     #[serde(default)]
-    pub(super) mig_gi_id: Option<String>,
+    pub(crate) mig_gi_id: Option<String>,
     #[serde(default)]
-    pub(super) mig_ci_id: Option<String>,
+    pub(crate) mig_ci_id: Option<String>,
     #[serde(default)]
-    pub(super) mig_profile: Option<String>,
-    pub(super) index: Option<String>,
-    pub(super) uuid: Option<String>,
-    pub(super) name: Option<String>,
-    pub(super) utilization_gpu: Option<String>,
-    pub(super) utilization_memory: Option<String>,
-    pub(super) memory_used_mib: Option<String>,
-    pub(super) memory_total_mib: Option<String>,
-    pub(super) temperature_c: Option<String>,
-    pub(super) power_draw_w: Option<String>,
-    pub(super) power_limit_w: Option<String>,
+    pub(crate) mig_profile: Option<String>,
+    pub(crate) index: Option<String>,
+    pub(crate) uuid: Option<String>,
+    pub(crate) name: Option<String>,
+    pub(crate) utilization_gpu: Option<String>,
+    pub(crate) utilization_memory: Option<String>,
+    pub(crate) memory_used_mib: Option<String>,
+    pub(crate) memory_total_mib: Option<String>,
+    pub(crate) temperature_c: Option<String>,
+    pub(crate) power_draw_w: Option<String>,
+    pub(crate) power_limit_w: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,13 +87,13 @@ pub(super) struct GpuProcessSampleRow {
 }
 
 #[derive(Debug, Deserialize)]
-pub(super) struct CpuSampleRow {
+pub(crate) struct CpuSampleRow {
     #[serde(default)]
-    pub(super) sampled_at: Option<String>,
+    pub(crate) sampled_at: Option<String>,
     #[serde(default)]
-    pub(super) node: Option<String>,
+    pub(crate) node: Option<String>,
     #[serde(default)]
-    pub(super) cpu_util_pct: Option<f64>,
+    pub(crate) cpu_util_pct: Option<f64>,
     #[serde(default)]
     pub(super) core_count: Option<u64>,
     #[serde(default)]
@@ -130,7 +130,7 @@ pub(crate) fn load_collector_coverage_summaries_bounded(
     archive_boundary: Option<&Path>,
 ) -> Vec<CollectorCoverageSummary> {
     let meta_path = metrics_dir_for_record_bounded(record, archive_boundary).join("meta.json");
-    if !path_within_boundary(&meta_path, archive_boundary) {
+    if !is_regular_file_within_boundary(&meta_path, archive_boundary) {
         return Vec::new();
     }
     let Ok(mut meta) = read_json::<SamplerMetaFile>(&meta_path) else {

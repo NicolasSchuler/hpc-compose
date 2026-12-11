@@ -367,6 +367,11 @@
           "maximum": 600,
           "default": 15,
           "description": "Seconds to wait after SIGTERM before escalating remaining live services to SIGKILL during supervisor teardown."
+        },
+        "phases": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/phase" },
+          "description": "Optional declared semantic lifecycle phases for read-side telemetry attribution, watch progress, and watchdog gating."
         }
       }
     },
@@ -504,6 +509,88 @@
           "minimum": 0,
           "maximum": 100
         }
+      }
+    },
+    "phase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "enter"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$"
+        },
+        "track": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$"
+        },
+        "enter": { "$ref": "#/definitions/phaseTrigger" },
+        "exit": { "$ref": "#/definitions/phaseTrigger" },
+        "min_seconds": { "$ref": "#/definitions/positiveInteger" },
+        "expect_seconds": { "$ref": "#/definitions/positiveInteger" },
+        "warn_after_seconds": { "$ref": "#/definitions/positiveInteger" },
+        "expect_idle": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["gpu", "cpu"]
+          }
+        },
+        "repeat": {
+          "type": "boolean",
+          "default": false
+        },
+        "expect_count": { "$ref": "#/definitions/positiveInteger" },
+        "watchdog": { "$ref": "#/definitions/phaseWatchdog" }
+      }
+    },
+    "phaseTrigger": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "service", "on"],
+          "properties": {
+            "type": { "const": "service" },
+            "service": { "$ref": "#/definitions/lineSafeString" },
+            "on": {
+              "type": "string",
+              "enum": ["started", "healthy", "exited"]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "marker" },
+            "service": { "$ref": "#/definitions/lineSafeString" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "service", "pattern"],
+          "properties": {
+            "type": { "const": "log" },
+            "service": { "$ref": "#/definitions/lineSafeString" },
+            "pattern": { "$ref": "#/definitions/lineSafeString" }
+          }
+        }
+      ]
+    },
+    "phaseWatchdog": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gpu": { "$ref": "#/definitions/watchdogResource" },
+        "cpu": { "$ref": "#/definitions/watchdogResource" }
       }
     },
     "softwareEnv": {

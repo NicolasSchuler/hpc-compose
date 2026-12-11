@@ -1,8 +1,178 @@
 {
   "$defs": {
+    "AttentionFirstFailure": {
+      "description": "Chronological first-failure summary derived from supervisor runtime state.",
+      "properties": {
+        "at_unix": {
+          "description": "Unix timestamp (seconds) when the first failure occurred, when recorded.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "description": "Exit code of the first failing service, when recorded.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "node": {
+          "description": "Node where the first failure occurred, when recorded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rank": {
+          "description": "Rank where the first failure occurred, when recorded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service": {
+          "description": "Name of the service that recorded the first failure.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "service"
+      ],
+      "type": "object"
+    },
+    "AttentionLevel": {
+      "description": "Job-fact attention level (orthogonal to observer transport freshness).",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "Active job with all configured services healthy/ready and no warnings.",
+          "type": "string"
+        },
+        {
+          "const": "running",
+          "description": "Active job progressing normally (queued, bootstrapping, or starting).",
+          "type": "string"
+        },
+        {
+          "const": "completed",
+          "description": "Terminal job that finished cleanly.",
+          "type": "string"
+        },
+        {
+          "const": "degraded",
+          "description": "Active or terminal job with non-fatal degradation (watchdog warning,\npartial telemetry coverage, restart backoff, or held queue reason).",
+          "type": "string"
+        },
+        {
+          "const": "action_required",
+          "description": "Live job requiring operator intervention (imminent walltime, active\nfailing service, or blocked scheduler action).",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Terminal job that failed, timed out, was OOM-killed, or failed assertions.",
+          "type": "string"
+        }
+      ]
+    },
+    "AttentionReason": {
+      "description": "One typed, priority-sorted reason contributing to [`AttentionSummary`].",
+      "properties": {
+        "actionable_until_unix": {
+          "description": "Deadline Unix timestamp by which an operator action is still useful\n(e.g. estimated walltime expiry).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "authorization_tier": {
+          "description": "Policy tier of `next_command` (e.g. `automatic-read-only`,\n`explicit-runtime-or-external-mutation`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evidence": {
+          "description": "Supporting structured evidence (exit code, node count, percentages, etc.).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "Machine-readable reason identifier (e.g. `service_failed`,\n`walltime_imminent`, `watchdog_warning`, `coverage_degraded`).",
+          "type": "string"
+        },
+        "next_command": {
+          "description": "Suggested follow-up CLI command (never carrying `--yes`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "description": "Short human-readable summary of the condition.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "AttentionSummary": {
+      "description": "Deterministic job-fact attention summary attached to status and list outputs.",
+      "properties": {
+        "first_failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AttentionFirstFailure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Chronological first failing service when a failure occurred."
+        },
+        "headline": {
+          "description": "Single-line deterministic headline summarizing job state.",
+          "type": "string"
+        },
+        "level": {
+          "$ref": "#/$defs/AttentionLevel",
+          "description": "Overall job attention level."
+        },
+        "reasons": {
+          "description": "Priority-sorted list of active warnings, degradations, or failures.",
+          "items": {
+            "$ref": "#/$defs/AttentionReason"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "level",
+        "headline"
+      ],
+      "type": "object"
+    },
     "CleanupJobReport": {
       "description": "Cleanup planning details for one tracked job.",
       "properties": {
+        "active_phase": {
+          "description": "Main-track phase currently in progress (`--with-status` only).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "age_seconds": {
           "format": "uint64",
           "minimum": 0,
@@ -12,6 +182,16 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "attention": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AttentionSummary"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "batch_log": {
@@ -43,6 +223,34 @@
           "type": [
             "integer",
             "null"
+          ]
+        },
+        "display_name": {
+          "description": "`x-slurm.job_name` or the Compose project name (`--with-status` only).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InventoryFailureBrief"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Post-mortem summary for failed jobs (`--with-status` only)."
+        },
+        "freshness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FreshnessSummary"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "is_latest": {
@@ -87,8 +295,27 @@
         "runtime_job_root_present": {
           "type": "boolean"
         },
+        "scheduler_state": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scheduler_terminal": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "selected": {
           "type": "boolean"
+        },
+        "services": {
+          "description": "Per-service state in dependency order (`--with-status` only).",
+          "items": {
+            "$ref": "#/$defs/InventoryServiceBrief"
+          },
+          "type": "array"
         },
         "submit_dir": {
           "type": "string"
@@ -97,6 +324,35 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "telemetry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InventoryTelemetryBrief"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Latest local sampler telemetry (`--with-status` only)."
+        },
+        "wall_elapsed_seconds": {
+          "description": "Seconds since the job started running (`--with-status` only).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "wall_limit_seconds": {
+          "description": "Requested walltime in seconds (`--with-status` only).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -134,6 +390,421 @@
         "cache_dir",
         "orphan_runtime_dirs"
       ],
+      "type": "object"
+    },
+    "EventCursor": {
+      "description": "Monotonic supervisor event cursor `(attempt, seq)` for incremental `events --since`.",
+      "properties": {
+        "attempt": {
+          "description": "Attempt index (`SLURM_RESTART_COUNT`, `0` for single-attempt runs).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "seq": {
+          "description": "Highest observed monotonic event sequence number within `attempt`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "attempt",
+        "seq"
+      ],
+      "type": "object"
+    },
+    "FreshnessLevel": {
+      "description": "Observer transport freshness state (orthogonal to [`AttentionLevel`]).",
+      "oneOf": [
+        {
+          "const": "live",
+          "description": "Observation is current (or the job is terminal / replayed from archive).",
+          "type": "string"
+        },
+        {
+          "const": "stale",
+          "description": "Live job state has not been updated within the expected freshness window.",
+          "type": "string"
+        },
+        {
+          "const": "auth_required",
+          "description": "Remote SSH ControlMaster session is absent or expired; 2FA/OTP login needed.",
+          "type": "string"
+        },
+        {
+          "const": "offline",
+          "description": "Local host is offline or remote login node is unreachable over the network.",
+          "type": "string"
+        }
+      ]
+    },
+    "FreshnessSummary": {
+      "description": "Observer transport freshness metadata attached to status and list outputs.",
+      "properties": {
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EventCursor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Highest observed event cursor in `events.jsonl`, when present."
+        },
+        "observed_at_unix": {
+          "description": "Unix timestamp (seconds) when this snapshot was observed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/FreshnessLevel",
+          "description": "Transport/observation freshness state."
+        },
+        "state_age_seconds": {
+          "description": "Age in seconds of the underlying `state.json` `updated_at_unix`, if known.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "observed_at_unix"
+      ],
+      "type": "object"
+    },
+    "InventoryFailureBrief": {
+      "description": "Post-mortem summary attached to failed `jobs list --with-status` entries.",
+      "properties": {
+        "error_log_line": {
+          "description": "Last error-looking line from the failing service log tail.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "event_chain": {
+          "description": "Up to eight most recent supervisor events, oldest first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "exit_code": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "first_failure_node": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "first_failure_service": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "likely_cause": {
+          "description": "Heuristic cause such as `out of memory (exit 137)`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "next_command": {
+          "description": "Read-only command to investigate further.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phase_at_failure": {
+          "description": "Last main-track phase that started before the job ended.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scheduler_state": {
+          "type": "string"
+        },
+        "signal": {
+          "description": "Signal recorded by the supervisor, such as `SIGTERM`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "scheduler_state"
+      ],
+      "type": "object"
+    },
+    "InventoryPatternFindingBrief": {
+      "description": "One telemetry pattern finding attached to the telemetry brief of a running\n`jobs list --with-status` entry.",
+      "properties": {
+        "id": {
+          "default": "",
+          "description": "Stable detector id such as `startup_idle`, `periodic_dips`,\n`gpu_imbalance`, `vram_growth`, or `telemetry_gaps`.",
+          "type": "string"
+        },
+        "severity": {
+          "default": "",
+          "description": "`info`, `warn`, or `critical`.",
+          "type": "string"
+        },
+        "short_summary": {
+          "description": "One phrase of at most 40 characters with the key numbers, for a\none-line row.",
+          "type": "string"
+        },
+        "summary": {
+          "description": "Full description with the evidence and what it usually means.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Title of the pattern, such as `Periodic GPU utilization dips`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "InventoryServiceBrief": {
+      "description": "Compact per-service state attached to `jobs list --with-status` entries.",
+      "properties": {
+        "completes_job": {
+          "default": false,
+          "description": "True when the service is listed in `x-slurm.complete_on`.",
+          "type": "boolean"
+        },
+        "depends_on": {
+          "description": "Upstream services from `depends_on`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "exit_code": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "gpu_count": {
+          "description": "Number of GPUs the sampler attributes to this service in its latest\nsample. Present only when measured, like `gpu_util_pct`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "gpu_util_pct": {
+          "description": "Mean utilization in percent of the GPUs the sampler attributes to this\nservice in its latest sample. Present only when that attribution was\nmeasured (every process on the device belongs to the service); never\nestimated.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "healthy": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "node": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "readiness_label": {
+          "description": "Readiness probe summary such as `http:8000` or `tcp:6379`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "restarts": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "description": "Runtime status such as `ready`, `running`, `starting`, `exited`, or `failed`.",
+          "type": "string"
+        },
+        "waiting_on": {
+          "description": "Upstream services whose `depends_on` condition is not met yet. Only\nfor a service that has not been launched in a running job: what it is\nwaiting for.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "status"
+      ],
+      "type": "object"
+    },
+    "InventoryTelemetryBrief": {
+      "description": "Latest sampler telemetry attached to `jobs list --with-status` entries, read\nfrom bounded tails of the local metrics files.",
+      "properties": {
+        "cpu_util_history": {
+          "description": "Mean host CPU utilization per slot, oldest first, with the slot width\nand end of `gpu_util_history` so the two line up. `null` marks a slot\nwithout a CPU reading.",
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "type": "array"
+        },
+        "cpu_util_pct": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "expected_nodes": {
+          "default": 0,
+          "description": "Nodes in the allocation.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gpu_count": {
+          "description": "Distinct physical GPUs that reported in the latest sample. A\nMIG-enabled board counts once, however many slices it has.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "gpu_util_history": {
+          "description": "Mean GPU utilization in up to 30 slots of `history_interval_seconds`\neach, oldest first; the newest slot ends at `history_end_unix`. A\nslot holds the mean over the sampler ticks inside it. `null` marks a\nslot without a utilization reading and must not be drawn as 0 %: the\nsampler wrote none, or the bounded read of the metrics file did not\nreach back that far (a job with more than about 56 GPUs, or a\nfinished job, whose files are read only for the latest values). A job\nyounger than 30 slots sends fewer.",
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "type": "array"
+        },
+        "gpu_util_pct": {
+          "description": "Mean GPU utilization across devices at the latest sample.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "history_end_unix": {
+          "description": "Unix time of the newest sampler tick, where the newest slot of both\nhistories ends.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "history_interval_seconds": {
+          "description": "Width of one slot of `gpu_util_history` and `cpu_util_history` in\nseconds: the sampler interval when it is at least 30 s, else its\nsmallest multiple that is.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "observed_nodes": {
+          "default": 0,
+          "description": "Nodes that reported in the latest sample.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pattern_findings": {
+          "description": "Telemetry patterns detected in the last `pattern_window_seconds`,\nmost severe first, at most six. Running jobs only.",
+          "items": {
+            "$ref": "#/$defs/InventoryPatternFindingBrief"
+          },
+          "type": "array"
+        },
+        "pattern_window_seconds": {
+          "description": "Seconds of telemetry the pattern detectors ran over. Present whenever\nthey ran, also when they found nothing.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "power_limit_w": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "power_w": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "telemetry_uptime_pct": {
+          "description": "Share of recent sampler ticks (those in the metrics tail that was\nread) with complete node coverage.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "vram_total_mib": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "vram_used_mib": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "JobLineage": {

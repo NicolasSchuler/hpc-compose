@@ -1,0 +1,279 @@
+{
+  "$defs": {
+    "JobEvent": {
+      "description": "One append-only supervisor lifecycle event from `events.jsonl`.",
+      "properties": {
+        "attempt": {
+          "default": 0,
+          "description": "Attempt index (`SLURM_RESTART_COUNT`, `0` for single-attempt runs).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "backoff_seconds": {
+          "description": "Configured backoff duration in seconds for `service.backoff`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "backoff_until_unix": {
+          "description": "Unix timestamp when backoff ends for `service.backoff`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "elapsed_seconds": {
+          "description": "Elapsed phase duration in seconds at `phase.exited`, `phase.overrun`, or `phase.too_short`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "description": "Exit code for `service.exited` or `job.finished`.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "failure_restart_count": {
+          "description": "Failure-triggered restart count for `service.restarted` / `service.backoff`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "is_resume": {
+          "description": "Whether the attempt started as a resume (`job.started`).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "job_status": {
+          "description": "Terminal job status string for `job.finished`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "Structured event kind (e.g. `job.started`, `service.ready`,\n`service.exited`, `job.signal_received`, `job.finished`).",
+          "type": "string"
+        },
+        "log_offset": {
+          "description": "Byte offset in the service log file at the moment this event was emitted.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "min_seconds": {
+          "description": "Configured minimum duration threshold in seconds on `phase.too_short`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "node": {
+          "description": "Compute node associated with the event (pseudonymized in exported bundles).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "not_before_unix": {
+          "description": "Lower bound Unix timestamp (seconds) of the detection poll window for log/marker phase triggers.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "phase": {
+          "description": "Semantic phase name for `phase.*` events.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phase_iteration": {
+          "description": "1-based iteration count for `phase.*` events (`1` for single-pass, `1..=k` for repeating phases).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "request_id": {
+          "description": "Control request identifier for `job.graceful_stop_requested` or `service.restart_requested`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "restart_count": {
+          "description": "Total restart count for `service.restarted`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "seq": {
+          "description": "Strictly increasing per-attempt sequence number (`1, 2, ...`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "service": {
+          "description": "Service name for `service.*` events.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signal": {
+          "description": "Signal name for `job.signal_received` or `job.signal_forwarded`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stop_reason": {
+          "description": "Stop reason for `service.exited` (`cleanup`, `graceful_stop`, `completed_trigger`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "track": {
+          "description": "Optional concurrent phase track name for `phase.*` events.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trigger_type": {
+          "description": "Trigger source for `phase.*` events (`service`, `marker`, `log`, `implicit`, `job_end`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ts_unix": {
+          "description": "Unix timestamp (seconds) when the supervisor emitted the event.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warn_after_seconds": {
+          "description": "Configured overrun warning threshold in seconds on `phase.overrun`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "seq",
+        "ts_unix",
+        "kind"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/events.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`events` append-only supervisor lifecycle event stream (`--format json`).",
+  "properties": {
+    "attempt": {
+      "description": "Attempt index observed in the event stream, when available.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "events": {
+      "description": "Filtered supervisor lifecycle events in ascending `seq` order.",
+      "items": {
+        "$ref": "#/$defs/JobEvent"
+      },
+      "type": "array"
+    },
+    "events_path": {
+      "description": "Resolved path to the job's `events.jsonl`.",
+      "type": "string"
+    },
+    "job_id": {
+      "description": "Tracked job identifier.",
+      "type": "string"
+    },
+    "latest_seq": {
+      "description": "Highest `seq` present in `events.jsonl` (`0` when empty or absent).",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "parsed_jsonl_lines": {
+      "description": "Total valid JSONL event lines parsed from the file.",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "present": {
+      "description": "`true` when `events.jsonl` exists on disk.",
+      "type": "boolean"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "skipped_jsonl_lines": {
+      "description": "Count of malformed/corrupt non-empty JSONL lines skipped safely.",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "truncated": {
+      "description": "`true` when `events` was truncated by `--limit`.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema_version",
+    "job_id",
+    "events_path",
+    "present",
+    "latest_seq",
+    "parsed_jsonl_lines",
+    "skipped_jsonl_lines",
+    "truncated",
+    "events"
+  ],
+  "title": "EventsOutput",
+  "type": "object"
+}
